@@ -21,7 +21,7 @@ impl WorkspaceView {
             }
             Event::CloudSettings => {
                 this.settings = true;
-                this.select_settings_section(crate::settings_view::Section::Cloud, cx);
+                this.select_settings_section(crate::settings_view::Section::Billing, cx);
             }
             Event::FullUsage => {
                 this.request_usage(None, false, cx);

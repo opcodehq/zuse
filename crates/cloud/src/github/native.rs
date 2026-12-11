@@ -18,6 +18,7 @@ pub(crate) const GITHUB_WEBHOOK_BODY_LIMIT: usize = 25 * 1024 * 1024;
 
 mod browser;
 mod confirmation;
+pub(crate) mod cutover;
 mod enrollment;
 mod fork_push;
 mod installations;
@@ -139,7 +140,7 @@ fn can_manage(access: &Access) -> bool {
     access
         .membership
         .as_ref()
-        .is_none_or(|member| member.role.slug == "admin")
+        .is_none_or(|member| matches!(member.role.slug.as_str(), "owner" | "admin"))
 }
 impl NativeGithub {
     /// Empty rollout is a no-op; credentials are not read until explicitly enabled.
@@ -166,8 +167,11 @@ impl NativeGithub {
             Ok(value)
         }
         let origin = reqwest::Url::parse(&required("ZUSE_CLOUD_GITHUB_ORIGIN")?)?;
+        let secure = origin.scheme() == "https";
+        #[cfg(feature = "local-acceptance")]
+        let secure = secure || crate::local_acceptance::loopback_http(&origin);
         anyhow::ensure!(
-            origin.scheme() == "https"
+            secure
                 && origin.host_str().is_some()
                 && origin.username().is_empty()
                 && origin.password().is_none()
@@ -175,6 +179,17 @@ impl NativeGithub {
                 && origin.fragment().is_none()
                 && origin.path() == "/",
             "GitHub origin must be an HTTPS origin"
+        );
+        #[cfg(feature = "local-acceptance")]
+        let (origin, api_origin, oauth_origin) = (
+            reqwest::Url::parse(&required("API_ISSUER")?)?,
+            origin.clone(),
+            origin,
+        );
+        #[cfg(not(feature = "local-acceptance"))]
+        let (api_origin, oauth_origin) = (
+            reqwest::Url::parse("https://api.github.com/")?,
+            reqwest::Url::parse("https://github.com/")?,
         );
         let key = if let Ok(path) = std::env::var("GITHUB_APP_PRIVATE_KEY_FILE") {
             anyhow::ensure!(
@@ -221,8 +236,8 @@ impl NativeGithub {
                 client_secret: Zeroizing::new(required("GITHUB_APP_CLIENT_SECRET")?),
                 signing_key,
                 webhook_secret: Zeroizing::new(required("GITHUB_WEBHOOK_SECRET")?),
-                api_origin: reqwest::Url::parse("https://api.github.com/")?,
-                oauth_origin: reqwest::Url::parse("https://github.com/")?,
+                api_origin,
+                oauth_origin,
             },
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -274,6 +289,14 @@ impl NativeGithub {
         Ok(())
     }
     async fn response(&self, request: reqwest::RequestBuilder) -> Result<(u16, Value), ApiError> {
+        let (status, _, value) = self.response_with_limits(request).await?;
+        Ok((status, value))
+    }
+    /// [`Self::response`] plus GitHub's throttling headers, for failure logs.
+    async fn response_with_limits(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(u16, Throttle, Value), ApiError> {
         let mut response = request
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "Zuse-GitHub-Authority")
@@ -282,6 +305,7 @@ impl NativeGithub {
             .await
             .map_err(|_| unavailable())?;
         let status = response.status().as_u16();
+        let throttle = Throttle::from_headers(response.headers());
         let mut bytes = Zeroizing::new(Vec::new());
         while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
             if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
@@ -294,7 +318,7 @@ impl NativeGithub {
         } else {
             serde_json::from_slice(&bytes).map_err(|_| unavailable())?
         };
-        Ok((status, value))
+        Ok((status, throttle, value))
     }
     fn api(&self, path: &str) -> reqwest::Url {
         // Paths are constructed only from verified numeric IDs or ASCII components.
@@ -644,8 +668,8 @@ impl NativeGithub {
         target: &str,
         repository: &str,
     ) -> Result<Value, ApiError> {
-        let (status, value) = self
-            .response(
+        let (status, throttle, value) = self
+            .response_with_limits(
                 self.http
                     .post(self.api(&format!(
                         "/applications/{}/token/scoped",
@@ -661,6 +685,17 @@ impl NativeGithub {
             )
             .await?;
         if status != 200 && status != 201 {
+            // A failure body carries no token; only GitHub's short message is
+            // kept, never the request (which holds the user's token).
+            tracing::warn!(
+                status,
+                retry_after = throttle.retry_after.as_deref().unwrap_or(""),
+                rate_limit_remaining = throttle.remaining.as_deref().unwrap_or(""),
+                rate_limit_reset = throttle.reset.as_deref().unwrap_or(""),
+                github_message = %failure_message(&value),
+                code = "github_scoped_token_failed",
+                "GitHub refused a scoped token"
+            );
             return Err(ApiError::forbidden("github_scoped_token_failed"));
         }
         Ok(value)
@@ -1126,4 +1161,68 @@ fn scoped_token_expiry(
             .min(at.saturating_add(GUEST_LEASE_MS)),
         provider_expires_at,
     })
+}
+
+/// GitHub's throttling headers on one response (short ASCII values only).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Throttle {
+    retry_after: Option<String>,
+    remaining: Option<String>,
+    reset: Option<String>,
+}
+impl Throttle {
+    fn from_headers(headers: &reqwest::header::HeaderMap) -> Self {
+        let get = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .filter(|v| v.len() <= 32 && v.bytes().all(|b| b.is_ascii_graphic() || b == b' '))
+                .map(str::to_owned)
+        };
+        Self {
+            retry_after: get("retry-after"),
+            remaining: get("x-ratelimit-remaining"),
+            reset: get("x-ratelimit-reset"),
+        }
+    }
+}
+/// GitHub's error `message`, bounded and on one line, for logs.
+fn failure_message(value: &Value) -> String {
+    value["message"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect()
+}
+
+#[cfg(test)]
+mod scoped_token_failure_tests {
+    use super::*;
+
+    #[test]
+    fn throttle_headers_are_kept_and_odd_values_dropped() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("retry-after", "60".parse().unwrap());
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset", "x".repeat(40).parse().unwrap());
+        assert_eq!(
+            Throttle::from_headers(&headers),
+            Throttle {
+                retry_after: Some("60".into()),
+                remaining: Some("0".into()),
+                reset: None,
+            }
+        );
+    }
+
+    #[test]
+    fn the_logged_github_message_is_bounded_and_single_line() {
+        let long = format!("Resource not accessible\n{}", "a".repeat(300));
+        let message = failure_message(&json!({"message": long}));
+        assert!(!message.contains('\n'));
+        assert_eq!(message.chars().count(), 200);
+        assert_eq!(failure_message(&json!({"token": "secret"})), "");
+    }
 }

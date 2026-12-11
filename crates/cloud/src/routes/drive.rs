@@ -140,7 +140,7 @@ async fn share(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-    Json(policy): Json<Option<crate::sharing::SharingPolicy>>,
+    Json(policy): Json<Option<crate::access::SharingPolicy>>,
 ) -> Result<Json<wire::Item>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     Ok(Json(

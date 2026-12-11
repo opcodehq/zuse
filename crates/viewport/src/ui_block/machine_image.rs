@@ -45,7 +45,7 @@ impl PartialEq for MachineSetupDirectory {
 }
 
 /// What a card's rendering depends on.
-fn stamp(view: &ProposalView) -> (String, String, Option<String>, i64, i64) {
+fn stamp(view: &ProposalView) -> (String, String, Option<String>, i64, i64, bool) {
     let image = view.machine.image.as_ref();
     (
         view.proposal.state.clone(),
@@ -53,6 +53,7 @@ fn stamp(view: &ProposalView) -> (String, String, Option<String>, i64, i64) {
         image.and_then(|i| i.phase.clone()),
         image.map(|i| i.updated_at).unwrap_or_default(),
         view.machine.revision,
+        view.can_apply,
     )
 }
 
@@ -212,9 +213,10 @@ fn step_of(phase: &str) -> Option<usize> {
 /// so only codes that name their step map; others name none.
 pub fn failed_step(code: &str) -> Option<&'static str> {
     let phase = match code {
-        "user_image_setup_failed" | "user_image_setup_timeout" | "user_image_setup_interrupted" => {
-            "setup"
-        }
+        "user_image_setup_failed"
+        | "user_image_setup_timeout"
+        | "user_image_setup_interrupted"
+        | "user_image_setup_network" => "setup",
         "user_image_runtime_files_changed"
         | "user_image_runtime_started"
         | "user_image_processes_running"

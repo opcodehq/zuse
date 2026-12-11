@@ -60,7 +60,11 @@ function InputPanel(props: { chatId: string; part: InputPart }) {
     const answers = questions().map((q, ix) => {
       if (choice?.page === ix) return { questionId: q.id, labels: [q.options[choice.option]!] };
       const text = q.multiline ? typed[ix] ?? "" : (typed[ix] ?? "").trim();
-      return { questionId: q.id, labels: text || q.multiline ? [text] : (picked[ix] ?? []).map((p) => q.options[p]!).filter(Boolean) };
+      const selected = (picked[ix] ?? []).map((p) => q.options[p]!).filter(Boolean);
+      const labels = q.multiSelect
+        ? (text ? (selected.includes(text) ? selected : [...selected, text]) : selected)
+        : (text || q.multiline ? [text] : selected);
+      return { questionId: q.id, labels };
     });
     void respondInput(props.chatId, props.part.requestId, answers);
   };

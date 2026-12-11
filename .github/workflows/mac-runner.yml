@@ -1,0 +1,48 @@
+name: Choose macOS runner
+
+# Release compiles prefer the maintainer's Mac, registered as a self-hosted
+# runner with the `zuse-mac` label, and fall back to GitHub's macOS runners
+# when it is offline. Reading runner status needs a token with Administration
+# read access in MAC_RUNNER_TOKEN; without it, or with the ZUSE_MAC_RUNNER
+# variable set to `off`, every macOS compile uses GitHub's runners. Set it to
+# `releases` to keep main-branch prebuilds on GitHub's runners.
+on:
+  workflow_call:
+    outputs:
+      os:
+        description: Runner label for macOS compile jobs
+        value: ${{ jobs.choose.outputs.os }}
+    secrets:
+      MAC_RUNNER_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  choose:
+    runs-on: instabox-medium
+    timeout-minutes: 5
+    outputs:
+      os: ${{ steps.pick.outputs.os }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
+          MODE: ${{ vars.ZUSE_MAC_RUNNER }}
+          OWNER: ${{ github.repository_owner }}
+          WORKFLOW: ${{ github.workflow }}
+        run: |
+          os=macos-latest
+          if [ "$MODE" = releases ] && [ "$WORKFLOW" != Release ]; then
+            :
+          elif [ "$MODE" != off ] && [ -n "$GH_TOKEN" ]; then
+            online() {
+              gh api --paginate "$1" --jq '.runners[] | select(.status == "online") | .labels[].name' 2>/dev/null | grep -qx zuse-mac
+            }
+            if online "repos/$GITHUB_REPOSITORY/actions/runners" || online "orgs/$OWNER/actions/runners"; then
+              os=zuse-mac
+            fi
+          fi
+          echo "Using $os for macOS compiles"
+          echo "os=$os" >> "$GITHUB_OUTPUT"

@@ -399,7 +399,8 @@ pub(super) fn tools(
             mcp.env.get("ZUSE_CONTROL_TOKEN").cloned(),
             mcp.env.contains_key("ZUSE_ZAPPER_ID"),
         )
-        .with_worker_context(mcp.env.contains_key("ZUSE_ZAPPER_WORKER_ID")),
+        .with_worker_context(mcp.env.contains_key("ZUSE_ZAPPER_WORKER_ID"))
+        .with_external_context(mcp.env.get("ZUSE_EXTERNAL_MCP_TOKEN").cloned()),
     );
     let tools = zuse_mcp::Tools::new(zuse)
         .with_cloud_computers(

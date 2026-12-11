@@ -46,6 +46,9 @@ pub mod workload_secrets;
 #[cfg(all(unix, feature = "engine"))]
 pub mod grok_auth;
 
+#[cfg(all(unix, feature = "engine"))]
+pub mod antigravity_auth;
+
 #[cfg(feature = "engine")]
 pub mod lifecycle;
 #[cfg(all(unix, feature = "engine"))]
@@ -74,3 +77,11 @@ pub mod plugins;
 pub mod project_cache;
 #[cfg(feature = "engine")]
 pub mod zappers;
+
+#[cfg(feature = "engine")]
+pub mod previews;
+
+pub mod publications;
+
+#[cfg(all(target_os = "linux", feature = "engine"))]
+pub mod preview_startup;

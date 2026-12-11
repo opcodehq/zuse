@@ -11,6 +11,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use zeroize::{Zeroize, Zeroizing};
 use zuse_serve::managed::{Authority, Authorization};
+mod connector;
+pub use connector::start_connector;
 mod install;
 mod orphans;
 mod runtime;

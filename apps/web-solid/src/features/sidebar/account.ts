@@ -116,7 +116,7 @@ createRoot(() => {
   });
 });
 
-export type PlanLabel = "Loading account" | "Account unavailable" | "Signing in" | "Sign in" | "Account" | "Cloud" | "Upgrade" | "Checking plan";
+export type PlanLabel = "Loading account" | "Account unavailable" | "Signing in" | "Sign in" | "Account" | "Cloud" | "Free" | "Checking plan";
 
 export function planLabel(): PlanLabel {
   if (!available()) return "Account unavailable";
@@ -125,7 +125,7 @@ export function planLabel(): PlanLabel {
   if (!signedIn()) return "Sign in";
   if (account.planError) return "Account";
   if (account.subscribed === true) return "Cloud";
-  if (account.subscribed === false) return "Upgrade";
+  if (account.subscribed === false) return "Free";
   return "Checking plan";
 }
 
@@ -179,7 +179,7 @@ export function loadUsage(force = false) {
     !!account.usageError ||
     PROVIDERS.some((p) => {
       const a = providerAccount(p.harness);
-      return !!a && (!!a.usageError || (p.harness !== "antigravity" && !a.usageWindows.length));
+      return !!a && (!!a.usageError || !a.usageWindows.length);
     });
   const stale = Date.now() - account.usageLoadedAt >= (missing ? 5_000 : 60_000);
   if (!stale && !force) return;

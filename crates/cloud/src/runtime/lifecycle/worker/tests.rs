@@ -487,3 +487,161 @@ async fn unanswered_quiescence_still_sleeps_the_machine() {
     }
     admin.close().await;
 }
+
+/// An adapter whose sleep (like Boxd's in hibernate mode) is not finished by
+/// standby. It hibernates on every sleep it is sent.
+struct Hibernating {
+    machine: Mutex<MachineState>,
+    hibernate_mode: bool,
+    sleeps: AtomicUsize,
+}
+#[async_trait]
+impl RetainedProvider for Hibernating {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
+    fn completes_sleep(&self, state: &MachineState, _: bool) -> bool {
+        match state {
+            MachineState::Standby => !self.hibernate_mode,
+            state => crate::providers::contract::asleep_state(state),
+        }
+    }
+    async fn inspect_retained(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
+        Ok(Some(Machine {
+            id: id.into(),
+            name: "fixture".into(),
+            state: self.machine.lock().unwrap().clone(),
+            vcpu: None,
+            memory_bytes: None,
+        }))
+    }
+    async fn pause_retained(&self, _: &str) -> Result<(), ProviderError> {
+        self.sleeps.fetch_add(1, Ordering::SeqCst);
+        *self.machine.lock().unwrap() = MachineState::Paused;
+        Ok(())
+    }
+    async fn wake_retained(&self, _: &str, _: &MachineState) -> Result<(), ProviderError> {
+        panic!("Sleep test")
+    }
+    async fn launch_retained(&self, _: &Directive, _: &str, _: &str) -> Result<(), ProviderError> {
+        panic!("Sleep test")
+    }
+}
+
+/// Invariant: an adapter whose sleep standby does not finish (Boxd in
+/// hibernate mode) never has a pause settle on a standby machine. The pause
+/// worker sends it a fresh sleep and settles only once it is hibernated. An
+/// adapter that counts standby as asleep keeps today's no-op.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_pause_never_settles_on_standby_when_standby_does_not_finish_the_sleep() {
+    let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
+    assert!(matches!(
+        reqwest::Url::parse(&url).unwrap().host_str(),
+        Some("localhost" | "127.0.0.1" | "::1")
+    ));
+    let admin = PgPool::connect(&url).await.unwrap();
+    for hibernate_mode in [true, false] {
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        let schema = format!("lifecycle_{unique}");
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let scope = schema.clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .after_connect(move |c, _| {
+                let scope = scope.clone();
+                Box::pin(async move {
+                    sqlx::query(&format!("SET search_path={scope}"))
+                        .execute(c)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&url)
+            .await
+            .unwrap();
+        for sql in [
+            include_str!("../../../../tests/fixtures/legacy-catalog.sql"),
+            jobs::MIGRATION,
+            MIGRATION,
+            include_str!("../../../../migrations/0012_provider_receipts.sql"),
+            include_str!("../../../../migrations/0008_delete.sql"),
+        ] {
+            sqlx::raw_sql(sql).execute(&pool).await.unwrap();
+        }
+        let workspace = format!("ws-{unique}");
+        let operation = format!("op-{unique}");
+        let config = json!({"runtimeGeneration":2,"gatewayEpoch":2,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"rustRuntimeStorage":{"storageIncarnationId":"original-disk"},"rustLifecycleOperation":{"id":operation,"action":"pause","phase":"quiesced"}});
+        sqlx::query("UPDATE api_cloud_workspaces SET workspace_id=$1,provider='boxd',provider_sandbox_id='machine-original',state='pausing',desired_state='paused',request_config=$2 WHERE workspace_id='ws-bob'").bind(&workspace).bind(config).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('workspace',$1,'rust',2,0)")
+            .bind(&workspace)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO zuse_rust_lifecycle_operations(operation_id,workspace_id,command_id,generation,source_machine_id,storage_incarnation_id,action,phase,created_at,updated_at) VALUES($1,$2,'command',2,'machine-original','original-disk','pause','quiesced',$3,$3)").bind(&operation).bind(&workspace).bind(clock_ms()).execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        jobs::enqueue(
+            &mut tx,
+            &operation,
+            JOB_KIND,
+            &workspace,
+            2,
+            &json!({"operationId":operation}),
+            clock_ms(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let provider = Hibernating {
+            machine: Mutex::new(MachineState::Standby),
+            hibernate_mode,
+            sleeps: AtomicUsize::new(0),
+        };
+        let control = control(pool.clone());
+        let mut phase = String::new();
+        for _ in 0..4 {
+            sqlx::query("UPDATE zuse_rust_jobs SET due_at=0 WHERE resource_id=$1")
+                .bind(&workspace)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let _ = control.lifecycle_once(&provider, clock_ms()).await;
+            phase = sqlx::query_scalar("SELECT phase FROM zuse_rust_lifecycle_operations")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if phase == "paused" {
+                // Whenever a pause settles, the machine is in a state that
+                // finishes this adapter's sleep: never billed standby in
+                // hibernate mode.
+                let state = provider.machine.lock().unwrap().clone();
+                assert!(provider.completes_sleep(&state, false), "{state:?}");
+                break;
+            }
+        }
+        assert_eq!(phase, "paused");
+        let state: String =
+            sqlx::query_scalar("SELECT state FROM api_cloud_workspaces WHERE workspace_id=$1")
+                .bind(&workspace)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(state, "paused");
+        if hibernate_mode {
+            assert_eq!(provider.sleeps.load(Ordering::SeqCst), 1);
+            assert_eq!(*provider.machine.lock().unwrap(), MachineState::Paused);
+        } else {
+            assert_eq!(provider.sleeps.load(Ordering::SeqCst), 0);
+            assert_eq!(*provider.machine.lock().unwrap(), MachineState::Standby);
+        }
+        drop(control);
+        pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+}

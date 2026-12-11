@@ -47,6 +47,37 @@ pub(super) struct Authorized {
 }
 #[async_trait::async_trait]
 impl RpcService for Authorized {
+    fn connection_lifetime(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.inner.connection_lifetime()
+    }
+    async fn capture_connection(&self) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        if !self.credentials.is_live() {
+            return Err(RpcError::Closed);
+        }
+        Ok(self.inner.capture_connection().await?.map(|inner| {
+            Arc::new(Authorized {
+                inner,
+                credentials: self.credentials.clone(),
+                device: self.device.clone(),
+            }) as Arc<dyn RpcService>
+        }))
+    }
+    async fn capture_operation(
+        &self,
+        binding: Option<String>,
+    ) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        if !self.credentials.is_live() {
+            return Err(RpcError::Closed);
+        }
+        Ok(self.inner.capture_operation(binding).await?.map(|inner| {
+            Arc::new(Authorized {
+                inner,
+                credentials: self.credentials.clone(),
+                device: self.device.clone(),
+            }) as Arc<dyn RpcService>
+        }))
+    }
+
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         if !self.credentials.is_live() {
             return Err(RpcError::Failed("Pairing authorization was revoked".into()));
@@ -199,10 +230,15 @@ pub(crate) async fn session<S, E>(
         mpsc::channel::<zuse_rpc::OutputFrame>(crate::SOCKET_OUTPUT_CAPACITY);
     let (in_tx, in_rx) = mpsc::channel::<String>(16);
     let service = Arc::new(Authorized {
-        inner: server.service,
+        inner: match server.gateway().capture_connection().await {
+            Ok(Some(service)) => service,
+            Ok(None) => server.gateway(),
+            Err(_) => return,
+        },
         credentials: credentials.clone(),
         device,
     });
+    let actor_lifetime = service.connection_lifetime();
     let dispatch = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
         zuse_rpc::serve_connection_bounded(service, out_tx, in_rx, crate::SOCKET_OUTPUT_BYTES),
     ));
@@ -244,6 +280,17 @@ pub(crate) async fn session<S, E>(
             _ = credentials.revoked() => {},
             _ = exchange => {},
         }
+    }
+    if actor_lifetime
+        .as_ref()
+        .is_some_and(|actor| actor.is_cancelled())
+    {
+        let _ = writer
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "workspace_actor_changed".into(),
+            })))
+            .await;
     }
     channel.close();
     drop(in_tx);

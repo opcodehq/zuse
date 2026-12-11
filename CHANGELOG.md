@@ -19,12 +19,139 @@
 
 ### Fixed
 
+- Phones connect to your computer again over Wi-Fi and Tailscale. Since team workspaces, the computer refused every request and attachment from the iPhone and Android apps. Existing app versions work once the computer is updated.
 - Desktop: the agent-updates card draws above the conversation again instead of underneath it, so chat bubbles, dividers and the scroll rail no longer show through it and it no longer looks faded.
 - Desktop: Claude `MultiEdit` and `NotebookEdit` calls show as edits of their file, with a diff for MultiEdit, instead of a generic tool row.
 - Desktop: clicking a subagent in a cloud chat (its spawn chip or the composer's background-work tray) opens its conversation in the right pane again, read from the cloud computer.
 - Devin chats no longer show a stray "Waiting for 1 subagent" from the lead's own usage updates, and sidekick chips settle before the turn ends.
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
+
+## 0.28.0-preview.4 - 2026-12-11
+
+### Added
+
+- Bring in your chats from Pi, alongside the other agents' history.
+
+### Changed
+
+- Zuse opens straight away. Agent version checks run after the window is up instead of before it.
+- Cloud computers stay awake while the agent has background work running, such as subagents or long commands, even when no turn is active.
+- Local agents use this computer's own logins again, whichever Zuse account or workspace you're signed into. There are no ownership checks or Import button, and logins saved per account are carried over. If you connected ChatGPT or SuperGrok for the built-in agent on a preview build, reconnect it once.
+- The settings computer picker sits in the page title row.
+- The chat top bar no longer shows the Earlier chats clock or the computer name.
+
+### Fixed
+
+- Providers shows signed-in agents as signed in.
+- Cloud computers on older runtimes update in place instead of staying pinned, and a stuck repair no longer blocks Restart.
+
+## 0.28.0-preview.3 - 2026-12-10
+
+### Changed
+
+- Your other computers' chats open in this window the way cloud chats do. This computer's state always stays in charge, and sends, terminals and files go to the computer the chat runs on. New chats start on this computer unless Run on picks another one.
+- Messages written while a computer is offline go out when it comes back, even after you leave the chat.
+- Thread tabs, forks and handoffs finish on the computer they started from.
+
+### Fixed
+
+- A rejected message always shows its reason.
+
+## 0.28.0-preview.2 - 2026-12-10
+
+### Added
+
+- Settings → Bedtime: lock the desktop app every night at a chosen time. A full-window lock screen covers Zuse until it opens again on its own in the morning, including after a restart. A passcode someone else sets is needed to unlock early (15 minutes, an hour or the rest of the night) and to change or turn off the schedule; repeated wrong guesses pause unlocking. A heads-up toast appears ten minutes before bedtime, and running agents keep working while locked. The lock screen keeps to the moon, the time and when Zuse opens, with the night's progress, any agents still working and the passcode unlock kept small at the bottom.
+- Create a workspace from a small name dialog in the workspace switcher or settings, instead of a separate page. When team workspaces are turned off, Create workspace is hidden.
+
+### Changed
+
+- This window is the one place you control everything from. Your other computers show up in the sidebar as relayed sources, the way cloud chats do, and clicking one of their chats opens it here without switching your main computer.
+- Agent logins already on this computer are picked up automatically when you sign in, so there's no Import button anymore.
+- The workspace switcher folds into the sidebar footer as a small avatar. Its menu starts with who you're signed in as, keeps Create workspace with the workspace list, and puts settings and plan underneath. Without a team, the workspace is called Personal.
+- On the Free plan, the sidebar shows a quiet Free badge instead of a green Upgrade button that looked like an app update. Clicking it still opens the upgrade flow.
+
+### Fixed
+
+- Selecting a chat no longer highlights two rows at once, and new chats start again.
+- The providers page refreshes right after you sign in to an agent.
+- A refused run shows as a failed turn with the reason.
+- When storage drops a connection partway through an archived chat's backup, the upload now retries that chunk instead of starting over from the beginning.
+- The workspace switcher fits in the sidebar footer again instead of getting cut off.
+- Zappers, the SDK and `zuse-control` work again: since team workspaces the engine refused their calls with "Workspace changed".
+
+## 0.28.0-preview.1 - 2026-12-10
+
+### Added
+
+- Team workspaces. Create or join one from the workspace switcher, and see invitations in the app. Members get a role (owner, admin, developer, member or billing), chats stay private until their creator shares them as View or Edit, and messages in a shared chat run as the person who sent them. The workspace shares one pool of hours, split by who sent each turn, and owners can set a monthly limit per member. Model keys, plugins, the machine recipe, secrets, skills, instructions and automations can be shared across the workspace.
+- Computers as environments: one chat list across all your computers, and a Run on picker in the composer that defaults to the computer last used for the project. Another computer's chat opens in this window with its own tabs and side panels; nothing switches the whole app.
+- An offline computer's chats stay readable. The composer keeps your draft and says the computer is offline; pressing Send holds the message until the computer is back, with Cancel.
+- Cloud previews: private live preview links to apps running on a cloud computer, with wake, stop and sharing. Publish versioned sites and files that stay available after the computer sleeps, made public only when you choose. Agents can find previews, save startup commands, and publish or unpublish their outputs.
+- Settings: one Settings for selector at the top of every page whose values live on a computer (Providers, Accounts, Plugins, Archived chats). All computers sends provider switches and update policies to every connected computer.
+- Settings → Pull requests: branch prefix and naming, open as ready or draft, auto-fix and review bots, and Zuse Review options (review new PRs, which account and model, fix what it finds).
+- Zuse Review ships inside the app, with nothing extra to install.
+- Automations can run in a new worktree and on another connected computer or Cloud, pick a model from the agent's list, and keep one continuing session across runs.
+- Pick another computer on the first step of adding a project.
+- Sidebar rows show a hover card with the chat's full title, status, project, computer, branch, agent, model, pull request and last activity.
+- The Changes view highlights the changed words inside changed lines.
+
+### Changed
+
+- Hand off to Cloud moves the same chat: the open tab and sidebar row carry on in Cloud, and the transcript shows a Moved to Cloud divider (Moved back to your device after a move back). A failed move says Couldn't move to Cloud with Retry, and the chat keeps working where it was.
+- Faster cloud: compressed connections for Cloud, the web app and paired computers; unchanged lists and history come back from cache; and a cloud chat opens from cache in one round trip.
+- The model picker gives each saved Claude account its own tab, labels groups with the account they list, and shows the account in the hover card. Rename accounts in Settings → Accounts.
+- PR auto-fix stays on while a PR is a draft and starts once it's ready. Its switch and progress moved into the PR status card, and it can cover all of a chat's PRs.
+- Archived chats keep their sleeping cloud computer for one day instead of seven, then back it up and delete it. Opening the chat again restores the computer from its backup.
+- Toast actions such as Undo sit inline, and error toasts are roomier.
+- The right sidebar's tabs fit their titles, long titles fade out, and PR tabs show only their number.
+- On a phone, the composer is shorter, its toolbar shows only icons when narrow, and tray messages wrap instead of running under their buttons.
+- The web sidebar scrolls as one region from the nav to the chat list.
+- The bottom terminal reopens at once instead of replaying its output.
+
+### Fixed
+
+- A chat links every pull request it opens, including while its turn is still running.
+- A cloud chat reconnects to its computer on its own after the Mac sleeps, instead of saying Sign in until the app restarts. Connection errors show their real reason, and a dropped cloud chat shows one offline notice instead of two.
+- An archived chat's backup retries a failed upload instead of stopping after one attempt, and reports why it failed.
+- Moving or pinning a chat into a section is saved right away.
+- Sidebar rows and their actions (open, rename, pin, archive, delete, drag, snooze, sections) act on the row's own computer.
+- Offline computers are named correctly in the sidebar, and sends on an offline computer's existing chat are held until it's back.
+- The Settings for selector shows its All computers label, and a provider whose switch differs between computers shows Mixed.
+- Moving a chat to Cloud no longer fails because the cloud computer hadn't finished cloning the repository.
+- Cloud backups of archived computers retry dropped uploads instead of stopping after one attempt, and record why a backup failed.
+- Archiving many cloud computers at once no longer slows the rest of the service.
+- The Annotate popover no longer covers the composer and takes its click.
+- Profile pictures show in the web app again.
+- The web Pull requests page checks the owner/repository field again.
+
+## 0.27.19 - 2026-12-08
+
+### Added
+
+- Hand off a local chat to Cloud from its environment card, and move it back. The move's progress shows on the card; once moved, the local chat reads Moved to Cloud with a dimmed composer and Move back.
+- Pull requests: a Zuse Review section in the PR pane. The review runs on your device with your own agent subscription, its findings open at the flagged lines of the diff, and the finished review is posted by the Zuse GitHub App.
+- Pull requests: a searchable PR picker, and linked PR counts.
+- iPhone: chats hold several sessions as panes you swipe between, and follow-ups queue while a turn runs.
+- iPhone: dictate messages with on-device speech recognition, open each subagent a turn starts to see what it did, and change a chat's model or agent mid-chat.
+
+### Changed
+
+- Hand off a chat mid-turn without stopping the rest of the computer. Only chats working in the same folder hold a handoff back, and the card names the one that does. A running turn stops as Stop would, its queued messages travel with the chat, and the agent continues on its own where it lands.
+- The Pull Requests board and detail pane are tidier: compact controls, a grey status card, Activity inside Summary, a reviewers popover, number-only PR tabs and a purple merged state.
+- The model picker's controls are refined, and you can rename the account labels in the sidebar.
+- Lower memory and idle CPU, a faster first word from the agent, and quicker recovery after a crash.
+- Archive failure notifications are compact.
+- iPhone: typing, swiping and opening chats are smoother, replies are selectable, and every agent shows its own logo.
+- Image builds wait for the network and retry on network errors, and a setup that failed on the network rebuilds on its own.
+
+### Fixed
+
+- Cloud chats keep working when another desktop on your account closes or a live feed drops. Only a definite change, such as signing out, removes a chat; dropped feeds reconnect without clearing it.
+- The command palette no longer crashes across computer connections.
+- Chat status, quota recovery and history loading are correct again.
+- A cloud computer left in standby is no longer treated as asleep: its sleep finishes, and standby time raises a cost alert.
 
 ## 0.27.18 - 2026-12-07
 

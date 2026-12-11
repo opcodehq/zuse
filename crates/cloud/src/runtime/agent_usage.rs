@@ -1,5 +1,5 @@
 use super::*;
-use crate::access::Access;
+use crate::access::{Access, ChatOperation, WorkspaceChat};
 use sqlx::Row;
 use zuse_protocol::usage::{
     CHECKPOINT_RECORD_LIMIT, CheckpointUsage, MachineMinutes, MeteredRecord, ScopedSummary,
@@ -93,8 +93,9 @@ impl RuntimeControl {
         let workspace_labels = workspaces
             .iter()
             .filter_map(|row| {
-                access
-                    .workspace_permission(&access.owner_id, &row["request_config"])
+                WorkspaceChat::from_row(row)
+                    .ok()?
+                    .authorize(access, ChatOperation::Read)
                     .ok()?;
                 if request
                     .thread_id

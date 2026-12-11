@@ -217,6 +217,8 @@ chrono.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 sha2.workspace = true
+pbkdf2.workspace = true
+subtle.workspace = true
 roxmltree = "0.21.1"
 png = "0.18"
 thiserror.workspace = true
@@ -284,3 +286,7 @@ required-features = ["browser-fixture"]
 [[example]]
 name = "markdown-table-fixture"
 required-features = ["appshots-fixture"]
+
+[[example]]
+name = "toast-fixture"
+required-features = ["cloud-computer-fixture"]

@@ -87,6 +87,14 @@ impl ProbeMemory {
         self.verdicts.insert(key, verdict);
     }
 }
+pub type AccessAuthority = Arc<
+    dyn Fn(
+            bool,
+            Option<String>,
+        ) -> futures::future::BoxFuture<'static, anyhow::Result<CancellationToken>>
+        + Send
+        + Sync,
+>;
 #[derive(Clone)]
 pub struct PreviewService(Arc<Inner>);
 struct Inner {
@@ -99,6 +107,8 @@ struct Inner {
     /// Sign-in callbacks this device forwards to the device running them.
     callback_tunnels: CallbackTunnels,
     peers: std::sync::OnceLock<Peers>,
+    authority: std::sync::OnceLock<AccessAuthority>,
+    dynamic_port: AtomicBool,
 }
 pub type Projects = Arc<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 impl PreviewService {
@@ -111,7 +121,44 @@ impl PreviewService {
             callback_routes: CallbackRoutes::default(),
             callback_tunnels: CallbackTunnels::default(),
             peers: std::sync::OnceLock::new(),
+            authority: std::sync::OnceLock::new(),
+            dynamic_port: AtomicBool::new(false),
         })))
+    }
+    pub fn set_access_authority(&self, authority: AccessAuthority) {
+        let _ = self.0.authority.set(authority);
+    }
+    pub fn use_dynamic_proxy_port(&self) {
+        self.0.dynamic_port.store(true, Ordering::Release);
+        self.0.catalog.set_proxy_status(0, None);
+    }
+    /// A loopback ingress restricted to one discovered app, with its own cancellation.
+    pub async fn cloud_ingress(
+        &self,
+        service: String,
+        stop: CancellationToken,
+    ) -> anyhow::Result<u16> {
+        anyhow::ensure!(
+            self.0.catalog.local_route(&service).is_some(),
+            "preview service unavailable"
+        );
+        let connector = Arc::new(LocalConnector(
+            self.0.catalog.clone(),
+            CallbackRoutes::default(),
+            self.0.authority.get().cloned(),
+        ));
+        let local = mux::local(connector.clone(), stop.child_token());
+        let (peers, _) = Peers::new(
+            self.0.catalog.device_id().into(),
+            connector,
+            stop.child_token(),
+        );
+        let router = proxy::Router {
+            catalog: self.0.catalog.clone(),
+            local,
+            peers,
+        };
+        proxy::serve_cloud(router, service, stop).await
     }
     pub fn catalog(&self) -> &Catalog {
         &self.0.catalog
@@ -160,6 +207,7 @@ impl PreviewService {
         let connector = Arc::new(LocalConnector(
             self.0.catalog.clone(),
             self.0.callback_routes.clone(),
+            self.0.authority.get().cloned(),
         ));
         let local = mux::local(connector.clone(), self.0.stop.child_token());
         let (peers, output) = Peers::new(
@@ -175,11 +223,16 @@ impl PreviewService {
         };
         let proxy_catalog = self.0.catalog.clone();
         let proxy_stop = self.0.stop.clone();
+        let proxy_port = if self.0.dynamic_port.load(Ordering::Acquire) {
+            0
+        } else {
+            zuse_protocol::PREVIEW_PROXY_PORT
+        };
         let listener_task = tokio::spawn(async move {
             loop {
                 let binding = tokio::select! {
                     _ = proxy_stop.cancelled() => break,
-                    binding = proxy::serve(router.clone(), zuse_protocol::PREVIEW_PROXY_PORT, proxy_stop.child_token()) => binding,
+                    binding = proxy::serve(router.clone(), proxy_port, proxy_stop.child_token()) => binding,
                 };
                 match binding {
                     Ok((port, tasks)) => {
@@ -295,7 +348,7 @@ impl PreviewService {
         }
     }
 }
-struct LocalConnector(Catalog, CallbackRoutes);
+struct LocalConnector(Catalog, CallbackRoutes, Option<AccessAuthority>);
 #[async_trait::async_trait]
 impl Connector for LocalConnector {
     async fn connect(&self, id: &str) -> anyhow::Result<BoxIo> {
@@ -305,8 +358,17 @@ impl Connector for LocalConnector {
         // A sign-in callback: only the registered port, only for the device
         // that started the login, only while it runs.
         if let Some(port) = self.1.target(peer, id) {
-            return CallbackRoutes::connect(port?).await;
+            let lease = match &self.2 {
+                Some(authority) => Some(authority(true, peer.map(str::to_owned)).await?),
+                None => None,
+            };
+            let socket = CallbackRoutes::connect(port?).await?;
+            return Ok(guarded(socket, lease));
         }
+        let lease = match &self.2 {
+            Some(authority) => Some(authority(false, peer.map(str::to_owned)).await?),
+            None => None,
+        };
         let route = self
             .0
             .local_route(id)
@@ -320,8 +382,150 @@ impl Connector for LocalConnector {
         let valid =
             tokio::task::spawn_blocking(move || discovery::same_process(pid, started_at)).await?;
         anyhow::ensure!(valid, "preview process changed; waiting for rediscovery");
-        Ok(Box::new(
-            tokio::net::TcpStream::connect(route.listener.address).await?,
+        Ok(guarded(
+            Box::new(tokio::net::TcpStream::connect(route.listener.address).await?),
+            lease,
         ))
+    }
+}
+
+struct GuardedIo {
+    inner: BoxIo,
+    lease: CancellationToken,
+    cancelled: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+}
+fn guarded(inner: BoxIo, lease: Option<CancellationToken>) -> BoxIo {
+    match lease {
+        Some(lease) => Box::new(GuardedIo {
+            inner,
+            cancelled: Box::pin(lease.clone().cancelled_owned()),
+            lease,
+        }),
+        None => inner,
+    }
+}
+impl Drop for GuardedIo {
+    fn drop(&mut self) {
+        self.lease.cancel();
+    }
+}
+impl GuardedIo {
+    fn denied(&mut self, cx: &mut std::task::Context<'_>) -> bool {
+        self.cancelled.as_mut().poll(cx).is_ready()
+    }
+}
+impl tokio::io::AsyncRead for GuardedIo {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.denied(cx) {
+            return std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Preview authority expired",
+            )));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buffer)
+    }
+}
+impl tokio::io::AsyncWrite for GuardedIo {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        if self.denied(cx) {
+            return std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Preview authority expired",
+            )));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, buffer)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.denied(cx) {
+            return std::task::Poll::Ready(Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Preview authority expired",
+            )));
+        }
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn guarded_preview_stream_stops_when_its_authority_is_revoked() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (reader, mut writer) = tokio::io::duplex(32);
+        let parent = CancellationToken::new();
+        let lease = parent.child_token();
+        let mut stream = guarded(Box::new(reader), Some(lease.clone()));
+        writer.write_all(b"a").await.unwrap();
+        let mut data = [0; 1];
+        stream.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"a");
+        lease.cancel();
+        assert_eq!(
+            stream.read_exact(&mut data).await.unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        drop(stream);
+        assert!(
+            !parent.is_cancelled(),
+            "ending one preview never revokes the actor"
+        );
+    }
+
+    #[tokio::test]
+    async fn retained_workspace_previews_bind_distinct_ports() {
+        let root = tempfile::tempdir().unwrap();
+        let a = PreviewService::new(
+            root.path().join("a.json"),
+            "device".into(),
+            "Fixture".into(),
+        )
+        .unwrap();
+        let b = PreviewService::new(
+            root.path().join("b.json"),
+            "device".into(),
+            "Fixture".into(),
+        )
+        .unwrap();
+        a.use_dynamic_proxy_port();
+        b.use_dynamic_proxy_port();
+        assert_eq!(a.catalog().snapshot().proxy_port, 0);
+        a.start(Arc::new(Vec::new), None).await;
+        b.start(Arc::new(Vec::new), None).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if a.catalog().snapshot().proxy_port != 0 && b.catalog().snapshot().proxy_port != 0
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_ne!(
+            a.catalog().snapshot().proxy_port,
+            b.catalog().snapshot().proxy_port
+        );
+        a.shutdown().await;
+        b.shutdown().await;
     }
 }

@@ -301,6 +301,8 @@ pub struct StagedAttachment {
     /// attachment. `None` for attachments the prompt does not reference
     /// (appshots, drafts restored from before chips).
     pub mention: Option<u32>,
+    /// A local checkpoint can only launch a private workspace chat.
+    pub(crate) workspace_handoff: bool,
 }
 
 impl StagedAttachment {
@@ -325,6 +327,7 @@ impl StagedAttachment {
             name,
             content,
             mention: None,
+            workspace_handoff: false,
         }
     }
 
@@ -610,7 +613,7 @@ fn encode_png(image: &image::DynamicImage) -> Option<Vec<u8>> {
     image
         .write_with_encoder(image::codecs::png::PngEncoder::new_with_quality(
             &mut out,
-            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::CompressionType::Default,
             image::codecs::png::FilterType::Adaptive,
         ))
         .ok()?;
@@ -1998,5 +2001,51 @@ mod generated_image_tests {
                 assert!(image.is_none());
             }
         }
+    }
+
+    #[test]
+    fn default_png_compression_is_lossless_and_smaller_than_fast() {
+        let mut rgba = image::RgbaImage::new(640, 360);
+        for (x, y, pixel) in rgba.enumerate_pixels_mut() {
+            let panel = if x < 160 {
+                [24u8, 24, 28, 255]
+            } else if ((x / 8) + (y / 14)) % 7 == 0 && (x % 3 == 0 || y % 2 == 0) {
+                [210, 220, 235, 255]
+            } else {
+                [
+                    (32 + ((x * 3 + y * 5) % 48)) as u8,
+                    (36 + ((x + y * 2) % 40)) as u8,
+                    (44 + ((x * 2 + y) % 52)) as u8,
+                    255,
+                ]
+            };
+            *pixel = image::Rgba(panel);
+        }
+        let img = image::DynamicImage::ImageRgba8(rgba.clone());
+
+        let mut fast = std::io::Cursor::new(Vec::new());
+        img.write_with_encoder(image::codecs::png::PngEncoder::new_with_quality(
+            &mut fast,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Adaptive,
+        ))
+        .unwrap();
+        let fast_bytes = fast.into_inner();
+        let default_bytes = encode_png(&img).expect("png encoding succeeds");
+
+        let decoded = image::load_from_memory(&default_bytes).unwrap().to_rgba8();
+        assert_eq!(
+            decoded.as_raw(),
+            rgba.as_raw(),
+            "PNG round-trip must be lossless"
+        );
+        let saved = 100.0 * (1.0 - default_bytes.len() as f64 / fast_bytes.len() as f64);
+        println!(
+            "MEASURED_PR8_PNG fast={} default={} saved={:.1}%",
+            fast_bytes.len(),
+            default_bytes.len(),
+            saved
+        );
+        assert!(default_bytes.len() <= fast_bytes.len());
     }
 }

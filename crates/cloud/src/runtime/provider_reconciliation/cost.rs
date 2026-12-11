@@ -5,6 +5,12 @@
 //! provider report directly rather than `api_cloud_billing_usage`, so it works
 //! whether or not billing settlement is enabled in an environment. Only
 //! machines this environment owns (see the module docs) are considered.
+//!
+//! Besides running time it flags provider standby (memory resident and
+//! billed, which settlement never bills anyone for) and, where our own meter
+//! exists (Boxd billing settlement), drift between the provider's running
+//! time and the machine time we metered for the same day. Alerts only: it
+//! never acts on a machine.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -30,6 +36,7 @@ pub(super) fn next_report_at(now: i64) -> i64 {
 pub struct MachineDay {
     pub machine_id: String,
     pub running_seconds: u64,
+    pub standby_seconds: u64,
     pub cost_micros: i64,
     pub account: Option<String>,
     /// The latest recorded user activity on its workspace, if any.
@@ -47,6 +54,24 @@ pub enum Finding {
     AwakeAllDay {
         machine_id: String,
         running_seconds: u64,
+    },
+    /// Kept in provider standby (memory resident and billed) for hours.
+    Standby {
+        machine_id: String,
+        standby_seconds: u64,
+    },
+    /// The provider's running time and our metered machine time for the same
+    /// day disagree on one machine (`metered_seconds` 0: never metered).
+    MeterDrift {
+        machine_id: String,
+        provider_seconds: u64,
+        metered_seconds: u64,
+    },
+    /// ... or over all owned machines together.
+    MeterDriftTotal {
+        machines: usize,
+        provider_seconds: u64,
+        metered_seconds: u64,
     },
     /// An account's day cost far above its trailing daily average.
     Spike {
@@ -66,8 +91,15 @@ pub fn evaluate(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     let awake_seconds = u64::try_from(config.awake_alert_ms / 1000).unwrap_or(u64::MAX);
+    let standby_seconds = u64::try_from(config.standby_alert_ms / 1000).unwrap_or(u64::MAX);
     let mut accounts: BTreeMap<&str, i64> = BTreeMap::new();
     for machine in today {
+        if machine.standby_seconds >= standby_seconds {
+            findings.push(Finding::Standby {
+                machine_id: machine.machine_id.clone(),
+                standby_seconds: machine.standby_seconds,
+            });
+        }
         if machine.running_seconds >= ALL_DAY_SECONDS {
             findings.push(Finding::AwakeAllDay {
                 machine_id: machine.machine_id.clone(),
@@ -97,6 +129,65 @@ pub fn evaluate(
     }
     findings
 }
+
+/// What our meter recorded for one machine over a day: `Some(seconds)` of
+/// metered machine time, or `None` when it settled the machine on terms that
+/// carry no machine time (provider cost only), which cannot be compared.
+pub type Metered = Option<u64>;
+
+/// Pure comparison of one day's provider running time per owned machine with
+/// our meter for the same day. A machine missing from `meter` was never
+/// metered (0 s); one metered but missing from `provider` ran 0 s there.
+pub fn drift(
+    provider: &[(String, u64)],
+    meter: &BTreeMap<String, Metered>,
+    config: &Config,
+) -> Vec<Finding> {
+    let tolerance = u64::try_from(config.drift_alert_ms / 1000).unwrap_or(u64::MAX);
+    let total_tolerance = u64::try_from(config.drift_total_alert_ms / 1000).unwrap_or(u64::MAX);
+    let mut ran: BTreeMap<&str, u64> = BTreeMap::new();
+    for (machine, seconds) in provider {
+        *ran.entry(machine).or_default() += seconds;
+    }
+    for machine in meter.keys() {
+        ran.entry(machine).or_default();
+    }
+    let mut findings = Vec::new();
+    let (mut machines, mut provider_total, mut metered_total) = (0usize, 0u64, 0u64);
+    for (machine, provider_seconds) in ran {
+        let metered_seconds = match meter.get(machine) {
+            None => 0,
+            Some(Some(seconds)) => *seconds,
+            Some(None) => continue,
+        };
+        machines += 1;
+        provider_total += provider_seconds;
+        metered_total += metered_seconds;
+        if provider_seconds.abs_diff(metered_seconds) > tolerance {
+            findings.push(Finding::MeterDrift {
+                machine_id: machine.to_owned(),
+                provider_seconds,
+                metered_seconds,
+            });
+        }
+    }
+    if provider_total.abs_diff(metered_total) > total_tolerance {
+        findings.push(Finding::MeterDriftTotal {
+            machines,
+            provider_seconds: provider_total,
+            metered_seconds: metered_total,
+        });
+    }
+    findings
+}
+
+/// Machine time our meter settled per machine over `[$2, $3)` for provider
+/// `$1`: every settled usage segment of the window, its machine from the
+/// settlement window event, and the awake time its `machine-time` ledger row
+/// metered before any correction (a credit is our own decision, not a gap in
+/// the meter). A segment without a `machine-time` row (original-terms period)
+/// makes the machine incomparable.
+const METER: &str = "SELECT e.provider_resource_id, bool_and(l.entry_id IS NOT NULL), COALESCE(SUM(COALESCE((l.metadata#>>'{correction,originalAwakeMs}')::bigint,(l.metadata->>'awakeMs')::bigint,0)),0)::bigint FROM api_cloud_billing_usage u JOIN api_provider_usage_events e ON e.provider=u.provider AND e.event_id=u.provider_execution_id LEFT JOIN api_cloud_billing_ledger l ON l.entry_id='ledger:machine-time:'||u.entry_id AND l.kind='machine-time' WHERE u.provider=$1 AND u.started_at>=$2 AND u.ended_at<=$3 AND e.provider_resource_id IS NOT NULL GROUP BY e.provider_resource_id";
 
 /// One cost check's outcome, saved on the schedule row.
 #[derive(Clone, Debug, Default, Serialize)]
@@ -192,9 +283,30 @@ impl RuntimeControl {
                     Vec::new()
                 }
             };
+            // Our meter only exists for Boxd. It compares the day before the
+            // report day: settlement retries a closed day for a while, so
+            // the report day may not be settled yet two hours after it ends.
+            let meter_day = (start - DAY, start);
+            let metered = if id == ProviderId::Boxd
+                && config
+                    .meter_since_ms
+                    .is_some_and(|since| since <= meter_day.0)
+            {
+                match usage(meter_day.0, meter_day.1).await {
+                    Ok(Ok(Some(rows))) => Some(rows),
+                    Ok(Ok(None)) => None,
+                    _ => {
+                        report.errors.push(format!("{}:meter-usage", id.as_str()));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             let mut ids: Vec<String> = today
                 .iter()
                 .chain(&trailing)
+                .chain(metered.iter().flatten())
                 .map(|row| row.machine_id.clone())
                 .collect();
             ids.sort();
@@ -215,6 +327,7 @@ impl RuntimeControl {
                     Some(MachineDay {
                         machine_id: row.machine_id.clone(),
                         running_seconds: row.running_seconds,
+                        standby_seconds: row.standby_seconds,
                         cost_micros: row.cost_micros,
                         account: attribution.as_ref().and_then(|a| a.1.clone()),
                         last_activity_at: attribution.and_then(|a| a.2),
@@ -234,7 +347,27 @@ impl RuntimeControl {
             let day = chrono::DateTime::from_timestamp_millis(start)
                 .map(|at| at.format("%Y-%m-%d").to_string())
                 .unwrap_or_default();
-            for finding in evaluate(start, &days, &previous, config) {
+            let mut findings: Vec<(String, Finding)> = evaluate(start, &days, &previous, config)
+                .into_iter()
+                .map(|finding| (day.clone(), finding))
+                .collect();
+            if let Some(rows) = metered {
+                let ran: Vec<(String, u64)> = rows
+                    .into_iter()
+                    .filter(|row| owned(&row.machine_id).is_some())
+                    .map(|row| (row.machine_id, row.running_seconds))
+                    .collect();
+                let meter = self.meter(id, meter_day.0, meter_day.1).await?;
+                let label = chrono::DateTime::from_timestamp_millis(meter_day.0)
+                    .map(|at| at.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default();
+                findings.extend(
+                    drift(&ran, &meter, config)
+                        .into_iter()
+                        .map(|finding| (label.clone(), finding)),
+                );
+            }
+            for (day, finding) in findings {
                 report.findings += 1;
                 let (kind, subject, summary, details) = match &finding {
                     Finding::AwakeWithoutActivity {
@@ -263,6 +396,49 @@ impl RuntimeControl {
                         ),
                         json!({"runningSeconds":running_seconds,"day":day}),
                     ),
+                    Finding::Standby {
+                        machine_id,
+                        standby_seconds,
+                    } => (
+                        "cost:standby",
+                        format!("{}:{machine_id}:{day}", id.as_str()),
+                        format!(
+                            "{} machine {machine_id} sat {:.1} h in standby (memory billed) on {day}",
+                            id.as_str(),
+                            *standby_seconds as f64 / 3600.0
+                        ),
+                        json!({"standbySeconds":standby_seconds,"day":day}),
+                    ),
+                    Finding::MeterDrift {
+                        machine_id,
+                        provider_seconds,
+                        metered_seconds,
+                    } => (
+                        "cost:meter-drift",
+                        format!("{}:{machine_id}:{day}", id.as_str()),
+                        format!(
+                            "{} machine {machine_id} ran {:.1} h on {day} but we metered {:.1} h",
+                            id.as_str(),
+                            *provider_seconds as f64 / 3600.0,
+                            *metered_seconds as f64 / 3600.0
+                        ),
+                        json!({"providerSeconds":provider_seconds,"meteredSeconds":metered_seconds,"day":day}),
+                    ),
+                    Finding::MeterDriftTotal {
+                        machines,
+                        provider_seconds,
+                        metered_seconds,
+                    } => (
+                        "cost:meter-drift-total",
+                        format!("{}:{day}", id.as_str()),
+                        format!(
+                            "{} machines ran {:.1} h on {day} but we metered {:.1} h ({machines} machines)",
+                            id.as_str(),
+                            *provider_seconds as f64 / 3600.0,
+                            *metered_seconds as f64 / 3600.0
+                        ),
+                        json!({"providerSeconds":provider_seconds,"meteredSeconds":metered_seconds,"machines":machines,"day":day}),
+                    ),
                     Finding::Spike {
                         account,
                         cost_micros,
@@ -290,5 +466,27 @@ impl RuntimeControl {
             "Compute cost check finished"
         );
         Ok(report)
+    }
+
+    /// Our meter for one provider and window, per machine (see [`METER`]).
+    async fn meter(
+        &self,
+        provider: ProviderId,
+        start: i64,
+        end: i64,
+    ) -> Result<BTreeMap<String, Metered>, ApiError> {
+        let rows: Vec<(String, bool, i64)> = sqlx::query_as(METER)
+            .bind(provider.as_str())
+            .bind(start)
+            .bind(end)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(machine, comparable, ms)| {
+                let seconds = u64::try_from(ms.max(0) + 500).unwrap_or(0) / 1000;
+                (machine, comparable.then_some(seconds))
+            })
+            .collect())
     }
 }

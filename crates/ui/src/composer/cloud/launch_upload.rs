@@ -611,6 +611,7 @@ mod tests {
             state.set_test_engine(engine);
             state
         });
+        cx.update(|cx| crate::computers::claim_this_computer(&state, cx));
         let composer = cx.new(|cx| Composer::new(state, cx));
         composer.update(cx, |c, cx| {
             let context = json!({"accountId":"fixture-user","ownerId":"fixture-user","organizationId":null,

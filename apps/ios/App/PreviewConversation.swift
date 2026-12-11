@@ -119,6 +119,47 @@
             part("err", "error", ["message": .string("Snapshot server unavailable on port 4005.")]),
           ]),
       ]
+      // `--agents-preview`: a turn whose agents are done, and one whose are still working.
+      if ProcessInfo.processInfo.arguments.contains("--agents-preview") {
+        let start = Int(now.timeIntervalSince1970 * 1000) - 60_000
+        func agent(
+          _ id: String, _ title: String, _ status: String, model: String? = nil, note: String? = nil
+        ) -> JSONValue {
+          var extra: [String: JSONValue] = [
+            "subagentStatus": .string(status), "subagentRef": .string("preview--sub--\(id)"),
+          ]
+          extra["subagentTail"] = note.map(JSONValue.string)
+          return tool(
+            id,
+            [
+              "kind": .string("unknown"), "name": .string("Agent: \(title)"),
+              "input": model.map { .object(["model": .string($0)]) } ?? .null,
+            ], resolved: status != "running", extra: extra)
+        }
+        entries += [
+          entry(
+            "turn-a", "user", at: start, [text("t0", "Find out why sign-in is slow on phones.")]),
+          entry(
+            "reply-a", "assistant", at: start + 1_000, duration: 64_000,
+            [
+              agent("a1", "Profile the sign-in request", "done"),
+              text("a2", "The server answers in 80 ms, so the wait is on the phone."),
+            ]),
+          entry("turn-b", "user", at: start + 70_000, [text("t0", "Check every step of it.")]),
+          entry(
+            "reply-b", "assistant", at: start + 71_000, status: "streaming",
+            [
+              tool("b0", ["kind": .string("search"), "pattern": .string("signIn")], output: "9"),
+              agent("b1", "Trace what the app loads before its first screen", "done"),
+              agent(
+                "b2", "Measure the keychain and network calls", "running", model: "opus",
+                note: "Reading SessionStore.swift"),
+              agent("b3", "Try it on an older phone", "failed"),
+              agent("b4", "Compare with last month’s release", "running"),
+            ]),
+        ]
+        return entries
+      }
       // The App Store's screenshots end on the finished work.
       if ProcessInfo.processInfo.arguments.contains("--store-preview") { entries.removeLast(2) }
       if running {

@@ -74,6 +74,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
+                connection_scope: None,
                 agent: AgentId::Codex,
                 connection_id: Some("task-pinned-connection".into()),
                 idempotency_key: "wrong-account".into(),
@@ -113,6 +114,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
+                connection_scope: None,
                 agent: AgentId::Codex,
                 connection_id: Some("task-pinned-connection".into()),
                 idempotency_key: "same-account".into(),
@@ -157,6 +159,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
+                connection_scope: None,
                 agent: AgentId::Codex,
                 connection_id: None,
                 idempotency_key: "explicit-add".into(),
@@ -188,6 +191,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
                 "another-owner",
                 "another-owner",
                 StartConnectionLogin {
+                    connection_scope: None,
                     agent: AgentId::Codex,
                     connection_id: Some("task-pinned-connection".into()),
                     idempotency_key: "cross-owner".into()
@@ -206,6 +210,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
                 "owner",
                 "owner",
                 StartConnectionLogin {
+                    connection_scope: None,
                     agent: AgentId::Grok,
                     connection_id: Some("task-pinned-connection".into()),
                     idempotency_key: "cross-agent".into()
@@ -224,6 +229,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
+                connection_scope: None,
                 agent: AgentId::Codex,
                 connection_id: Some("task-pinned-connection".into()),
                 idempotency_key: "unknown-legacy-identity".into(),
@@ -261,6 +267,7 @@ async fn reauthentication_preserves_selected_identity_rejects_account_swap_and_a
             "owner",
             "owner",
             StartConnectionLogin {
+                connection_scope: None,
                 agent: AgentId::Codex,
                 connection_id: Some("unknown-import".into()),
                 idempotency_key: "unknown-default-version".into(),

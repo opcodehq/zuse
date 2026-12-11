@@ -247,6 +247,7 @@ pub(crate) async fn link(
     name: Option<String>,
     l10n: &Localizer,
 ) -> anyhow::Result<()> {
+    client.refresh_workspace_profile().await?;
     let mut status = client.call(methods::MANAGED_HOST_STATUS, json!({})).await?;
     if status["configured"] != true {
         let label =

@@ -63,10 +63,16 @@ impl RepairProvider for super::provider::RuntimeProvider {
 fn public(op: &Value) -> Value {
     json!({"operationId":op["operation_id"],"workspaceId":op["workspace_id"],"state":op["phase"],"requiresAttention":matches!(op["phase"].as_str(),Some("attention-required"|"failed")),"recovery":op["recovery"],"errorCode":op["error_code"],"createdAt":op["created_at"],"updatedAt":op["updated_at"]})
 }
+/// A repair in flight, or one waiting on the user's review of interrupted
+/// work, holds new leases. A repair that gave up (`failed`, e.g. its runtime
+/// never came back within the readiness window) holds nothing: the computer
+/// was put to sleep with the failure visible, and Wake, Restart and Recreate
+/// must all work again (2026-12-10: a repair stuck in `waiting-for-runtime`
+/// refused all three forever).
 pub(super) fn leases_blocked(row: &Value) -> bool {
     row["request_config"]["rustRuntimeRepair"]["phase"]
         .as_str()
-        .is_some_and(|phase| phase != "ready")
+        .is_some_and(|phase| !matches!(phase, "ready" | "failed"))
 }
 /// A restart still running by itself (not waiting on the user's review of
 /// interrupted work, and not failed).

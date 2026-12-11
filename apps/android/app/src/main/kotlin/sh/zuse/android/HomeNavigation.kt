@@ -31,6 +31,7 @@ internal enum class HomeTab(val title: String, val icon: ImageVector) {
 }
 
 /** The same five destinations as iPhone. Detail pages own their composer and hide this bar. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomePane(
     workspace: WorkspaceViewModel,
@@ -42,12 +43,44 @@ internal fun HomePane(
     onSignIn: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (ChatRow) -> Unit,
+    layout: ShellLayout = ShellLayout.Phone,
 ) {
     var tab by rememberSaveable { mutableStateOf(HomeTab.Chats) }
+    /** The tab search was opened from, which closing it returns to. */
+    var beforeSearch by rememberSaveable { mutableStateOf(HomeTab.Chats) }
+    val tablet = layout != ShellLayout.Phone
     var search by rememberSaveable { mutableStateOf("") }
-    Column(Modifier.fillMaxSize()) {
+    /** How deep the tab's own stack is; a pushed page owns the screen and hides the tab bar. */
+    var depth by remember { mutableIntStateOf(0) }
+    LaunchedEffect(tab) { depth = 0 }
+    val typing = WindowInsets.isImeVisible
+    val select = { next: HomeTab ->
+        if (next == HomeTab.Search && tab != HomeTab.Search) beforeSearch = tab
+        tab = next
+    }
+    Box(Modifier.fillMaxSize()) {
+    Column(
+        Modifier.fillMaxSize()
+            // Lists end clear of the floating tab pill.
+            .padding(bottom = if (tablet && depth == 0 && !typing) TabletBarClearance else 0.dp)
+    ) {
         Box(Modifier.weight(1f)) {
-            when (tab) {
+            if (tab == HomeTab.Search && tablet)
+                    ZapperStack(workspace, { depth = it }) { push ->
+                        TabletSearch(
+                            workspace,
+                            search,
+                            { search = it },
+                            close = {
+                                search = ""
+                                tab = beforeSearch
+                            },
+                            openChat = onOpen,
+                            openIssue = { push(ZapperRoute.Issue(it.zapperID, it.issue.id)) },
+                            bottomPadding = 16.dp,
+                        )
+                    }
+            else when (tab) {
                 HomeTab.Chats,
                 HomeTab.Search ->
                     Column {
@@ -101,27 +134,15 @@ internal fun HomePane(
                             )
                     }
                 HomeTab.More ->
-                    MoreHome(workspace, onSettings, onComputers, openUri) {
-                        workspace.archiveFilter = ArchiveFilter.Archived
-                        workspace.loadArchivedChats()
-                        tab = HomeTab.Chats
+                    ZapperStack(workspace, { depth = it }) { push ->
+                        MoreHome(workspace, onSettings, onComputers, openUri, { push(ZapperRoute.Issues) }) {
+                            workspace.archiveFilter = ArchiveFilter.Archived
+                            workspace.loadArchivedChats()
+                            tab = HomeTab.Chats
+                        }
                     }
-                HomeTab.Zappers ->
-                    WorkspaceBrowse(
-                        workspace,
-                        zappers = true,
-                        openUri = openUri,
-                        onOpen = onOpen,
-                        onPair = onPair,
-                    )
-                HomeTab.PRs ->
-                    WorkspaceBrowse(
-                        workspace,
-                        zappers = false,
-                        openUri = openUri,
-                        onOpen = onOpen,
-                        onPair = onPair,
-                    )
+                HomeTab.Zappers -> ZappersTab(workspace, onPair, { depth = it }, outline = tablet)
+                HomeTab.PRs -> PullRequestsTab(workspace, onPair) { depth = it }
             }
         }
         if (tab == HomeTab.Chats && !workspace.unconfigured) {
@@ -150,7 +171,9 @@ internal fun HomePane(
                 }
             }
         }
-        NativeTabBar(tab) { tab = it }
+        if (depth == 0 && !tablet) NativeTabBar(tab, select)
+    }
+    if (tablet) TabletTabBarOverlay(workspace, tab, depth == 0, select)
     }
 }
 
@@ -287,6 +310,7 @@ private fun MoreHome(
     settings: (String) -> Unit,
     computers: () -> Unit,
     openUri: (Uri) -> Unit,
+    issues: () -> Unit,
     archived: () -> Unit,
 ) {
     val appearance = LocalNativeAppearance.current
@@ -309,14 +333,7 @@ private fun MoreHome(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        Icons.Outlined.PersonOutline,
-                        null,
-                        Modifier.size(34.dp)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
-                            .padding(7.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    AccountAvatar(workspace, 34.dp)
                     Column(Modifier.weight(1f)) {
                         Text(
                             if (workspace.signedIn)
@@ -341,7 +358,24 @@ private fun MoreHome(
                     )
                 }
             }
-            MoreGroup { MoreLink(Icons.Outlined.Computer, "Computers", computers) }
+            MoreGroup {
+                val waiting =
+                    workspace.zappers.zappers.sumOf { zapper ->
+                        zapper.issues.count { it.details.status == ZapperIssueStatus.NeedsYou }
+                    }
+                MoreLink(
+                    Icons.Outlined.Adjust,
+                    "Issues",
+                    issues,
+                    value = waiting.takeIf { it > 0 }?.let { "$it waiting" },
+                )
+                HorizontalDivider(
+                    Modifier.padding(start = 50.dp),
+                    thickness = .5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                MoreLink(Icons.Outlined.Computer, "Computers", computers)
+            }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     "Settings",
@@ -375,6 +409,12 @@ private fun MoreHome(
                         color = MaterialTheme.colorScheme.outlineVariant,
                     )
                     MoreLink(Icons.Outlined.Archive, "Archived chats", archived)
+                    HorizontalDivider(
+                        Modifier.padding(start = 50.dp),
+                        thickness = .5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                    )
+                    MoreLink(Icons.Outlined.PanTool, "Privacy", { settings("privacy") })
                     HorizontalDivider(
                         Modifier.padding(start = 50.dp),
                         thickness = .5.dp,

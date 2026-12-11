@@ -4,7 +4,7 @@ use zuse_protocol::cloud_computers::*;
 mod view;
 
 pub(super) struct EnvironmentView {
-    project: Option<String>,
+    pub(super) project: Option<String>,
     version: Option<EnvironmentVersion>,
     initialize: Entity<TextInput>,
     record_command: Entity<TextInput>,
@@ -19,12 +19,17 @@ pub(super) struct EnvironmentView {
     adding_service: bool,
     pub error: Option<String>,
     notice: Option<String>,
+    needs_reload: bool,
 }
 impl EnvironmentView {
     pub(super) fn repository_managed(&self) -> bool {
         self.version
             .as_ref()
             .is_none_or(|version| version.source == EnvironmentSource::Repository)
+    }
+    /// Owners, admins and developers in a workspace; decided by the server.
+    pub(super) fn editable(&self) -> bool {
+        self.version.as_ref().is_some_and(|v| v.can_edit)
     }
     pub(super) fn secret_selected(&self, id: &str) -> bool {
         self.version.as_ref().is_some_and(|version| {
@@ -107,6 +112,7 @@ impl EnvironmentView {
             adding_service: false,
             error: None,
             notice: None,
+            needs_reload: false,
         }
     }
     pub fn reset(&mut self, cx: &mut Context<RepositoryPanel>) {
@@ -118,6 +124,7 @@ impl EnvironmentView {
         self.recording = false;
         self.error = None;
         self.notice = None;
+        self.needs_reload = false;
         for input in [
             &self.initialize,
             &self.record_command,
@@ -133,9 +140,7 @@ impl EnvironmentView {
 impl RepositoryPanel {
     pub(super) fn environment_event(&mut self, project: &str, cx: &mut Context<Self>) {
         if self.environment.project.as_deref() == Some(project) {
-            self.environment.notice = Some(
-                "Saved project setup changed. Reload saved settings before changing it.".into(),
-            );
+            self.environment.needs_reload = true;
             if !self
                 .pending
                 .values()
@@ -221,9 +226,21 @@ impl RepositoryPanel {
         );
         cx.notify();
     }
-    pub(super) fn receive_environment(&mut self, data: Value, cx: &mut Context<Self>) {
+    pub(super) fn receive_environment(
+        &mut self,
+        data: Value,
+        restored: bool,
+        cx: &mut Context<Self>,
+    ) {
         match serde_json::from_value::<EnvironmentVersion>(data) {
-            Ok(version) if Some(&version.project_id) == self.environment.project.as_ref() => {
+            Ok(mut version) if Some(&version.project_id) == self.environment.project.as_ref() => {
+                // Save replies carry no history; keep the list until the
+                // follow-up read replaces it.
+                if version.history.is_empty() {
+                    if let Some(previous) = self.environment.version.as_ref() {
+                        version.history = previous.history.clone();
+                    }
+                }
                 self.environment.initialize.update(cx, |input, cx| {
                     input.set_value(
                         version
@@ -241,10 +258,18 @@ impl RepositoryPanel {
                         cx,
                     )
                 });
+                let readonly = !version.can_edit;
+                for input in [&self.environment.initialize, &self.environment.refresh] {
+                    input.update(cx, |input, cx| input.set_readonly(readonly, cx));
+                }
                 self.environment.startup = version.recipe.startup.clone();
                 self.environment.saved = Some(version.recipe.clone());
                 self.environment.version = Some(version);
                 self.environment.error = None;
+                self.environment.needs_reload = false;
+                if restored {
+                    self.environment.notice = Some("Restored as a new version.".into());
+                }
             }
             Ok(_) => {}
             Err(_) => {
@@ -336,6 +361,38 @@ impl RepositoryPanel {
             "environment-save",
             methods::CLOUD_PROJECT_ENVIRONMENT_SAVE,
             json!({"projectId":project,"expectedRevision":revision,"recipe":recipe}),
+            cx,
+        );
+        cx.notify();
+    }
+    /// Saves an earlier version's recipe again as the newest version.
+    pub(super) fn restore_environment(&mut self, revision: i64, cx: &mut Context<Self>) {
+        let Some(version) = self.environment.version.as_ref() else {
+            return;
+        };
+        if !version.can_edit
+            || version.source == EnvironmentSource::Repository
+            || self
+                .pending
+                .values()
+                .any(|p| p.kind.starts_with("environment"))
+        {
+            return;
+        }
+        let Some(entry) = version.history.iter().find(|e| e.revision == revision) else {
+            return;
+        };
+        let request = json!({
+            "projectId": version.project_id,
+            "expectedRevision": version.revision,
+            "recipe": entry.recipe,
+        });
+        self.environment.error = None;
+        self.environment.notice = None;
+        self.call(
+            "environment-restore",
+            methods::CLOUD_PROJECT_ENVIRONMENT_SAVE,
+            request,
             cx,
         );
         cx.notify();

@@ -20,6 +20,7 @@ pub mod cloud_connections;
 pub mod cloud_gateway;
 pub mod cloud_handoff;
 pub mod cloud_orchestration;
+pub mod cloud_previews;
 pub mod cloud_task_commands;
 pub mod code_review;
 pub mod control;
@@ -49,6 +50,7 @@ pub mod preview;
 pub mod project_creation;
 pub mod projectless;
 pub mod pull_request_links;
+pub mod pull_request_settings;
 pub mod recovery;
 pub mod rpc_probe;
 pub mod session_commands;
@@ -58,6 +60,9 @@ pub mod visual_session;
 pub mod voice;
 pub mod workflow;
 pub mod workspace;
+pub mod workspace_account;
+pub use workspace_account::ChatOwnership;
+pub mod workspace_agreement;
 pub mod zappers;
 
 pub use agent::*;
@@ -120,6 +125,7 @@ pub mod simulators;
 pub mod slack;
 
 pub mod computer_tasks;
+pub mod workspace_automation;
 
 pub mod activity;
 pub mod attention;
@@ -128,4 +134,5 @@ pub use attention::{
     AttentionTarget, AttentionView, ZapperBinding, ZapperRole,
 };
 
+pub mod publications;
 pub mod usage_limit;

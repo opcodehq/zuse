@@ -48,6 +48,8 @@ pub(super) fn pasted(frame: &Value, events: Sender, target: Option<UploadTarget>
             frame["generation"].as_u64().unwrap_or_default(),
             frame["epoch"].as_u64().unwrap_or_default(),
             target,
+            frame["profileBinding"].as_str().map(str::to_owned),
+            frame["draftOrigin"].clone(),
         );
     }
 }
@@ -90,6 +92,8 @@ pub(super) fn pick_attachments(
     generation: u64,
     epoch: u64,
     target: Option<UploadTarget>,
+    profile_binding: Option<String>,
+    draft_origin: Value,
 ) {
     let document = web_sys::window().unwrap().document().unwrap();
     let input: web_sys::HtmlInputElement =
@@ -106,7 +110,15 @@ pub(super) fn pick_attachments(
             return;
         };
         let files = (0..files.length()).filter_map(|i| files.get(i)).collect();
-        upload(files, events, generation, epoch, target);
+        upload(
+            files,
+            events,
+            generation,
+            epoch,
+            target,
+            profile_binding,
+            draft_origin,
+        );
     });
     input.set_onchange(Some(change.unchecked_ref()));
     let _ = input.add_event_listener_with_callback("cancel", change.unchecked_ref());
@@ -119,6 +131,8 @@ fn upload(
     generation: u64,
     epoch: u64,
     target: Option<UploadTarget>,
+    profile_binding: Option<String>,
+    draft_origin: Value,
 ) {
     let scope = match &target {
         Some(UploadTarget::Cloud(target)) => Some(target.clone()),
@@ -135,12 +149,16 @@ fn upload(
         let events = events.clone();
         let target = target.clone();
         let scope = scope.clone();
+        let profile_binding = profile_binding.clone();
+        let draft_origin = draft_origin.clone();
         spawn_local(async move {
             let name = file.name();
             let mime = file.type_();
             let result = match target {
-                Some(target) => upload_remote(file, &target, &events).await,
-                None => upload_file(file).await,
+                Some(target) => {
+                    upload_remote(file, &target, &events, profile_binding.as_deref()).await
+                }
+                None => upload_file(file, profile_binding.as_deref()).await,
             };
             let attachment = match result {
                 Ok(mut value) => {
@@ -150,7 +168,7 @@ fn upload(
                 }
                 Err(error) => json!({"error":error}),
             };
-            let frame = json!({"attachment":attachment,"generation":generation,"epoch":epoch});
+            let frame = json!({"attachment":attachment,"generation":generation,"epoch":epoch,"draftOrigin":draft_origin});
             let _ = events.unbounded_send(match scope {
                 Some(target) => target.event(frame),
                 None => frame,
@@ -159,7 +177,7 @@ fn upload(
     }
 }
 
-async fn upload_file(file: web_sys::File) -> Result<Value, String> {
+async fn upload_file(file: web_sys::File, profile_binding: Option<&str>) -> Result<Value, String> {
     if file.size() > 32. * 1024. * 1024. {
         return Err("Attachments must be 32 MB or smaller.".into());
     }
@@ -174,6 +192,12 @@ async fn upload_file(file: web_sys::File) -> Result<Value, String> {
         .headers()
         .set("Content-Type", "application/octet-stream")
         .map_err(|_| "Could not prepare upload")?;
+    if let Some(binding) = profile_binding {
+        request
+            .headers()
+            .set("x-zuse-profile", binding)
+            .map_err(|_| "Could not prepare workspace upload")?;
+    }
     let response: Response =
         JsFuture::from(web_sys::window().unwrap().fetch_with_request(&request))
             .await
@@ -198,6 +222,7 @@ async fn upload_remote(
     file: web_sys::File,
     target: &UploadTarget,
     events: &Sender,
+    profile_binding: Option<&str>,
 ) -> Result<Value, String> {
     use base64::Engine as _;
     if file.size() > 32. * 1024. * 1024. {
@@ -215,6 +240,18 @@ async fn upload_remote(
             super::socket::Socket::connect_account(controller.clone()).await?
         }
     };
+    if let Some(binding) = profile_binding {
+        let captured = paired_upload_call(
+            &mut socket,
+            8_000_000_000,
+            "zuse.captureOperation",
+            json!({"profileBinding":binding}),
+        )
+        .await?;
+        if captured["captured"] != true {
+            return Err("Reconnect before uploading to this workspace.".into());
+        }
+    }
     let upload_id = uuid::Uuid::new_v4().simple().to_string();
     let mut offset = 0usize;
     let mut seq = 0usize;

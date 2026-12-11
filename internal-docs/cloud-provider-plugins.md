@@ -12,19 +12,20 @@ Adapters sit on the control plane only: create, sleep, wake, delete, image build
 
 ### 1. Manifest: an adapter describes itself
 
-Each adapter exports a static `ProviderManifest`. Code outside the adapter asks the manifest instead of comparing provider ids.
+Each adapter exports a static `ProviderManifest`. Code outside the adapter asks the manifest instead of comparing provider ids. The manifest is the only statement of a capability: the `Provider` trait keeps effect methods (`keep_running`, `apply_size`, `sleep_memory`, `verify_artifact`) but no capability queries; callers ask the manifest whether a capability applies.
 
 | Field | Replaces |
 |---|---|
 | `id` (slug), `label` | `ProviderId::as_str`, display names |
 | `config` fields (`api_key` secret, `region`, `organization`, `base_url`, …) | `api_key_env` plus the per-provider env reads in `registry.rs` |
-| `layout`: `Root` or `Home { dir }` | `Layout::for_provider` |
+| `layout`: `Root` or `Home { dir }` | `Layout::for_provider` and the hardcoded home paths (layout paths derive from `dir`) |
 | `sleep`: `HibernateDisk`, `PauseMemory`, `Stop` | comments and checks on what `sleep` means |
 | `memory_sleep: bool` | `provider == boxd \|\| provider == e2b` (lifecycle, worker, authority connection, managed bases) |
 | `first_start`: `SnapshotResume` or `GuestStart` | `guest_start()`, retained resume, Boat-only bootstrap |
-| `artifact_binding: Required \| Forbidden` | E2B binding checks in managed bases and caches |
+| `artifact_binding: Required { name_prefix } \| Forbidden` | E2B binding checks in managed bases and caches, and the binding name rule |
 | `images`: `Snapshot`, `Template`, `PausedFork` or `None` | `user_images::PROVIDERS`, `home_base()` |
-| `running_limit`, `lists_machines`, `usage_report` | `has_running_limit()` and the `Ok(None)` defaults |
+| `project_preparation` | the Boxd-only project preparation setup |
+| `running_limit`, `applies_size`, `lists_machines`, `usage_report` | `has_running_limit()`, `applies_size()` and the `Ok(None)` defaults |
 
 ### 2. Plugin: one constructor per adapter
 
@@ -32,7 +33,10 @@ Each adapter exports a static `ProviderManifest`. Code outside the adapter asks 
 pub trait ProviderPlugin: Sync {
     fn manifest(&self) -> &'static ProviderManifest;
     fn connect(&self, config: &ProviderConfig) -> Result<Arc<dyn Provider>, ProviderError>;
-    fn images(&self, provider: Arc<dyn Provider>) -> Option<Arc<dyn ImageBackend>>;
+    fn user_images(&self, config: &ProviderConfig)
+        -> Result<Option<Arc<dyn UserImageBackend>>, ProviderError>;
+    fn project_preparation(&self, config: &ProviderConfig, context: &PreparationContext)
+        -> Result<Option<Arc<dyn PreparationBackend>>, ProviderError>;
 }
 pub static PLUGINS: &[&dyn ProviderPlugin] = &[&boxd::PLUGIN, &boat::PLUGIN, /* … */];
 ```
@@ -54,7 +58,9 @@ New table `zuse_rust_provider_connections`: `id`, `account_id`, `provider`, `lab
 
 Our managed bases are snapshots inside our own provider accounts and can't be shared into a user's account. Each connection therefore gets its own base, built in that account after it connects, using the provider's image strategy and the same pinned base recipe and runtime install. It rebuilds automatically on each new base release, like per-account images do now. The settings card shows "Preparing your cloud" (about 5 to 10 minutes) until it is ready.
 
-One `ImageBackend` trait (create from image, run step, save image, delete image) replaces today's three per-provider host traits (`ImageHost`, `BoatImageHost`, `SandboxHost`). Base builds, per-account images and project caches all use it, so a provider that implements it gets all three.
+The plugin hands back its own deep `UserImageBackend` (`ProviderPlugin::user_images`, `Some` exactly where the manifest's `images` is not `None`), and likewise its `PreparationBackend` for project caches where the manifest sets `project_preparation`. The image worker and project preparation iterate `PLUGINS` with each connection's config and key what they get by provider; they never name an adapter.
+
+There is no shared create/step/save/delete `ImageBackend`. The strategies differ in more than their calls: a Snapshot image is a saved disk of a builder that is then deleted, while a PausedFork image *is* the paused builder, which must never be sent a command and whose lifetime is the image's. A shared step interface would either leak those rules to every caller or be so thin that each provider re-implements the phases behind it. Keeping the whole build behind `UserImageBackend` (base version, step, builder guest) keeps that knowledge in one place per provider. The per-provider host traits (`ImageHost`, `BoatImageHost`, `SandboxHost`) are internal seams of each builder, private to its image module; the Boxd and Boat builders' own tests drive them with fakes.
 
 ### 5. Plugins outside this repo
 
@@ -71,7 +77,7 @@ Each phase ships on its own and changes nothing for current users until phase 5.
 1. **Manifests.** Add `ProviderManifest` to each adapter and replace the provider-equality checks in layout, first start, memory sleep, artifact binding and image provider lists with manifest queries. No behavior change; existing tests stay green.
 2. **Plugins and slugs.** `ProviderPlugin::connect` for every adapter, `PLUGINS` replaces the registry match and the four other env constructors, and one migration drops the provider-name CHECKs.
 3. **Connections.** Table, sealing, connect/verify/remove API, `Resolver::for_workspace`, per-connection reconciliation.
-4. **Images.** Unified `ImageBackend` and per-connection base builds.
+4. **Images.** Plugins hand back their own image builders; per-connection base builds.
 5. **Product.** Settings → Cloud → Your cloud accounts; choosing a connection for a new computer; the plan and billing changes.
 6. **HTTP plugins.** Protocol spec, `HttpProvider`, conformance kit.
 

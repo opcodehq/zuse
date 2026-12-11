@@ -83,6 +83,10 @@ impl Config {
 
 fn https_url(raw: &str) -> Result<Url> {
     let url = Url::parse(raw).context("Invalid service URL")?;
+    #[cfg(feature = "local-acceptance")]
+    if crate::local_acceptance::loopback_http(&url) {
+        return Ok(url);
+    }
     ensure!(
         url.scheme() == "https"
             && url.host_str().is_some()

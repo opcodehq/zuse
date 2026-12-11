@@ -186,6 +186,13 @@ pub trait PreparationBackend: Send + Sync {
     async fn step(&self, operation: &Operation, mode: StepMode) -> Result<StepResult, ApiError>;
 }
 
+/// What a provider's preparation backend is built with besides its
+/// connection: the operation ledger and the source bundles it prepares from.
+pub struct PreparationContext {
+    pub(crate) pool: PgPool,
+    pub(crate) bundles: Arc<dyn super::source::Bundles>,
+}
+
 struct Configuration {
     allow_new: bool,
     authorization: Arc<dyn Authorization>,

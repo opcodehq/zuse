@@ -162,7 +162,7 @@ impl Provider for Fixture {
             "Boot credentials must be uploaded privately rather than embedded in commands"
         );
         let layout = crate::runtime::machine_layout::Layout::for_provider(self.id);
-        assert!(command.contains(layout.launcher()));
+        assert!(command.contains(&layout.launcher()));
         self.launches.fetch_add(1, Ordering::SeqCst);
         Ok(ExecResult {
             stdout: vec![],
@@ -714,4 +714,130 @@ async fn provider_for_job_runs_on_the_resolved_workspace_adapter() {
         Some("cloud_provider_connection_not_found")
     );
     db.close().await;
+}
+
+/// Records every source verification and whether it carried a receipt.
+struct SourceFixture {
+    verifications: Mutex<Vec<bool>>,
+}
+#[async_trait]
+impl Provider for SourceFixture {
+    fn id(&self) -> ProviderId {
+        ProviderId::Boat
+    }
+    async fn inspect(&self, _: &str) -> Result<Option<Machine>, ProviderError> {
+        unreachable!()
+    }
+    async fn verify_initial_source(
+        &self,
+        machine: &str,
+        artifact: &str,
+        name: &str,
+        receipt: Option<&VerifiedCreateSource>,
+    ) -> Result<(), ProviderError> {
+        assert_eq!(
+            (machine, artifact, name),
+            ("bx_one", "snap-one", "name-one")
+        );
+        self.verifications.lock().unwrap().push(receipt.is_some());
+        Ok(())
+    }
+    async fn find_allocation(&self, _: &str) -> Result<Option<Machine>, ProviderError> {
+        unreachable!()
+    }
+    async fn allocate(&self, _: &Allocation<'_>) -> Result<Machine, ProviderError> {
+        unreachable!()
+    }
+    async fn sleep(&self, _: &str) -> Result<ProviderOperation, ProviderError> {
+        unreachable!()
+    }
+    async fn resume(&self, _: &str, _: u32) -> Result<ProviderOperation, ProviderError> {
+        unreachable!()
+    }
+    async fn delete(&self, _: &str) -> Result<ProviderOperation, ProviderError> {
+        unreachable!()
+    }
+    async fn operation(&self, _: &ProviderOperation) -> Result<OperationState, ProviderError> {
+        unreachable!()
+    }
+    async fn execute(&self, _: &str, _: &str) -> Result<ExecResult, ProviderError> {
+        // The loader is not ready yet: a bounded pending observation.
+        Ok(ExecResult {
+            exit_code: 1,
+            stdout: br#"{"status":"rejected","code":"machine_disk_settling"}"#.to_vec(),
+            stderr: vec![],
+        })
+    }
+    async fn upload(&self, _: &str, _: &str, _: &[u8]) -> Result<(), ProviderError> {
+        unreachable!()
+    }
+}
+fn fresh_request(operation: &str) -> crate::managed_bases::bootstrap::Request {
+    let request: crate::managed_bases::bootstrap::Request = serde_json::from_value(json!({
+        "version":1,"provider":"boat","purpose":"initial-allocation","operationId":operation,
+        "workspaceId":"workspace-one","generation":1,"storageIncarnationId":"disk-one",
+        "sourceMachineId":"bx_one","imagePins":{"runtimeSha256":"a".repeat(64),
+        "supervisorSha256":"b".repeat(64),"serviceSha256":"c".repeat(64),
+        "manifestSha256":"d".repeat(64),"helperSha256":"e".repeat(64)}}))
+    .unwrap();
+    assert!(request.valid());
+    request
+}
+#[tokio::test]
+async fn both_fresh_start_paths_refuse_a_receipt_for_another_start_before_verifying_the_source() {
+    let request = fresh_request("op-one");
+    let launch = RuntimeLaunch {
+        operation_id: "op-one".into(),
+        workspace_id: "workspace-one".into(),
+        generation: 1,
+        incarnation: "disk-one".into(),
+        api_url: "https://cloud.invalid".into(),
+        boot_token: zeroize::Zeroizing::new("private-boot-credential".into()),
+    };
+    let receipt = |request: &crate::managed_bases::bootstrap::Request, artifact, name| {
+        VerifiedCreateSource::from_fenced_positive_create(request, artifact, name)
+    };
+    let foreign = [
+        receipt(&fresh_request("op-other"), "snap-one", "name-one"),
+        receipt(&request, "snap-other", "name-one"),
+        receipt(&request, "snap-one", "name-other"),
+    ];
+    let matching = receipt(&request, "snap-one", "name-one");
+    let cases = foreign
+        .iter()
+        .map(|r| (Some(r), false))
+        .chain([(Some(&matching), true), (None, true)]);
+    for (receipt, admitted) in cases {
+        let fixture = Arc::new(SourceFixture {
+            verifications: Mutex::new(vec![]),
+        });
+        let provider = RuntimeProvider::new(fixture.clone(), "default".into());
+        let bootstrap = provider
+            .bootstrap_initial_runtime_with_source_receipt(
+                "bx_one", "snap-one", "name-one", &request, receipt,
+            )
+            .await;
+        let prepared = provider
+            .prepare_guest_start(&GuestStart {
+                machine: "bx_one",
+                artifact: "snap-one",
+                name: "name-one",
+                request: &request,
+                receipt,
+                launch: &launch,
+            })
+            .await;
+        let verifications = fixture.verifications.lock().unwrap().clone();
+        if admitted {
+            assert_eq!(bootstrap, Ok(None));
+            assert!(prepared.is_ok());
+            // The adapter sees the receipt exactly when the worker has one;
+            // without it the adapter's strict path runs.
+            assert_eq!(verifications, vec![receipt.is_some(); 2]);
+        } else {
+            assert_eq!(bootstrap, Err(ProviderError::Rejected));
+            assert!(matches!(prepared, Err(ProviderError::Rejected)));
+            assert!(verifications.is_empty());
+        }
+    }
 }

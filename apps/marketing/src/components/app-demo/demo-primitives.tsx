@@ -32,14 +32,17 @@ export function DesktopIcon({
 }) {
 	// Unique gradient ids per instance, so a hidden copy can't blank the others.
 	const suffix = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+	// The glyphs are drawn on a 16-pixel grid; between 13 and 17px they snap
+	// to 16 so each pixel of the dither lands on a whole screen pixel.
+	const px = size >= 13 && size <= 17 ? 16 : size;
 	const html = DESKTOP_ICONS[name]
 		.replace(/id="([^"]+)"/g, `id="$1-${suffix}"`)
 		.replace(/url\(#([^)]+)\)/g, `url(#$1-${suffix})`);
 	return (
 		<span
 			aria-hidden
-			className={cn("inline-flex shrink-0", className)}
-			style={{ width: size, height: size, ...style }}
+			className={cn("inline-flex shrink-0 items-center justify-center [&>svg]:block", className)}
+			style={{ width: px, height: px, ...style }}
 			// Static, repository-owned SVG markup generated from the app's assets.
 			// biome-ignore lint/security/noDangerouslySetInnerHtml: trusted constant
 			dangerouslySetInnerHTML={{ __html: html }}
@@ -277,13 +280,13 @@ export function CompactMenuButton({
 			aria-label={ariaLabel}
 			aria-expanded={open}
 			className={cn(
-				"flex h-7 min-w-0 max-w-44 items-center gap-1.5 rounded-md px-2 text-[12px] text-foreground/90 hover:bg-foreground/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+				"flex h-7 min-w-0 max-w-44 items-center gap-1 rounded-md px-1.5 text-[12px] text-foreground/90 hover:bg-foreground/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
 				open && "bg-foreground/[0.06]",
 				collapseOnMobile && "max-sm:w-8 max-sm:px-2",
 			)}
 			onClick={onClick}
 		>
-			<span className="shrink-0 text-muted-foreground">{icon}</span>
+			<span className="flex shrink-0 text-muted-foreground">{icon}</span>
 			<span className={cn("truncate", collapseOnMobile && "max-sm:sr-only")}>
 				{label}
 			</span>

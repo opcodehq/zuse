@@ -15,6 +15,7 @@ struct Host {
 }
 fn info() -> EngineInfo {
     EngineInfo {
+        profile_id: None,
         device_id: "account-test-host".into(),
         workspace_scope: WorkspaceScope::Local,
         cursor_sdk_version: None,
@@ -303,4 +304,83 @@ async fn native_account_reconnect_preserves_handle_drops_lost_write_and_stops_on
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+/// Two desktops on one account: this one reaches the other through its own
+/// engine. Cloud chats always talk to this machine's engine (see
+/// `crate::computers::local_engine`), so closing the other computer leaves
+/// them working. They used to bind to the other computer's engine and all
+/// stopped with it.
+#[tokio::test]
+async fn cloud_work_from_an_account_computer_stays_on_this_machines_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let host = Arc::new(Host {
+        generation: RwLock::new(CancellationToken::new()),
+        writes: AtomicUsize::new(0),
+        watches: AtomicUsize::new(0),
+        changed: std::sync::atomic::AtomicBool::new(false),
+    });
+    let server = zuse_serve::BrowserServer::new(host.clone(), "x".repeat(64), None)
+        .unwrap()
+        .with_managed_authority(host.clone());
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(server.serve_with_shutdown(
+        listener,
+        root.path().into(),
+        None,
+        stop.clone().cancelled_owned(),
+    ));
+    let (account, _) = tokio::sync::watch::channel(json!({"user":{"id":"account-test-user"}}));
+    let controller = Arc::new(Controller {
+        origin: RwLock::new(origin),
+        remembered: std::sync::Mutex::new(vec![]),
+        account,
+        grants: AtomicUsize::new(0),
+    });
+    let local = EngineHandle::from_test_client(zuse_rpc::memory_client(controller.clone()));
+    let target = AccountTarget {
+        controller: local.clone(),
+        subject: "account-test-user".into(),
+        environment: info().device_id,
+        label: "Other desktop".into(),
+    };
+    let other = bootstrap(target).await.unwrap();
+    let cloud = crate::state::CloudTarget {
+        controller: local.clone(),
+        subject: "account-test-user".into(),
+        organization: None,
+        workspace: "task".into(),
+        initial_session: "session".into(),
+    };
+
+    // The other desktop closes.
+    let mut status = other.inner.remote_status().unwrap();
+    host.generation.read().unwrap().cancel();
+    stop.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while *status.borrow_and_update() == Status::Ready {
+            status.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    // The cloud account still answers through this machine's engine.
+    let mut account = cloud
+        .controller
+        .client()
+        .subscribe_scoped(methods::CLOUD_ACCOUNT_STATUS, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        account.recv().await.unwrap()["user"]["id"],
+        "account-test-user"
+    );
+    other.shutdown().await;
 }

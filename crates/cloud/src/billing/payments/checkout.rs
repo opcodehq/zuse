@@ -3,7 +3,6 @@ use super::*;
 use crate::tickets::TicketSigner;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
-pub(super) const CLOUD_OFFER: &str = "cloud-workspace-standard-v1";
 use zuse_protocol::cloud_billing::plans;
 /// Result of a checkout request.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,20 +47,11 @@ impl ProviderCheckout {
         let mut offers = HashMap::new();
         let mut ids = std::collections::HashSet::new();
         for (suffix, offer) in [
-            ("CLOUD_WORKSPACE_STANDARD_V1", CLOUD_OFFER),
             ("PERSISTENT_STANDARD_V1", "persistent-standard-v1"),
             ("CLOUD_STARTER_V1", plans::CLOUD_OFFER),
             ("CLOUD_PRO_V1", plans::CLOUD_MAX_OFFER),
         ] {
-            let value = std::env::var(format!("{prefix}_{kind}_{suffix}"))
-                .ok()
-                .or_else(|| {
-                    if prefix == "POLAR" && offer == CLOUD_OFFER {
-                        std::env::var("POLAR_PRODUCT_SANDBOX_STANDARD_V1").ok()
-                    } else {
-                        None
-                    }
-                });
+            let value = std::env::var(format!("{prefix}_{kind}_{suffix}")).ok();
             if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
                 anyhow::ensure!(
                     ids.insert(value.clone()),
@@ -273,6 +263,13 @@ impl BillingControl {
         if let Some(url) = self.native_checkout(owner, offer, now, key).await? {
             return Ok(CheckoutOutcome::Url(url));
         }
+        self.require_workspace_capability(owner, "checkout", now)
+            .await?;
+        if self.workspace_agreement(owner, now).await?.is_some() {
+            return Err(ApiError::forbidden(
+                "workspace_agreement_managed_by_operator",
+            ));
+        }
         let providers = self.payments.as_ref().ok_or_else(unavailable)?;
         let settings = providers
             .checkout
@@ -453,10 +450,22 @@ impl Store {
             })?,
             None => true,
         };
-        let provider = self.billing.as_ref().and_then(|b| {
-            let providers = b.payments.as_ref()?;
-            providers.providers.get(&providers.default).cloned()
-        });
+        let public_checkout = match self.billing.as_ref() {
+            Some(billing) if owner.starts_with("organization:") => {
+                let now = chrono::Utc::now().timestamp_millis();
+                billing.workspace_agreement(owner, now).await?.is_none()
+                    && !billing.has_native_enrollment(owner).await?
+            }
+            _ => true,
+        };
+        let provider = self
+            .billing
+            .as_ref()
+            .filter(|_| public_checkout)
+            .and_then(|b| {
+                let providers = b.payments.as_ref()?;
+                providers.providers.get(&providers.default).cloned()
+            });
         let contact = std::env::var("ZUSE_ENTERPRISE_CONTACT_URL")
             .ok()
             .filter(|v| secure_url(v).is_ok() || v.starts_with("mailto:"))

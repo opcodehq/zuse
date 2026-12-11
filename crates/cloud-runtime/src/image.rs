@@ -166,6 +166,8 @@ pub(crate) fn clean_home(home: &Path, supervisor: bool) -> Result<(Option<u32>, 
         ".codex/auth.json",
         ".claude/.credentials.json",
         ".grok/auth.json",
+        // Antigravity's Google sign-in (agy's app data folder).
+        ".gemini/antigravity-cli",
         ".config/gh",
         ".zuse-github-cli",
         ".git-credentials",

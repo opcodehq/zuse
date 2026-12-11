@@ -140,6 +140,13 @@ pub fn hold(p: &PlanUsage) -> Option<(String, Vec<HoldButton>)> {
             "This card or account has already used a trial.".into(),
             vec![HoldButton::StartCloud],
         ),
+        HoldReason::AllowanceUsed => (
+            format!(
+                "Your workspace agreement's machine minutes are used up. Cloud computers are paused until {}.",
+                date(p.renews_at)
+            ),
+            vec![],
+        ),
         HoldReason::CapReached => {
             let mut buttons = vec![HoldButton::RaiseCap];
             if p.plan_id != PlanId::CloudMax {
@@ -363,14 +370,14 @@ pub fn plan_control(offer: &PlanOffer, current: Option<PlanId>, subscribed: bool
     };
     let current = current.filter(|_| subscribed);
     match (current, offer.plan_id) {
+        // Negotiated terms are changed by the operator, not at checkout.
+        (Some(PlanId::Agreement), _) => PlanControl::Current("Workspace agreement"),
         (Some(PlanId::CloudTrial), PlanId::Cloud) => PlanControl::Checkout {
             label: "Start Cloud now",
             offer: id,
             primary: true,
         },
-        (Some(PlanId::Cloud | PlanId::Legacy), PlanId::Cloud) => {
-            PlanControl::Current("Current plan")
-        }
+        (Some(PlanId::Cloud), PlanId::Cloud) => PlanControl::Current("Current plan"),
         (Some(PlanId::CloudMax), PlanId::CloudMax) => PlanControl::Current("Current plan"),
         (Some(PlanId::CloudMax), _) => PlanControl::Checkout {
             label: "Switch to Cloud",
@@ -430,9 +437,7 @@ fn feature_glyph(line: &str) -> &'static str {
     } else if line.contains("vCPU") || line.contains("computers") {
         "monitor"
     } else if line.starts_with("Pay as you go") {
-        "dashboard-speed"
-    } else if line.starts_with("Asleep") {
-        "moon"
+        "analytics"
     } else {
         "check"
     }

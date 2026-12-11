@@ -110,6 +110,9 @@ pub struct ComposerDefaults {
     pub workspace_by_project: HashMap<String, zuse_protocol::presentation::WorkspaceMode>,
     /// Starred models (the picker's favorites rail), in starring order.
     pub favorites: Vec<FavoriteModel>,
+    /// The computer (device id) last used for each project, by repository
+    /// identity: the default for that project's next new chat.
+    pub computer_by_project: HashMap<String, String>,
     #[serde(skip)]
     pub(crate) stale: bool,
 }

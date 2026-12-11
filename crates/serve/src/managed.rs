@@ -2,7 +2,7 @@
 use crate::BrowserServer;
 use axum::{
     extract::{
-        State, WebSocketUpgrade,
+        Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, header},
@@ -53,8 +53,15 @@ impl Authorization {
                 .is_ok_and(|now| now.as_secs() < self.expires_at as u64)
     }
 }
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ManagedQuery {
+    rpc_compression: Option<String>,
+}
+
 pub(super) async fn upgrade(
     State(server): State<BrowserServer>,
+    Query(query): Query<ManagedQuery>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
@@ -93,12 +100,14 @@ pub(super) async fn upgrade(
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let connections = server.connections.clone();
+    let compressed =
+        query.rpc_compression.as_deref() == Some(zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1);
     ws.protocols([PROTOCOL])
         .max_message_size(2 * 1024 * 1024)
         .on_upgrade(move |socket| {
             connections.track_future(async move {
                 let _permit = permit;
-                session(server, socket).await;
+                session(server, socket, compressed).await;
             })
         })
 }
@@ -108,6 +117,35 @@ struct Authorized {
 }
 #[async_trait::async_trait]
 impl RpcService for Authorized {
+    fn connection_lifetime(&self) -> Option<CancellationToken> {
+        self.inner.connection_lifetime()
+    }
+    async fn capture_connection(&self) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        if !self.grant.borrow().is_live() {
+            return Err(RpcError::Closed);
+        }
+        Ok(self.inner.capture_connection().await?.map(|inner| {
+            Arc::new(Authorized {
+                inner,
+                grant: self.grant.clone(),
+            }) as Arc<dyn RpcService>
+        }))
+    }
+    async fn capture_operation(
+        &self,
+        binding: Option<String>,
+    ) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        if !self.grant.borrow().is_live() {
+            return Err(RpcError::Closed);
+        }
+        Ok(self.inner.capture_operation(binding).await?.map(|inner| {
+            Arc::new(Authorized {
+                inner,
+                grant: self.grant.clone(),
+            }) as Arc<dyn RpcService>
+        }))
+    }
+
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let grant = self.grant.borrow().clone();
         if !grant.is_live() {
@@ -127,7 +165,7 @@ impl RpcService for Authorized {
         self.inner.handle(method, params).await
     }
 }
-async fn session(server: BrowserServer, mut socket: WebSocket) {
+async fn session(server: BrowserServer, mut socket: WebSocket, compressed: bool) {
     let authenticate = async {
         let Some(Ok(Message::Text(frame))) = socket.next().await else {
             return None;
@@ -143,7 +181,7 @@ async fn session(server: BrowserServer, mut socket: WebSocket) {
     };
     let grant = tokio::select! {biased;
         _ = server.shutdown.cancelled() => return,
-        result = tokio::time::timeout(Duration::from_secs(10), authenticate) => {
+        result = tokio::time::timeout(Duration::from_secs(20), authenticate) => {
             let Ok(Some(grant)) = result else { let _ = socket.close().await; return; };
             Arc::new(grant)
         }
@@ -158,7 +196,7 @@ async fn session(server: BrowserServer, mut socket: WebSocket) {
         _ = grant.account_closed.cancelled() => return,
         _ = grant.host_closed.cancelled() => return,
         _ = tokio::time::sleep_until(grant.deadline.into()) => return,
-        result = tokio::time::timeout(Duration::from_secs(10), acknowledge) => {
+        result = tokio::time::timeout(Duration::from_secs(20), acknowledge) => {
             if !matches!(result, Ok(Ok(()))) {return;}
         }
     }
@@ -170,20 +208,47 @@ async fn session(server: BrowserServer, mut socket: WebSocket) {
         mpsc::channel::<zuse_rpc::OutputFrame>(crate::SOCKET_OUTPUT_CAPACITY);
     let (input, incoming) = mpsc::channel::<String>(16);
     let service = Arc::new(Authorized {
-        inner: server.service,
+        inner: match server.gateway().capture_connection().await {
+            Ok(Some(service)) => service,
+            Ok(None) => server.gateway(),
+            Err(_) => return,
+        },
         grant: current,
     });
+    let actor_lifetime = service.connection_lifetime();
     let dispatch = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
         zuse_rpc::serve_connection_bounded(service, output, incoming, crate::SOCKET_OUTPUT_BYTES),
     ));
     let exchange = async {
+        let mut encoder = compressed.then(zuse_rpc::deflate_stream::DeflateStreamEncoder::new);
+        let mut pending: Option<zuse_rpc::OutputFrame> = None;
         loop {
             tokio::select! {
-                frame = outgoing.recv() => match frame {
+                frame = async { match pending.take() { Some(frame) => Some(frame), None => outgoing.recv().await } } => match frame {
                     Some(mut frame) => {
-                        let text=std::mem::take(&mut frame.text);
-                        writer.send(Message::Text(text.into())).await.map_err(|_| ())?;
-                        drop(frame);
+                        let mut text = std::mem::take(&mut frame.text);
+                        let mut held = vec![frame];
+                        if let Some(encoder) = &mut encoder {
+                            while text.len() < 32 * 1024 {
+                                let Ok(next) = outgoing.try_recv() else { break; };
+                                if text.len() + next.len() + 1 > 64 * 1024 {
+                                    pending = Some(next);
+                                    break;
+                                }
+                                text.push('\n');
+                                text.push_str(&next);
+                                held.push(next);
+                            }
+                            if text.len() >= 256 {
+                                let bytes = encoder.encode(text.as_bytes())?;
+                                writer.send(Message::Binary(bytes.into())).await.map_err(|_| ())?;
+                            } else {
+                                writer.send(Message::Text(text.into())).await.map_err(|_| ())?;
+                            }
+                        } else {
+                            writer.send(Message::Text(text.into())).await.map_err(|_| ())?;
+                        }
+                        drop(held);
                     },
                     None => return Ok::<_, ()>(()),
                 },
@@ -223,6 +288,17 @@ async fn session(server: BrowserServer, mut socket: WebSocket) {
         _ = server.shutdown.cancelled() => {},
         _ = authorization_lifetime(lifetime) => {},
         _ = exchange => {},
+    }
+    if actor_lifetime
+        .as_ref()
+        .is_some_and(|actor| actor.is_cancelled())
+    {
+        let _ = writer
+            .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                code: 1008,
+                reason: "workspace_actor_changed".into(),
+            })))
+            .await;
     }
     drop(input);
     dispatch.abort();

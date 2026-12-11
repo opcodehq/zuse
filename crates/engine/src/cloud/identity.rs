@@ -39,6 +39,15 @@ impl CloudIdentity {
         identity.hosted_scope = Some(scope);
         identity
     }
+    pub async fn select_workspace(&self, organization: &str) -> anyhow::Result<bool> {
+        match &self.account {
+            Some(account) => {
+                account.select_workspace(organization).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
     pub fn workos_enabled(&self) -> bool {
         self.account.is_some()
     }
@@ -55,7 +64,9 @@ impl CloudIdentity {
                                 None
                             }
                         }
-                        None => organization(&self.workspace.state(), &user.id),
+                        None => account
+                            .selected_workspace()
+                            .or_else(|| organization(&self.workspace.state(), &user.id)),
                     };
                     AuthState::SignedIn {
                         user: AuthUser {
@@ -141,6 +152,17 @@ pub struct Changes {
     workspace: watch::Receiver<AuthState>,
 }
 impl Changes {
+    /// Count what changed so far as seen: only a later change wakes
+    /// [`Self::changed`].
+    pub fn mark_seen(&mut self) {
+        if let Some(account) = &mut self.account {
+            account.borrow_and_update();
+        }
+        if let Some(scope) = &mut self.scope {
+            scope.borrow_and_update();
+        }
+        self.workspace.borrow_and_update();
+    }
     pub async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
         match (&mut self.account, &mut self.scope) {
             (Some(account), Some(scope)) => {

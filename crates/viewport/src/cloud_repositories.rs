@@ -17,6 +17,7 @@ use zuse_protocol::{
 mod agent_login_binding;
 mod agent_recovery;
 mod agents;
+mod connections;
 mod environment;
 mod form;
 mod github;
@@ -43,7 +44,7 @@ pub fn build_error_copy(code: &str) -> &'static str {
 pub fn phase_fraction(phase: &str) -> f32 {
     machine::build_fraction(phase)
 }
-pub use onboarding::{FirstChatRepository, StartChat};
+pub use onboarding::{FirstChatRepository, StartChat, UsePersonal};
 gpui::actions!(
     cloud_setup_overlay,
     [CloseRepositoryPicker, CloseImageHistory, SaveChanges]
@@ -89,6 +90,7 @@ struct Pending {
 }
 pub struct RepositoryPanel {
     agents: agents::AgentView,
+    connections: connections::ConnectionsView,
     environment: environment::EnvironmentView,
     machine: machine::MachineView,
     secrets: secrets::SecretsView,
@@ -153,11 +155,19 @@ pub struct RepositoryPanel {
     plan_tier: Option<(plan::Tier, bool)>,
     plan_read: bool,
     plan_summary: Option<Value>,
+    /// The plan offer the onboarding Plan step will check out.
+    plan_offer: &'static str,
+    /// Checkout is open in the browser; the plan is being watched for.
+    plan_checkout_open: bool,
+    /// The open checkout's link, so an abandoned tab can be reopened.
+    plan_checkout_url: Option<String>,
+    plan_poll: Option<Task<()>>,
     page: CloudPage,
 }
 impl EventEmitter<Request> for RepositoryPanel {}
 impl EventEmitter<OpenPage> for RepositoryPanel {}
 impl EventEmitter<StartChat> for RepositoryPanel {}
+impl EventEmitter<UsePersonal> for RepositoryPanel {}
 impl EventEmitter<machine::StartSetupChat> for RepositoryPanel {}
 impl RepositoryPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -179,6 +189,7 @@ impl RepositoryPanel {
         cx.observe(&github_code, |_, _, cx| cx.notify()).detach();
         Self {
             agents: agents::AgentView::new(window, cx),
+            connections: connections::ConnectionsView::new(window, cx),
             environment: environment::EnvironmentView::new(window, cx),
             machine: machine::MachineView::new(window, cx),
             secrets: secrets::SecretsView::new(window, cx),
@@ -227,18 +238,29 @@ impl RepositoryPanel {
             plan_tier: None,
             plan_read: false,
             plan_summary: None,
+            plan_offer: zuse_protocol::cloud_billing::plans::CLOUD_OFFER,
+            plan_checkout_open: false,
+            plan_checkout_url: None,
+            plan_poll: None,
             page: CloudPage::All,
         }
     }
     /// Cmd/Ctrl+S: save whichever form on this page has edits.
     fn save_changes(&mut self, cx: &mut Context<Self>) {
-        if !self.can_manage() {
-            return;
-        }
-        if self.machine_dirty(cx) {
-            self.save_machine(cx);
-        } else if self.environment_dirty(cx) {
-            self.save_environment(cx);
+        match self.page {
+            CloudPage::Agents => {
+                if self.policy_dirty(cx) {
+                    self.save_policy(cx);
+                }
+            }
+            CloudPage::Machine => self.save_machine_page(cx),
+            _ => {
+                if self.environment_dirty(cx) && self.environment.editable() {
+                    self.save_environment(cx);
+                } else if self.page == CloudPage::All {
+                    self.save_machine_page(cx);
+                }
+            }
         }
     }
     pub fn set_page(&mut self, page: CloudPage, cx: &mut Context<Self>) {
@@ -258,6 +280,7 @@ impl RepositoryPanel {
         self.pending.clear();
         self.image = Default::default();
         self.agents.reset(cx);
+        self.connections.reset(cx);
         self.environment.reset(cx);
         self.machine.reset(cx);
         self.secrets.reset(cx);
@@ -269,6 +292,9 @@ impl RepositoryPanel {
         self.plan_tier = None;
         self.plan_read = false;
         self.plan_summary = None;
+        self.plan_checkout_open = false;
+        self.plan_checkout_url = None;
+        self.plan_poll = None;
         self.owner = owner;
         self.loaded = false;
         self.projects.clear();
@@ -341,6 +367,7 @@ impl RepositoryPanel {
         self.call("list", methods::CLOUD_PROJECTS, json!({}), cx);
         self.call("github", methods::CLOUD_GITHUB, json!({}), cx);
         self.call("agents", methods::CLOUD_AGENT_CONNECTIONS, json!({}), cx);
+        self.load_connections(cx);
         self.load_machine(cx);
         self.refresh_image(cx);
         self.call(
@@ -365,9 +392,10 @@ impl RepositoryPanel {
             cx.notify();
         }
     }
+    /// Subscribed when the host says so, or when this panel's own plan read
+    /// (which checkout polling refreshes) has found a plan.
     fn cloud_subscribed(&self) -> bool {
-        self.host_subscribed
-            .unwrap_or(self.plan_read && self.plan_tier.is_some())
+        self.host_subscribed == Some(true) || (self.plan_read && self.plan_tier.is_some())
     }
     /// Whether the first-run onboarding fills the Overview page right now.
     pub fn onboarding_active(&self) -> bool {
@@ -414,6 +442,23 @@ impl RepositoryPanel {
         }
         if matches!(pending.kind, "image" | "image-build" | "image-delete") {
             self.receive_image(pending, result, cx);
+            return;
+        }
+        if pending.kind.starts_with("model-") {
+            let result = result.and_then(|value| {
+                if value["accountId"].as_str() != Some(pending.owner.0.as_str())
+                    || value["organizationId"].as_str() != pending.owner.1.as_deref()
+                {
+                    Err("Your account changed. Refresh to continue.".into())
+                } else {
+                    Ok(value["data"].clone())
+                }
+            });
+            self.receive_connections(pending.kind, result, cx);
+            return;
+        }
+        if pending.kind == "plan-checkout" {
+            self.receive_plan_checkout(result, cx);
             return;
         }
         if pending.kind.starts_with("plan-") {
@@ -471,7 +516,18 @@ impl RepositoryPanel {
             return;
         }
         if pending.kind.starts_with("environment") {
-            self.receive_environment(data, cx);
+            let saved = matches!(pending.kind, "environment-save" | "environment-restore");
+            self.receive_environment(data, pending.kind == "environment-restore", cx);
+            // A save answers with the new version only; read it again for
+            // its history.
+            if let Some(project) = self.environment.project.clone().filter(|_| saved) {
+                self.call(
+                    "environment-read",
+                    methods::CLOUD_PROJECT_ENVIRONMENT,
+                    json!({"projectId":project}),
+                    cx,
+                );
+            }
             return;
         }
         if pending.kind.starts_with("machine") {

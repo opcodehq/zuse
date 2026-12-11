@@ -1,6 +1,11 @@
+import type { WebsiteLocale } from "@/i18n/registry";
 import type { Category, FeatureKey } from "@/lib/cloud-agents";
+import de from "@/lib/copy/table.de.json";
+import fr from "@/lib/copy/table.fr.json";
+import ja from "@/lib/copy/table.ja.json";
+import ko from "@/lib/copy/table.ko.json";
 
-export type TableLocale = "en" | "zh-Hans" | "zh-Hant";
+export type TableLocale = WebsiteLocale;
 
 /** Interface strings for the agents table. Row data stays in English. */
 export interface TableCopy {
@@ -354,6 +359,10 @@ const ZH_HANT: TableCopy = {
 
 export const TABLE_COPY: Record<TableLocale, TableCopy> = {
 	en: EN,
+	fr,
+	de,
 	"zh-Hans": ZH_HANS,
 	"zh-Hant": ZH_HANT,
+	ja,
+	ko,
 };

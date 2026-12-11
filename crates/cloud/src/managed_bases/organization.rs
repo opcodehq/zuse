@@ -787,10 +787,23 @@ async fn run_organization_fixture(candidate_mode: bool) {
             .is_err(),
         "departed actor cannot authorize worker effects"
     );
-    control
-        .delete_workspace(&id, &access("user-admin"), Some("admin-delete"), now)
+    assert!(
+        control
+            .delete_workspace(
+                &id,
+                &access("user-admin"),
+                Some("admin-content-delete"),
+                now
+            )
+            .await
+            .is_err()
+    );
+    let cleanup = control
+        .administrative_delete_workspace(&id, &access("user-admin"), Some("admin-delete"), now)
         .await
         .unwrap();
+    assert_eq!(cleanup["accepted"], true);
+    assert!(cleanup.get("chatId").is_none());
     let desired: String =
         sqlx::query_scalar("SELECT desired_state FROM api_cloud_workspaces WHERE workspace_id=$1")
             .bind(&id)

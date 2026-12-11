@@ -396,6 +396,14 @@ impl AppState {
         self.chat_configuration.tasks.insert(key, task);
     }
 
+    /// The selected chat's configuration, as if its computer had just
+    /// confirmed it.
+    #[cfg(test)]
+    pub(crate) fn confirm_configuration_for_test(&mut self) {
+        self.chat_configuration.target = self.configuration_target();
+        self.chat_configuration.confirmed = Some(None);
+    }
+
     pub(crate) fn reset_configuration_transport(&mut self) {
         self.chat_configuration.watch = None;
         self.chat_configuration.confirmed = None;

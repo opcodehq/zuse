@@ -1,0 +1,21 @@
+{
+  "agreement": {
+    "planId": "partner-example-v1",
+    "name": "Negotiated platform access",
+    "priceMicros": 30000000,
+    "interval": "month",
+    "includedMachineMinutes": 50000,
+    "capabilities": {
+      "ownMachines": true,
+      "byok": true,
+      "hostedCompute": true,
+      "hostedModels": true
+    },
+    "maxConcurrentMachines": null
+  },
+  "effectiveAt": 0,
+  "endsAt": null,
+  "expectedRevision": 0,
+  "idempotencyKey": "replace-with-negotiated-assignment-id",
+  "reason": "Replace with the agreed partner terms and effective date"
+}

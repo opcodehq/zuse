@@ -16,43 +16,45 @@ pub(super) struct CloudInfo {
     folder: Option<Task<()>>,
     revision: u64,
 }
-impl Shell {
+impl ChatSurface {
     fn cloud_info_target(&self, cx: &App) -> Option<(String, String)> {
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         Some((
             state.cloud_user_id()?.to_owned(),
             state.engine()?.cloud_workspace()?,
         ))
     }
+
     fn close_cloud_info(&mut self, cx: &mut Context<Self>) {
-        self.cloud_info.poll = None;
-        if self.cloud_info.menu.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.cloud_info.menu);
+        self.chat.cloud_info.poll = None;
+        if self.chat.cloud_info.menu.begin_close() {
+            popover::reap_popup(cx, |shell: &mut Self| &mut shell.chat.cloud_info.menu);
         }
         cx.notify();
     }
+
     fn open_cloud_info(&mut self, cx: &mut Context<Self>) {
         let Some(target) = self.cloud_info_target(cx) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
-        self.cloud_info.menu.open(());
-        self.cloud_info.error = None;
-        self.cloud_info.poll = Some(cx.spawn(async move |this, cx| {
+        self.chat.cloud_info.menu.open(());
+        self.chat.cloud_info.error = None;
+        self.chat.cloud_info.poll = Some(cx.spawn(async move |this, cx| {
             let mut first = true;
             loop {
                 let ready = this
                     .update(cx, |this, cx| {
                         this.cloud_info_target(cx).as_ref() == Some(&target)
-                            && this.cloud_info.menu.get().is_some()
-                            && this.cloud_info.mutation.is_none()
+                            && this.chat.cloud_info.menu.get().is_some()
+                            && this.chat.cloud_info.mutation.is_none()
                     })
                     .unwrap_or(false);
                 if ready {
                     let revision = this
-                        .update(cx, |this, _| this.cloud_info.revision)
+                        .update(cx, |this, _| this.chat.cloud_info.revision)
                         .unwrap_or(0);
                     let root = engine.clone();
                     let body = json!({"expectedAccountId":target.0,"workspaceId":target.1});
@@ -95,8 +97,8 @@ impl Shell {
                             if this.cloud_info_target(cx).as_ref() != Some(&target) {
                                 return false;
                             }
-                            if this.cloud_info.mutation.is_some()
-                                || this.cloud_info.revision != revision
+                            if this.chat.cloud_info.mutation.is_some()
+                                || this.chat.cloud_info.revision != revision
                             {
                                 return true;
                             }
@@ -104,14 +106,16 @@ impl Shell {
                                 Ok(Ok((value, row)))
                                     if value["accountId"].as_str() == Some(&target.0) =>
                                 {
-                                    this.cloud_info.status = value["status"].clone();
+                                    this.chat.cloud_info.status = value["status"].clone();
                                     if let Some(row) = row {
-                                        this.cloud_info.metadata = row["workspace"].clone();
+                                        this.chat.cloud_info.metadata = row["workspace"].clone();
                                     }
                                 }
-                                Ok(Err(error)) => this.cloud_info.error = Some(error.to_string()),
+                                Ok(Err(error)) => {
+                                    this.chat.cloud_info.error = Some(error.to_string())
+                                }
                                 _ => {
-                                    this.cloud_info.error =
+                                    this.chat.cloud_info.error =
                                         Some("Could not read cloud sync status.".into())
                                 }
                             }
@@ -129,6 +133,7 @@ impl Shell {
         }));
         cx.notify();
     }
+
     fn change_cloud_sync(
         &mut self,
         method: &'static str,
@@ -136,35 +141,35 @@ impl Shell {
         path: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.cloud_info.mutation.is_some() {
+        if self.chat.cloud_info.mutation.is_some() {
             return;
         }
         let Some(target) = self.cloud_info_target(cx) else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = crate::computers::local_engine(cx) else {
             return;
         };
         let body = json!({"expectedAccountId":target.0,"workspaceId":target.1,"enabled":enabled,"localPath":path});
         let job = Tokio::spawn(cx, async move {
             engine.client().call_scoped(method, body).await
         });
-        self.cloud_info.error = None;
-        self.cloud_info.revision += 1;
-        self.cloud_info.mutation = Some(cx.spawn(async move |this, cx| {
+        self.chat.cloud_info.error = None;
+        self.chat.cloud_info.revision += 1;
+        self.chat.cloud_info.mutation = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 if this.cloud_info_target(cx).as_ref() != Some(&target) {
                     return;
                 }
-                this.cloud_info.mutation = None;
+                this.chat.cloud_info.mutation = None;
                 match result {
                     Ok(Ok(value)) if value["accountId"].as_str() == Some(&target.0) => {
-                        this.cloud_info.status = value["status"].clone()
+                        this.chat.cloud_info.status = value["status"].clone()
                     }
-                    Ok(Err(error)) => this.cloud_info.error = Some(error.to_string()),
+                    Ok(Err(error)) => this.chat.cloud_info.error = Some(error.to_string()),
                     _ => {
-                        this.cloud_info.error =
+                        this.chat.cloud_info.error =
                             Some("Could not update cloud sync. Retry to check its state.".into())
                     }
                 }
@@ -173,8 +178,9 @@ impl Shell {
         }));
         cx.notify();
     }
+
     fn choose_cloud_sync_folder(&mut self, cx: &mut Context<Self>) {
-        if self.cloud_info.mutation.is_some() || self.cloud_info.folder.is_some() {
+        if self.chat.cloud_info.mutation.is_some() || self.chat.cloud_info.folder.is_some() {
             return;
         }
         let target = self.cloud_info_target(cx);
@@ -184,13 +190,13 @@ impl Shell {
             multiple: false,
             prompt: Some("Choose Cloud Sync Folder".into()),
         });
-        self.cloud_info.folder = Some(cx.spawn(async move |this, cx| {
+        self.chat.cloud_info.folder = Some(cx.spawn(async move |this, cx| {
             let result = receiver.await;
             let _ = this.update(cx, |this, cx| {
                 if this.cloud_info_target(cx) != target {
                     return;
                 }
-                this.cloud_info.folder = None;
+                this.chat.cloud_info.folder = None;
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.first() {
@@ -202,28 +208,29 @@ impl Shell {
                             );
                         }
                     }
-                    Ok(Err(error)) => this.cloud_info.error = Some(error.to_string()),
+                    Ok(Err(error)) => this.chat.cloud_info.error = Some(error.to_string()),
                     _ => {}
                 }
                 cx.notify();
             });
         }));
     }
+
     pub(super) fn render_cloud_info(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if let Some(conversation) = self.front.cloud().cloned() {
+        if let Some(conversation) = self.chat.front.cloud().cloned() {
             // The menu can open the synced folder, or the computer over SSH, in
             // this computer's apps.
             self.ensure_open_targets(cx);
-            let targets = self.open_in.targets.clone();
-            let ssh_targets = self.open_in.ssh_targets.clone();
+            let targets = self.chat.open_in.targets.clone();
+            let ssh_targets = self.chat.open_in.ssh_targets.clone();
             // Checkouts on this computer, so the chat can be synced into the
             // one of its repository.
             let checkouts = {
-                let state = self.state.read(cx);
+                let state = self.local_state.read(cx);
                 let device = state.local_device_id.clone();
                 state
                     .spaces
@@ -234,7 +241,7 @@ impl Shell {
                     })
                     .collect::<Vec<_>>()
             };
-            let account = self.state.clone();
+            let account = self.local_state.clone();
             return Some(conversation.update(cx, |view, cx| {
                 view.set_open_targets(targets, ssh_targets);
                 view.set_account_state(&account);
@@ -243,20 +250,20 @@ impl Shell {
             }));
         }
         let target = self.cloud_info_target(cx)?;
-        if self.cloud_info.target.as_ref() != Some(&target) {
-            self.cloud_info = CloudInfo {
+        if self.chat.cloud_info.target.as_ref() != Some(&target) {
+            self.chat.cloud_info = CloudInfo {
                 target: Some(target),
                 ..Default::default()
             };
         }
-        let open = self.cloud_info.menu.get().is_some();
+        let open = self.chat.cloud_info.menu.get().is_some();
         let mut button = header_icon_button(
             "cloud-workspace-details",
             icons::DITHER_CLOUD,
             "Cloud workspace details",
             theme,
             cx.listener(|this, _, _, cx| {
-                if this.cloud_info.menu.take_press_was_open() {
+                if this.chat.cloud_info.menu.take_press_was_open() {
                     this.close_cloud_info(cx);
                 } else {
                     this.open_cloud_info(cx);
@@ -270,7 +277,7 @@ impl Shell {
             MouseButton::Left,
             cx.listener(|this, _, window, _| {
                 window.prevent_default();
-                this.cloud_info.menu.note_trigger_press();
+                this.chat.cloud_info.menu.note_trigger_press();
             }),
         );
         if open {
@@ -278,17 +285,18 @@ impl Shell {
             button = button.relative().child(popover::anchored_menu_below_end(
                 "cloud-workspace-menu",
                 card,
-                self.cloud_info.menu.closing_since(),
+                self.chat.cloud_info.menu.closing_since(),
             ));
         }
         Some(button.into_any_element())
     }
+
     fn render_cloud_info_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme.for_popup();
-        let enabled = self.cloud_info.status["enabled"] == true;
-        let busy = self.cloud_info.mutation.is_some() || self.cloud_info.folder.is_some();
-        let loaded = self.cloud_info.status["enabled"].is_boolean();
-        let state = self.cloud_info.status["state"]
+        let enabled = self.chat.cloud_info.status["enabled"] == true;
+        let busy = self.chat.cloud_info.mutation.is_some() || self.chat.cloud_info.folder.is_some();
+        let loaded = self.chat.cloud_info.status["enabled"].is_boolean();
+        let state = self.chat.cloud_info.status["state"]
             .as_str()
             .unwrap_or("loading");
         let phase = match state {
@@ -301,14 +309,14 @@ impl Shell {
             "idle" => "Sync off",
             _ => "Loading…",
         };
-        let path = self.cloud_info.status["localPath"]
+        let path = self.chat.cloud_info.status["localPath"]
             .as_str()
             .map(str::to_owned);
-        let error = self
-            .cloud_info
-            .error
-            .clone()
-            .or_else(|| self.cloud_info.status["error"].as_str().map(str::to_owned));
+        let error = self.chat.cloud_info.error.clone().or_else(|| {
+            self.chat.cloud_info.status["error"]
+                .as_str()
+                .map(str::to_owned)
+        });
         let row = |label: &'static str, value: String| {
             div()
                 .px(px(8.))
@@ -326,7 +334,7 @@ impl Shell {
                         .child(value),
                 )
         };
-        let metadata = &self.cloud_info.metadata;
+        let metadata = &self.chat.cloud_info.metadata;
         let repo = metadata["repositoryDisplayName"]
             .as_str()
             .or_else(|| metadata["repositoryUrl"].as_str())
@@ -365,7 +373,7 @@ impl Shell {
                     .child(tr(cx, msg::native::pause_workspace))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.close_cloud_info(cx);
-                        let composer = this.composer.clone();
+                        let composer = this.chat.composer().clone();
                         window.defer(cx, move |window, cx| {
                             composer.update(cx, |composer, cx| composer.pause_cloud(window, cx));
                         });
@@ -461,5 +469,16 @@ impl Shell {
             );
         }
         card.into_any_element()
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn render_cloud_info(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.with_chat(cx, |chat, cx| chat.render_cloud_info(theme, cx))
     }
 }

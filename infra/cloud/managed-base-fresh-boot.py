@@ -61,7 +61,7 @@ def authority_free(layout):
   path=layout.at(name);no_symlink(path);m=path.lstat();require(stat.S_ISDIR(m.st_mode) and m.st_uid==layout.user and not any(path.iterdir()),'fresh_boot_task_data_present')
  # Credential-free project cache payloads live under /opt/zuse/project-caches;
  # they are intentionally neither removed nor altered by this helper.
- for name in tuple('/home/zuse/'+name for name in ('.codex/auth.json','.claude/.credentials.json','.grok/auth.json','.config/grok/auth.json','.config/gh','.zuse-github-cli','.git-credentials','.netrc','.zuse/cloud-auth','.zuse-image/provider-secrets.json','.zuse-data/cloud-runtime-identity.json','.zuse-data/rust-repository-ready.json')):
+ for name in tuple('/home/zuse/'+name for name in ('.codex/auth.json','.claude/.credentials.json','.grok/auth.json','.config/grok/auth.json','.gemini/antigravity-cli','.config/gh','.zuse-github-cli','.git-credentials','.netrc','.zuse/cloud-auth','.zuse-image/provider-secrets.json','.zuse-data/cloud-runtime-identity.json','.zuse-data/rust-repository-ready.json')):
   require(not os.path.lexists(layout.at(name)),'fresh_boot_agent_authority_present')
  ssh=layout.at('/home/zuse/.ssh')
  if os.path.lexists(ssh):

@@ -122,6 +122,7 @@ impl Inbox {
 /// A multiplexing RPC client over any string-frame duplex ([`crate::memory_client`] or
 /// [`connect_ws`]). Cheap to clone-by-Arc internally; use one per connection.
 pub struct RpcClient {
+    profile_binding: std::sync::RwLock<Option<String>>,
     out: Outbound,
     shared: Arc<Shared>,
     next_id: AtomicU64,
@@ -215,6 +216,48 @@ impl Drop for PendingCancellation {
 }
 
 impl RpcClient {
+    /// Public native-host calls carry the profile generation observed at boot.
+    /// Direct per-profile agent transports leave this unset.
+    pub fn bind_workspace_profile(&self, binding: Option<String>) {
+        *self
+            .profile_binding
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = binding;
+    }
+    /// Refresh the public host binding after an account sign-in or workspace switch.
+    pub async fn refresh_workspace_profile(&self) -> Result<(), RpcError> {
+        self.bind_workspace_profile(None);
+        let info = self
+            .call(crate::methods::ENGINE_INFO, serde_json::json!({}))
+            .await?;
+        self.bind_workspace_profile(info["capabilities"].as_array().and_then(|values| {
+            values.iter().find_map(|value| {
+                value
+                    .as_str()?
+                    .strip_prefix("workspace-runtime-binding:")
+                    .map(str::to_owned)
+            })
+        }));
+        Ok(())
+    }
+
+    fn profile_params(&self, mut params: serde_json::Value) -> serde_json::Value {
+        if let Some(binding) = self
+            .profile_binding
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            if let Some(object) = params.as_object_mut() {
+                object.insert(
+                    "_zuseProfile".into(),
+                    serde_json::Value::String(binding.clone()),
+                );
+            }
+        }
+        params
+    }
+
     /// Wrap an existing duplex: `out` carries client frames, `inbound` server frames.
     pub fn new(out: mpsc::Sender<String>, inbound: mpsc::Receiver<String>) -> Self {
         let shared = Arc::new(Shared {
@@ -278,6 +321,7 @@ impl RpcClient {
             reader_shared.interrupt(false);
         });
         Self {
+            profile_binding: std::sync::RwLock::new(None),
             out,
             shared,
             next_id: AtomicU64::new(1),
@@ -319,7 +363,7 @@ impl RpcClient {
             ClientFrame {
                 id,
                 method: Some(method.into()),
-                params,
+                params: self.profile_params(params),
                 cancel: false,
             },
         )
@@ -367,7 +411,7 @@ impl RpcClient {
             ClientFrame {
                 id,
                 method: Some(method.into()),
-                params,
+                params: self.profile_params(params),
                 cancel: false,
             },
         )
@@ -405,7 +449,7 @@ impl RpcClient {
             ClientFrame {
                 id,
                 method: Some(method.into()),
-                params,
+                params: self.profile_params(params),
                 cancel: false,
             },
         )
@@ -442,7 +486,7 @@ impl RpcClient {
             ClientFrame {
                 id,
                 method: Some(method.into()),
-                params,
+                params: self.profile_params(params),
                 cancel: false,
             },
         )
@@ -487,7 +531,7 @@ impl RpcClient {
             ClientFrame {
                 id,
                 method: Some(method.into()),
-                params,
+                params: self.profile_params(params),
                 cancel: false,
             },
         )
@@ -684,5 +728,11 @@ pub async fn connect_ws(url: &str) -> Result<RpcClient, RpcError> {
             }
         }
     });
-    Ok(RpcClient::new(out_tx, in_rx))
+    let client = RpcClient::new(out_tx, in_rx);
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        client.refresh_workspace_profile(),
+    )
+    .await;
+    Ok(client)
 }

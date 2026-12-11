@@ -24,6 +24,7 @@ pub mod allocation;
 mod allocation_scope;
 pub mod assets;
 pub mod automations;
+pub mod background_work;
 pub mod cloud_orchestration;
 pub(crate) mod cloud_orchestration_transcript;
 pub mod creation;
@@ -46,9 +47,13 @@ pub mod mailbox;
 mod object_writes;
 mod orchestration_creation;
 pub mod preparation;
+pub mod preview_controls;
+pub mod previews;
 mod project_preparation;
 pub mod provider;
 pub mod provider_reconciliation;
+mod publication_routes;
+mod publications;
 pub mod recovery;
 pub mod recreation;
 pub mod repair;
@@ -140,10 +145,14 @@ impl RuntimeConfig {
 /// renewal for 20s locally, always inside this window.
 pub(crate) const GATEWAY_LEASE_MS: i64 = 25_000;
 
+mod model_proxy;
 pub struct RuntimeControl {
+    preview_provider: Option<crate::tunnels::previews::PreviewProvider>,
+    preview_gate: tokio::sync::Semaphore,
+    preview_cache: std::sync::Mutex<std::collections::HashMap<String, previews::Cached>>,
     pub(crate) staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
     scope_authority: std::sync::OnceLock<Arc<scope::ScopeAuthority>>,
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     admission_batch_schema: tokio::sync::OnceCell<bool>,
     /// Set once the attachment release schema is seen; never cached as absent.
     asset_release_schema: std::sync::atomic::AtomicBool,
@@ -163,6 +172,8 @@ pub struct RuntimeControl {
     grant_issuer: Option<Arc<dyn grants::GrantIssuer>>,
     authority: Option<Arc<crate::connections::ConnectionControl>>,
     transcript_objects: Option<Arc<dyn crate::objects::Objects>>,
+    pub(crate) publications: Option<crate::publications::Config>,
+    pub(crate) publication_verifications: tokio::sync::Semaphore,
     recovery_enabled: bool,
     recovery_workspaces: Vec<String>,
     object_writes: Arc<tokio::sync::Semaphore>,
@@ -274,7 +285,9 @@ impl RuntimeControl {
         let policy = crate::access_policy::AccessPolicy::from_env()?;
         let fast_start_accounts = policy.accounts_from_env("ZUSE_CLOUD_FAST_START_ACCOUNTS");
         let mut control = Self::from_pool(pool, config.master, config.signer);
+        control.preview_provider = crate::tunnels::previews::PreviewProvider::from_env()?;
         control.transcript_objects = crate::objects::R2::from_env()?;
+        control.publications = crate::publications::Config::from_env()?;
         control.runtime_releases = runtime_updates::RuntimeReleaseConfig::from_env()?;
         control.harness_bundles = harness_updates::HarnessBundleConfig::from_env()?;
         control.idle_ms = config.idle_ms;
@@ -330,6 +343,9 @@ impl RuntimeControl {
     }
     pub fn from_pool(pool: PgPool, master: MasterKey, signer: TicketSigner) -> Self {
         Self {
+            preview_provider: None,
+            preview_gate: tokio::sync::Semaphore::new(4),
+            preview_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             project_cache_inflight: std::sync::atomic::AtomicBool::new(false),
             project_cache_control: crate::project_caches::worker::CacheControl::from_pool(
                 pool.clone(),
@@ -358,6 +374,8 @@ impl RuntimeControl {
             grant_issuer: None,
             authority: None,
             transcript_objects: None,
+            publications: None,
+            publication_verifications: tokio::sync::Semaphore::new(2),
             object_writes: Arc::new(tokio::sync::Semaphore::new(1)),
             asset_writes: Arc::new(tokio::sync::Semaphore::new(4)),
             mailbox_changes: tokio::sync::broadcast::channel(128).0,
@@ -446,13 +464,16 @@ impl RuntimeControl {
     pub fn credential_authority(&self) -> Option<Arc<crate::connections::ConnectionControl>> {
         self.authority.clone()
     }
+    /// Whose computers a chat's runtime reaches: in a personal chat the
+    /// owner's; in a workspace chat those of the member who sent the message
+    /// the agent is answering, while they can still edit the chat. Never the
+    /// chat's creator by default.
     pub(crate) async fn computer_task_owner(
         &self,
         id: &str,
         chat: &str,
         credential: &str,
-    ) -> Result<String, ApiError> {
-        self.scope_access(id, None, true).await?;
+    ) -> Result<BridgeSender, ApiError> {
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, id).await?;
         let now = chrono::Utc::now().timestamp_millis();
@@ -469,17 +490,34 @@ impl RuntimeControl {
         {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
-        let owner = row["account_id"]
-            .as_str()
-            .filter(|o| !o.starts_with("organization:"))
-            .ok_or_else(|| ApiError::forbidden("bridge_personal_account_required"))?
-            .to_owned();
+        let scope = crate::access::WorkspaceChat::from_row(&row)?;
+        let account = scope.owner().to_owned();
         let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')")
             .bind(id).bind(chat).fetch_one(&mut *tx).await?;
         if !active {
             return Err(ApiError::forbidden("bridge_chat_unavailable"));
         }
-        Ok(owner)
+        if scope.scope() == &crate::access::Scope::Personal {
+            return Ok(BridgeSender {
+                person: account.clone(),
+                account,
+                revision: None,
+            });
+        }
+        let sender = bridge_sender(&mut tx, id, chat)
+            .await?
+            .ok_or_else(|| ApiError::conflict("computer_sender_cannot_run"))?;
+        tx.rollback().await?;
+        let (access, revision) = self
+            .scope_chat_access(id, Some(&sender), crate::access::ChatOperation::BridgeEdit)
+            .await
+            .map_err(|_| ApiError::conflict("computer_sender_cannot_run"))?
+            .ok_or_else(|| ApiError::conflict("computer_sender_cannot_run"))?;
+        Ok(BridgeSender {
+            person: sender,
+            account: access.owner_id,
+            revision: Some(revision),
+        })
     }
 
     /// The account a setup computer's chat configures: the runtime
@@ -854,6 +892,7 @@ impl RuntimeControl {
             "codexAuthMode":auth_mode(&config["codexAuthMode"]),"providerAuthMode":auth_mode(&config["providerAuthMode"]),
             "runtimeGeneration":generation,"gatewayEpoch":epoch,"runtimeCredentialExpiresAt":receipt.runtime_credential_expires_at_ms,
             "sealedTranscriptKey":receipt.sealed_transcript_key});
+        response["cloudPreviewsEnabled"] = json!(self.preview_provider.is_some());
         response["actorId"] = config["rustActorId"]
             .as_str()
             .or_else(|| (!owner.starts_with("organization:")).then_some(owner))
@@ -875,6 +914,7 @@ impl RuntimeControl {
             response["launchIntent"] = intent;
         }
         if rpc_protocol == zuse_protocol::cloud_gateway::RUST_RPC {
+            response["rustTaskHistoryPrefixDedup"] = json!(true);
             if config["rustFastStartVersion"] == 1
                 && receipt
                     .capabilities
@@ -970,7 +1010,12 @@ impl RuntimeControl {
                     .any(|c| c == zuse_protocol::cloud_computers::MACHINE_DELIVERY_CAPABILITY)
             });
             let mut delivery = if delivers_machine {
-                crate::computers::machine::delivery(&mut tx, owner).await?
+                crate::computers::machine::delivery(
+                    &mut tx,
+                    owner,
+                    workload_secrets::creator_membership(&config),
+                )
+                .await?
             } else {
                 None
             };
@@ -1448,7 +1493,7 @@ impl RuntimeControl {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
         if let Some((access, policy)) = &scope_access {
-            if row["request_config"]["sharingPolicy"] != *policy {
+            if !policy.matches(&row) {
                 return Err(ApiError::conflict("workspace_policy_changed"));
             }
             let permission = access.workspace_permission(&owner, &row["request_config"])?;
@@ -1994,16 +2039,47 @@ impl RuntimeControl {
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, workspace).await?;
         mailbox::runtime_auth(&row, credential, at)?;
-        let owner = required(&row, "account_id")?.to_owned();
-        let tenant = if owner.starts_with("organization:") {
+        let chat = crate::access::WorkspaceChat::from_row(&row)?;
+        let owner = chat.owner().to_owned();
+        let organization = chat.scope().organization_id().is_some();
+        let tenant = if organization {
             owner.clone()
         } else {
             format!("personal:{owner}")
         };
+        // A workspace chat also uses its creator's personal plugins.
+        let personal = chat
+            .revision()
+            .ok()
+            .flatten()
+            .map(|policy| policy.creator_subject().to_owned());
         tx.commit().await?;
+        // Personal plugins follow a current member only: a creator who left
+        // (or whose membership changed) contributes none.
+        let personal = match personal {
+            Some(creator) => self
+                .scope_access(workspace, Some(&creator), false)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|(access, policy)| {
+                    access
+                        .membership
+                        .as_ref()
+                        .is_some_and(|member| policy.creator_membership() == member.id)
+                })
+                .then_some(creator),
+            None => None,
+        };
         Ok(crate::plugins::PluginIdentity {
             tenant,
+            member: if organization {
+                personal.clone()
+            } else {
+                Some(owner.clone())
+            },
             subject: owner,
+            personal,
         })
     }
 }
@@ -2081,4 +2157,62 @@ mod fence_reason_tests {
             .remove("rustStorageEnrollment");
         assert!(!lifecycle_enrolled(&bare));
     }
+}
+
+/// The person whose computers a chat's runtime reaches, and the chat's
+/// account (equal for a personal chat).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BridgeSender {
+    pub person: String,
+    pub account: String,
+    pub revision: Option<crate::access::ChatRevision>,
+}
+
+/// Who sent the latest user message (a run or a steer, never a stop, an
+/// answer or another control) of chat `session` on `workspace`: the one the
+/// agent is answering. A queued message counts once it is sent, as its
+/// author's. `None` before any message.
+pub(crate) async fn bridge_sender(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+) -> Result<Option<String>, ApiError> {
+    chat_sender(conn, workspace, session).await
+}
+
+async fn chat_sender(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+) -> Result<Option<String>, ApiError> {
+    Ok(active_chat_senders(conn, workspace, Some(session))
+        .await?
+        .into_iter()
+        .next()
+        .flatten())
+}
+
+/// Load the most recent active message receipt per session. Callers without
+/// a session identity may act only if the active sessions agree on a sender.
+async fn active_chat_senders(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: Option<&str>,
+) -> Result<Vec<Option<String>>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT sender FROM (
+         SELECT DISTINCT ON (e.session_id) coalesce(a.actor_id,q.actor_id) AS sender
+         FROM zuse_rust_task_command_execution e
+         LEFT JOIN zuse_rust_task_command_actions a USING(workspace_id,session_id,command_id)
+         LEFT JOIN zuse_rust_task_command_queue q ON q.workspace_id=e.workspace_id AND q.session_id=e.session_id
+             AND q.claimed_command_id=e.command_id
+         WHERE e.workspace_id=$1 AND ($2::text IS NULL OR e.session_id=$2) AND e.message_id IS NOT NULL
+           AND e.state IN ('starting','running','waiting-input')
+         ORDER BY e.session_id,e.created_at DESC,e.command_id DESC
+        ) active",
+    )
+    .bind(workspace)
+    .bind(session)
+    .fetch_all(conn)
+    .await?)
 }

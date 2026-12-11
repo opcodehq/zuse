@@ -945,6 +945,7 @@ pub(crate) mod tests {
                     Vec::new(),
                 ))),
                 mention: None,
+                workspace_handoff: false,
             },
             screenshot_dimensions: Some((1440, 900)),
             app_icon: None,

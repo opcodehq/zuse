@@ -180,11 +180,23 @@ impl EngineRpc {
         chat_id: &str,
         turn: HandoffTurn,
     ) -> Result<ChatCapture, RpcError> {
+        self.capture_chat_handoff_with(chat_id, turn, false).await
+    }
+
+    /// Capture `chat_id` as [`Self::capture_chat_handoff`] does; `stop`: its
+    /// running turn is stopped here first, as the Stop button does (a move
+    /// of this computer's own chat).
+    pub(crate) async fn capture_chat_handoff_with(
+        &self,
+        chat_id: &str,
+        turn: HandoffTurn,
+        stop: bool,
+    ) -> Result<ChatCapture, RpcError> {
         let started = std::time::Instant::now();
         let prepared = self
             .prepare_handoff_capture(
                 chat_id,
-                false,
+                stop,
                 "Move an active chat from the computer it runs on.",
             )
             .await?;

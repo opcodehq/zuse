@@ -76,6 +76,26 @@ class UserImageGuestTest(unittest.TestCase):
         (self.layout.journal / 'setup.log').write_text(log)
         (self.layout.journal / 'exit.json').write_text(json.dumps({'version': 1, 'exitCode': code}))
 
+    def test_an_unreachable_network_is_logged_and_the_wrappers_are_removed(self):
+        from unittest import mock
+        seen = []
+
+        def run(command, **kwargs):
+            seen.append(command[0])
+            if command[0] == guest.RUNTIME:
+                return mock.Mock(returncode=1)
+            self.assertTrue(os.path.lexists(self.layout.at(guest.RETRY_BIN)))
+            kwargs['stdout'].write(b'curl: (6) Could not resolve host: sh.rustup.rs\n')
+            return mock.Mock(returncode=6)
+
+        with mock.patch.object(guest.subprocess, 'run', run):
+            self.assertEqual(guest.setup_run(self.layout, 600, ready=lambda: False), 6)
+        log = (self.layout.journal / 'setup.log').read_text()
+        self.assertTrue(log.startswith('zuse-image: network unreachable after 60s'), log)
+        self.assertFalse(os.path.lexists(self.layout.at(guest.RETRY_BIN)))
+        self.assertEqual(json.loads((self.layout.journal / 'exit.json').read_text())['exitCode'], 6)
+        self.assertEqual(seen, [guest.RUNTIME, '/usr/bin/timeout'], 'resolver fallback, then the script')
+
     def test_pins_reject_any_changed_or_writable_pinned_file(self):
         self.assertEqual(self.run_command('pins', json.dumps(self.pins)), (0, {'version': 1, 'pinsVerified': True}))
         runtime = self.layout.at(guest.PINNED['runtimeSha256'][0])
@@ -239,6 +259,122 @@ class UserImageGuestTest(unittest.TestCase):
         (self.layout.at(guest.REPOS) / 'stray').write_text('x')
         self.assertEqual(self.run_command('check', json.dumps(self.pins))[1]['error'], 'user_image_not_clean')
 
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class Socket:
+    def close(self):
+        pass
+
+
+class NetworkReadyTest(unittest.TestCase):
+    def test_waits_for_a_probe_to_connect_with_bounded_backoff(self):
+        clock, calls = Clock(), []
+
+        def connect(address, timeout):
+            calls.append(address)
+            if len(calls) < 7:
+                raise OSError(101, 'Network is unreachable')
+            return Socket()
+
+        probes = (('a.example', 443), ('b.example', 443))
+        self.assertTrue(guest.network_ready(probes, 60, connect, clock.time, clock.sleep))
+        self.assertEqual(clock.sleeps, [1, 2, 4])
+        self.assertEqual(calls[-1], ('a.example', 443))
+
+    def test_gives_up_at_the_budget(self):
+        clock = Clock()
+
+        def connect(address, timeout):
+            raise OSError(-3, 'Temporary failure in name resolution')
+
+        self.assertFalse(guest.network_ready((('a.example', 443),), 60, connect, clock.time, clock.sleep))
+        self.assertLessEqual(clock.now, 60)
+        self.assertEqual(max(clock.sleeps), 8)
+
+
+class NetworkRetriesTest(unittest.TestCase):
+    """The wrappers run for real against stand-in tools on PATH."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='zuse-image-net-')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.layout = guest.Layout(self.root / 'vm', uid=os.getuid())
+        self.layout.at('/etc/apt/apt.conf.d').mkdir(parents=True)
+        self.tools = self.root / 'tools'
+        self.tools.mkdir()
+        self.count = self.root / 'count'
+
+    def tool(self, name, body):
+        path = self.tools / name
+        path.write_text('#!/bin/bash\nn=$(( $(cat %s 2>/dev/null || echo 0) + 1 ))\necho $n > %s\n%s'
+                        % (self.count, self.count, body))
+        path.chmod(0o755)
+
+    def run_wrapper(self, name, *args):
+        import subprocess
+        guest.install_network_retries(self.layout)
+        directory = self.layout.at(guest.RETRY_BIN)
+        wrapper = directory / name
+        # The installed wrapper drops RETRY_BIN from PATH; point it at this one.
+        wrapper.write_text(wrapper.read_text().replace(guest.RETRY_BIN, str(directory)))
+        environment = {'PATH': f'{directory}:{self.tools}:/usr/bin:/bin'}
+        result = subprocess.run([name, *args], env=environment, capture_output=True, text=True, timeout=60)
+        return result, int(self.count.read_text()) if self.count.exists() else 0
+
+    def test_install_and_remove_leave_no_trace_and_check_refuses_leftovers(self):
+        guest.install_network_retries(self.layout)
+        self.assertEqual(self.layout.at(guest.APT_RETRIES).read_text(), guest.APT_RETRIES_TEXT)
+        for name in guest.RETRY_WRAPPERS:
+            self.assertEqual((self.layout.at(guest.RETRY_BIN) / name).stat().st_mode & 0o777, 0o755)
+        found = guest.leftovers(self.layout)
+        self.assertIn(guest.RETRY_BIN, found)
+        self.assertIn(guest.APT_RETRIES, found)
+        guest.remove_network_retries(self.layout)
+        self.assertFalse(os.path.lexists(self.layout.at(guest.RETRY_BIN)))
+        self.assertFalse(os.path.lexists(self.layout.at(guest.APT_RETRIES)))
+
+    def test_setup_runs_with_wrappers_first_on_path_and_retry_counts(self):
+        command = guest.setup_command(Path('/opt/zuse/user-image'), 600)
+        path = next(item for item in command if item.startswith('PATH='))
+        self.assertTrue(path.startswith('PATH=' + guest.RETRY_BIN + ':'))
+        for setting in guest.RETRY_ENVIRONMENT:
+            self.assertIn(setting, command)
+
+    def test_curl_retries_a_failed_lookup_but_not_an_http_error(self):
+        self.tool('curl', '[ $n -lt 2 ] && { echo "curl: (6) Could not resolve host" >&2; exit 6; }\necho body\n')
+        result, calls = self.run_wrapper('curl', '-fsSL', 'https://example.invalid')
+        self.assertEqual((result.returncode, result.stdout, calls), (0, 'body\n', 2), result.stderr)
+        self.assertIn('retry 1', result.stderr)
+        self.count.unlink()
+        self.tool('curl', 'exit 22\n')
+        result, calls = self.run_wrapper('curl', '-f', 'https://example.invalid/missing')
+        self.assertEqual((result.returncode, calls), (22, 1))
+
+    def test_git_retries_network_fetches_only(self):
+        self.tool('git', '[ $n -lt 2 ] && { echo "fatal: unable to access: Could not resolve host: github.com" >&2; exit 128; }\necho cloned\n')
+        result, calls = self.run_wrapper('git', 'clone', 'https://github.com/a/b')
+        self.assertEqual((result.returncode, result.stdout, calls), (0, 'cloned\n', 2), result.stderr)
+        self.count.unlink()
+        self.tool('git', 'echo "fatal: repository not found" >&2; exit 128\n')
+        result, calls = self.run_wrapper('git', 'clone', 'https://github.com/a/missing')
+        self.assertEqual((result.returncode, calls), (128, 1))
+        self.count.unlink()
+        self.tool('git', 'echo "fatal: Could not resolve host" >&2; exit 1\n')
+        result, calls = self.run_wrapper('git', 'status')
+        self.assertEqual((result.returncode, calls), (1, 1))
 
 if __name__ == '__main__':
     unittest.main()

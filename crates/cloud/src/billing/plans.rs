@@ -17,8 +17,7 @@ use zuse_protocol::cloud_billing::{
 pub(crate) const CATALOG_VERSION: &str = "machine-minutes-v1";
 /// Ledger kind of machine time valued at the list rate.
 pub(crate) const MACHINE_TIME: &str = "machine-time";
-/// Ledger kinds drawing on the shared credit balance. Hosted model usage is
-/// added here as its own kind; no schema change is needed.
+/// Ledger kinds drawing on the period's machine-minute allowance.
 pub(crate) const CREDIT_USAGE_KINDS: [&str; 1] = [MACHINE_TIME];
 /// Default monthly pay-as-you-go cap.
 pub(crate) const DEFAULT_CAP_MICROS: i64 = 25_000_000;
@@ -50,7 +49,12 @@ pub(crate) fn hold(
         return Some(HoldReason::TrialUnavailable);
     }
     if !plan.plan().pay_as_you_go {
-        return (used >= included).then_some(HoldReason::TrialAllowanceUsed);
+        let reason = if plan == PlanId::CloudTrial {
+            HoldReason::TrialAllowanceUsed
+        } else {
+            HoldReason::AllowanceUsed
+        };
+        return (used >= included).then_some(reason);
     }
     let overage = (used - included).max(0);
     (overage > 0 && overage >= cap).then_some(HoldReason::CapReached)
@@ -61,6 +65,7 @@ fn reason_str(reason: HoldReason) -> &'static str {
         HoldReason::TrialAllowanceUsed => "trial-allowance-used",
         HoldReason::TrialUnavailable => "trial-unavailable",
         HoldReason::CapReached => "cap-reached",
+        HoldReason::AllowanceUsed => "allowance-used",
     }
 }
 fn parse_reason(value: &str) -> Option<HoldReason> {
@@ -68,6 +73,7 @@ fn parse_reason(value: &str) -> Option<HoldReason> {
         "trial-allowance-used" => Some(HoldReason::TrialAllowanceUsed),
         "trial-unavailable" => Some(HoldReason::TrialUnavailable),
         "cap-reached" => Some(HoldReason::CapReached),
+        "allowance-used" => Some(HoldReason::AllowanceUsed),
         _ => None,
     }
 }
@@ -100,10 +106,6 @@ pub(crate) async fn refresh_hold(
     let Some(plan) = period_plan(&period) else {
         return Ok(None);
     };
-    if period["shared_credit_account"] == true {
-        // Embedded billing holds on its wallet balance instead.
-        return Ok(None);
-    }
     let (used, _) = usage_totals(&mut **tx, period_id).await?;
     let rejected = if plan == PlanId::CloudTrial {
         let state: Option<String> = sqlx::query_scalar(
@@ -242,6 +244,18 @@ mod tests {
         );
     }
     #[test]
+    fn agreements_stop_at_their_included_minutes() {
+        let agreement = PlanId::Agreement;
+        assert_eq!(
+            hold(agreement, 30_000_000, 25_000_000, 29_999_999, false),
+            None
+        );
+        assert_eq!(
+            hold(agreement, 30_000_000, 25_000_000, 30_000_000, false),
+            Some(HoldReason::AllowanceUsed)
+        );
+    }
+    #[test]
     fn large_machines_need_cloud_max() {
         assert!(size_allowed(Some(PlanId::Cloud), "default").is_ok());
         assert_eq!(
@@ -249,7 +263,7 @@ mod tests {
             "cloud_size_requires_cloud_max"
         );
         assert!(size_allowed(None, "large").is_err());
-        assert!(size_allowed(Some(PlanId::Legacy), "large").is_err());
+        assert!(size_allowed(Some(PlanId::Agreement), "large").is_ok());
         assert!(size_allowed(Some(PlanId::CloudMax), "large").is_ok());
     }
 }

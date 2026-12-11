@@ -279,6 +279,21 @@ fn passive_attachment(spec: Method, params: &Value) -> Method {
         spec
     }
 }
+/// A delegated call is served like the call it carries, on its target.
+fn delegated(spec: Method, params: &Value) -> Method {
+    let inner = request(params["method"].as_str().unwrap_or(""), &params["params"]);
+    Method {
+        reply: if inner.reply.is_stream() {
+            Reply::Stream
+        } else {
+            Reply::Unary
+        },
+        admission: inner.admission,
+        deadline: inner.deadline,
+        activity: inner.activity,
+        ..spec
+    }
+}
 fn mutation(spec: Method, params: &Value) -> Method {
     match params["op"].as_str() {
         // Archiving waits for the host's checkpoint and checkout cleanup.
@@ -328,6 +343,15 @@ pub const METHODS: &[Method] = &[
     m(STOP_VOICE_V2).device().feature("voice stopped"),
     m(CANCEL_VOICE_ATTEMPT_V2).device(),
     m(WATCH_PREVIEWS).stream(),
+    m(LIST_PREVIEWS).device().read(),
+    m(CONFIGURE_PREVIEW).device().activity(),
+    m(PUBLISH_OUTPUT)
+        .device()
+        .filesystem()
+        .deadline(15 * 60)
+        .activity(),
+    m(LIST_PUBLICATIONS).device().read(),
+    m(UNPUBLISH_OUTPUT).device().activity(),
     // Harnesses, providers and models.
     m(LIST_HARNESSES).device().read(),
     m(CANCEL_INSTALL).device(),
@@ -458,6 +482,10 @@ pub const METHODS: &[Method] = &[
     m(WATCH_SESSIONS).stream().read(),
     m(WATCH_SPACES).stream().read(),
     m(MUTATE).guest_blocked().by_params(mutation),
+    m(DELEGATED_MCP_REQUEST)
+        .device()
+        .guest_blocked()
+        .by_params(delegated),
     m(LOCAL_DEVICE).read(),
     m(ENGINE_INFO),
     m(ENGINE_READY),
@@ -489,6 +517,8 @@ pub const METHODS: &[Method] = &[
     m(GET_BRANCH_GRAPH).device().read().deadline(60),
     m(SEARCH_GIT_HISTORY).device(),
     m(RESOLVE_GIT_AVATARS).device(),
+    // Served by the connected engine: the browser asks it for the image, whatever computer a chat runs on.
+    m(RESOLVE_AVATAR).read(),
     m(FETCH_ALL)
         .device()
         .deadline(15 * 60)
@@ -530,6 +560,15 @@ pub const METHODS: &[Method] = &[
         .stream()
         .guest_blocked(),
     m(handoff::EXPORT_CLOUD),
+    // A cloud computer receives a device's chat only through a handoff the
+    // owner created on the server (`IMPORT_CLOUD`); it never starts one.
+    m(handoff::IMPORT_CLOUD),
+    m(handoff::MOVE_CHAT_TO_CLOUD)
+        .device()
+        .stream()
+        .guest_blocked(),
+    m(handoff::LOCAL_CHAT_MOVE).device().read(),
+    m(handoff::LOCAL_CHAT_MOVES).device().read(),
     m(handoff::CLOUD_HANDOFF_STATUS).beta(),
     // The workspace file surface. The checkout lives on the target device.
     m(WORKSPACE_SYNC_SNAPSHOT).device().stream().read(),
@@ -695,7 +734,64 @@ pub const METHODS: &[Method] = &[
         .beta()
         .by_params(passive_attachment),
     m(CLOUD_RPC).route(Cloud).hosted().beta(),
+    m(CLOUD_WORKSPACE_TEAM).route(Cloud).read().hosted(),
+    m(CLOUD_WORKSPACE_INVITATIONS_RECEIVED)
+        .route(Cloud)
+        .read()
+        .hosted(),
+    m(CLOUD_WORKSPACE_INVITATION_ACCEPT).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_INVITATION_DECLINE).route(Cloud).hosted(),
+    m(CLOUD_MODEL_POLICY).route(Cloud).read(),
+    m(CLOUD_MODEL_POLICY_UPDATE).route(Cloud),
+    m(CLOUD_MODEL_PREFERENCES).route(Cloud).read(),
+    m(CLOUD_MODEL_PREFERENCES_UPDATE).route(Cloud),
+    m(CLOUD_WORKSPACE_NAME_UPDATE).route(Cloud),
+    m(CLOUD_WORKSPACE_DEFAULTS_UPDATE).route(Cloud),
+    m(CLOUD_WORKSPACE_DELETION).route(Cloud).read(),
+    m(CLOUD_WORKSPACE_DELETION_REQUEST).route(Cloud),
+    m(CLOUD_WORKSPACE_AUTOMATIONS).route(Cloud).read(),
+    m(CLOUD_WORKSPACE_AUTOMATION_SAVE).route(Cloud),
+    m(CLOUD_WORKSPACE_AUTOMATION_TRIGGER).route(Cloud),
+    m(CLOUD_WORKSPACE_AUTOMATION_RUNS).route(Cloud).read(),
+    m(CLOUD_WORKSPACE_MEMBER_UPDATE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_INVITE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_INVITE_RESEND).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_INVITE_REVOKE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_CLEANUP).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_LIST).route(Cloud).read().hosted(),
+    m(CLOUD_WORKSPACE_CREATE).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_DEFAULT).route(Cloud).hosted(),
+    m(CLOUD_WORKSPACE_AGREEMENT).route(Cloud).read().hosted(),
+    m(CLOUD_CHAT_SHARING).route(Cloud).read().hosted(),
+    m(CLOUD_CHAT_SHARING_UPDATE).route(Cloud).hosted(),
+    m(CLOUD_BILLING_MEMBER_LIMITS).route(Cloud).read().hosted(),
+    m(CLOUD_BILLING_MEMBER_LIMITS_UPDATE).route(Cloud).hosted(),
+    m(WATCH_WORKSPACE_CONTENT_ACCESS).stream().read(),
     m(CLOUD_WORKSPACES).route(Cloud).read().hosted().beta(),
+    m(CLOUD_LIST_PUBLICATIONS)
+        .route(Cloud)
+        .read()
+        .hosted()
+        .beta(),
+    m(CLOUD_LIST_PUBLICATION_VERSIONS)
+        .route(Cloud)
+        .read()
+        .hosted()
+        .beta(),
+    m(CLOUD_LIST_PREVIEWS).route(Cloud).read().hosted().beta(),
+    m(CLOUD_SET_PUBLICATION_VISIBILITY)
+        .route(Cloud)
+        .hosted()
+        .beta(),
+    m(CLOUD_UNPUBLISH_OUTPUT).route(Cloud).hosted().beta(),
+    m(CLOUD_ACTIVATE_PUBLICATION_VERSION)
+        .route(Cloud)
+        .hosted()
+        .beta(),
+    m(CLOUD_WAKE_PREVIEW).route(Cloud).hosted().beta(),
+    m(CLOUD_STOP_PREVIEW).route(Cloud).hosted().beta(),
+    m(CLOUD_CONFIGURE_PREVIEW).route(Cloud).hosted().beta(),
+    m(CLOUD_SET_PREVIEW_ACCESS).route(Cloud).hosted().beta(),
     m(CLOUD_HISTORY).route(Cloud).read().hosted().beta(),
     m(MACHINE_RESOURCES).read(),
     m(SSH_PREPARE),
@@ -850,6 +946,7 @@ pub const METHODS: &[Method] = &[
         .hosted()
         .beta(),
     m(CLOUD_AGENT_LOGIN_CANCEL).route(Cloud).hosted().beta(),
+    m(CLOUD_AGENT_LOGIN_CODE).route(Cloud).hosted().beta(),
     m(CLOUD_AGENT_DISCONNECT).route(Cloud).hosted().beta(),
     m(CLOUD_PROJECT_ENVIRONMENT)
         .route(Cloud)
@@ -882,6 +979,8 @@ pub const METHODS: &[Method] = &[
         .device()
         .feature("pull request watch changed"),
     m(WATCH_PR_WATCHES).device().stream(),
+    m(GET_PR_WATCH_DEFAULTS).device().read(),
+    m(SET_PR_WATCH_DEFAULTS).device(),
     m(WATCH_PULL_REQUEST_LINKS).device().stream().read(),
     m(CLAIM_PULL_REQUEST).device(),
     m(RELEASE_PULL_REQUEST).device(),
@@ -960,6 +1059,48 @@ pub const METHODS: &[Method] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_and_publication_routes_preserve_delivery_and_activity_policy() {
+        for method in [LIST_PREVIEWS, LIST_PUBLICATIONS] {
+            let row = spec(method);
+            assert_eq!(row.route, Route::Device);
+            assert!(row.retryable_read());
+            assert!(!row.activity);
+        }
+        let publish = spec(PUBLISH_OUTPUT);
+        assert_eq!(publish.route, Route::Device);
+        assert_eq!(publish.admission, Admission::Filesystem);
+        assert_eq!(publish.forward_deadline(), Some(Duration::from_secs(900)));
+        for method in [PUBLISH_OUTPUT, CONFIGURE_PREVIEW, UNPUBLISH_OUTPUT] {
+            assert!(spec(method).activity);
+            assert!(!spec(method).retryable_read());
+            assert!(!spec(method).guest_blocked);
+        }
+        for method in [
+            CLOUD_LIST_PREVIEWS,
+            CLOUD_LIST_PUBLICATIONS,
+            CLOUD_LIST_PUBLICATION_VERSIONS,
+        ] {
+            let row = spec(method);
+            assert_eq!(row.route, Route::Cloud);
+            assert!(row.hosted && row.retryable_read());
+            assert!(!row.activity);
+        }
+        for method in [
+            CLOUD_SET_PREVIEW_ACCESS,
+            CLOUD_CONFIGURE_PREVIEW,
+            CLOUD_STOP_PREVIEW,
+            CLOUD_WAKE_PREVIEW,
+            CLOUD_SET_PUBLICATION_VISIBILITY,
+            CLOUD_UNPUBLISH_OUTPUT,
+            CLOUD_ACTIVATE_PUBLICATION_VERSION,
+        ] {
+            let row = spec(method);
+            assert_eq!(row.route, Route::Cloud);
+            assert!(row.hosted);
+            assert!(!row.retryable_read());
+        }
+    }
     use super::*;
     use serde_json::json;
 
@@ -985,7 +1126,11 @@ mod tests {
     #[test]
     fn every_method_constant_has_a_row() {
         // Values spelled like methods that are not.
-        const OTHER: [&str; 2] = [crate::cloud_assets::DISCARD, crate::workflow::WORKFLOW_TOOL];
+        const OTHER: [&str; 3] = [
+            crate::cloud_assets::DISCARD,
+            crate::workflow::WORKFLOW_TOOL,
+            crate::cloud_handoff::CLOUD_NAME,
+        ];
         fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();

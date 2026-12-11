@@ -145,6 +145,7 @@ impl RuntimeControl {
                 chat_id: worker,
                 name,
                 avatar: None,
+                person: None,
                 activity: true,
             },
             &body,

@@ -125,6 +125,20 @@ while True:time.sleep(.1)
         Path(request['bootTokenFile']).unlink();Path(request['bootTokenFile']).symlink_to(self.status/'not-a-token')
         with self.assertRaises(helper.Rejected):helper.rpc(self.data,request)
 
+class ClientRefusalTest(unittest.TestCase):
+    """A refused client call exits with one code line the server can log."""
+    def test_refusals_name_their_code_and_never_a_traceback(self):
+        self.assertEqual(helper.refusal(helper.Rejected('runtime_supervisor_runtime_not_quiesced')),'runtime_supervisor_runtime_not_quiesced')
+        self.assertEqual(helper.refusal(helper.Rejected('supervisor_recovery_cancelled')),'supervisor_recovery_cancelled')
+        self.assertEqual(helper.refusal(helper.Rejected('Not a code: /path')),'runtime_supervisor_handoff_failed')
+        self.assertEqual(helper.refusal(ConnectionRefusedError()),'runtime_supervisor_handoff_failed')
+        self.assertEqual(helper.refusal(KeyError('x')),'runtime_supervisor_client_failed')
+        with tempfile.TemporaryDirectory(prefix='zuse-supervisor-client-') as directory:
+            # No supervisor listening: the client names the failure.
+            result=subprocess.run(['python3',str(SCRIPT),'--data-dir',directory,'--operation-id','op','recover'],capture_output=True,text=True,timeout=60)
+            self.assertNotEqual(result.returncode,0)
+            self.assertEqual(result.stderr.strip().splitlines()[-1],'runtime_supervisor_handoff_failed')
+
 UPDATE_TESTS=Path(__file__).resolve().with_name('runtime-update.py')
 update_spec=importlib.util.spec_from_file_location('runtime_update_tests',UPDATE_TESTS)
 update_tests=importlib.util.module_from_spec(update_spec);update_spec.loader.exec_module(update_tests)

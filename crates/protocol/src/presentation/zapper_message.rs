@@ -15,6 +15,21 @@ pub struct ZapperSender {
     pub avatar: Option<ZapperAvatar>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub activity: bool,
+    /// Set when a workspace member sent the message, so clients can show their
+    /// photo or initials and skip the header on the viewer's own messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<SenderPerson>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SenderPerson {
+    /// Account id of the member who sent the message.
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
 }
 /// Opens a Zapper-attributed message. Models read this, so it names the
 /// product; [`LEGACY_PREFIX`] still parses in transcripts saved before.
@@ -57,6 +72,7 @@ fn attributed(zapper: &Zapper, name: &str, body: &str, activity: bool) -> String
             name: name.to_owned(),
             avatar: zapper.config.avatar.clone(),
             activity,
+            person: None,
         },
         body,
     )
@@ -93,6 +109,7 @@ pub fn parse_display(text: &str) -> Option<(ZapperSender, &str)> {
                 name: name.to_owned(),
                 avatar: None,
                 activity: false,
+                person: None,
             },
             body,
         ));
@@ -115,9 +132,25 @@ pub fn parse(text: &str) -> Option<(ZapperSender, &str)> {
         .strip_prefix(PREFIX)
         .or_else(|| text.strip_prefix(LEGACY_PREFIX))?;
     let (json, body) = rest.split_once("]\n\n")?;
-    let sender: ZapperSender = serde_json::from_str(json).ok()?;
+    let mut sender: ZapperSender = serde_json::from_str(json).ok()?;
+    // Prompt text is typed by people and agents; only a server-attributed
+    // message source may name a workspace member.
+    sender.person = None;
     if sender.name.trim().is_empty() || sender.zapper_id.is_empty() || sender.chat_id.is_empty() {
         return None;
     }
     Some((sender, visible_body(body)))
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn typed_envelopes_cannot_claim_a_workspace_member() {
+        let text = "[Message from Zot {\"zotId\":\"z\",\"chatId\":\"c\",\"name\":\"Bruno\",\"avatar\":null,\"person\":{\"subject\":\"user-bruno\"}}]\n\nhi";
+        let (sender, body) = parse(text).unwrap();
+        assert_eq!(body, "hi");
+        assert!(sender.person.is_none());
+    }
 }

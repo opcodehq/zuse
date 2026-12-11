@@ -18,6 +18,150 @@ pub enum RemoteTarget {
     Paired(zuse_remote::PairedTarget),
     Cloud(super::CloudTarget),
     Account(AccountTarget),
+    /// One computer reached over its ordered routes.
+    Routes(ComputerRoutes),
+}
+
+/// One way to reach a computer.
+#[derive(Clone)]
+pub enum RouteTarget {
+    /// A paired link: its origin and the other addresses it carries (local
+    /// network, tailnet), raced inside the link.
+    Paired(zuse_remote::PairedTarget),
+    /// The account route: a connection granted through this computer's engine.
+    Account(AccountTarget),
+}
+
+impl RouteTarget {
+    /// The key a computer reached only this way is saved under.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Paired(target) => format!(
+                "paired:{}:{}",
+                target.origin(),
+                target.invitation().id.as_str()
+            ),
+            Self::Account(target) => format!("account:{}:{}", target.subject, target.environment),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Paired(target) => target.origin().to_owned(),
+            Self::Account(target) => target.label.clone(),
+        }
+    }
+
+    /// The account route comes last: a direct link is tried first.
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Paired(_) => 0,
+            Self::Account(_) => 1,
+        }
+    }
+
+    /// A paired link to another machine never falls back to a loopback
+    /// address: drop loopback alternates unless the link itself is loopback.
+    fn without_loopback_fallback(self) -> Self {
+        use zuse_remote::{RouteKind, routes::classify_origin};
+        match self {
+            Self::Paired(target)
+                if classify_origin(target.origin()) != RouteKind::Loopback
+                    && target
+                        .alternates()
+                        .iter()
+                        .any(|origin| classify_origin(origin) == RouteKind::Loopback) =>
+            {
+                let alternates: Vec<String> = target
+                    .alternates()
+                    .iter()
+                    .filter(|origin| classify_origin(origin) != RouteKind::Loopback)
+                    .cloned()
+                    .collect();
+                match zuse_remote::PairedTarget::for_route(
+                    target.origin(),
+                    target.invitation().clone(),
+                ) {
+                    Ok(stripped) => Self::Paired(stripped.with_alternates(alternates)),
+                    Err(_) => Self::Paired(target),
+                }
+            }
+            other => other,
+        }
+    }
+}
+
+/// How to reach one computer: its identity, when known, and its routes in
+/// the order they are tried.
+#[derive(Clone, Default)]
+pub struct ComputerRoutes {
+    /// The computer's verified device id. Every route must answer as it.
+    pub device: Option<String>,
+    pub routes: Vec<RouteTarget>,
+}
+
+impl ComputerRoutes {
+    pub fn single(route: RouteTarget) -> Self {
+        Self::default().with(route)
+    }
+
+    /// Add a route, keeping paired links first and the account route last.
+    /// A route already listed is not added twice.
+    pub fn with(mut self, route: RouteTarget) -> Self {
+        let route = route.without_loopback_fallback();
+        if !self.routes.iter().any(|known| known.key() == route.key()) {
+            self.routes.push(route);
+            self.routes.sort_by_key(RouteTarget::rank);
+        }
+        self
+    }
+
+    /// The identity every route must answer as: the verified device id, else
+    /// the account route's environment (an account computer's environment id
+    /// is its device id). `None`: learned from the first answer.
+    pub fn expected_device(&self) -> Option<&str> {
+        self.device.as_deref().or_else(|| {
+            self.routes.iter().find_map(|route| match route {
+                RouteTarget::Account(target) => Some(target.environment.as_str()),
+                RouteTarget::Paired(_) => None,
+            })
+        })
+    }
+
+    /// Each route's key, in order.
+    pub fn keys(&self) -> Vec<String> {
+        self.routes.iter().map(RouteTarget::key).collect()
+    }
+
+    pub fn paired(&self) -> bool {
+        self.routes
+            .iter()
+            .any(|route| matches!(route, RouteTarget::Paired(_)))
+    }
+
+    /// Its account route, if it has one.
+    pub fn account(&self) -> Option<&AccountTarget> {
+        self.routes.iter().find_map(|route| match route {
+            RouteTarget::Account(target) => Some(target),
+            RouteTarget::Paired(_) => None,
+        })
+    }
+}
+
+impl RemoteTarget {
+    /// The routes of a computer target; `None` for a cloud computer.
+    pub fn routes(&self) -> Option<ComputerRoutes> {
+        match self {
+            Self::Paired(target) => {
+                Some(ComputerRoutes::single(RouteTarget::Paired(target.clone())))
+            }
+            Self::Account(target) => {
+                Some(ComputerRoutes::single(RouteTarget::Account(target.clone())))
+            }
+            Self::Routes(routes) => Some(routes.clone()),
+            Self::Cloud(_) => None,
+        }
+    }
 }
 impl std::fmt::Debug for RemoteTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -30,6 +174,10 @@ impl std::fmt::Debug for RemoteTarget {
             Self::Account(target) => f
                 .debug_struct("Account")
                 .field("environment", &target.environment)
+                .finish_non_exhaustive(),
+            Self::Routes(routes) => f
+                .debug_struct("Routes")
+                .field("routes", &routes.routes.len())
                 .finish_non_exhaustive(),
         }
     }
@@ -162,7 +310,19 @@ impl super::remote_connection::Source for Source {
         *self.remembered.lock().unwrap_or_else(|e| e.into_inner()) = next.to_owned();
     }
 }
+/// The account route to a computer: its connection, granted through this
+/// computer's engine, as one of that computer's routes.
+pub(super) async fn route(
+    target: AccountTarget,
+) -> Result<Arc<dyn super::remote_connection::Source>, RpcError> {
+    Ok(Source::open(target).await?)
+}
+/// A computer reached over its account route alone.
+#[cfg(test)]
 pub(super) async fn bootstrap(target: AccountTarget) -> anyhow::Result<EngineHandle> {
-    let environment = target.environment.clone();
-    super::remote_connection::bootstrap(Source::open(target).await?, Some(&environment)).await
+    super::remote_connection::routes::connect(
+        ComputerRoutes::single(RouteTarget::Account(target)),
+        &std::env::temp_dir(),
+    )
+    .await
 }

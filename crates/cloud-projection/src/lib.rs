@@ -33,6 +33,10 @@ pub struct Upload {
     pub before_sequence: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserved_prefix_cursor: Option<Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserved_prefix_count: Option<i64>,
 }
 /// Does not implement Debug or Serialize, and owns a zeroized copy of the workspace key.
 pub struct TranscriptKey(zeroize::Zeroizing<Vec<u8>>);
@@ -75,7 +79,7 @@ impl TranscriptKey {
             bytes.len() <= PLAIN_LIMIT,
             "transcript_projection_too_large"
         );
-        let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
         gzip.write_all(&bytes)?;
         let compressed = gzip.finish()?;
         let mut iv = [0; 12];
@@ -112,6 +116,8 @@ impl TranscriptKey {
             ciphertext,
             before_sequence: page,
             payload_format: Some(FORMAT.into()),
+            preserved_prefix_cursor: None,
+            preserved_prefix_count: None,
         })
     }
     pub fn open<T: serde::de::DeserializeOwned>(
@@ -268,6 +274,99 @@ mod tests {
                 &upload.ciphertext
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn default_gzip_improves_projection_compression_and_prefix_fields_are_optional() {
+        let key = TranscriptKey::parse(&B64.encode([7u8; 32])).unwrap();
+        let entries: Vec<serde_json::Value> = (0..40)
+            .map(|n| {
+                serde_json::json!({
+                    "id": format!("msg-{n}"),
+                    "role": if n % 2 == 0 { "user" } else { "assistant" },
+                    "createdAt": 1_700_000_000_000i64 + n,
+                    "deviceId": "cloud-runtime",
+                    "parts": [
+                        {
+                            "kind": "text",
+                            "id": format!("part-{n}"),
+                            "text": format!("Checking cloud workspace transcript projection turn {n} across multiple repeated status updates and tool calls.")
+                        },
+                        {
+                            "kind": "tool",
+                            "id": format!("tool-{n}"),
+                            "call": {"kind": "exec", "command": "cargo test --offline -p zuse-cloud-projection"},
+                            "resolved": true,
+                            "outputRef": format!("sess/out-{n}")
+                        }
+                    ]
+                })
+            })
+            .collect();
+        let plain = serde_json::to_vec(&entries).unwrap();
+        let mut fast = GzEncoder::new(Vec::new(), Compression::fast());
+        fast.write_all(&plain).unwrap();
+        let fast_gz = fast.finish().unwrap();
+        let mut def = GzEncoder::new(Vec::new(), Compression::default());
+        def.write_all(&plain).unwrap();
+        let def_gz = def.finish().unwrap();
+        let saved = 100.0 * (1.0 - def_gz.len() as f64 / fast_gz.len() as f64);
+        println!(
+            "MEASURED_PR7_GZIP plain={} fast={} default={} saved={:.1}%",
+            plain.len(),
+            fast_gz.len(),
+            def_gz.len(),
+            saved
+        );
+        assert!(def_gz.len() <= fast_gz.len());
+
+        let head: Head = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "payloadFormat": FORMAT,
+            "workspaceId": "ws-1",
+            "sessionId": "s-1",
+            "runtimeGeneration": 1,
+            "cursor": {"epoch": "e1", "version": 2},
+            "chat": {
+                "id": "s-1",
+                "deviceId": "d-1",
+                "title": "Test",
+                "archived": false,
+                "cwd": "/repo",
+                "branch": "main",
+                "checkoutId": null,
+                "config": null,
+                "lastMessagePreview": null,
+                "lastMessageAt": null,
+                "createdAt": "2026-10-30T00:00:00Z"
+            },
+            "conversations": [],
+            "transcript": {"reset": entries},
+            "queue": [],
+            "queuePaused": false,
+            "olderMessageSequence": null
+        }))
+        .unwrap();
+        let mut upload = encode(head, &key).unwrap().remove(0);
+        let without_prefix = serde_json::to_string(&upload).unwrap();
+        assert!(!without_prefix.contains("preservedPrefixCursor"));
+        assert!(!without_prefix.contains("preservedPrefixCount"));
+        upload.preserved_prefix_cursor = Some(Cursor {
+            epoch: "e1".into(),
+            version: 1,
+        });
+        upload.preserved_prefix_count = Some(64);
+        let with_prefix: Upload =
+            serde_json::from_str(&serde_json::to_string(&upload).unwrap()).unwrap();
+        assert_eq!(with_prefix.preserved_prefix_count, Some(64));
+        assert_eq!(
+            with_prefix
+                .preserved_prefix_cursor
+                .as_ref()
+                .unwrap()
+                .version,
+            1
         );
     }
 }

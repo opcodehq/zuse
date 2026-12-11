@@ -21,6 +21,8 @@ pub mod events;
 pub mod harness_bundles;
 pub mod host_link;
 pub mod jobs;
+#[cfg(feature = "local-acceptance")]
+pub mod local_acceptance;
 pub mod managed_bases;
 pub mod model_catalog;
 pub mod project_caches;
@@ -28,7 +30,6 @@ pub mod providers;
 pub mod routes;
 pub mod runtime;
 pub mod runtime_releases;
-pub mod sharing;
 pub mod store;
 pub mod tickets;
 pub mod tunnels;
@@ -54,3 +55,5 @@ pub mod images;
 pub mod hosted_browser;
 pub mod plugins;
 pub mod slack;
+
+pub mod publications;

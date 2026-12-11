@@ -96,7 +96,7 @@ pub(super) fn access() -> crate::access::Access {
     }
 }
 
-async fn upload(control: &RuntimeControl, name: &str, now: i64) -> Value {
+pub(super) async fn upload(control: &RuntimeControl, name: &str, now: i64) -> Value {
     let bytes = format!("private bytes of {name}").into_bytes();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     control

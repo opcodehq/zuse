@@ -2,7 +2,7 @@
 //! and during the gateway lease. This module never creates memberships or seats.
 use super::*;
 use crate::{
-    access::{Access, Permission, Scope},
+    access::{Access, ChatOperation, ChatRevision, Scope, WorkspaceChat},
     auth::Identity,
 };
 use std::{
@@ -65,7 +65,21 @@ impl RuntimeControl {
         id: &str,
         actor: Option<&str>,
         edit: bool,
-    ) -> Result<Option<(Access, Value)>, ApiError> {
+    ) -> Result<Option<(Access, ChatRevision)>, ApiError> {
+        let operation = if edit {
+            ChatOperation::Write
+        } else {
+            ChatOperation::Read
+        };
+        self.scope_chat_access(id, actor, operation).await
+    }
+
+    pub(super) async fn scope_chat_access(
+        &self,
+        id: &str,
+        actor: Option<&str>,
+        operation: ChatOperation,
+    ) -> Result<Option<(Access, ChatRevision)>, ApiError> {
         if let Some(authority) = self.scope_authority.get() {
             if authority.personal_workspaces.lock().await.contains(id) {
                 return Ok(None);
@@ -78,8 +92,8 @@ impl RuntimeControl {
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
-        let owner = required(&row, "account_id")?;
-        let Some(_org) = owner.strip_prefix("organization:") else {
+        let chat = WorkspaceChat::from_row(&row)?;
+        if chat.scope() == &Scope::Personal {
             if let Some(authority) = self.scope_authority.get() {
                 let mut cache = authority.personal_workspaces.lock().await;
                 if cache.len() >= 100_000 {
@@ -89,22 +103,39 @@ impl RuntimeControl {
             }
             return Ok(None);
         };
-        let actor = actor
-            .or_else(|| row["request_config"]["rustActorId"].as_str())
-            .ok_or_else(|| ApiError::conflict("github_task_actor_migration_required"))?;
-        let access = self.scope_actor(owner, actor).await?;
-        let permission = access.workspace_permission(owner, &row["request_config"])?;
-        if edit && permission != Permission::Edit {
+        let actor = actor.map_or_else(|| chat.runtime_actor(), Ok)?;
+        let access = self.scope_actor(chat.owner(), actor).await?;
+        let revision = chat
+            .authorize_at(&access, operation, None)?
+            .ok_or_else(|| ApiError::forbidden("workspace_access_denied"))?;
+        Ok(Some((access, revision)))
+    }
+
+    pub(super) async fn scope_chat_actor(
+        &self,
+        id: &str,
+        signed: &Access,
+        operation: ChatOperation,
+    ) -> Result<Option<(Access, ChatRevision)>, ApiError> {
+        let current = self
+            .scope_chat_access(id, Some(&signed.actor.account_id), operation)
+            .await?;
+        if let Some((fresh, _)) = &current
+            && (signed.owner_id != fresh.owner_id
+                || signed.personal_membership()? != fresh.personal_membership()?)
+        {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }
-        Ok(Some((
-            access,
-            row["request_config"]["sharingPolicy"].clone(),
-        )))
+        Ok(current)
     }
+
     /// Admission/upload has no task row yet; it still checks existing membership
     /// and the same GitHub-managed enrollment/revision policy as execution.
     pub(crate) async fn scope_admission(&self, access: &Access) -> Result<(), ApiError> {
+        if let Some(org) = access.scope.organization_id() {
+            crate::routes::workspace_administration::require_open(&self.pool, org).await?;
+        }
+
         if !super::creation::creation_actor_allowed(access) {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }
@@ -122,30 +153,30 @@ impl RuntimeControl {
         Ok(())
     }
     pub(crate) async fn scope_actor(&self, owner: &str, actor: &str) -> Result<Access, ApiError> {
-        let org = owner
-            .strip_prefix("organization:")
+        let scope = Scope::from_owner(owner)?;
+        let org = scope
+            .organization_id()
             .ok_or_else(|| ApiError::forbidden("organization_access_denied"))?;
         let authority = self
             .scope_authority
             .get()
             .ok_or_else(|| ApiError::conflict("workspace_scope_authority_required"))?;
         if !authority.organizations.iter().any(|id| id == org) {
-            return Err(ApiError::forbidden("organization_workspaces_disabled"));
-        }
-        let enrollment:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('enrollment',e.data,'installationId',e.installation_id,'policy',(SELECT p.data FROM api_github_join_policies p WHERE p.organization_id=e.organization_id AND p.installation_id=e.installation_id)) FROM api_github_enrollments e WHERE e.organization_id=$1 AND e.account_id=$2").bind(org).bind(actor).fetch_optional(&self.pool).await?;
-        if let Some(record) = &enrollment {
-            let e = &record["enrollment"];
-            let p = &record["policy"];
-            if e["blocked"] != false
-                || e["githubOrgId"] != p["githubOrgId"]
-                || record["installationId"] != e["installationId"]
-                || p["installationId"] != record["installationId"]
-                || e["revision"].as_str().is_none()
-                || p["revision"].as_str().is_none()
-            {
-                return Err(ApiError::forbidden("organization_access_denied"));
+            let installed: bool =
+                sqlx::query_scalar("SELECT to_regclass('zuse_workspace_provisioning') IS NOT NULL")
+                    .fetch_one(&self.pool)
+                    .await?;
+            let registered = if installed {
+                sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM zuse_workspace_provisioning WHERE organization_id=$1)").bind(org).fetch_one(&self.pool).await?
+            } else {
+                false
+            };
+            if !registered {
+                return Err(ApiError::forbidden("organization_workspaces_disabled"));
             }
         }
+        let mut enrollment:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('enrollment',e.data,'installationId',e.installation_id,'policy',(SELECT p.data FROM api_github_join_policies p WHERE p.organization_id=e.organization_id AND p.installation_id=e.installation_id)) FROM api_github_enrollments e WHERE e.organization_id=$1 AND e.account_id=$2").bind(org).bind(actor).fetch_optional(&self.pool).await?;
+        let enrollment_observation = enrollment.clone();
         let key = (actor.to_owned(), org.to_owned());
         let entry = {
             let mut map = authority.members.lock().await;
@@ -170,9 +201,32 @@ impl RuntimeControl {
             if membership.status != "active"
                 || membership.user_id != actor
                 || membership.organization_id != org
-                || !matches!(membership.role.slug.as_str(), "admin" | "member")
+                || !zuse_protocol::workspace_account::WorkspaceRole::parse(&membership.role.slug)
+                    .is_some_and(|role| role.can_run())
             {
                 return Err(ApiError::forbidden("organization_access_denied"));
+            }
+            // A durable GitHub block controls automatic enrollment, not a later
+            // explicit WorkOS invitation with a new immutable membership ID.
+            if enrollment.as_ref().is_some_and(|record| {
+                record["enrollment"]["memberId"]
+                    .as_str()
+                    .is_some_and(|id| id != membership.id)
+            }) {
+                enrollment = None;
+            }
+            if let Some(record) = &enrollment {
+                let e = &record["enrollment"];
+                let p = &record["policy"];
+                if e["blocked"] != false
+                    || e["githubOrgId"] != p["githubOrgId"]
+                    || record["installationId"] != e["installationId"]
+                    || p["installationId"] != record["installationId"]
+                    || e["revision"].as_str().is_none()
+                    || p["revision"].as_str().is_none()
+                {
+                    return Err(ApiError::forbidden("organization_access_denied"));
+                }
             }
             if let Some(record) = &enrollment {
                 let e = &record["enrollment"];
@@ -204,7 +258,7 @@ impl RuntimeControl {
             }
             *cached = Some(Observation {
                 membership: membership.clone(),
-                enrollment: enrollment.clone(),
+                enrollment: enrollment_observation,
                 until: Instant::now() + Duration::from_secs(10),
                 github_revision: authority
                     .github
@@ -213,6 +267,27 @@ impl RuntimeControl {
             });
             membership
         };
+        if enrollment.as_ref().is_some_and(|record| {
+            record["enrollment"]["memberId"]
+                .as_str()
+                .is_none_or(|id| id == membership.id)
+                && record["enrollment"]["blocked"] != false
+        }) {
+            return Err(ApiError::forbidden("organization_access_denied"));
+        }
+        crate::routes::workspace_members::require_content_membership(
+            &self.pool,
+            org,
+            &membership.id,
+        )
+        .await?;
+        crate::routes::workspace_members::require_workspace_seat(
+            &self.pool,
+            org,
+            &membership.id,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
         drop(cached);
         Ok(Access {
             actor: crate::auth::Principal {
@@ -422,7 +497,7 @@ mod tests {
             .connect(&url)
             .await
             .unwrap();
-        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,request_config jsonb);CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb);CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb);").execute(&pool).await.unwrap();
+        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,request_config jsonb,runtime_credential_hash text);CREATE TABLE zuse_rust_control_owners(resource_kind text,resource_id text,backend text,generation bigint);CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb);CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb);").execute(&pool).await.unwrap();
         let signing = ed25519_dalek::SigningKey::from_bytes(&[87; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([87;32]),"x":URL_SAFE_NO_PAD.encode(signing.verifying_key().as_bytes())});
         let control = RuntimeControl::from_pool(
@@ -438,8 +513,16 @@ mod tests {
             .configure_scope_authority(identity.clone(), None, vec!["team".into()])
             .unwrap();
         let policy = json!({"audience":"private","permission":"view","creatorSubject":"creator","creatorMembershipId":"membership-creator","grants":[],"revision":1});
-        sqlx::query("INSERT INTO api_cloud_workspaces VALUES('task','organization:team',$1)")
-            .bind(json!({"rustActorId":"creator","sharingPolicy":policy}))
+        sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('workspace','task','rust',1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO api_cloud_workspaces VALUES('task','organization:team',$1,$2)")
+            .bind(json!({"rustActorId":"creator","sharingPolicy":policy,
+                "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+                "runtimeCredentialExpiresAtMs":10,
+                "runtimeBootstrapReceipt":{"workspaceId":"task","generation":1,"gatewayEpoch":1}}))
+            .bind(super::super::hash("credential"))
             .execute(&pool)
             .await
             .unwrap();
@@ -460,14 +543,56 @@ mod tests {
             control
                 .scope_access("task", Some("admin"), true)
                 .await
-                .is_ok()
+                .is_err()
         );
+        let hosted = control
+            .plugin_identity("task", "credential", 1)
+            .await
+            .unwrap();
+        assert_eq!(hosted.tenant, "organization:team");
+        assert_eq!(hosted.member.as_deref(), Some("creator"));
+        assert_eq!(hosted.personal.as_deref(), Some("creator"));
         let calls = identity.calls.load(Ordering::SeqCst);
         control.scope_access("task", None, true).await.unwrap();
         assert_eq!(identity.calls.load(Ordering::SeqCst), calls);
+        // An explicit WorkOS re-invitation has a new membership incarnation.
+        // A historical automatic-join block must not block its new resources.
+        sqlx::query("INSERT INTO api_github_enrollments VALUES('team','creator',9,$1)")
+            .bind(
+                json!({"memberId":"removed-membership","blocked":true,"revision":"old-enrollment"}),
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        control
+            .invalidate_organization_access("team", "creator")
+            .await;
+        assert_eq!(
+            control
+                .scope_actor("organization:team", "creator")
+                .await
+                .unwrap()
+                .membership
+                .unwrap()
+                .id,
+            "membership-creator"
+        );
+        assert!(
+            control
+                .scope_access("task", None, true)
+                .await
+                .unwrap()
+                .is_some()
+        );
         // Sharing changes are checked from current durable policy despite cached membership.
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy,creatorMembershipId}', '\"removed-membership\"') WHERE workspace_id='task'").execute(&pool).await.unwrap();
         assert!(control.scope_access("task", None, true).await.is_err());
+        let hosted = control
+            .plugin_identity("task", "credential", 1)
+            .await
+            .unwrap();
+        assert!(hosted.member.is_none());
+        assert!(hosted.personal.is_none());
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{sharingPolicy,creatorMembershipId}', '\"membership-creator\"') WHERE workspace_id='task'").execute(&pool).await.unwrap();
         identity.removed.store(true, Ordering::SeqCst);
         let entry = control
@@ -493,6 +618,197 @@ mod tests {
             expires_at: chrono::Utc::now().timestamp_millis() + 60000,
         };
         assert!(control.revalidate_gateway_peer(&peer).await.is_err());
+        pool.close().await;
+        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
+    }
+}
+
+impl RuntimeControl {
+    pub(super) async fn preview_subjects(&self, row: &Value) -> Result<Vec<String>, ApiError> {
+        let owner = required(row, "account_id")?;
+        crate::publications::owner_active(&self.pool, owner).await?;
+        let mut subjects = Vec::new();
+        if let Some(org) = owner.strip_prefix("organization:") {
+            let authority = self
+                .scope_authority
+                .get()
+                .ok_or_else(|| ApiError::forbidden("workspace_scope_authority_required"))?;
+            if !authority.organizations.iter().any(|s| s == org) {
+                return Err(ApiError::forbidden("organization_workspaces_disabled"));
+            }
+            for member in authority.identity.organization_members(org).await? {
+                if member.status != "active" || member.organization_id != org {
+                    continue;
+                }
+                let access = Access {
+                    actor: crate::auth::Principal {
+                        account_id: member.user_id.clone(),
+                    },
+                    scope: Scope::Organization {
+                        organization_id: org.into(),
+                    },
+                    owner_id: owner.into(),
+                    membership: Some(member),
+                };
+                if access
+                    .workspace_permission(owner, &row["request_config"])
+                    .is_ok()
+                {
+                    subjects.push(access.actor.account_id)
+                }
+            }
+        } else {
+            subjects.push(owner.into())
+        }
+        if let Some(recipients) = row["request_config"]["cloudPreviews"]["recipients"].as_array() {
+            subjects.extend(
+                recipients
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned)),
+            );
+        }
+        subjects.sort();
+        subjects.dedup();
+        if subjects.is_empty()
+            || subjects.len() > 128
+            || subjects.iter().any(|s| {
+                s.is_empty()
+                    || s.len() > 128
+                    || !s
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+        {
+            return Err(ApiError::forbidden("invalid_preview_audience"));
+        }
+        if crate::db::schema::present(
+            &self.pool,
+            "SELECT to_regclass('zuse_rust_account_deletions') IS NOT NULL",
+        )
+        .await?
+        {
+            let deleted: Vec<String> = sqlx::query_scalar(
+                "SELECT account_id FROM zuse_rust_account_deletions WHERE account_id=ANY($1)",
+            )
+            .bind(&subjects)
+            .fetch_all(&self.pool)
+            .await?;
+            subjects.retain(|actor| !deleted.contains(actor));
+            if subjects.is_empty() {
+                return Err(ApiError::forbidden("invalid_preview_audience"));
+            }
+        }
+        Ok(subjects)
+    }
+}
+
+#[cfg(test)]
+mod preview_audience_tests {
+    use super::*;
+    use base64::Engine as _;
+    struct Members(tokio::sync::Mutex<Vec<crate::auth::Membership>>);
+    #[async_trait::async_trait]
+    impl Identity for Members {
+        async fn verify(&self, _: &str) -> Result<crate::auth::Principal, ApiError> {
+            unreachable!()
+        }
+        async fn membership(&self, _: &str, _: &str) -> Result<crate::auth::Membership, ApiError> {
+            unreachable!()
+        }
+        async fn organization_members(
+            &self,
+            _: &str,
+        ) -> Result<Vec<crate::auth::Membership>, ApiError> {
+            Ok(self.0.lock().await.clone())
+        }
+    }
+    fn control(pool: PgPool) -> RuntimeControl {
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let signing = ed25519_dalek::SigningKey::from_bytes(&[49; 32]);
+        let jwk = json!({"kty":"OKP","crv":"Ed25519","d":b64.encode([49u8;32]),"x":b64.encode(signing.verifying_key().as_bytes())});
+        RuntimeControl::from_pool(
+            pool,
+            MasterKey::parse(&b64.encode([48u8; 32])).unwrap(),
+            TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test").unwrap(),
+        )
+    }
+    fn member(user: &str, id: &str, role: &str, status: &str) -> crate::auth::Membership {
+        serde_json::from_value(json!({"id":id,"user_id":user,"organization_id":"org-test","status":status,"role":{"slug":role}})).unwrap()
+    }
+    #[tokio::test]
+    #[ignore = "requires explicit isolated localhost PostgreSQL"]
+    async fn preview_audiences_follow_live_membership_and_workspace_grants() {
+        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
+        assert!(matches!(
+            reqwest::Url::parse(&url).unwrap().host_str(),
+            Some("127.0.0.1" | "localhost" | "::1")
+        ));
+        let admin = PgPool::connect(&url).await.unwrap();
+        let schema = format!("preview_audience_{}", uuid::Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE SCHEMA {schema}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let search = schema.clone();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .after_connect(move |c, _| {
+                let search = search.clone();
+                Box::pin(async move {
+                    sqlx::query(&format!("SET search_path={search}"))
+                        .execute(c)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&url)
+            .await
+            .unwrap();
+        sqlx::raw_sql(crate::account_deletion::MIGRATION)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let control = control(pool.clone());
+        let identity = Arc::new(Members(tokio::sync::Mutex::new(vec![
+            member("user-admin", "mem-admin", "admin", "active"),
+            member("user-granted", "mem-granted", "member", "active"),
+            member("user-denied", "mem-denied", "member", "active"),
+            member("user-departed", "mem-departed", "admin", "inactive"),
+        ])));
+        let row = json!({"account_id":"organization:org-test","request_config":{"sharingPolicy":{"audience":"private","permission":"view","creatorSubject":"user-creator","creatorMembershipId":"mem-creator","grants":[{"membershipId":"mem-granted","permission":"view"}]},"cloudPreviews":{"recipients":["user-invited"]}}});
+        assert_eq!(
+            control.preview_subjects(&row).await.unwrap_err().code,
+            "workspace_scope_authority_required"
+        );
+        control
+            .configure_scope_authority(identity.clone(), None, vec!["org-test".into()])
+            .unwrap();
+        assert_eq!(
+            control.preview_subjects(&row).await.unwrap(),
+            vec!["user-granted", "user-invited"]
+        );
+        identity
+            .0
+            .lock()
+            .await
+            .retain(|m| m.user_id != "user-granted");
+        assert_eq!(
+            control.preview_subjects(&row).await.unwrap(),
+            vec!["user-invited"]
+        );
+        assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-invited","user-owner"]}}})).await.unwrap(),vec!["user-invited","user-owner"]);
+        sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES('user-invited',1,1)").execute(&pool).await.unwrap();
+        assert_eq!(
+            control.preview_subjects(&row).await.unwrap_err().code,
+            "invalid_preview_audience"
+        );
+        assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-invited"]}}})).await.unwrap(),vec!["user-owner"]);
+        sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES('user-owner',1,1)").execute(&pool).await.unwrap();
+        assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-admin"]}}})).await.unwrap_err().code,crate::account_deletion::DELETED);
         pool.close().await;
         sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
             .execute(&admin)

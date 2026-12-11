@@ -69,3 +69,120 @@ fn the_stop_step_refuses_to_capture_when_liveness_is_unknown() {
         assert_eq!(capture_launch_reason(stderr.as_bytes()), reason, "{ping}");
     }
 }
+
+#[test]
+fn launch_reasons_name_codes_and_never_echo_other_guest_output() {
+    for (stderr, reason) in [
+        (
+            "runtime_supervisor_runtime_not_quiesced\n",
+            "runtime_supervisor_runtime_not_quiesced",
+        ),
+        (
+            "recovery_parked_runtime_stopping\nsupervisor_recovery_cancelled\n",
+            "supervisor_recovery_cancelled",
+        ),
+        ("sudo: a password is required\n", "sudo_refused"),
+        (
+            "Traceback (most recent call last):\n  File \"x\"\nKeyError: 'secret-value'\n",
+            "supervisor_client_traceback",
+        ),
+        ("", "launch_output_empty"),
+        ("  \n", "launch_output_empty"),
+        (
+            "rm: cannot remove '/tmp/zuse-recovery-op': No such file\n",
+            "unclassified",
+        ),
+    ] {
+        assert_eq!(
+            capture_launch_reason(stderr.as_bytes()),
+            reason,
+            "{stderr:?}"
+        );
+    }
+}
+
+#[test]
+fn capture_steps_name_their_failures() {
+    let plan = CapturePlan {
+        operation_id: "archive-original".into(),
+        workspace_id: "ws-bob".into(),
+        source_machine_id: "machine-bob".into(),
+        config: Zeroizing::new("{}".into()),
+    };
+    let (_, command) = capture_command(&plan);
+    for code in [
+        "recovery_status_directory_failed",
+        "recovery_config_install_failed",
+        "recovery_config_cleanup_failed",
+        "recovery_failed_marker_reset_failed",
+    ] {
+        assert!(
+            command.contains(&format!("echo {code} >&2; exit 1;")),
+            "{code}"
+        );
+    }
+    // A failing step prints its code last, after the tool's own message.
+    let script = command.replacen(
+        "sudo -n install -d",
+        "echo 'install: cannot create' >&2; false",
+        1,
+    );
+    let out = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        capture_launch_reason(&out.stderr),
+        "recovery_status_directory_failed"
+    );
+}
+
+#[test]
+fn capture_status_reports_the_helper_failure_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = |dir: &std::path::Path| {
+        let out = std::process::Command::new("sh")
+            .args(["-c", CAPTURE_STATUS_SCRIPT, "sh", dir.to_str().unwrap()])
+            .output()
+            .unwrap();
+        crate::providers::ExecResult {
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        }
+    };
+    assert_eq!(
+        capture_status(&status(dir.path()), "m").unwrap(),
+        CaptureStatus::Idle
+    );
+    for (marker, code) in [
+        // Every launcher before this change writes the generic code.
+        ("archive-upload-failed\n", "archive-upload-failed"),
+        (
+            "recovery_transport_rejected:503\n",
+            "recovery_transport_rejected:503",
+        ),
+        ("recovery_source_changed", "recovery_source_changed"),
+        ("", "unrecorded"),
+        // Reduced to code characters before it is ever parsed or logged.
+        ("Bad $(x)\nsecond line", "adx"),
+    ] {
+        std::fs::write(dir.path().join("failed"), marker).unwrap();
+        let result = status(dir.path());
+        let line = String::from_utf8(result.stdout.clone()).unwrap();
+        assert_eq!(capture_failure_code(line.trim()), Some(code), "{marker:?}");
+        assert_eq!(
+            capture_status(&result, "m").unwrap(),
+            CaptureStatus::Failed,
+            "{marker:?}"
+        );
+    }
+    std::fs::write(dir.path().join("uploaded"), "").unwrap();
+    assert_eq!(
+        capture_status(&status(dir.path()), "m").unwrap(),
+        CaptureStatus::Uploaded
+    );
+    assert_eq!(capture_failure_code("failedx"), None);
+    assert_eq!(capture_failure_code("failed"), Some("unrecorded"));
+}

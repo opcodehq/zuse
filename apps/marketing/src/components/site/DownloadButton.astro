@@ -3,9 +3,10 @@ import { catalog } from "@/i18n/catalog";
 import { isWebsiteLocale } from "@/i18n/registry";
 
 /**
- * Download CTA. Renders a neutral label, then an inline script swaps in the
- * visitor's OS so the server-rendered HTML stays identical for everyone.
- * Labels come from the shared navigation catalog, so every locale has them.
+ * Download CTA. Every platform's icon and label are in the HTML; a tiny script
+ * in the page head sets `html[data-os]` and CSS shows the matching pair, so the
+ * button is right from the first paint with nothing swapped in later. The
+ * script below only points the link at that platform's download.
  */
 interface Props {
 	size?: "sm" | "md";
@@ -15,38 +16,36 @@ interface Props {
 const { size = "md", locale = "en", class: className } = Astro.props;
 const t = catalog(isWebsiteLocale(locale) ? locale : "en");
 const label = size === "sm" ? t["navigation:download"] : t["navigation:download_zuse"];
+const icon = size === "sm" ? 16 : 19;
+const labels = {
+	macos: t["navigation:download_for_macos"],
+	windows: t["navigation:download_for_windows"],
+	linux: t["navigation:download_for_linux"],
+};
 ---
 
-<a
-	href="/download"
-	data-download
-	data-size={size}
-	data-label-macos={t["navigation:download_for_macos"]}
-	data-label-windows={t["navigation:download_for_windows"]}
-	data-label-linux={t["navigation:download_for_linux"]}
-	class:list={["btn btn-primary", size === "sm" && "btn-sm", className]}
->
-	<svg aria-hidden="true" viewBox="0 0 24 24" width={size === "sm" ? 14 : 16} height={size === "sm" ? 14 : 16} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"></path><path d="m7 10 5 5 5-5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
-	<span data-download-label>{label}</span>
+<a href="/download" data-download data-size={size} class:list={["btn btn-primary dl-btn", size === "sm" && "btn-sm", className]}>
+	<span class="dl-icons" aria-hidden="true">
+		<svg data-for="any" viewBox="0 0 24 24" width={icon} height={icon} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"></path><path d="m7 10 5 5 5-5"></path><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path></svg>
+		<svg data-for="macos" viewBox="0 0 24 24" width={icon} height={icon} fill="currentColor"><path d="M16.37 12.6c-.02-2.36 1.93-3.5 2.02-3.56-1.1-1.61-2.82-1.83-3.43-1.86-1.46-.15-2.85.86-3.59.86-.74 0-1.88-.84-3.09-.82-1.59.02-3.06.93-3.88 2.35-1.65 2.87-.42 7.12 1.19 9.45.79 1.14 1.72 2.42 2.95 2.37 1.18-.05 1.63-.77 3.06-.77 1.43 0 1.83.77 3.08.74 1.27-.02 2.08-1.16 2.86-2.3.9-1.32 1.27-2.6 1.29-2.66-.03-.01-2.48-.95-2.5-3.8ZM14.02 5.66c.65-.79 1.09-1.89.97-2.98-.94.04-2.08.63-2.75 1.41-.6.7-1.13 1.82-.99 2.89 1.05.08 2.12-.53 2.77-1.32Z"/></svg>
+		<svg data-for="windows" viewBox="0 0 24 24" width={icon - 2} height={icon - 2} fill="currentColor"><path d="M2 4.6 10 3.5v7.8H2V4.6Zm9.2-1.25L22 2v9.3H11.2V3.35ZM2 12.6h8v7.9l-8-1.1v-6.8Zm9.2 0H22V22l-10.8-1.5v-7.9Z"/></svg>
+		<svg data-for="linux" viewBox="0 0 24 24" width={icon} height={icon} fill="currentColor"><path fill-rule="evenodd" d="M12 2c-2.2 0-3.6 1.8-3.6 4.3 0 1.3.3 2.2-.4 3.4C6.8 11.6 5 13.8 5 16.6c0 1 .3 1.8.8 2.4-.6.4-1.3.9-1.3 1.6 0 1 1.5 1.4 3.2 1.4 1.3 0 2.1-.5 2.6-1 .5.1 1.1.1 1.7.1s1.2 0 1.7-.1c.5.5 1.3 1 2.6 1 1.7 0 3.2-.4 3.2-1.4 0-.7-.7-1.2-1.3-1.6.5-.6.8-1.4.8-2.4 0-2.8-1.8-5-3-6.9-.7-1.2-.4-2.1-.4-3.4C15.6 3.8 14.2 2 12 2Zm-1.4 3.6a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6Zm2.8 0a.8.8 0 1 1 0 1.6.8.8 0 0 1 0-1.6ZM12 11.5c1.8 0 3 2 3 4.6s-1.2 3.4-3 3.4-3-1.1-3-3.4 1.2-4.6 3-4.6Z"/></svg>
+	</span>
+	{
+		size === "sm" ? (
+			<span>{label}</span>
+		) : (
+			<span class="dl-labels">
+				<span data-for="any">{label}</span>
+				<span data-for="macos">{labels.macos}</span>
+				<span data-for="windows">{labels.windows}</span>
+				<span data-for="linux">{labels.linux}</span>
+			</span>
+		)
+	}
 </a>
 
 <script>
-	const ua = navigator.userAgent;
-	const mobile = /android|iphone|ipad|ipod|mobile/i.test(ua);
-	const platform = mobile
-		? null
-		: /macintosh|mac os x/i.test(ua)
-			? "macos"
-			: /windows|win32|win64/i.test(ua)
-				? "windows"
-				: /linux|x11/i.test(ua)
-					? "linux"
-					: null;
-	for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-download]")) {
-		if (!platform) continue;
-		link.href = `/download?platform=${platform}`;
-		const label = link.querySelector("[data-download-label]");
-		const text = link.dataset[`label${platform[0].toUpperCase()}${platform.slice(1)}`];
-		if (label && text && link.dataset.size !== "sm") label.textContent = text;
-	}
+	const os = document.documentElement.dataset.os;
+	if (os) for (const link of document.querySelectorAll<HTMLAnchorElement>("[data-download]")) link.href = `/download?platform=${os}`;
 </script>

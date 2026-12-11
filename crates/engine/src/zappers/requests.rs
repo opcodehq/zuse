@@ -9,6 +9,13 @@ const MAX_TEXT: usize = 64 * 1024;
 /// The oldest and newest few open requests ride in each turn.
 const SHOWN_EACH_END: usize = 3;
 
+fn request_id(zapper: &str, chat: &str, message: &str) -> String {
+    format!(
+        "request-{}",
+        &supervision::event_id(&[zapper, chat, message])[..32]
+    )
+}
+
 impl Zappers {
     /// Records an owner message to a coordinator. The message is already
     /// this turn's input, so it is marked delivered and never sent back as an
@@ -22,10 +29,7 @@ impl Zappers {
         let Some(zapper) = self.coordinator(chat)? else {
             return Ok(());
         };
-        let id = format!(
-            "request-{}",
-            &supervision::event_id(&[&zapper.id, chat, message])[..32]
-        );
+        let id = request_id(&zapper.id, chat, message);
         let mut stored: String = text.chars().take(MAX_TEXT).collect();
         if stored.len() < text.len() {
             stored.push_str("\n… (truncated; the full message is in your conversation)");
@@ -46,6 +50,28 @@ impl Zappers {
         )?;
         tx.commit()?;
         if inserted {
+            self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
+        }
+        Ok(())
+    }
+
+    /// Forget the request captured for a message that never ran (a Stop
+    /// cancelled it on its way). An acknowledged request is left alone.
+    pub fn drop_request(&self, chat: &str, message: &str) -> Result<()> {
+        let Some(zapper) = self.coordinator(chat)? else {
+            return Ok(());
+        };
+        let id = request_id(&zapper.id, chat, message);
+        let removed = self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+            .execute(
+                "DELETE FROM zapper_events WHERE id=?1 AND kind=?2 AND acknowledged=0",
+                params![id, OWNER_REQUEST],
+            )?;
+        if removed > 0 {
             self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
         }
         Ok(())
@@ -192,5 +218,18 @@ mod tests {
         assert!(section.contains("Use the existing theme"));
         assert!(section.contains("- 16 more between these"));
         assert!(section.len() < 2048, "{}", section.len());
+    }
+
+    #[test]
+    fn a_message_stop_cancelled_leaves_no_open_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let chat = store.get("release").unwrap().coordinator_chat_id;
+        store.capture_request(&chat, "m1", "Ship it").unwrap();
+        store.capture_request(&chat, "m2", "Then the docs").unwrap();
+        store.drop_request(&chat, "m1").unwrap();
+        let open: Vec<_> = open(&store).into_iter().map(|e| e.summary).collect();
+        assert_eq!(open, ["Then the docs"]);
     }
 }

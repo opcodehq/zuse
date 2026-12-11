@@ -324,6 +324,7 @@ mod tests {
             chat_id: thread.chat_id.clone(),
             name: "Fix the login redirect".into(),
             avatar: None,
+            person: None,
             activity: true,
         };
         let turn = store

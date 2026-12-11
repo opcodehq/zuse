@@ -26,6 +26,10 @@ struct State {
     remote: HashMap<String, Vec<PreviewService>>,
     proxy_port: u16,
     error: Option<String>,
+    cloud_urls: HashMap<String, String>,
+    cloud_errors: BTreeMap<String, String>,
+    cloud_access: HashMap<String, zuse_protocol::cloud_previews::AccessScope>,
+    cloud_activity: HashMap<String, i64>,
 }
 #[derive(Clone)]
 pub struct LocalRoute {
@@ -128,6 +132,10 @@ impl Catalog {
                 remote: HashMap::new(),
                 proxy_port: PREVIEW_PROXY_PORT,
                 error: None,
+                cloud_urls: HashMap::new(),
+                cloud_errors: BTreeMap::new(),
+                cloud_access: HashMap::new(),
+                cloud_activity: HashMap::new(),
             }),
             changes,
         })))
@@ -178,6 +186,95 @@ impl Catalog {
         let result = matches.next()?.clone();
         matches.next().is_none().then_some(result)
     }
+    pub fn set_cloud_access(&self, id: &str, access: zuse_protocol::cloud_previews::AccessScope) {
+        self.0
+            .state
+            .lock()
+            .unwrap()
+            .cloud_access
+            .insert(id.to_owned(), access);
+    }
+    pub fn cloud_access(&self, id: &str) -> Option<zuse_protocol::cloud_previews::AccessScope> {
+        self.0.state.lock().unwrap().cloud_access.get(id).cloned()
+    }
+    pub fn cloud_activity(&self, id: &str) -> Option<i64> {
+        self.0.state.lock().unwrap().cloud_activity.get(id).copied()
+    }
+    pub(crate) fn record_cloud_activity(&self, id: &str) {
+        self.0
+            .state
+            .lock()
+            .unwrap()
+            .cloud_activity
+            .insert(id.to_owned(), chrono::Utc::now().timestamp_millis());
+    }
+    pub fn set_cloud_error(&self, id: &str, error: Option<String>) {
+        let mut state = self.0.state.lock().unwrap();
+        if let Some(error) = error {
+            state.cloud_errors.insert(id.to_owned(), error);
+        } else {
+            state.cloud_errors.remove(id);
+        }
+        self.publish(&state);
+    }
+    pub fn set_cloud_url(&self, id: &str, url: Option<String>) -> anyhow::Result<()> {
+        if let Some(url) = &url {
+            let parsed = reqwest::Url::parse(url)?;
+            anyhow::ensure!(
+                parsed.scheme() == "https"
+                    && parsed.host_str().is_some()
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && parsed.port().is_none()
+                    && parsed.path() == "/"
+                    && parsed.query().is_none()
+                    && parsed.fragment().is_none(),
+                "invalid cloud preview URL"
+            );
+        }
+        let mut state = self.0.state.lock().unwrap();
+        if let Some(route) = state.routes.get_mut(id) {
+            route.service.url = url.clone();
+        }
+        if let Some(url) = url {
+            state.cloud_urls.insert(id.to_owned(), url);
+        } else {
+            state.cloud_urls.remove(id);
+            state.cloud_access.remove(id);
+            state.cloud_activity.remove(id);
+        }
+        self.publish(&state);
+        Ok(())
+    }
+    /// Replace the active, leased cloud links. Rediscovery retains links by service identity.
+    pub fn set_cloud_urls(&self, urls: HashMap<String, String>) -> anyhow::Result<()> {
+        for url in urls.values() {
+            let parsed = reqwest::Url::parse(url)?;
+            anyhow::ensure!(
+                parsed.scheme() == "https"
+                    && parsed.host_str().is_some()
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && parsed.port().is_none()
+                    && parsed.path() == "/"
+                    && parsed.query().is_none()
+                    && parsed.fragment().is_none(),
+                "invalid cloud preview URL"
+            );
+        }
+        let mut state = self.0.state.lock().unwrap();
+        if state.cloud_urls == urls {
+            return Ok(());
+        }
+        for route in state.routes.values_mut() {
+            route.service.url = urls.get(&route.service.id).cloned();
+        }
+        state.cloud_access.retain(|id, _| urls.contains_key(id));
+        state.cloud_activity.retain(|id, _| urls.contains_key(id));
+        state.cloud_urls = urls;
+        self.publish(&state);
+        Ok(())
+    }
     pub fn set_proxy_status(&self, port: u16, error: Option<String>) {
         let mut state = self.0.state.lock().unwrap();
         state.proxy_port = port;
@@ -205,7 +302,18 @@ impl Catalog {
                 && !s.id.is_empty()
                 && ids.insert(s.id.clone())
                 && s.project_cwd.len() <= 4096
-                && s.name.len() <= 128),
+                && s.name.len() <= 128
+                && s.url
+                    .as_ref()
+                    .is_none_or(|url| reqwest::Url::parse(url).is_ok_and(|url| url.scheme()
+                        == "https"
+                        && url.host_str().is_some()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.port().is_none()
+                        && url.path() == "/"
+                        && url.query().is_none()
+                        && url.fragment().is_none()))),
             "invalid peer service advertisement"
         );
         let mut state = self.0.state.lock().unwrap();
@@ -284,7 +392,10 @@ impl Catalog {
         let next = PreviewSnapshot {
             services,
             proxy_port: state.proxy_port,
-            error: state.error.clone(),
+            error: state
+                .error
+                .clone()
+                .or_else(|| state.cloud_errors.values().next().cloned()),
             project_name: None,
             remote: false,
         };
@@ -426,6 +537,7 @@ impl Catalog {
                 cwd: listener.cwd.to_string_lossy().into_owned(),
                 started_at: listener.started_at,
                 zuse_owned: listener.zuse_owned,
+                url: state.cloud_urls.get(&id).cloned(),
             };
             next.insert(id, LocalRoute { service, listener });
         }

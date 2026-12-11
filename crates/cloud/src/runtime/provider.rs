@@ -102,6 +102,34 @@ impl RuntimeProvider {
             .await?;
         Ok(Some(binding))
     }
+    /// The source fence both fresh-start paths share, before anything runs on
+    /// the machine: the request is valid and names this machine on this
+    /// provider, a receipt (if any) was minted for exactly this request,
+    /// artifact and name, and the adapter confirms the machine came from the
+    /// artifact.
+    async fn verify_fresh_source(
+        &self,
+        machine: &str,
+        artifact: &str,
+        name: &str,
+        request: &crate::managed_bases::bootstrap::Request,
+        receipt: Option<&crate::providers::contract::VerifiedCreateSource>,
+    ) -> Result<(), ProviderError> {
+        if request.source_machine_id != machine
+            || request.provider != self.provider.id()
+            || !request.valid()
+            || receipt.is_some_and(|r| !r.matches_request(request, artifact, name))
+        {
+            return Err(ProviderError::Rejected);
+        }
+        self.startup_timings
+            .measure(
+                "initialSourceVerification",
+                self.provider
+                    .verify_initial_source(machine, artifact, name, receipt),
+            )
+            .await
+    }
 }
 #[async_trait]
 impl AllocationProvider for RuntimeProvider {
@@ -167,20 +195,10 @@ impl AllocationProvider for RuntimeProvider {
         request: &crate::managed_bases::bootstrap::Request,
         receipt: Option<&crate::providers::contract::VerifiedCreateSource>,
     ) -> Result<Option<Value>, ProviderError> {
-        if request.source_machine_id != machine
-            || request.provider != self.provider.id()
-            || request.purpose == crate::managed_bases::bootstrap::Purpose::RetainedResume
-            || !request.valid()
-            || receipt.is_some_and(|r| !r.matches_request(request, artifact, name))
-        {
+        if request.purpose == crate::managed_bases::bootstrap::Purpose::RetainedResume {
             return Err(ProviderError::Rejected);
         }
-        self.startup_timings
-            .measure(
-                "initialSourceVerification",
-                self.provider
-                    .verify_initial_source_with_receipt(machine, artifact, name, receipt),
-            )
+        self.verify_fresh_source(machine, artifact, name, request, receipt)
             .await?;
         let result = self
             .startup_timings
@@ -214,6 +232,10 @@ impl AllocationProvider for RuntimeProvider {
             .await
     }
     async fn launch(&self, machine: &str, launch: &RuntimeLaunch) -> Result<(), ProviderError> {
+        #[cfg(feature = "local-acceptance")]
+        if let Some(result) = self.provider.launch_local(machine, launch).await {
+            return result;
+        }
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let mut verification = String::new();
         if let Some(binding) = self.verified_binding().await? {
@@ -248,7 +270,7 @@ impl AllocationProvider for RuntimeProvider {
             }
         }
         let (staged, command) = launch_command(launch, layout);
-        let size_check = if self.provider.applies_size() {
+        let size_check = if crate::providers::manifest::manifest(self.provider.id()).applies_size {
             guest_size_check(&self.size).unwrap_or_default()
         } else {
             String::new()
@@ -305,28 +327,19 @@ impl AllocationProvider for RuntimeProvider {
         use crate::managed_bases::bootstrap::Purpose;
         let request = start.request;
         if !self.guest_start()
-            || request.source_machine_id != start.machine
-            || request.provider != self.provider.id()
             || request.purpose != Purpose::InitialAllocation
-            || !request.valid()
             || start.launch.operation_id != request.operation_id
-            || start
-                .receipt
-                .is_some_and(|r| !r.matches_request(request, start.artifact, start.name))
         {
             return Err(ProviderError::Rejected);
         }
-        self.startup_timings
-            .measure(
-                "initialSourceVerification",
-                self.provider.verify_initial_source_with_receipt(
-                    start.machine,
-                    start.artifact,
-                    start.name,
-                    start.receipt,
-                ),
-            )
-            .await?;
+        self.verify_fresh_source(
+            start.machine,
+            start.artifact,
+            start.name,
+            request,
+            start.receipt,
+        )
+        .await?;
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         // The bound image's runtime and manifest hashes are checked inside the
         // computer, after the wait, right before launch (exit 78 = mismatch).
@@ -565,6 +578,9 @@ impl RetainedProvider for RuntimeProvider {
     async fn pause_retained(&self, id: &str) -> Result<(), ProviderError> {
         self.provider.sleep(id).await.map(|_| ())
     }
+    fn completes_sleep(&self, state: &MachineState, memory: bool) -> bool {
+        self.provider.completes_sleep(state, memory)
+    }
     async fn wake_retained(&self, id: &str, _: &MachineState) -> Result<(), ProviderError> {
         self.provider.resume(id, 86400).await.map(|_| ())
     }
@@ -602,7 +618,7 @@ impl RetainedProvider for RuntimeProvider {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let command = super::lifecycle::retained_launch_command(
             layout.run_as_task(),
-            layout.launcher(),
+            &layout.launcher(),
             d,
             workspace,
             api,
@@ -626,7 +642,7 @@ impl RetainedProvider for RuntimeProvider {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let command = super::lifecycle::retained_launch_command(
             layout.run_as_task(),
-            layout.launcher(),
+            &layout.launcher(),
             d,
             workspace,
             api,
@@ -710,10 +726,10 @@ impl super::recovery::RecoveryProvider for RuntimeProvider {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());
         let command = super::recovery::capture_status_command(
             layout.run_as_task(),
-            layout.recovery_status_root(),
+            &layout.recovery_status_root(),
             operation,
         );
-        super::recovery::capture_status(&self.provider.execute(id, &command).await?)
+        super::recovery::capture_status(&self.provider.execute(id, &command).await?, id)
     }
     async fn stop_capture(&self, id: &str, operation: &str) -> Result<(), ProviderError> {
         let layout = super::machine_layout::Layout::for_provider(self.provider.id());

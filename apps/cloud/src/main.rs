@@ -37,6 +37,17 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Explicitly establish the first owner for an existing ownerless workspace.
+    WorkspaceOwnerBootstrap {
+        #[arg(long)]
+        organization: String,
+        #[arg(long)]
+        membership: String,
+        #[arg(long, default_value = "admin")]
+        expected_role: String,
+        #[arg(long)]
+        reason: String,
+    },
     /// Discover actual selected-account Codex models; staging authority operator only.
     DiscoverCodexModels {
         #[arg(long)]
@@ -206,6 +217,31 @@ enum Command {
         #[arg(long)]
         expected_revision: i64,
     },
+    /// Preview or apply reviewed workspace terms (price, interval, included machine
+    /// minutes per month, capabilities) and canonical subscription changes.
+    BillingAgreement {
+        #[arg(long)]
+        owner: String,
+        #[arg(long)]
+        terms: Option<std::path::PathBuf>,
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+    },
+    /// Transfer drained personal host records to a workspace, preserving native wallet identity.
+    BillingWorkspaceCutover {
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        workspace: String,
+        #[arg(long)]
+        idempotency_key: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+        #[arg(long, default_value_t = false)]
+        writers_drained: bool,
+    },
     /// Enroll one owned account; adoption keeps customer/subscription IDs and invoice credit.
     BillingEnroll {
         #[arg(long)]
@@ -281,12 +317,35 @@ async fn main() -> Result<()> {
             },
         )
         .init();
+    #[cfg(feature = "local-acceptance")]
+    zuse_cloud::local_acceptance::validate_environment()?;
     let args = Args::parse();
     match args.command.unwrap_or(Command::Serve) {
+        Command::WorkspaceOwnerBootstrap {
+            organization,
+            membership,
+            expected_role,
+            reason,
+        } => {
+            let config = Config::from_env()?;
+            let db = process_db(&config.database_url, Role::Operator).await?;
+            let store = Store::from_pool(db.pool.clone())
+                .with_github_organization_authority(&config, db.pool.clone())?;
+            store
+                .bootstrap_workspace_owner(&organization, &membership, &expected_role, &reason)
+                .await
+                .map_err(|error| anyhow::anyhow!("{}", error.code))?;
+            println!(
+                "{}",
+                serde_json::json!({"organizationId":organization,"membershipId":membership,"ownerBootstrapped":true})
+            );
+        }
         command @ (Command::BillingCatalog { .. }
         | Command::BillingEnroll { .. }
         | Command::BillingOperation { .. }
-        | Command::BillingCredit { .. }) => {
+        | Command::BillingCredit { .. }
+        | Command::BillingAgreement { .. }
+        | Command::BillingWorkspaceCutover { .. }) => {
             let url = env::var("ZUSE_CLOUD_DATABASE_URL")
                 .context("ZUSE_CLOUD_DATABASE_URL is required")?;
             let accounts =
@@ -305,6 +364,85 @@ async fn main() -> Result<()> {
                 }
             }
             let result = match command {
+                Command::BillingWorkspaceCutover {
+                    source,
+                    workspace,
+                    idempotency_key,
+                    reason,
+                    apply,
+                    writers_drained,
+                } => {
+                    anyhow::ensure!(
+                        !apply || writers_drained,
+                        "Cutover requires --writers-drained after all previous writers are stopped"
+                    );
+                    if let Ok(encoded) = env::var("CLOUD_DATA_ENCRYPTION_KEY")
+                        .or_else(|_| env::var("CLOUD_CREDENTIAL_VAULT_KEY"))
+                    {
+                        control = control.with_workspace_cutover_key(
+                            zuse_cloud::crypto::MasterKey::parse(&encoded).map_err(|_| {
+                                anyhow::anyhow!("Invalid cutover data encryption key")
+                            })?,
+                        );
+                    }
+                    let org = workspace
+                        .strip_prefix("organization:")
+                        .context("--workspace must be organization:<id>")?;
+                    use zuse_cloud::auth::Identity as _;
+                    let config = zuse_cloud::config::Config::from_env()?;
+                    let identity = zuse_cloud::auth::WorkosIdentity::new(&config)?;
+                    let member = identity
+                        .membership(&source, org)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{}", e.code))?;
+                    anyhow::ensure!(
+                        member.status == "active"
+                            && matches!(
+                                member.role.slug.as_str(),
+                                "owner" | "admin" | "developer" | "member"
+                            )
+                            && member.user_id == source
+                            && member.organization_id == org,
+                        "Source user must be an active member of destination workspace"
+                    );
+                    control = control.with_workspace_cutover_github_from_env(
+                        zuse_cloud::access::Access {
+                            actor: zuse_cloud::auth::Principal {
+                                account_id: source.clone(),
+                            },
+                            scope: zuse_cloud::access::Scope::Organization {
+                                organization_id: org.to_owned(),
+                            },
+                            owner_id: workspace.clone(),
+                            membership: Some(member.clone()),
+                        },
+                    )?;
+                    control
+                        .cutover_workspace_billing(
+                            &source,
+                            &workspace,
+                            &member.id,
+                            &idempotency_key,
+                            &reason,
+                            apply,
+                            now_ms(),
+                        )
+                        .await
+                }
+                Command::BillingAgreement {
+                    owner,
+                    terms,
+                    apply,
+                } => match terms {
+                    Some(path) => {
+                        let request = serde_json::from_slice(&std::fs::read(path)?)?;
+                        control
+                            .assign_workspace_agreement(&owner, request, !apply, now_ms())
+                            .await
+                    }
+                    None if !apply => control.inspect_workspace_agreement(&owner, now_ms()).await,
+                    None => anyhow::bail!("--apply requires --terms"),
+                },
                 Command::BillingCatalog {
                     catalog,
                     expected_revision,
@@ -541,6 +679,8 @@ async fn main() -> Result<()> {
             release
                 .validate()
                 .map_err(|e| anyhow::anyhow!("{}", e.code))?;
+            #[cfg(feature = "local-acceptance")]
+            zuse_cloud::local_acceptance::verify_registration(&bytes)?;
             let url = env::var("ZUSE_CLOUD_RELEASE_DATABASE_URL")
                 .context("Registration requires explicit ZUSE_CLOUD_RELEASE_DATABASE_URL with operator permissions")?;
             release
@@ -867,6 +1007,16 @@ async fn main() -> Result<()> {
             }
         }
         Command::BillingWorker { once } => {
+            #[cfg(feature = "local-acceptance")]
+            let fixture_settlement_time = env::var("ZUSE_LOCAL_SETTLE_AT_MS")
+                .ok()
+                .map(|time| time.parse::<i64>())
+                .transpose()?;
+            #[cfg(feature = "local-acceptance")]
+            anyhow::ensure!(
+                fixture_settlement_time.is_none() || once,
+                "Local settlement requires --once"
+            );
             let settings = zuse_cloud::billing::MeterExportConfig::from_env()?;
             let settlement = zuse_cloud::billing::BoxdSettlementConfig::from_env()?;
             let storage = zuse_cloud::billing::SnapshotSettlementConfig::from_env()?;
@@ -905,10 +1055,11 @@ async fn main() -> Result<()> {
                 None
             };
             let provider = if settlement.is_some() {
-                Some(managed_boxd(
-                    "Boxd settlement",
-                    "Invalid Boxd settlement configuration",
-                )?)
+                let provider =
+                    managed_boxd("Boxd settlement", "Invalid Boxd settlement configuration")?;
+                #[cfg(feature = "local-acceptance")]
+                let provider = provider.with_local_usage_endpoint()?;
+                Some(provider)
             } else {
                 None
             };
@@ -953,8 +1104,11 @@ async fn main() -> Result<()> {
                         }
                     }
                     if let (Some(provider), Some(config)) = (&provider, settlement) {
+                        let settlement_time = now_ms();
+                        #[cfg(feature = "local-acceptance")]
+                        let settlement_time = fixture_settlement_time.unwrap_or(settlement_time);
                         match control
-                            .settle_boxd_once(provider, config, now_ms(), pass)
+                            .settle_boxd_once(provider, config, settlement_time, pass)
                             .await
                         {
                             Ok(report) => {
@@ -975,8 +1129,8 @@ async fn main() -> Result<()> {
                     retry = latest_pending.then(|| retry.map_or(0, |n| n.saturating_add(1)));
                     next_settlement = schedule::next_settlement(now_ms(), retry);
                 }
-                // Right after settlement: debit new compute charges from the
-                // shared wallet and recompute the spending hold.
+                // Right after settlement: embedded billing engine work and
+                // subscription projection.
                 let mut more = false;
                 match control.native_maintenance().await {
                     Ok(report) => {
@@ -1070,9 +1224,11 @@ async fn main() -> Result<()> {
             }
         }
         Command::AutomationWorker { once } => {
-            writable_runtime(Role::Worker)
-                .await?
-                .0
+            let (runtime, db) = writable_runtime(Role::Worker).await?;
+            if env::var("ZUSE_WORKSPACE_AUTOMATIONS").as_deref() == Ok("1") {
+                configure_worker_scope(&runtime, &db)?;
+            }
+            runtime
                 .automation_worker(once)
                 .await
                 .map_err(|e| anyhow::anyhow!("{}", e.code))?;
@@ -1083,7 +1239,11 @@ async fn main() -> Result<()> {
             poll_interval_ms,
         } => {
             let (runtime, db) = writable_runtime(Role::Worker).await?;
+            configure_worker_scope(&runtime, &db)?;
+            #[cfg(not(feature = "local-acceptance"))]
             let registry = Arc::new(zuse_cloud::providers::registry::Registry::from_environment());
+            #[cfg(feature = "local-acceptance")]
+            let registry = Arc::new(zuse_cloud::local_acceptance::registry()?);
             if let Err(error) = runtime.configure_public_project_preparation().await {
                 tracing::warn!(
                     code = error.code,
@@ -1480,7 +1640,7 @@ async fn main() -> Result<()> {
                             zuse_cloud::events::hint::send();
                         }
                         // Sleep until the earliest computer's idle deadline. A
-                        // shared-credit hold wakes the loop with NOTIFY; a newly
+                        // billing or member hold wakes the loop with NOTIFY; a newly
                         // idle-eligible computer's deadline is at least the idle
                         // timeout away, which the bounded sweep never misses.
                         Ok(false) => {
@@ -1825,7 +1985,7 @@ async fn main() -> Result<()> {
             }
             store = store
                 .with_native_github_from_env(runtime.as_ref().map(|runtime| runtime.shared_pool()))?
-                .with_github_organization_authority(&config)?;
+                .with_github_organization_authority(&config, db.pool.clone())?;
             let project_accounts =
                 zuse_cloud::access_policy::Accounts::from_env("ZUSE_CLOUD_PROJECT_WRITE_ACCOUNTS")?;
             if !project_accounts.is_empty() {
@@ -1966,6 +2126,31 @@ async fn main() -> Result<()> {
             if let Some(deletions) = state.store.account_deletions.clone() {
                 tokio::spawn(deletions.run(state.clone()));
             }
+            let administration_state = state.clone();
+            let membership_store = state.store.clone();
+            let membership_runtime = state.runtime.clone();
+            let membership_worker = tokio::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    interval.tick().await;
+                    if let Err(error) = administration_state
+                        .reconcile_workspace_administration()
+                        .await
+                    {
+                        tracing::warn!(
+                            code = error.code,
+                            "Workspace administration recovery deferred"
+                        );
+                    }
+                    if let Err(error) = membership_store
+                        .reconcile_workspace_memberships(membership_runtime.as_deref())
+                        .await
+                    {
+                        tracing::warn!(code = error.code, "Workspace membership recovery deferred");
+                    }
+                }
+            });
             let billing_shutdown = state.store.clone();
             let origins = config
                 .allowed_origins
@@ -2002,13 +2187,16 @@ async fn main() -> Result<()> {
             let pull_request_worker =
                 zuse_cloud::github::native::PullRequestWorker::new(&state_for_pull_requests)
                     .map(|worker| worker.start());
-            axum_serve(listener, app).await?;
+            let served = axum_serve(listener, app).await;
+            membership_worker.abort();
+            let _ = membership_worker.await;
             if let Some(worker) = pull_request_worker {
                 worker.abort();
             }
             if let Some(worker) = slack_worker {
                 worker.abort();
             }
+            served?;
             billing_shutdown
                 .close_native_billing()
                 .await
@@ -2106,6 +2294,19 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+fn configure_worker_scope(runtime: &RuntimeControl, db: &ProcessDb) -> Result<()> {
+    if env::var("ORGANIZATION_WORKSPACES_ENABLED").as_deref() != Ok("true") {
+        return Ok(());
+    }
+    let config = Config::from_env()?;
+    runtime
+        .configure_scope_authority(
+            WorkosIdentity::new(&config)?,
+            zuse_cloud::github::native::NativeGithub::from_env(db.pool.clone())?,
+            config.organization_ids,
+        )
+        .map_err(|error| anyhow::anyhow!("{}", error.code))
 }
 async fn writable_runtime(role: Role) -> Result<(Arc<RuntimeControl>, ProcessDb)> {
     let settings = RuntimeConfig::from_env()?

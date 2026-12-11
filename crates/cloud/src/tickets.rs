@@ -19,6 +19,42 @@ pub struct TicketSigner {
 }
 
 impl TicketSigner {
+    /// A purpose-specific inference credential never authenticates workspace RPCs.
+    pub(crate) fn model_proxy(&self, mut claims: Value, now: i64) -> Result<String, ApiError> {
+        claims["iss"] = json!(self.issuer());
+        claims["aud"] = json!("zuse-model-proxy");
+        claims["iat"] = json!(now / 1000);
+        claims["exp"] = json!(now / 1000 + 900);
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.typ = Some("model-proxy+jwt".into());
+        jsonwebtoken::encode(&header, &claims, &self.key)
+            .map(|token| format!("zuse-model.{token}"))
+            .map_err(|_| ApiError::unavailable("model_proxy_sign_failed"))
+    }
+    pub(crate) fn verify_model_proxy(&self, token: &str, now: i64) -> Result<Value, ApiError> {
+        let rejected = || ApiError::unauthorized("model_proxy_rejected");
+        let token = token
+            .strip_prefix("zuse-model.")
+            .filter(|s| s.len() <= 16384)
+            .ok_or_else(rejected)?;
+        let mut validation = jsonwebtoken::Validation::new(Algorithm::EdDSA);
+        validation.set_issuer(&[self.issuer()]);
+        validation.set_audience(&["zuse-model-proxy"]);
+        validation.validate_exp = false;
+        let decoded = jsonwebtoken::decode::<Value>(token, &self.verify, &validation)
+            .map_err(|_| rejected())?;
+        let issued = decoded.claims["iat"].as_i64().ok_or_else(rejected)?;
+        let expiry = decoded.claims["exp"].as_i64().ok_or_else(rejected)?;
+        if decoded.header.typ.as_deref() != Some("model-proxy+jwt")
+            || issued > now / 1000 + 30
+            || expiry <= now / 1000
+            || expiry <= issued
+            || expiry - issued > 900
+        {
+            return Err(rejected());
+        }
+        Ok(decoded.claims)
+    }
     pub fn device_connection_token(
         &self,
         account: &str,
@@ -401,6 +437,39 @@ pub fn verify_renewal_proof(
 #[cfg(test)]
 mod issuer_tests {
     use super::*;
+    #[test]
+    fn inference_credentials_cannot_authenticate_device_or_gateway_operations() {
+        let key = SigningKey::from_bytes(&[44; 32]);
+        let jwk = json!({"kty":"OKP","crv":"Ed25519","d":URL_SAFE_NO_PAD.encode([44;32]),"x":URL_SAFE_NO_PAD.encode(key.verifying_key().as_bytes())});
+        let signer = TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test").unwrap();
+        let token = signer
+            .model_proxy(json!({"task":"task","provider":"claude"}), 1_000_000)
+            .unwrap();
+        assert_eq!(
+            signer.verify_model_proxy(&token, 1_001_000).unwrap()["task"],
+            "task"
+        );
+        assert!(signer.verify_model_proxy(&token, 1_900_000).is_err());
+        assert!(
+            signer
+                .verify_device_access(&token, "connect", 1_001_000)
+                .is_err()
+        );
+        assert!(signer.verify_checkout(&token, 1_001_000).is_err());
+        assert!(
+            signer
+                .verify_gateway(&token, "task", GATEWAY_PROTOCOL, 1_001_000)
+                .is_err()
+        );
+        let device = signer
+            .device_access_token("actor", &"x".repeat(43), 1_000_000)
+            .unwrap();
+        assert!(
+            signer
+                .verify_model_proxy(&format!("zuse-model.{device}"), 1_001_000)
+                .is_err()
+        );
+    }
     #[test]
     fn device_access_tokens_are_scoped_expiring_and_bound_to_the_mint() {
         fn signer(seed: u8) -> TicketSigner {

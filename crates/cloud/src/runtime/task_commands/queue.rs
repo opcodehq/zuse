@@ -326,6 +326,13 @@ impl RuntimeControl {
         let id = required(workspace, "workspace_id")?;
         let owner = &access.owner_id;
         let session = &request.session_id;
+        // A chat being handed off took its queue along, or has moved: a new
+        // message here would be left behind.
+        if matches!(request.action, wire::Action::Queue { .. })
+            && let Some(code) = crate::runtime::handoff::fence_tx(tx, id, session, now).await?
+        {
+            return Err(ApiError::conflict(code));
+        }
         let mut queue = PgQueue::new(self, tx, workspace, access, session, now);
         let queue = &mut queue;
         let version = |revision: &i64| revision.to_string();

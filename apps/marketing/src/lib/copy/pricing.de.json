@@ -1,0 +1,141 @@
+{
+	"metaTitle": "Preise: lokale und Cloud-Coding-Agenten",
+	"metaDescription": "Lokal kostenlos während der Beta. Cloud kostet 1 $ in der ersten Woche, dann 20 $/Monat oder 50 $/Monat für Cloud Max. Eigene Agenten-Abos inklusive.",
+	"eyebrow": "Preise / Eigene Agenten mitbringen",
+	"titleLine": "Lokal kostenlos während der Beta.",
+	"titleAccent": "Cloud kostet 1 $, dann 20 $/Monat oder 50 $ für Cloud Max.",
+	"description": "Maschinenminuten gelten nur für Cloud-Computer. Bringen Sie Ihre eigenen Agenten-Abos mit – Zuse berechnet nie Modell-Tokens.",
+	"plans": [
+		{
+			"name": "Free",
+			"audience": "Für Ihren eigenen Computer",
+			"price": "$0",
+			"period": "während der Beta",
+			"features": [
+				"Agenten auf Ihrem eigenen Computer",
+				"Ihre eigenen Abos und Schlüssel",
+				"Parallele Chats und Worktrees",
+				"Lokale Dateien, Terminal und Diff-Review",
+				"Open-Source-Desktop-App"
+			],
+			"cta": "Kostenlos herunterladen",
+			"note": "macOS, Windows und Linux",
+			"featured": false
+		},
+		{
+			"name": "Cloud",
+			"audience": "Für den Einstieg",
+			"price": "$1",
+			"period": "erste Woche, dann 20 $/Monat",
+			"features": [
+				"8.400 Maschinenminuten in der ersten Woche",
+				"Danach 33.600 Maschinenminuten pro Monat (etwa 140 Stunden)",
+				"Standard-Computer, 4 vCPU / 16 GB",
+				"Danach nutzungsbasiert zum selben Preis",
+				"Standardlimit von 25 $ pro Monat, von Ihnen einstellbar"
+			],
+			"cta": "Für 1 $ starten",
+			"note": "Abo nach dem Download in der App abschließen",
+			"featured": true
+		},
+		{
+			"name": "Cloud Max",
+			"audience": "Für intensive, parallele Nutzung",
+			"price": "$50",
+			"period": "/ Monat",
+			"features": [
+				"84.000 Maschinenminuten pro Monat (etwa 350 Stunden)",
+				"Standard- und Large-Computer, bis zu 8 vCPU / 32 GB",
+				"Danach nutzungsbasiert zum selben Preis",
+				"Standardlimit von 25 $ pro Monat, von Ihnen einstellbar"
+			],
+			"cta": "Cloud Max holen",
+			"note": "Abo nach dem Download in der App abschließen",
+			"featured": false
+		}
+	],
+	"badge": "1 $ erste Woche",
+	"enterpriseEyebrow": "Für Teams",
+	"enterpriseTitle": "Enterprise",
+	"enterpriseBody": "Mehr Maschinenminuten, größere Computer, Rechnungsstellung und Support für Ihr Team.",
+	"enterpriseCta": "Termin buchen",
+	"costsTitle": "Wofür Sie bezahlen",
+	"costs": [
+		{
+			"title": "0 $ für KI-Tokens",
+			"body": "Nutzen Sie Ihre eigenen Abos für Claude, ChatGPT und andere oder API-Schlüssel. Maschinenminuten decken nie Modell-Tokens ab."
+		},
+		{
+			"title": "0 % Aufschlag",
+			"body": "Minuten über Ihrem Kontingent kosten genauso viel wie die enthaltenen: 20 $ pro 33.600."
+		},
+		{
+			"title": "Nur aktive Zeit zählt",
+			"body": "Ein Computer schläft nach etwa 10 ruhigen Minuten ein und wacht auf, sobald Sie eine Nachricht senden. Schlafende Computer verbrauchen keine Minuten."
+		}
+	],
+	"minuteNote": "Eine Maschinenminute ist eine Minute auf einem Computer mit 1 vCPU / 4 GB. Ein Standard-Computer mit 4 vCPU / 16 GB verbraucht 4 pro aktiver Minute, ein Large-Computer mit 8 vCPU / 32 GB verbraucht 8. Cloud-Preise in USD, zuzüglich anfallender Steuern.",
+	"planLabel": "Plan",
+	"columns": [
+		"Free",
+		"Cloud",
+		"Cloud Max",
+		"Enterprise"
+	],
+	"comparison": [
+		[
+			"Maschinenminuten pro Monat",
+			"—",
+			"33.600",
+			"84.000",
+			"Mehr"
+		],
+		[
+			"Erste Woche für 1 $",
+			"—",
+			"Ja",
+			"—",
+			"—"
+		],
+		[
+			"Größter Computer",
+			"Ihr eigener",
+			"4 vCPU / 16 GB",
+			"8 vCPU / 32 GB",
+			"Größer"
+		],
+		[
+			"Nutzungsbasiert",
+			"—",
+			"Ja",
+			"Ja",
+			"Ja"
+		],
+		[
+			"Rechnungsstellung",
+			"—",
+			"—",
+			"—",
+			"Ja"
+		]
+	],
+	"breadcrumb": "Preise",
+	"plansLabel": "Pläne",
+	"calculatorTitle": "Wie viele Minuten brauchen Sie?",
+	"calculatorBody": "Stellen Sie die Regler so ein, wie Sie arbeiten. Nur aktive Zeit zählt.",
+	"calculator": {
+		"agents": "Gleichzeitig aktive Agenten",
+		"hours": "Aktive Stunden pro Agent und Arbeitstag",
+		"hoursValue": "{v} h",
+		"size": "Computergröße",
+		"assumption": "Annahme: 22 Arbeitstage pro Monat. Schlafende Computer verbrauchen keine Minuten.",
+		"estimate": "Sie bräuchten etwa",
+		"unit": "Maschinenminuten pro Monat",
+		"bestFit": "Passt am besten",
+		"perMonth": " / Monat",
+		"overage": "Enthält {included} Minuten, plus {over} nutzungsbasiert zum selben Preis.",
+		"fits": "Passt in die {included} enthaltenen Minuten.",
+		"numberLocale": "de-DE"
+	},
+	"compareTitle": "Pläne vergleichen"
+}

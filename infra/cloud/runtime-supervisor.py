@@ -620,6 +620,20 @@ def main():
     if not request['retained']:request['bootTokenFile']=os.environ.get('ZUSE_RUNTIME_BOOT_TOKEN_FILE')
     result=rpc(args.data_dir,request);require(result.get('status')=='accepted','runtime_supervisor_not_accepted')
 
+REASON=re.compile(r'[a-z][a-z0-9_-]{0,63}\Z')
+
+def refusal(error):
+    """The one stderr line a refused client call exits with. The server logs
+    it as the launch failure reason, so a refusal names its code
+    (`runtime_supervisor_runtime_not_quiesced`, `supervisor_recovery_cancelled`)
+    and nothing else ever ends the output, not even a traceback."""
+    if isinstance(error,Rejected) and REASON.match(str(error)):return str(error)
+    if isinstance(error,(Rejected,OSError,ValueError,subprocess.SubprocessError)):return 'runtime_supervisor_handoff_failed'
+    return 'runtime_supervisor_client_failed'
+
 if __name__=='__main__':
     try:main()
-    except (Rejected,OSError,ValueError,subprocess.SubprocessError):raise SystemExit('runtime_supervisor_handoff_failed') from None
+    except Exception as error:
+        # The long-lived server keeps its traceback for its own log.
+        if 'serve' in sys.argv[1:] and not isinstance(error,Rejected):raise
+        raise SystemExit(refusal(error)) from None

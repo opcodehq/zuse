@@ -175,6 +175,13 @@ impl ChatRuntime {
         self.runs.any_active()
     }
 
+    /// The background work every live runtime holds beside its turns
+    /// (background subagents, tasks and shells), with its last progress.
+    /// `None` when there is none.
+    pub fn background_work(&self) -> Option<crate::BackgroundWork> {
+        self.runs.background_work()
+    }
+
     /// When the chat's run last proved it is alive. `None` without a run.
     pub fn run_alive_at(&self, chat: &str) -> Option<i64> {
         self.runs.run_alive_at(chat)

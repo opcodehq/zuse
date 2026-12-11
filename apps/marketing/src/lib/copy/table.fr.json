@@ -1,0 +1,105 @@
+{
+	"all": "Tous",
+	"categories": {
+		"Cloud agent": "Agent cloud",
+		"Agent workspace": "Espace de travail pour agents",
+		"Terminal agent": "Agent en terminal",
+		"IDE agent": "Agent d'IDE",
+		"App builder": "Générateur d'apps",
+		"Code review": "Revue de code",
+		"Task runner": "Exécuteur de tâches",
+		"Multi-agent swarm": "Essaim multi-agents"
+	},
+	"features": {
+		"cloud": {
+			"short": "Cloud",
+			"long": "Agents hébergés dans le cloud",
+			"filter": "Agents hébergés dans le cloud"
+		},
+		"remote": {
+			"short": "Distant",
+			"long": "S'exécute sur votre propre machine distante, via SSH ou auto-hébergé",
+			"filter": "S'exécute sur votre propre machine distante"
+		},
+		"orchestration": {
+			"short": "Parallèle",
+			"long": "Multi-agents ou agents en parallèle",
+			"filter": "Multi-agents ou agents en parallèle"
+		},
+		"byo": {
+			"short": "BYO",
+			"long": "Utilisez votre propre abonnement ou clé API",
+			"filter": "Utilisez votre propre abonnement ou clé API"
+		},
+		"mcp": {
+			"short": "MCP",
+			"long": "Prise en charge du Model Context Protocol",
+			"filter": "Prise en charge du Model Context Protocol"
+		},
+		"plugins": {
+			"short": "Plugins",
+			"long": "Plugins ou extensions",
+			"filter": "Plugins ou extensions"
+		}
+	},
+	"web": "Web",
+	"sort": {
+		"default": "Catégorie",
+		"reputation": "Réputation",
+		"name": "Nom",
+		"agents": "Agents pris en charge",
+		"since": "Plus récents"
+	},
+	"yes": "Oui",
+	"no": "Non",
+	"notVerified": "non vérifié",
+	"openSourceFilter": "Open source",
+	"freeCloudTier": "Offre cloud gratuite",
+	"handTitle": "Tarifs et fonctionnalités issus du site du produit",
+	"hand": "Source éditeur",
+	"anyAcpSuffix": ", tout agent ACP",
+	"anyAcp": "Tout agent ACP",
+	"details": "Détails",
+	"integrations": "Intégrations citées :",
+	"githubStars": "Étoiles GitHub",
+	"hnStories": "Articles Hacker News",
+	"lastPush": "Dernier push",
+	"sinceNote": "Depuis :",
+	"sources": "Sources :",
+	"searchLabel": "Rechercher un produit",
+	"searchPlaceholder": "Nom, agent ou description",
+	"sortLabel": "Trier",
+	"column": "Colonne",
+	"hideStale": "Masquer les produits archivés, inactifs ou arrêtés",
+	"showing": "{shown} sur {total} affichés",
+	"categoriesAria": "Catégories",
+	"tableAria": "Tableau comparatif, défilement horizontal",
+	"headers": {
+		"product": "Produit",
+		"category": "Catégorie",
+		"agents": "Agents",
+		"agentsTitle": "Agents ou harnais cités par le produit dans sa documentation",
+		"license": "Open source",
+		"licenseTitle": "Licence open source",
+		"price": "Prix",
+		"freeCloud": "Cloud gratuit",
+		"freeCloudTitle": "Peut-on exécuter des agents cloud hébergés pour 0 $ ?",
+		"reputation": "Réputation",
+		"reputationTitle": "De 0 à 100, voir la méthode ci-dessous",
+		"since": "Depuis",
+		"notes": "Remarques"
+	},
+	"period": ".",
+	"featuresGroup": "Fonctionnalités",
+	"platformsGroup": "Plateformes",
+	"resetAll": "Tout réinitialiser",
+	"clearSearch": "Effacer la recherche",
+	"emptyTitle": "Aucun produit ne correspond",
+	"emptyBody": "Essayez avec moins de filtres ou une recherche plus courte.",
+	"stats": {
+		"tools": "Outils comparés",
+		"hand": "Source éditeur",
+		"categories": "Catégories",
+		"checked": "Mis à jour"
+	}
+}

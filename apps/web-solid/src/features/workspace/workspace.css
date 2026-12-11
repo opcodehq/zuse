@@ -298,6 +298,8 @@
 .ws-diff-comment .ws-markdown h3 { margin: 0 0 4px; font-size: var(--text-sm); }
 .ws-diff-line[data-kind="del"] { background: color-mix(in srgb, var(--danger) 11%, transparent); }
 .ws-diff-line[data-kind="meta"] { color: var(--text-faint); }
+.ws-diff-line[data-kind="add"] .ws-diff-word { background: color-mix(in srgb, var(--success) 28%, transparent); border-radius: 2px; }
+.ws-diff-line[data-kind="del"] .ws-diff-word { background: color-mix(in srgb, var(--danger) 28%, transparent); border-radius: 2px; }
 .ws-diff-no { width: 44px; flex-shrink: 0; padding-right: 8px; text-align: right; color: var(--text-faint); user-select: none; font-variant-numeric: tabular-nums; }
 .ws-diff-line[data-kind="add"] .ws-diff-no { color: color-mix(in srgb, var(--success) 80%, var(--text-faint)); }
 .ws-diff-line[data-kind="del"] .ws-diff-no { color: color-mix(in srgb, var(--danger) 80%, var(--text-faint)); }
@@ -374,6 +376,12 @@
 .ws-pr-row:hover, .ws-pr-row:focus-visible { background: color-mix(in srgb, var(--text) 4%, transparent); }
 .ws-pr-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .ws-pr-row-title { font-size: var(--text-sm); display: flex; align-items: center; }
+.ws-linked-pr-list { padding: 4px 8px; }
+.ws-linked-pr-row { align-items: center; flex-wrap: nowrap; height: 36px; padding: 0 8px; gap: 8px; border-radius: 6px; }
+.ws-linked-pr-row > :not(.ws-linked-pr-title) { flex-shrink: 0; }
+.ws-linked-pr-number { color: var(--text-muted); font-size: var(--text-xs); }
+.ws-linked-pr-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); }
+.ws-linked-pr-row > .ws-diffstat { margin-left: 8px; }
 .ws-pr-more { display: flex; justify-content: center; padding: 8px; }
 .ws-ci[data-tone="danger"] { color: var(--danger); }
 .ws-ci[data-tone="success"] { color: var(--success); }
@@ -523,6 +531,7 @@
 .ws-topbar-conversations .t-tab-strip { flex: 0 1 auto; }
 
 .ws-bottom-terminal { position: relative; display: flex; flex: none; min-height: 160px; max-height: calc(100dvh - 240px); border-top: 1px solid var(--border); }
+.ws-bottom-terminal[hidden] { display: none; }
 .ws-bottom-terminal > .ws-terminal { flex: 1; min-width: 0; }
 .ws-terminal-seam { position: absolute; z-index: 5; top: -5px; left: 0; right: 0; height: 10px; cursor: row-resize; touch-action: none; }
 .ws-terminal-seam::after { content: ""; position: absolute; top: 4px; left: 0; right: 0; height: 2px; background: transparent; }
@@ -535,6 +544,17 @@
 
 .ws-download-error { color: var(--danger); font-size: 12px; max-width: 250px; overflow-wrap: anywhere; }
 
+.ws-publications { flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; max-height: 42%; overflow-y: auto; border-bottom: 1px solid var(--border); }
+.ws-publications-heading, .ws-publication-description, .ws-publication-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ws-publications-heading { justify-content: space-between; }
+.ws-publish-form { display: flex; gap: 6px; flex-wrap: wrap; }
+.ws-publish-form input { flex: 1 1 140px; min-width: 0; border: 1px solid var(--border); border-radius: 5px; padding: 5px 7px; }
+.ws-publication-row { display: flex; flex-direction: column; gap: 3px; padding-top: 7px; border-top: 1px solid var(--border); }
+.ws-publication-description strong { max-width: 100%; }
+.ws-publication-badge { font-size: 11px; color: var(--text-muted); border: 1px solid var(--border); border-radius: 4px; padding: 1px 4px; }
+.ws-publication-versions { display: flex; flex-direction: column; gap: 4px; padding: 4px 6px; background: var(--shell); border-radius: 4px; }
+.ws-cloud-previews { max-height: 25%; }
+.pc-page .ws-publications { max-height: none; border: 1px solid var(--border); border-radius: 6px; }
 /* Pull request patch (@pierre/diffs). Variables pass through its shadow DOM; thread cards are slotted. */
 .pd-scroll {
   flex: 1; min-height: 0; overflow: auto; outline: none;
@@ -559,3 +579,16 @@
 .pd-comment + .pd-comment { border-top: 1px solid var(--border); }
 .pd-comment header { display: flex; align-items: baseline; gap: 6px; margin-bottom: 4px; }
 .pd-comment .ws-markdown h3 { margin: 0 0 4px; font-size: var(--text-sm); }
+
+/* Add panel → pull request picker, shared by local and cloud conversations. */
+.ws-add-menu { width: 224px; padding: 4px; }
+.ws-add-menu[data-pr-picker="true"] { width: min(420px, calc(100vw - 24px)); }
+.ws-add-menu-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 6px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--text); text-align: left; font-size: var(--text-sm); cursor: pointer; }
+.ws-add-menu-row:hover, .ws-add-menu-row:focus-visible { background: var(--hover); outline: none; }
+.ws-add-menu-row > :not(.ws-grow) { flex-shrink: 0; }
+.ws-add-menu-row .ws-grow { min-width: 0; }
+.ws-pr-picker-back { font-weight: 500; }
+.ws-pr-picker-search { display: block; width: calc(100% - 8px); margin: 4px; padding: 8px 4px; border: 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); border-radius: 0; outline: none; color: var(--text); background: transparent; font-size: var(--text-sm); }
+.ws-pr-picker-list { max-height: 360px; overflow: auto; padding-top: 4px; }
+
+input.ws-pr-picker-search:focus-visible { outline: none; border-bottom-color: var(--accent); box-shadow: 0 1px 0 var(--accent); }

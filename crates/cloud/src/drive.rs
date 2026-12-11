@@ -12,11 +12,10 @@
 //! An item's sharing policy is its own or, when NULL, its nearest ancestor's.
 //! A top-level item always has one: new items are private to their creator.
 use crate::{
-    access::{Access, Permission},
+    access::{Access, Permission, SharingPolicy},
     crypto::MasterKey,
     error::ApiError,
     objects::{Objects, Presign},
-    sharing::SharingPolicy,
 };
 use futures::{StreamExt as _, TryStreamExt as _};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -183,19 +182,27 @@ impl<'a> Drive<'a> {
         Ok(rows.into_iter().map(|(row, _)| row.into()).collect())
     }
 
+    /// What `access` may do with an item whose nearest policy is `policy`:
+    /// the same check as a chat's, so one set of sharing rules covers both.
+    /// No access reads as not found, so items outside it stay invisible.
+    fn permission_under(
+        access: &Access,
+        owner: &str,
+        policy: Option<&serde_json::Value>,
+    ) -> Result<Permission, ApiError> {
+        access
+            .workspace_permission(owner, &serde_json::json!({ "sharingPolicy": policy }))
+            .map_err(|_| missing())
+    }
+
     /// What `access` may do with the first item of `chain`.
     fn permission(access: &Access, chain: &[Row]) -> Result<Permission, ApiError> {
         let owner = &chain.first().ok_or_else(missing)?.owner_id;
-        access
-            .permission(owner, || {
-                chain
-                    .iter()
-                    .find_map(|row| row.sharing.clone())
-                    .and_then(|policy| serde_json::from_value::<SharingPolicy>(policy).ok())
-                    .filter(SharingPolicy::is_valid)
-                    .ok_or_else(|| ApiError::forbidden("drive_sharing_policy_invalid"))
-            })
-            .map_err(|_| missing())
+        Self::permission_under(
+            access,
+            owner,
+            chain.iter().find_map(|row| row.sharing.as_ref()),
+        )
     }
 
     async fn authorized(
@@ -224,10 +231,14 @@ impl<'a> Drive<'a> {
             .as_ref()
             .map(|m| m.id.as_str())
             .unwrap_or(&access.actor.account_id);
-        Some(
-            serde_json::to_value(SharingPolicy::private(&access.actor.account_id, membership))
-                .expect("sharing policy serializes"),
-        )
+        Some(serde_json::json!({
+            "audience": "private",
+            "permission": "view",
+            "creatorSubject": access.actor.account_id,
+            "creatorMembershipId": membership,
+            "grants": [],
+            "revision": 1,
+        }))
     }
 
     async fn require_folder(
@@ -298,14 +309,8 @@ impl<'a> Drive<'a> {
         let mut items = vec![];
         for row in rows.into_iter().map(Row::from) {
             let chain: Vec<&Row> = std::iter::once(&row).chain(&ancestors).collect();
-            let policy = chain.iter().find_map(|r| r.sharing.clone());
-            let permission = access.permission(&row.owner_id, || {
-                policy
-                    .and_then(|p| serde_json::from_value::<SharingPolicy>(p).ok())
-                    .filter(SharingPolicy::is_valid)
-                    .ok_or_else(|| ApiError::forbidden("drive_sharing_policy_invalid"))
-            });
-            if let Ok(permission) = permission {
+            let policy = chain.iter().find_map(|r| r.sharing.as_ref());
+            if let Ok(permission) = Self::permission_under(access, &row.owner_id, policy) {
                 items.push(Self::item(row, permission));
             }
         }
@@ -828,7 +833,12 @@ impl<'a> Drive<'a> {
     ) -> Result<wire::Item, ApiError> {
         let mut tx = self.pool.begin().await?;
         let (chain, _) = self.authorized(&mut tx, access, item, true).await?;
-        if policy.as_ref().is_some_and(|p| !p.is_valid())
+        let valid = |p: &SharingPolicy| {
+            serde_json::to_value(p).ok().is_some_and(|p| {
+                SharingPolicy::parse(&serde_json::json!({ "sharingPolicy": p })).is_ok()
+            })
+        };
+        if policy.as_ref().is_some_and(|p| !valid(p))
             || (policy.is_none() && chain[0].parent_id.is_none())
         {
             return Err(invalid());

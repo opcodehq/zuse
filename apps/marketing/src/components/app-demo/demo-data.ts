@@ -270,6 +270,44 @@ export const SEED_THREADS: DemoThread[] = [
 	},
 ];
 
+/** A short finished chat, so the compact sidebar reads like a real workspace. */
+function quick(
+	id: string,
+	title: string,
+	project: string,
+	environment: Environment,
+	provider: Provider,
+	status: DemoThread["status"],
+	prompt: string,
+	reply: string,
+	diff?: { files: number; additions: number; deletions: number },
+	pr?: number,
+): DemoThread {
+	return {
+		id,
+		title,
+		project,
+		branch: `${project}/${id}`,
+		environment,
+		provider,
+		pr,
+		status,
+		turns: [
+			{ role: "user", text: prompt },
+			{ role: "assistant", seconds: 74, steps: [{ kind: "read", count: 6, detail: "src/" }], text: [reply], diff },
+		],
+	};
+}
+
+SEED_THREADS.push(
+	quick("model-picker", "Clean up the model picker", "zuse", "cloud", "claude", { time: "3m" }, "Group the model picker by provider.", "Grouped models by provider and moved fast models to the bottom of each group."),
+	quick("seo-automation", "Daily SEO automation", "zuse", "cloud", "codex", { time: "9m" }, "Set up a daily automation that checks our pages for broken meta tags.", "Added the automation. It runs at 8:00 and opens a PR when it finds problems.", { files: 4, additions: 1024, deletions: 234 }, 256),
+	quick("rate-limits", "Rate limit headers on the API", "server", "local", "codex", { time: "22m" }, "Return rate limit headers on every API response.", "Added X-RateLimit headers in the middleware with tests for each route group.", { files: 6, additions: 150, deletions: 5 }, 112),
+	quick("queue-retries", "Retry failed webhook jobs", "server", "cloud", "gemini", { time: "6h" }, "Failed webhook jobs should retry with backoff.", "Jobs now retry five times with exponential backoff, then move to the dead letter queue."),
+	quick("offline-feed", "Offline mode for the feed", "mobile", "local", "claude", { time: "47m" }, "Cache the feed so it works offline.", "The feed now reads from a local cache first and refreshes in the background.", { files: 9, additions: 3700, deletions: 2000 }, 87),
+	quick("android-port", "Port the iOS share sheet to Android", "mobile", "cloud", "opencode", { time: "1d" }, "Bring the iOS share sheet to Android.", "Built the Android share sheet with the same options and order as iOS."),
+);
+
 /** A short thread title from the first words of a prompt. */
 export function titleFromPrompt(prompt: string) {
 	const words = prompt.trim().replace(/\s+/g, " ").split(" ");

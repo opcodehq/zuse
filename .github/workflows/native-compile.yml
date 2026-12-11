@@ -24,6 +24,10 @@ on:
     secrets:
       HUGEICONS_LICENSE_KEY:
         required: false
+      # Read access to the private opcodehq/zuse-review repository. Without
+      # it the package ships without Zuse Review, which the app then hides.
+      ZUSE_REVIEW_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -43,10 +47,19 @@ jobs:
       RELEASE_TARGET: ${{ inputs.target }}
       RELEASE_PLATFORM: ${{ inputs.platform }}
       RELEASE_ARCH: ${{ inputs.arch }}
+      # Only whether the token exists; the token itself reaches the checkout
+      # step alone, never dependency build code.
+      BUNDLE_REVIEWER: ${{ secrets.ZUSE_REVIEW_TOKEN != '' }}
     steps:
+      # The maintainer's Mac (see mac-runner.yml) keeps its target directory
+      # between releases instead of restoring the GitHub cache.
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+          clean: ${{ inputs.os != 'zuse-mac' }}
+      - if: inputs.os == 'zuse-mac'
+        name: Remove the previous run's files except build output
+        run: git clean -ffdx -e /target/ -e /target-review/
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -63,6 +76,7 @@ jobs:
       # shared-key omits the caller job name: main prebuilds and tagged releases
       # restore the same default-branch cache, isolated by target and toolchain.
       - uses: Swatinem/rust-cache@v2
+        if: inputs.os != 'zuse-mac'
         with:
           shared-key: release-native-${{ inputs.target }}
           env-vars: HUGEICONS_BUILD_KEY HUGEICONS_SOLID_VERSION MACOSX_DEPLOYMENT_TARGET ZUSE_POSTHOG_KEY ZUSE_POSTHOG_HOST
@@ -74,6 +88,27 @@ jobs:
         run: /usr/sbin/softwareupdate --install-rosetta --agree-to-license || arch -x86_64 /usr/bin/true
       - name: Build native executables
         run: cargo build --locked --release --timings --target "$RELEASE_TARGET" -p zuse -p zuse-cli -p zuse-relay --bins
+      - name: Read the pinned Zuse Review revision
+        if: env.BUNDLE_REVIEWER == 'true'
+        id: reviewer
+        run: echo "revision=$(tr -d '[:space:]' < dist/zuse-review-revision)" >> "$GITHUB_OUTPUT"
+      - name: Check out Zuse Review
+        if: env.BUNDLE_REVIEWER == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: opcodehq/zuse-review
+          ref: ${{ steps.reviewer.outputs.revision }}
+          token: ${{ secrets.ZUSE_REVIEW_TOKEN }}
+          path: .zuse-review
+          persist-credentials: false
+      - name: Build Zuse Review
+        if: env.BUNDLE_REVIEWER == 'true'
+        # Its own target directory: a separate workspace and lockfile.
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target-review
+        run: cargo build --locked --release --target "$RELEASE_TARGET" --manifest-path .zuse-review/Cargo.toml -p zuse-review --bin zuse-review
+      - if: env.BUNDLE_REVIEWER != 'true'
+        run: echo "::warning::ZUSE_REVIEW_TOKEN is not set; this package ships without Zuse Review"
       - name: Verify architecture and stage portable build artifacts
         run: |
           python - <<'PY'
@@ -90,6 +125,13 @@ jobs:
               if binary_target(binary) != expected:
                   raise SystemExit(f'Unexpected executable architecture: {binary}')
               shutil.copy2(binary, destination / binary.name)
+          if os.environ['BUNDLE_REVIEWER'] == 'true':
+              from package import REVIEWER
+              reviewer = (Path(os.environ['GITHUB_WORKSPACE']) / 'target-review' / os.environ['RELEASE_TARGET']
+                          / 'release' / (REVIEWER + ('.exe' if expected[0] == 'windows' else '')))
+              if binary_target(reviewer) != expected:
+                  raise SystemExit(f'Unexpected executable architecture: {reviewer}')
+              shutil.copy2(reviewer, destination / reviewer.name)
           # Exercise the cross-compiled binary before any signing credentials
           # are loaded. Distribution checks also run it on an actual Intel host.
           if os.environ['RELEASE_TARGET'] == 'x86_64-apple-darwin':

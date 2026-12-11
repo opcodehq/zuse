@@ -23,14 +23,16 @@ describe("token x-ray session", () => {
 		);
 	});
 
-	it("prices with the bundled table, which does not list the session's model", () => {
+	it("prices with the bundled rate the post names", () => {
 		const entry = prices[PRICED_AS.id];
 		expect(RATE.input).toBeCloseTo(entry.input_cost_per_token, 12);
 		expect(RATE.output).toBeCloseTo(entry.output_cost_per_token, 12);
 		expect(RATE.cacheWrite).toBeCloseTo(entry.cache_creation_input_token_cost, 12);
 		expect(RATE.cacheRead).toBeCloseTo(entry.cache_read_input_token_cost, 12);
-		const keys = [...Object.keys(prices), ...Object.keys(providerPrices)].map((key) => key.toLowerCase());
-		expect(keys.some((key) => key.includes(SESSION_MODEL) || SESSION_MODEL.includes(key))).toBe(false);
+		// The post says the table has since added the session's model at a lower rate.
+		const listed = providerPrices[SESSION_MODEL] as Record<string, number> | undefined;
+		expect(listed?.input_cost_per_token).toBeLessThan(RATE.input);
+		expect(listed?.output_cost_per_token).toBeLessThan(RATE.output);
 	});
 
 	it("matches the final-report and guidance numbers in the harness docs", () => {

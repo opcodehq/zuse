@@ -36,6 +36,11 @@ set -euo pipefail
 [[ "$1" == recover && "$ZUSE_ARCHIVE_CONFIG" == '{}' ]]
 [[ -z "${CLOUD_DATA_ENCRYPTION_KEY:-}" ]]
 ''' + "".join(f'[[ -z "${{{key}:-}}" ]]\n' for key in provider_keys()) + '''echo invoked >>"$TEST_ROOT/invocations"
+if [[ -n "${TEST_FAIL_CODE+x}" ]]; then
+  echo "recovery failed: chunk rejected" >&2
+  if [[ -n "$TEST_FAIL_CODE" ]]; then printf '%s\\n' "$TEST_FAIL_CODE" >"$ZUSE_RECOVERY_FAILURE_FILE"; fi
+  exit 1
+fi
 if [[ "${TEST_LONG:-}" == yes ]]; then
   sleep 60 &
   echo "$!" >"$TEST_ROOT/child"
@@ -90,4 +95,36 @@ fi
     wait_for(lambda: (state / "restored").exists())
     launch("restore", "--foreground", TEST_RESTORE="yes")
     assert len((root / "invocations").read_text().splitlines()) == 3
-print("recovery launcher: upload, idempotency, pre-start cancellation and process-group cancellation and restore receipts passed")
+
+    # A failed helper's own code lands in `failed`; anything that is not a
+    # short code, or no code at all, keeps the generic marker older servers know.
+    for operation, code, expected in [
+        ("fail-coded", "recovery_transport_rejected:503", "recovery_transport_rejected:503"),
+        ("fail-uncoded", "", "archive-upload-failed"),
+        ("fail-unsafe", "Not A Code; rm -rf /", "archive-upload-failed"),
+    ]:
+        state = config(operation)
+        result = subprocess.run([str(launcher), operation, "--foreground"], env=dict(env, TEST_FAIL_CODE=code))
+        assert result.returncode == 1, operation
+        assert (state / "failed").read_text() == expected + "\n", (operation, (state / "failed").read_text())
+        assert not (state / "failure-code.next").exists(), operation
+        assert not (state / "uploaded").exists(), operation
+
+    # Refusals end stderr with a code the server can log.
+    def refusal(*args, **extra):
+        result = subprocess.run([str(launcher), *args], env=dict(env, **extra), capture_output=True, text=True)
+        assert result.returncode != 0, (args, result)
+        return result.stderr.strip().splitlines()[-1]
+
+    assert refusal("bad operation!") == "recovery_operation_invalid"
+    assert refusal("") == "recovery_operation_invalid"
+    assert refusal("no-config") == "recovery_config_missing"
+    assert refusal("any", ZUSE_RUNTIME_PROVIDER="boxd") == "recovery_provider_unsupported"
+    assert refusal("any", ZUSE_RUNTIME_PERSISTENT_EXEC_CERTIFIED="0") == "runtime_supervisor_missing"
+    assert refusal("any", ZUSE_RECOVERY_STATUS_ROOT="/proc/zuse-not-writable") == "recovery_status_directory_unavailable"
+
+    # Through the supervisor client: its refusal code, never a traceback.
+    supervisor = root / "fake-supervisor.py"
+    supervisor.write_text("import sys\nraise SystemExit('runtime_supervisor_runtime_not_quiesced')\n")
+    assert refusal("via-supervisor", ZUSE_RUNTIME_SUPERVISOR=str(supervisor)) == "runtime_supervisor_runtime_not_quiesced"
+print("recovery launcher: upload, idempotency, cancellation, restore receipts, failure codes and refusal reasons passed")

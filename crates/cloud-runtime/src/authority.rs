@@ -321,6 +321,10 @@ impl Authority {
                     || suffix == ["runtime", "commands", "lease"]
                 {
                     35
+                } else if suffix == ["runtime", "publications", "commit"] {
+                    180
+                } else if suffix == ["runtime", "previews"] {
+                    120
                 } else if suffix == ["runtime", "github", "grant"] {
                     25
                 } else {
@@ -390,6 +394,7 @@ impl Authority {
                 "cloud_github_unavailable",
                 // Why a computer command can't be taken; the agent relays it.
                 "no_primary_computer",
+                "computer_sender_cannot_run",
                 "computer_offline",
                 "computer_not_found",
                 "task_offline_or_detached",
@@ -413,6 +418,30 @@ impl Authority {
                 "zapper_file_not_text",
                 "drive_name_taken",
                 "drive_move_into_itself",
+                "invalid_preview_request_id",
+                "invalid_preview_configuration",
+                "preview_service_not_found",
+                "preview_revision_conflict",
+                "preview_idempotency_conflict",
+                "cloud_previews_authority_changed",
+                "invalid_publication_id",
+                "invalid_publication_manifest",
+                "publication_private_required",
+                "publication_public_update_requires_private",
+                "publication_idempotency_conflict",
+                "publication_revision_conflict",
+                "publication_quota_exceeded",
+                "publication_size_limit",
+                "publication_upload_checksum_mismatch",
+                "publication_upload_incomplete",
+                "publication_verification_busy",
+                "publication_manifest_invalid",
+                "publication_not_found",
+                "publication_workspace_mismatch",
+                "publication_edit_required",
+                "publication_version_not_found",
+                "publications_unavailable",
+                "publications_disabled",
             ];
             let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let code = CODES
@@ -837,6 +866,27 @@ async fn fetch_part(
     cipher::open(&key, &asset, seq, size, &sealed)
         .filter(|plain| plain.len() == wire::part_len(size, seq))
         .ok_or_else(|| anyhow::anyhow!("runtime_asset_integrity_failed"))
+}
+
+impl Authority {
+    pub(crate) fn model_proxy_url(
+        &self,
+        provider: zuse_protocol::cloud_auth::CloudAuthProvider,
+        value: &str,
+    ) -> Result<reqwest::Url> {
+        let url = reqwest::Url::parse(value)?;
+        let expected = format!("/v1/runtime/models/{}", provider.id());
+        ensure!(
+            url.origin() == self.origin.origin()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == expected
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "provider_proxy_origin_invalid"
+        );
+        Ok(url)
+    }
 }
 
 /// The authority returns safe codes, but an intermediary can return arbitrary bodies.

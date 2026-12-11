@@ -34,6 +34,9 @@ pub struct Publisher {
     /// Reads turn liveness for heartbeats. Weak: the engine's observer
     /// already holds this publisher.
     core: std::sync::Weak<EngineCore>,
+    /// The last background-work report said work was live, so the next one
+    /// must report its end even when there is nothing left to report.
+    background_live: AtomicBool,
 }
 impl Publisher {
     pub fn open(
@@ -59,6 +62,7 @@ impl Publisher {
             changed: Notify::new(),
             fatal: AtomicBool::new(false),
             core: Arc::downgrade(core),
+            background_live: AtomicBool::new(false),
         });
         // No turn on a cloud computer runs unwatched: one whose agent goes
         // quiet with nothing in flight ends as `stalled` (a long tool call is
@@ -365,11 +369,12 @@ impl Publisher {
                         if let Err(error) = self.heartbeat(now) {
                             tracing::warn!(error = %error, "Turn heartbeat skipped");
                         }
+                        let boot = updates.borrow().clone();
+                        self.report_background_work(&authority, &boot).await;
                         // Turns this computer started itself (Zappers,
                         // automations) have no server command to beat; keep
                         // the computer awake while any turn is live.
                         if self.any_live_run(now) {
-                            let boot = updates.borrow().clone();
                             if let Err(error) = authority
                                 .post(&self.workspace, &["runtime", "activity"], &boot.runtime_credential, &json!({}))
                                 .await
@@ -407,6 +412,44 @@ impl Publisher {
             }
         }
     }
+    /// Tell the server about the agent's background work, so the computer
+    /// stays awake for it with no turn running (it used to sleep under
+    /// running background agents). Lossy by design: a missed report is
+    /// repeated on the next beat, and a computer that stops reporting stops
+    /// being held awake once its last progress ages past the server's bound.
+    async fn report_background_work(&self, authority: &Authority, boot: &CloudRuntimeBootstrap) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let work = core.chat_runtime.background_work();
+        let was_live = self.background_live.load(Ordering::Acquire);
+        let Some(report) = background_report(work, was_live, crate::now_ms(), &self.disk) else {
+            return;
+        };
+        if boot.workspace_id != self.workspace || boot.runtime_generation != self.generation {
+            return;
+        }
+        let body = match serde_json::to_value(&report) {
+            Ok(body) => body,
+            Err(_) => return,
+        };
+        match authority
+            .post(
+                &self.workspace,
+                &zuse_protocol::cloud_task_commands::BACKGROUND_WORK_PATH,
+                &boot.runtime_credential,
+                &body,
+            )
+            .await
+        {
+            Ok(_) => self
+                .background_live
+                .store(report.tasks > 0, Ordering::Release),
+            Err(error) => {
+                tracing::warn!(error = %error, "Background work report not sent; retrying next beat")
+            }
+        }
+    }
     pub async fn flush(&self, authority: &Authority, boot: &CloudRuntimeBootstrap) -> Result<()> {
         // Run before a memory sleep with the credential just checked; a
         // fence here still stops the sleep rather than parking unreported.
@@ -440,6 +483,29 @@ fn turn_stall_window() -> Option<Duration> {
         Some(ms) => Some(Duration::from_millis(ms)),
         None => Some(Duration::from_millis(TURN_STALL_DEFAULT_MS)),
     }
+}
+/// The background-work report due on a beat: one while work is live, and
+/// one more (`tasks: 0`) after the last report said it was. `None` when
+/// there is nothing to say.
+fn background_report(
+    work: Option<zuse_engine::BackgroundWork>,
+    was_live: bool,
+    now: i64,
+    disk: &str,
+) -> Option<zuse_protocol::cloud_task_commands::BackgroundWork> {
+    let (tasks, quiet_ms) = match work {
+        Some(work) if work.tasks > 0 => (
+            u32::try_from(work.tasks).unwrap_or(u32::MAX),
+            now.saturating_sub(work.progress_at).max(0),
+        ),
+        _ if was_live => (0, 0),
+        _ => return None,
+    };
+    Some(zuse_protocol::cloud_task_commands::BackgroundWork {
+        storage_incarnation_id: disk.to_owned(),
+        tasks,
+        quiet_ms,
+    })
 }
 /// Whether a turn in `state` earns a heartbeat. A started turn needs its run
 /// to be alive; one still waiting to start is alive while its computer is
@@ -773,6 +839,24 @@ mod tests {
         assert!(handle.doc().read_entries().unwrap().is_empty());
         assert!(core.sessions.watch_sessions().borrow().is_empty());
         core.shutdown().await;
+    }
+    #[test]
+    fn background_work_is_reported_while_live_and_once_when_it_ends() {
+        let live = zuse_engine::BackgroundWork {
+            tasks: 6,
+            progress_at: 1_000,
+        };
+        // Live work with no turn: reported with how long it has been quiet.
+        let report = background_report(Some(live), false, 61_000, "disk").unwrap();
+        assert_eq!((report.tasks, report.quiet_ms), (6, 60_000));
+        assert_eq!(report.storage_incarnation_id, "disk");
+        // A progress stamp from a skewed clock is never a negative quiet.
+        let ahead = background_report(Some(live), true, 500, "disk").unwrap();
+        assert_eq!(ahead.quiet_ms, 0);
+        // The work ended: one report says so, then nothing more.
+        let ended = background_report(None, true, 61_000, "disk").unwrap();
+        assert_eq!((ended.tasks, ended.quiet_ms), (0, 0));
+        assert!(background_report(None, false, 61_000, "disk").is_none());
     }
 }
 

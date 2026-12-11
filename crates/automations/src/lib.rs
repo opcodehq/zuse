@@ -326,6 +326,18 @@ pub fn validate_config(config: &AutomationConfig) -> Result<(), String> {
     {
         return Err("Automatic triage supports Slack triggers only".into());
     }
+    if config.reuse_session && config.action != AutomationAction::NewSession {
+        return Err("Only new-session automations can continue in one chat".into());
+    }
+    if config.reuse_session && config.queue.max_concurrency != 1 {
+        return Err("An automation that continues in one chat runs one at a time".into());
+    }
+    if config.worktree && config.action == AutomationAction::ExistingSession {
+        return Err("Runs in an existing session use that session's folder".into());
+    }
+    if (config.worktree || config.reuse_session) && config.cloud_machine.is_some() {
+        return Err("Cloud machines choose their own workspace for each run".into());
+    }
     if config.notifications.len() > 20 {
         return Err("Choose up to 20 notifications".into());
     }

@@ -12,6 +12,7 @@ import androidx.activity.viewModels
 class MainActivity : ComponentActivity() {
     private val workspace: WorkspaceViewModel by viewModels()
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    /** The phone's network changing is the signal to look for a better route to each computer. */
     private val networkCallback =
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -31,7 +32,11 @@ class MainActivity : ComponentActivity() {
 
             override fun onLost(network: Network) {
                 sh.zuse.core.PairedNetwork.changed()
-                runOnUiThread(::refreshNetwork)
+                runOnUiThread {
+                    refreshNetwork()
+                    // Retries pause without a network; another default network may follow.
+                    workspace.networkChanged((application as ZuseApplication).network.online)
+                }
             }
         }
 

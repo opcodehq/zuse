@@ -416,13 +416,13 @@ impl RuntimeControl {
                     "cloud_retained_machine_identity_conflict",
                 ));
             }
+            // The adapter decides which states finish its sleep: Boxd in
+            // hibernate mode does not count standby, so a standby machine
+            // gets a fresh hibernate below instead of a no-op.
             let already = if wake {
                 machine.state == MachineState::Running
             } else {
-                matches!(
-                    machine.state,
-                    MachineState::Standby | MachineState::Paused | MachineState::Stopped
-                )
+                provider.completes_sleep(&machine.state, memory)
             };
             if already && !wake {
                 // Some providers expose a stopped-looking resource before its

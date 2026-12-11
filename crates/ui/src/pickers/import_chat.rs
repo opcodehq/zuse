@@ -12,12 +12,7 @@ impl Pickers {
                 // until this explicit navigation is acknowledged.
                 this.state.update(cx, |state, _| state.auto_selected = true);
             }
-            let Some(engine) = this
-                .state
-                .read(cx)
-                .engine()
-                .map(|engine| engine.controller())
-            else {
+            let Some(engine) = crate::computers::serving_engine(this.state.read(cx), cx) else {
                 menu.update(cx, |menu, cx| {
                     menu.receive(
                         request.id,

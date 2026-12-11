@@ -61,7 +61,7 @@ impl LegacyGithub {
             access
                 .membership
                 .as_ref()
-                .is_none_or(|m| m.role.slug == "admin"),
+                .is_none_or(|m| matches!(m.role.slug.as_str(), "owner" | "admin")),
         );
         Ok(result)
     }

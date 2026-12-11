@@ -141,7 +141,7 @@ impl Fixture {
             .connect(&url)
             .await
             .unwrap();
-        sqlx::raw_sql(include_str!("../../migrations/0068_drive.sql"))
+        sqlx::raw_sql(include_str!("../../migrations/0087_drive.sql"))
             .execute(&pool)
             .await
             .unwrap();
@@ -419,10 +419,11 @@ async fn items_are_private_to_their_creator_until_shared_and_children_inherit() 
     let file = f
         .file(&alice, Some(&folder.id), "launch.md", b"secret")
         .await;
-    // Bob can't see, read or find it; the admin can.
+    // Bob can't see, read or find it, and neither can an admin: private
+    // items follow the same rules as private chats.
     assert!(drive.list(&bob, None).await.unwrap().is_empty());
     assert!(drive.content(&bob, &file.id, None, 3).await.is_err());
-    assert_eq!(drive.list(&admin, None).await.unwrap().len(), 1);
+    assert!(drive.list(&admin, None).await.unwrap().is_empty());
     // Another scope never sees it.
     assert!(
         drive
@@ -432,11 +433,15 @@ async fn items_are_private_to_their_creator_until_shared_and_children_inherit() 
             .is_empty()
     );
 
-    let mut policy = SharingPolicy::private("alice", "m-alice");
-    policy.grants.push(crate::sharing::Grant {
-        membership_id: "m-bob".into(),
-        permission: Permission::View,
-    });
+    let policy: SharingPolicy = serde_json::from_value(serde_json::json!({
+        "audience": "private",
+        "permission": "view",
+        "creatorSubject": "alice",
+        "creatorMembershipId": "m-alice",
+        "grants": [{"membershipId": "m-bob", "permission": "view"}],
+        "revision": 2,
+    }))
+    .unwrap();
     drive
         .share(&alice, &folder.id, Some(policy), 4)
         .await

@@ -51,7 +51,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         }
-        if self.plugin_state.snapshot["canManage"] == false {
+        if !self.plugin_state.can_add() {
             return;
         }
         let name = catalog::next_label(&self.plugin_state.snapshot, &definition);
@@ -72,7 +72,7 @@ impl WorkspaceView {
                 });
             }
         } else {
-            self.plugin_action(json!({"action":"connect","tenantId":self.plugin_state.snapshot["tenantId"],"pluginId":definition.id,"label":name,"requestId":uuid::Uuid::new_v4().to_string(),"returnTo":if self.browser_local {json!({"kind":"desktop","port":0})}else{json!({"kind":"web"})}}));
+            self.plugin_action(json!({"action":"connect","tenantId":self.plugin_state.connect_tenant(),"pluginId":definition.id,"label":name,"requestId":uuid::Uuid::new_v4().to_string(),"returnTo":if self.browser_local {json!({"kind":"desktop","port":0})}else{json!({"kind":"web"})}}));
         }
         cx.notify();
     }
@@ -96,8 +96,9 @@ impl WorkspaceView {
             Action::AccountClose=>self.plugin_detail_menu.close_account(true,window,cx),
             Action::AccountDismiss => self.plugin_detail_menu.close_account(false,window,cx),
             Action::Connect=>if let Some(definition)=definition {self.connect_plugin(definition,window,cx);},
-            Action::Toggle{id,enabled}=>self.plugin_action(json!({"action":"setEnabled","tenantId":self.plugin_state.snapshot["tenantId"],"connectionId":id,"enabled":enabled})),
-            Action::Disconnect(id)=>self.plugin_action(json!({"action":"disconnect","tenantId":self.plugin_state.snapshot["tenantId"],"connectionId":id})),
+            Action::Toggle{id,enabled}=>self.plugin_action(json!({"action":"setEnabled","tenantId":self.plugin_state.row_tenant(&id),"connectionId":id,"enabled":enabled})),
+            Action::Disconnect(id)=>self.plugin_action(json!({"action":"disconnect","tenantId":self.plugin_state.row_tenant(&id),"connectionId":id})),
+            Action::Row(row_action,id)=>self.plugin_row_action(row_action,&id,window,cx),
             Action::RemoveServer=>if let Some(definition)=definition {
                 self.ask_plugin_removal(zuse_protocol::plugin_state::Removal::Server,&definition.id,cx);
                 if self.plugin_state.confirmation.is_some() {
@@ -112,16 +113,107 @@ impl WorkspaceView {
         }
         cx.notify();
     }
+    /// Sharing actions on a plugin row: share (dialog), make personal,
+    /// connect your own account or reconnect, and removal.
+    fn plugin_row_action(
+        &mut self,
+        action: crate::plugin_share::RowAction,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::plugin_share::{RowAction, ShareEvent};
+        let Some(row) = self.plugin_state.row(id).cloned() else {
+            return;
+        };
+        if !self.connected || self.plugin_request.is_some() {
+            return;
+        }
+        let snapshot = self.plugin_state.snapshot.clone();
+        match action {
+            RowAction::Share => {
+                let colors = crate::plugin_setup::SetupColors {
+                    text: rgb(TEXT).into(),
+                    muted: rgb(MUTED).into(),
+                    background: rgb(crate::shell::RAISED).into(),
+                    border: rgb(BORDER).into(),
+                    danger: rgb(0xf87171).into(),
+                };
+                crate::plugin_share::open(
+                    &mut self.plugin_detail_menu,
+                    &row,
+                    &snapshot,
+                    colors,
+                    window,
+                    cx,
+                    |this: &mut Self, event, cx| {
+                        match event {
+                            ShareEvent::Cancel => {
+                                crate::plugin_share::close(&mut this.plugin_detail_menu)
+                            }
+                            ShareEvent::Submit(request) => {
+                                if this.plugin_request.is_none() {
+                                    this.plugin_detail_menu.share_sent = true;
+                                    this.plugin_action(request.clone());
+                                    if this.plugin_request.is_none() {
+                                        crate::plugin_share::settle(
+                                            &mut this.plugin_detail_menu,
+                                            &mut this.plugin_state.notice,
+                                            cx,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        cx.notify();
+                    },
+                );
+            }
+            RowAction::Connect => {
+                let definition = catalog::catalog(&snapshot, "", false)
+                    .into_iter()
+                    .find(|p| row["pluginId"] == p.id);
+                match definition {
+                    Some(definition) if definition.api_key_header.is_some() => {
+                        self.plugin_detail = Some(definition.id.clone());
+                        self.open_plugin_setup_in(
+                            crate::plugin_setup::SetupTarget::Catalog(definition),
+                            Some(id.to_owned()),
+                            window,
+                            cx,
+                        );
+                    }
+                    _ => {
+                        let return_to = if self.browser_local {
+                            json!({"kind":"desktop","port":0})
+                        } else {
+                            json!({"kind":"web"})
+                        };
+                        self.plugin_action(crate::plugin_share::action_request(
+                            action, &row, &snapshot, return_to,
+                        ));
+                    }
+                }
+            }
+            _ => self.plugin_action(crate::plugin_share::action_request(
+                action,
+                &row,
+                &snapshot,
+                Value::Null,
+            )),
+        }
+        cx.notify();
+    }
     fn plugin_has_status(&self, cx: &App) -> bool {
         self.plugin_setup
             .as_ref()
             .is_some_and(|form| !form.read(cx).is_inline())
-            || (self.cloud_account["user"].is_object()
-                && self.plugin_state.snapshot["canManage"] == false)
+            || (self.cloud_account["user"].is_object() && !self.plugin_state.can_add())
             || self.plugin_state.notice.is_some()
             || self.cloud_account["error"].is_string()
             || self.cloud_account["login"]["url"].is_string()
             || self.plugin_state.confirmation.is_some()
+            || self.plugin_detail_menu.share.is_some()
             || self.plugin_state.active_attempt()
     }
     fn plugin_status(&self, cx: &mut Context<Self>) -> Div {
@@ -129,7 +221,8 @@ impl WorkspaceView {
             .plugin_setup
             .as_ref()
             .is_some_and(|form| !form.read(cx).is_inline())
-            || self.plugin_state.confirmation.is_some())
+            || self.plugin_state.confirmation.is_some()
+            || self.plugin_detail_menu.share.is_some())
             && self.plugin_state.notice.is_none()
             && !self.cloud_account["error"].is_string()
             && !self.cloud_account["login"]["url"].is_string()
@@ -183,6 +276,11 @@ impl WorkspaceView {
                 view = view.child(div().absolute().child(dialog.clone()));
             }
         }
+        if let Some(dialog) = &self.plugin_detail_menu.share {
+            let busy = self.plugin_request.is_some();
+            dialog.update(cx, |dialog, cx| dialog.sync(busy, cx));
+            view = view.child(div().absolute().child(dialog.clone()));
+        }
         if self.plugin_state.active_attempt() {
             let id = self.plugin_state.attempt["pluginId"]
                 .as_str()
@@ -194,7 +292,7 @@ impl WorkspaceView {
                 .unwrap_or_else(|| "plugin".into());
             view=view.child(crate::plugin_detail::pending(&name,self.plugin_state.attempt["authorizationUrl"].as_str(),self.plugin_request.is_some(),
                 crate::plugin_setup::SetupColors{text:rgb(TEXT).into(),muted:rgb(MUTED).into(),background:s::card_bg(),border:rgb(BORDER).into(),danger:rgb(0xf87171).into()},cx,
-                |this,_,cx| {this.plugin_action(json!({"action":"cancel","tenantId":this.plugin_state.snapshot["tenantId"],"attemptId":this.plugin_state.attempt["id"]}));cx.notify();}));
+                |this,_,cx| {this.plugin_action(json!({"action":"cancel","tenantId":this.plugin_state.attempt_tenant(),"attemptId":this.plugin_state.attempt["id"]}));cx.notify();}));
         }
 
         view
@@ -407,16 +505,116 @@ impl WorkspaceView {
                     .unwrap_or_default()
                     .to_owned();
                 let id = connection["id"].as_str().unwrap_or_default().to_owned();
-                let remove = id.clone();
                 let enabled = connection["enabled"] != false;
-                let can_manage = !busy && self.plugin_state.snapshot["canManage"] != false;
+                let workspace_row = connection["owner"] == "organization";
+                let can_manage = !busy && self.plugin_state.can_manage_row(&id);
+                let tenant = self.plugin_state.row_tenant(&id).map(str::to_owned);
+                let badge = self
+                    .plugin_state
+                    .is_workspace()
+                    .then(|| crate::plugin_share::owner_pill(connection));
+                let status = crate::plugin_share::status_pill(connection);
+                let detail = crate::plugin_share::row_detail(connection)
+                    .map(str::to_owned)
+                    .unwrap_or(description);
+                let actions =
+                    crate::plugin_share::row_actions(connection, &self.plugin_state.snapshot);
+                let connect = actions.contains(&crate::plugin_share::RowAction::Connect);
+                // Everything else lives in the row's ⋯ menu.
+                let mut entries: Vec<(
+                    &'static str,
+                    &'static str,
+                    &'static str,
+                    bool,
+                    Option<crate::plugin_share::RowAction>,
+                )> = crate::plugin_share::menu_actions(connection, &self.plugin_state.snapshot)
+                    .into_iter()
+                    .map(|action| {
+                        let glyph = match action {
+                            crate::plugin_share::RowAction::Share => "tool-agent",
+                            crate::plugin_share::RowAction::MakePersonal => "login",
+                            _ => "link-broken",
+                        };
+                        (
+                            action.key(),
+                            glyph,
+                            action.title(),
+                            action.danger(),
+                            Some(action),
+                        )
+                    })
+                    .collect();
+                if !workspace_row && can_manage {
+                    entries.push(("disconnect", "link-broken", "Disconnect", true, None));
+                }
+                let menu_open = self.plugin_detail_menu.row_menu.as_deref() == Some(id.as_str());
+                let menu = (!entries.is_empty()).then(|| {
+                    let toggle = id.clone();
+                    let mut trigger = div().relative().child(
+                        icon_button(("plugin-row-menu", index), "more-horizontal", format!("{name} actions"))
+                            .tab_index(0)
+                            .when(busy, |view| view.opacity(0.5))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !busy {
+                                    let menu = &mut this.plugin_detail_menu.row_menu;
+                                    *menu = if menu.as_ref() == Some(&toggle) { None } else { Some(toggle.clone()) };
+                                    cx.notify();
+                                }
+                            })),
+                    );
+                    if menu_open && !busy {
+                        let mut list = crate::cloud_settings::kit::menu_surface()
+                            .id(("plugin-row-menu-list", index))
+                            .role(Role::Menu)
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.plugin_detail_menu.row_menu = None;
+                                cx.notify();
+                            }));
+                        for (key, glyph, title, danger, action) in entries {
+                            let row_id = id.clone();
+                            let tenant = tenant.clone();
+                            list = list.child(
+                                crate::cloud_settings::kit::menu_item((SharedString::from(format!("plugin-row-{key}")), index), glyph, title, danger)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.plugin_detail_menu.row_menu = None;
+                                        match action {
+                                            Some(action) => this.plugin_row_action(action, &row_id, window, cx),
+                                            None => this.plugin_action(json!({"action":"disconnect","tenantId":tenant,"connectionId":row_id})),
+                                        }
+                                        cx.notify();
+                                    })),
+                            );
+                        }
+                        trigger = trigger.child(
+                            div().absolute().right(px(0.)).top(relative(1.)).child(deferred(
+                                anchored()
+                                    .anchor(Anchor::TopRight)
+                                    .offset(point(px(0.), px(4.)))
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(list),
+                            )),
+                        );
+                    }
+                    trigger
+                });
+                let connect_id = id.clone();
                 card=card.child(s::setting_row(index==0).items_center().flex_nowrap().gap_3()
                     .child(catalog::logo(definition.map(|p|p.domain.as_str()).unwrap_or_default(),&name,32.,s::frame_bg(),rgb(MUTED).into()))
-                    .child(column().flex_1().min_w_0().gap(px(2.)).child(s::title_text(name).text_size(px(13.)).truncate()).child(s::description_text(description).text_size(px(12.)).truncate()))
-                    .child(icon_button(("disconnect-plugin",index),"link-broken","Disconnect plugin")
-                        .when(!can_manage,|view|view.opacity(0.5)).on_click(cx.listener(move|this,_,_,cx|if can_manage{this.plugin_action(json!({"action":"disconnect","tenantId":this.plugin_state.snapshot["tenantId"],"connectionId":remove}));cx.notify();})))
+                    .child(column().flex_1().min_w_0().gap(px(2.))
+                        .child(row().gap_2().min_w_0().child(s::title_text(name).text_size(px(13.)).truncate())
+                            .children(badge)
+                            .children(status))
+                        .child(s::description_text(detail).text_size(px(12.)).truncate()))
+                    .when(connect, |view| {
+                        view.child(crate::cloud_settings::kit::primary_button(("plugin-row-connect", index), "Connect", !busy)
+                            .on_click(cx.listener(move |this, _, window, cx| if !busy {
+                                this.plugin_row_action(crate::plugin_share::RowAction::Connect, &connect_id, window, cx)
+                            })))
+                    })
+                    // Keep toggles aligned on rows without a menu.
+                    .child(match menu { Some(menu) => menu.into_any_element(), None => div().size(px(28.)).flex_none().into_any_element() })
                     .child(s::toggle(("toggle-plugin",index),enabled,tr(cx, msg::native::enable_plugin)).tab_index(0)
-                        .when(!can_manage,|view|view.opacity(0.5)).on_click(cx.listener(move|this,_,_,cx|if can_manage{this.plugin_action(json!({"action":"setEnabled","tenantId":this.plugin_state.snapshot["tenantId"],"connectionId":id,"enabled":!enabled}));cx.notify();}))));
+                        .when(!can_manage,|view|view.opacity(0.5)).on_click(cx.listener(move|this,_,_,cx|if can_manage{this.plugin_action(json!({"action":"setEnabled","tenantId":tenant,"connectionId":id,"enabled":!enabled}));cx.notify();}))));
             }
             view = view.child(
                 s::frame()
@@ -491,7 +689,7 @@ impl WorkspaceView {
                             !connected
                                 && (self.plugin_request.is_some()
                                     || self.plugin_state.active_attempt()
-                                    || self.plugin_state.snapshot["canManage"] == false),
+                                    || !self.plugin_state.can_add()),
                             |v| v.opacity(0.5).cursor_default(),
                         )
                         .on_click(cx.listener(

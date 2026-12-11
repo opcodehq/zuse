@@ -180,7 +180,7 @@ impl WorkspaceView {
         for id in previous {
             self.cancel(id);
         }
-        self.call(methods::WATCH_CHATS, json!({}));
+        self.call(methods::WATCH_CHATS, json!({"delta":true}));
         self.refresh_model_config_watch();
     }
     pub(super) fn access_change_pending_for_selection(&self) -> bool {

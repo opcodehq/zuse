@@ -94,7 +94,7 @@ impl Onboarding {
         this
     }
     fn bind(&mut self, cx: &mut Context<Self>) {
-        let engine = self.state.read(cx).engine().map(EngineHandle::controller);
+        let engine = crate::computers::serving_engine(self.state.read(cx), cx);
         let engine = engine.filter(|e| match e.mode() {
             EngineMode::InProcess => true,
             EngineMode::Remote { url } => {
