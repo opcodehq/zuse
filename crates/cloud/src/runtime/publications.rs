@@ -8,7 +8,12 @@ use crate::{
 use sqlx::{PgConnection, types::Json};
 use std::collections::HashSet;
 use zuse_protocol::publications::*;
-pub const MIGRATION: &str = include_str!("../../migrations/0085_publications.sql");
+/// The publications schema as deployed: 0085 plus the cascade added by 0087.
+pub const MIGRATION: &str = concat!(
+    include_str!("../../migrations/0085_publications.sql"),
+    "\n",
+    include_str!("../../migrations/0087_publication_cascade.sql")
+);
 pub struct Config {
     pub(crate) objects: Arc<dyn Objects>,
     domain: String,
