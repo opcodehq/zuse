@@ -23,6 +23,9 @@ pub const OPEN_SETTINGS: &str = "ui.workspace.settings";
 /// Local host navigation to where model connections are added (Cloud → Agents).
 /// `params.scope` is `"personal"` or `"workspace"`; never forwarded.
 pub const OPEN_CONNECTIONS: &str = "ui.workspace.connections";
+/// Local host navigation to the new workspace's setup (Cloud overview), shown
+/// right after creating it. Never forwarded.
+pub const OPEN_SETUP: &str = "ui.workspace.setup";
 pub struct Request {
     pub id: u64,
     pub method: &'static str,
@@ -150,17 +153,43 @@ impl TeamCard {
         if !self.switcher_open {
             self.refresh_invitations(cx);
             let selected = self.selected_id();
-            self.switcher_index = self
-                .workspaces
-                .iter()
-                .position(|row| row["id"].as_str() == selected)
-                .unwrap_or(0);
+            let offset = self.personal_offset();
+            self.switcher_index = selected
+                .and_then(|selected| {
+                    self.workspaces
+                        .iter()
+                        .position(|row| row["id"].as_str() == Some(selected))
+                })
+                .map_or(0, |index| index + offset);
         }
         self.switcher_open = !self.switcher_open;
         cx.notify();
     }
     pub fn focus_switcher(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.switcher_focus, cx);
+    }
+    /// Leave the selected team workspace for this person's Personal space.
+    /// Returns false while another workspace request is still in flight, so
+    /// callers keep their screen open instead of claiming the switch happened.
+    pub fn select_personal(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.selected_id().is_none() {
+            self.switcher_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.pending.is_some() {
+            cx.notify();
+            return false;
+        }
+        self.send(
+            Kind::Select,
+            methods::SELECT_ORG,
+            json!({"personal":true}),
+            cx,
+        );
+        self.switcher_open = false;
+        cx.notify();
+        true
     }
     fn select_workspace(&mut self, id: String, cx: &mut Context<Self>) {
         if self.pending.is_some() {
@@ -177,28 +206,35 @@ impl TeamCard {
         self.switcher_open = false;
         cx.notify();
     }
+    /// The menu lists Personal first (for a signed-in person), then teams.
+    fn personal_offset(&self) -> usize {
+        usize::from(self.owner.is_some())
+    }
+    fn switcher_len(&self) -> usize {
+        self.workspaces.len() + self.personal_offset()
+    }
     fn switcher_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let len = self.switcher_len();
         match event.keystroke.key.as_str() {
             "escape" => self.switcher_open = false,
-            "down" if !self.workspaces.is_empty() => {
+            "down" if len > 0 => {
                 self.switcher_open = true;
-                self.switcher_index = (self.switcher_index + 1) % self.workspaces.len();
+                self.switcher_index = (self.switcher_index + 1) % len;
             }
-            "up" if !self.workspaces.is_empty() => {
+            "up" if len > 0 => {
                 self.switcher_open = true;
-                self.switcher_index =
-                    (self.switcher_index + self.workspaces.len() - 1) % self.workspaces.len();
+                self.switcher_index = (self.switcher_index + len - 1) % len;
             }
             "home" if self.switcher_open => self.switcher_index = 0,
-            "end" if self.switcher_open => {
-                self.switcher_index = self.workspaces.len().saturating_sub(1)
-            }
+            "end" if self.switcher_open => self.switcher_index = len.saturating_sub(1),
             "enter" | "space" if !event.is_held => {
                 if !self.switcher_open {
                     self.switcher_open = true;
+                } else if self.switcher_index < self.personal_offset() {
+                    self.select_personal(cx);
                 } else if let Some(id) = self
                     .workspaces
-                    .get(self.switcher_index)
+                    .get(self.switcher_index - self.personal_offset())
                     .and_then(|row| row["id"].as_str())
                     .map(str::to_owned)
                 {
@@ -465,6 +501,14 @@ impl TeamCard {
                         self.workspaces.push(workspace.clone());
                     }
                     self.select_workspace(id.to_owned(), cx);
+                    if kind == Kind::Create {
+                        // A new workspace starts in its setup: GitHub, then a plan.
+                        cx.emit(Request {
+                            id: 0,
+                            method: OPEN_SETUP,
+                            params: Value::Null,
+                        });
+                    }
                 } else {
                     self.error = Some("Refresh your workspaces and select the team.".into());
                 }
@@ -597,6 +641,43 @@ mod tests {
                 assert!(card.workspaces_loaded);
                 assert!(card.pending.is_none());
                 assert!(card.needs_team());
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn the_keyboard_reaches_personal_and_a_busy_card_keeps_setup_open(cx: &mut TestAppContext) {
+        cx.update(crate::initialize);
+        let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
+        let key = |name: &str| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(name).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        window
+            .update(cx, |card, _, cx| {
+                card.set_owner(Some(("alice".into(), Some("team-1".into()))), cx);
+                let list = card.pending.unwrap().0;
+                card.receive(
+                    list,
+                    Ok(json!({"accountId":"alice","organizationId":"team-1",
+                "data":{"workspaces":[{"id":"team-1","name":"One"},{"id":"team-2","name":"Two"}]}})),
+                    cx,
+                );
+                card.pending = None;
+
+                // Personal is row 0, so the selected team opens on row 1.
+                card.toggle_switcher(cx);
+                assert_eq!(card.switcher_index, 1);
+                card.switcher_key(&key("home"), cx);
+                assert_eq!(card.switcher_index, 0);
+                card.switcher_key(&key("up"), cx);
+                assert_eq!(card.switcher_index, 2, "up from Personal wraps to the last team");
+                card.switcher_key(&key("down"), cx);
+                card.switcher_key(&key("enter"), cx);
+                assert!(matches!(card.pending, Some((_, Kind::Select))));
+
+                // While that request is in flight, Personal is not accepted.
+                assert!(!card.select_personal(cx));
             })
             .unwrap();
     }

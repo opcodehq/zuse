@@ -3523,6 +3523,133 @@ fn computers_like_cloud_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Local logins scene in scene units: this computer's agent logins,
+/// signed in under whichever Zuse account is active.
+const LOCAL_LOGINS_WIDTH: f32 = 340.0;
+const LOCAL_LOGINS_HEIGHT: f32 = 132.0;
+const LOCAL_LOGINS_HEADER_HEIGHT: f32 = 30.0;
+const LOCAL_LOGINS_ROW_HEIGHT: f32 = 30.0;
+const LOCAL_LOGINS_ROWS: usize = 2;
+const LOCAL_LOGINS_FOOTER_HEIGHT: f32 = 22.0;
+
+/// Your logins, as before (`local-logins`): the agents on this computer
+/// stay signed in with its own logins after switching to a team workspace.
+fn local_logins_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let row = |glyph: &'static str, name: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(LOCAL_LOGINS_ROW_HEIGHT))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                icon(glyph)
+                    .flex_none()
+                    .size(k.px(11.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(k.px(11.0))
+                    .text_color(theme.text_strong)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(k.px(3.0))
+                    .text_size(k.px(10.0))
+                    .text_color(theme.success)
+                    .child(
+                        icon(icons::CHECK)
+                            .size(k.px(10.0))
+                            .text_color(theme.success),
+                    )
+                    .child("Signed in"),
+            )
+    };
+    // The account switched to; the logins below don't change with it.
+    let account = div()
+        .flex_none()
+        .h(k.px(18.0))
+        .px(k.px(7.0))
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .rounded_full()
+        .bg(theme.pill_bg())
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child("Team workspace")
+        .child(
+            icon(icons::ALT_ARROW_DOWN)
+                .size(k.px(9.0))
+                .text_color(theme.text_muted),
+        );
+    let header = div()
+        .flex_none()
+        .h(k.px(LOCAL_LOGINS_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            icon(icons::LAPTOP)
+                .flex_none()
+                .size(k.px(11.0))
+                .text_color(theme.text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("This computer"),
+        )
+        .child(account);
+    let footer = div()
+        .flex_none()
+        .h(k.px(LOCAL_LOGINS_FOOTER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .text_size(k.px(9.5))
+        .text_color(theme.text_faint)
+        .child("Same logins on every Zuse account");
+    let panel = scene_panel(theme, k, LOCAL_LOGINS_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(LOCAL_LOGINS_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(row(icons::AGENT, "Built-in agent"))
+        .child(row(icons::TERMINAL, "Command-line agents"))
+        .child(div().flex_1())
+        .child(footer);
+    div()
+        .w(k.px(LOCAL_LOGINS_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -3587,6 +3714,10 @@ fn stage(
         ),
         "computers-like-cloud" => (
             computers_like_cloud_scene(theme, fit_scale(k, height, LIKE_CLOUD_HEIGHT)),
+            None,
+        ),
+        "local-logins" => (
+            local_logins_scene(theme, fit_scale(k, height, LOCAL_LOGINS_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -4263,7 +4394,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 15] = [
+    const SCENES: [&str; 16] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -4279,6 +4410,7 @@ mod tests {
         "team-workspaces",
         "computers-relay",
         "computers-like-cloud",
+        "local-logins",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -4385,6 +4517,27 @@ mod tests {
                 + LIKE_CLOUD_COMPOSER_HEIGHT
                 + 10.0
                 <= LIKE_CLOUD_HEIGHT
+        );
+    }
+
+    #[test]
+    fn local_logins_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, LOCAL_LOGINS_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, LOCAL_LOGINS_HEIGHT).0;
+        assert!(
+            (LOCAL_LOGINS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "local logins scene overflows the sidebar thumbnail"
+        );
+        assert!(LOCAL_LOGINS_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            LOCAL_LOGINS_HEADER_HEIGHT
+                + LOCAL_LOGINS_ROW_HEIGHT * LOCAL_LOGINS_ROWS as f32
+                + LOCAL_LOGINS_FOOTER_HEIGHT
+                + 10.0
+                <= LOCAL_LOGINS_HEIGHT
         );
     }
 }

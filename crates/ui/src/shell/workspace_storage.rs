@@ -22,7 +22,7 @@ impl Shell {
                 if this.state.read(cx).engine().is_none() {
                     return;
                 }
-                let scope = this.state.read(cx).workspace_scope;
+                let scope = this.state.read(cx).account_workspace_scope();
                 match account_menu_action(scope, this.sync_flow) {
                     Some(AccountMenuAction::EnableSync) => this.start_sign_in(cx),
                     Some(AccountMenuAction::RestartPending) => this.reopen_sync_notice(cx),
@@ -58,13 +58,16 @@ impl Shell {
                 "Connecting to workspace storage…".into(),
             ),
         };
-        let (action, enabled) = match account_menu_action(state.workspace_scope, self.sync_flow) {
-            Some(AccountMenuAction::EnableSync) => (Some("Enable sync"), true),
-            Some(AccountMenuAction::RestartPending) => (Some("Continue setup"), true),
-            Some(AccountMenuAction::SignOut) => (Some("Sign out of sync"), true),
-            Some(AccountMenuAction::SyncInProgress) => (Some("Sync setup in progress"), false),
-            None => (None, false),
-        };
+        // The action follows the same scope its handler uses; the status
+        // above keeps describing where chats are actually stored.
+        let (action, enabled) =
+            match account_menu_action(state.account_workspace_scope(), self.sync_flow) {
+                Some(AccountMenuAction::EnableSync) => (Some("Enable sync"), true),
+                Some(AccountMenuAction::RestartPending) => (Some("Continue setup"), true),
+                Some(AccountMenuAction::SignOut) => (Some("Sign out of sync"), true),
+                Some(AccountMenuAction::SyncInProgress) => (Some("Sync setup in progress"), false),
+                None => (None, false),
+            };
         WorkspaceStorage {
             status: status.into(),
             detail: detail.into(),

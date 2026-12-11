@@ -611,6 +611,27 @@ impl Account {
         self.0.status.send_modify(|_| {});
         Ok(())
     }
+    /// Forget `subject`'s selected workspace, so the next foreground is their
+    /// Personal space. Memberships stay recorded for switching back.
+    pub(crate) fn clear_workspace_selection(&self, subject: &str) -> Result<(), AccountError> {
+        let state = lock(&self.0.state);
+        if state.saved.as_ref().map(|saved| saved.user.id.as_str()) != Some(subject) {
+            return Err(AccountError::Changed);
+        }
+        let mut selections = lock(&self.0.workspaces);
+        let mut next = selections.clone();
+        if next.remove(subject).is_none() {
+            return Ok(());
+        }
+        if let Some(path) = self.0.store.as_ref().and_then(|path| path.parent()) {
+            persist(&path.join("workspaces.json"), &next)?;
+        }
+        *selections = next;
+        drop(selections);
+        drop(state);
+        self.0.status.send_modify(|_| {});
+        Ok(())
+    }
     pub fn api_url(&self) -> &str {
         &self.0.api_url
     }

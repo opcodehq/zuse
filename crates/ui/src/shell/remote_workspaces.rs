@@ -313,8 +313,11 @@ impl Shell {
         let composer_on_screen = {
             let state = front.read(cx);
             self.debug_gate.clone().unwrap_or_else(|| state.gate()) == GatePhase::Ready
-                && sync_flow_after_auth(self.sync_flow, state.workspace_scope, state.auth.as_ref())
-                    != SyncFlow::SignedOutRestartRequired
+                && sync_flow_after_auth(
+                    self.sync_flow,
+                    state.account_workspace_scope(),
+                    state.auth.as_ref(),
+                ) != SyncFlow::SignedOutRestartRequired
                 && !self.onboarding.read(cx).visible()
         };
         if composer_on_screen {
@@ -330,7 +333,17 @@ impl Shell {
     }
 
     pub(super) fn computer_sources(&self, _cx: &App) -> Vec<ComputerSource> {
-        self.computers.sources()
+        self.listed_sources()
+    }
+
+    /// The computers this shell offers. Paired computers belong to Personal,
+    /// so while a team workspace is in front only this computer is listed.
+    pub(super) fn listed_sources(&self) -> Vec<ComputerSource> {
+        let mut sources = self.computers.sources();
+        if self.team_workspace_foreground {
+            sources.retain(|source| source.key == crate::computers::LOCAL);
+        }
+        sources
     }
 
     /// All checkouts remain available to the shared project filter, including remote-only projects.

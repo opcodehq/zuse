@@ -44,6 +44,17 @@ use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
 
+/// Background work the chat runtimes hold (see
+/// [`SessionsEngine::background_work`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackgroundWork {
+    /// Background subagents, tasks and shells still running, at least one
+    /// per runtime that reports any.
+    pub tasks: usize,
+    /// Epoch ms any of those runtimes last showed progress.
+    pub progress_at: i64,
+}
+
 /// One journaled event: the durable seq plus the event, as broadcast to subscribers.
 #[derive(Debug, Clone)]
 pub struct JournaledEvent {
@@ -148,6 +159,7 @@ impl Drop for VoiceCall {
 }
 
 struct RunHandle {
+    external_grant: Option<String>,
     voice: Option<zuse_providers::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -393,6 +405,7 @@ struct Inner {
     execution_observer: OnceLock<crate::execution_progress::Observer>,
     turn_stall_fallback: OnceLock<std::time::Duration>,
     zappers: OnceLock<crate::zappers::Zappers>,
+    mcp_access: OnceLock<crate::rpc::mcp_access::Access>,
     /// Text to put before a chat's next prompt (outside activity kept as
     /// context by [`crate::ChatRuntime::deliver`]); taken once it is handed
     /// to a run.
@@ -624,6 +637,7 @@ impl SessionsEngine {
                 execution_observer: OnceLock::new(),
                 turn_stall_fallback: OnceLock::new(),
                 zappers: OnceLock::new(),
+                mcp_access: OnceLock::new(),
                 prompt_context: OnceLock::new(),
                 cloud_computers: std::sync::atomic::AtomicBool::new(false),
                 machine_setup: std::sync::atomic::AtomicBool::new(false),
@@ -653,6 +667,10 @@ impl SessionsEngine {
         }
     }
 
+    pub(crate) fn set_mcp_access(&self, access: crate::rpc::mcp_access::Access) {
+        let _ = self.inner.mcp_access.set(access.without_tools());
+    }
+
     pub(crate) fn set_prompt_context(&self, context: PromptContext) {
         let _ = self.inner.prompt_context.set(context);
     }
@@ -665,6 +683,14 @@ impl SessionsEngine {
             .managed_recovery
             .store(true, std::sync::atomic::Ordering::Release);
     }
+    /// `text` with registered secrets masked, as transcripts store it.
+    fn mask_secrets<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.inner.secret_filter.get() {
+            Some(filter) => std::borrow::Cow::Owned(filter.mask(text)),
+            None => std::borrow::Cow::Borrowed(text),
+        }
+    }
+
     pub fn set_secret_filter(&self, filter: Arc<zuse_providers::credentials::redaction::Secrets>) {
         let _ = self.inner.secret_filter.set(filter);
     }
@@ -1089,6 +1115,25 @@ impl SessionsEngine {
             .is_some_and(|h| h.turn.background_live())
     }
 
+    /// The background work every live runtime holds beside its turns, with
+    /// when any of those runtimes last showed progress. `None` when no
+    /// runtime holds background work.
+    pub fn background_work(&self) -> Option<BackgroundWork> {
+        let runs = lock(&self.inner.runs);
+        let mut out: Option<BackgroundWork> = None;
+        for handle in runs.values().filter(|h| h.turn.background_live()) {
+            let work = out.get_or_insert(BackgroundWork {
+                tasks: 0,
+                progress_at: 0,
+            });
+            work.tasks = work
+                .tasks
+                .saturating_add(handle.turn.background_count().max(1));
+            work.progress_at = work.progress_at.max(handle.turn.activity_at());
+        }
+        out
+    }
+
     /// Any run currently working or blocked on input — the auto-updater's
     /// "don't restart from under a session" gate. Background work doesn't
     /// count: a dev server left running must not hold updates off forever.
@@ -1167,6 +1212,19 @@ impl SessionsEngine {
     /// The last request dispatched for a chat (steer→new-turn fallback).
     pub fn last_request(&self, chat_id: &str) -> Option<RunRequest> {
         lock(&self.inner.last_requests).get(chat_id).cloned()
+    }
+
+    pub(crate) fn external_run_posture(
+        &self,
+        chat_id: &str,
+    ) -> Option<(String, zuse_protocol::SandboxLevel, bool)> {
+        let runs = lock(&self.inner.runs);
+        let run = runs.get(chat_id)?;
+        Some((
+            run.external_grant.clone()?,
+            run.runtime_config.request.sandbox,
+            run.runtime_config.request.auto_approve,
+        ))
     }
 
     /// Bounded journal tail reads for persisted automation run cursors.
@@ -1460,6 +1518,12 @@ impl SessionsEngine {
         self.require_unarchived(chat_id)?;
         if !idle {
             let user_id = message_id.get_or_insert_with(new_id);
+            if let Some(zappers) = self.inner.zappers.get() {
+                let masked = self.mask_secrets(&request.prompt);
+                zappers
+                    .capture_request(chat_id, user_id, &masked)
+                    .map_err(|e| EngineError::Other(e.to_string()))?;
+            }
             self.begin_usage_turn(chat_id, user_id)?;
         }
         let _activity = self.claim_filesystem_admission(chat_id);
@@ -1516,6 +1580,19 @@ impl SessionsEngine {
         let scratch_root = self.chat_scratch_root();
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
+        if let Some(access) = self.inner.mcp_access.get() {
+            access
+                .check_run(
+                    chat_id,
+                    &request,
+                    self.inner
+                        .doc_host()
+                        .and_then(|host| host.workspace_host())
+                        .as_ref(),
+                    &self.inner.device_id,
+                )
+                .map_err(|error| EngineError::Other(error.to_string()))?;
+        }
         if let Some(stamp) = self.inner.request_stamp.get() {
             stamp(chat_id, harness_id, &mut request);
         }
@@ -1693,6 +1770,12 @@ impl SessionsEngine {
                 .is_some_and(|ids| ids.remove(id))
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
+            // It never ran, so it isn't an open request either.
+            if let Some(zappers) = self.inner.zappers.get()
+                && let Err(error) = zappers.drop_request(chat_id, id)
+            {
+                tracing::warn!(chat = %chat_id, %error, "cancelled owner request still listed");
+            }
             return Ok(String::new());
         }
         let harness = self.inner.registry.resolve(harness_id)?;
@@ -1870,6 +1953,11 @@ impl SessionsEngine {
         lock(&self.inner.runs).insert(
             chat_id.to_string(),
             RunHandle {
+                external_grant: self
+                    .inner
+                    .mcp_access
+                    .get()
+                    .and_then(|access| access.bound_grant(chat_id).ok().flatten()),
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -2069,6 +2157,11 @@ impl SessionsEngine {
         zuse_protocol::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
+        if let Some(zappers) = self.inner.zappers.get() {
+            zappers
+                .capture_request(chat_id, &user_id, &self.mask_secrets(prompt))
+                .map_err(|e| EngineError::Other(e.to_string()))?;
+        }
         self.begin_usage_turn(chat_id, &user_id)?;
         let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent)?;
         let delivered = bootstrap.as_deref().unwrap_or(prompt);
@@ -3277,6 +3370,12 @@ impl Inner {
             ]
             .into_iter()
             .chain(
+                self.mcp_access
+                    .get()
+                    .and_then(|access| access.session_token(chat_id))
+                    .map(|token| ("ZUSE_EXTERNAL_MCP_TOKEN".to_owned(), token)),
+            )
+            .chain(
                 self.cloud_computers
                     .load(std::sync::atomic::Ordering::Acquire)
                     .then(|| ("ZUSE_CLOUD_COMPUTERS".to_owned(), "1".to_owned())),
@@ -3523,6 +3622,9 @@ impl Inner {
         let mut runs = lock(&self.runs);
         if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
             runs.remove(chat_id);
+            if let Some(access) = self.mcp_access.get() {
+                access.retire_session(chat_id);
+            }
         }
         lock(&self.usage_resume).stopped_runs.remove(run_id);
     }
@@ -5034,7 +5136,12 @@ async fn drive_run(
                 }
                 Some(event) = engine_rx.recv() => event,
                 next = stream.next() => match next {
-                    Some(Ok(event)) => event,
+                    Some(Ok(event)) => {
+                        // Progress the cloud computer's background-work
+                        // report carries (see `background_work`).
+                        turn.note_activity();
+                        event
+                    }
                     // A stream error while PARKED is a post-turn child death —
                     // the turn was already finalized, so the run ends clean
                     // instead of stamping a completed session Errored.

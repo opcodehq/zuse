@@ -209,10 +209,19 @@ struct Broker {
     #[cfg(feature = "engine")]
     secret_filter: std::sync::OnceLock<Arc<zuse_providers::credentials::redaction::Secrets>>,
 }
-/// A cached grant is reused only briefly, so the server rechecks access (and,
-/// for a fork, its pull request) on the next push.
-fn fresh(credential: &Credential) -> bool {
-    credential.expiry > now_ms() + 60_000 && credential.admitted_at > now_ms() - 10_000
+/// A token is never handed out within this long of its expiry.
+const EXPIRY_MARGIN_MS: i64 = 60_000;
+/// How long the task repository's grant is reused. GitHub keeps honoring a
+/// handed-out token until it expires (about an hour) whatever the server
+/// decides later, so reusing it for a few minutes revokes nothing sooner;
+/// it only stops a reconnecting desktop's git traffic from asking the
+/// server for a new grant every ~15 s (2026-12-10).
+const REPOSITORY_REUSE_MS: i64 = 5 * 60_000;
+/// A fork's grant is reused only briefly, so the server rechecks its pull
+/// request (still open, still allowing maintainer edits) on the next push.
+const FORK_REUSE_MS: i64 = 10_000;
+fn fresh(credential: &Credential, reuse_ms: i64, now: i64) -> bool {
+    credential.expiry > now + EXPIRY_MARGIN_MS && credential.admitted_at > now - reuse_ms
 }
 #[cfg(feature = "engine")]
 fn hide(
@@ -281,7 +290,10 @@ fn grant_refusal(repository: &str, code: &str) -> Zeroizing<Vec<u8>> {
 impl Broker {
     async fn credential(&self) -> Result<Arc<Credential>> {
         let mut cache = self.cached.lock().await;
-        if let Some(known) = cache.as_ref().filter(|c| fresh(c)) {
+        if let Some(known) = cache
+            .as_ref()
+            .filter(|c| fresh(c, REPOSITORY_REUSE_MS, now_ms()))
+        {
             return Ok(known.clone());
         }
         let credential = self.grant(None).await?;
@@ -299,7 +311,8 @@ impl Broker {
         }
         {
             let mut forks = self.forks.lock().await;
-            forks.retain(|_, credential| fresh(credential));
+            let now = now_ms();
+            forks.retain(|_, credential| fresh(credential, FORK_REUSE_MS, now));
             if let Some(known) = forks.get(&key) {
                 return Ok(known.clone());
             }
@@ -907,5 +920,58 @@ mod tests {
         }
         broker.respond(&ask("team/project"), "erase").await.unwrap();
         assert!(broker.forks.lock().await.is_empty());
+    }
+
+    fn credential(expiry: i64, admitted_at: i64) -> Credential {
+        Credential {
+            token: Zeroizing::new("token".into()),
+            expiry,
+            hide_until: None,
+            admitted_at,
+            login: "actor".into(),
+            email: "42+actor@users.noreply.github.com".into(),
+        }
+    }
+
+    /// REGRESSION GUARD (2026-12-10): a 10 s reuse made the runtime ask the
+    /// server for a new grant about every 15 s while a desktop reconnected.
+    #[test]
+    fn the_repository_grant_is_reused_for_minutes_but_never_near_expiry() {
+        let now = 1_000_000_000;
+        let hour = now + 3_600_000;
+        assert!(fresh(
+            &credential(hour, now - 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(fresh(
+            &credential(hour, now - 4 * 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(!fresh(
+            &credential(hour, now - 5 * 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        // The 60 s expiry margin still wins over the reuse window.
+        assert!(!fresh(
+            &credential(now + 60_000, now),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(fresh(
+            &credential(now + 61_000, now),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+    }
+
+    #[test]
+    fn a_fork_grant_is_still_rechecked_within_seconds() {
+        let now = 1_000_000_000;
+        let hour = now + 3_600_000;
+        assert!(fresh(&credential(hour, now - 5_000), FORK_REUSE_MS, now));
+        assert!(!fresh(&credential(hour, now - 10_000), FORK_REUSE_MS, now));
     }
 }

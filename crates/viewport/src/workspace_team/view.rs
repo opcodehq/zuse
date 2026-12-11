@@ -334,6 +334,49 @@ impl TeamCard {
                 .child(kit::menu_separator());
         }
         menu = menu.child(menu_caption("Workspaces"));
+        if state.owner.is_some() {
+            let personal_entity = view.clone();
+            let active = selected.is_none();
+            menu = menu.child(
+                div()
+                    .id("workspace-menu-personal")
+                    .role(Role::MenuItemRadio)
+                    .aria_label("Personal")
+                    .aria_selected(active)
+                    .tab_index(0)
+                    .h(px(40.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(state.switcher_index == 0, |row| row.bg(s::frame_bg()))
+                    .hover(|row| row.bg(s::frame_bg()))
+                    .child(avatar("personal", "Personal", 24.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(s::title_text("Personal").truncate())
+                            .child(s::description_text("Just you · on this computer").truncate()),
+                    )
+                    .child(div().size(px(16.)).flex_none().when(active, |slot| {
+                        slot.child(
+                            crate::assets::icon("check")
+                                .size(px(13.))
+                                .text_color(kit::accent()),
+                        )
+                    }))
+                    .on_click(move |_, _, cx| {
+                        personal_entity.update(cx, |view, cx| {
+                            view.select_personal(cx);
+                        });
+                    }),
+            );
+        }
         for (index, row) in state.workspaces.iter().enumerate() {
             let Some(id) = row["id"].as_str().map(str::to_owned) else {
                 continue;
@@ -344,7 +387,7 @@ impl TeamCard {
             let entity = view.clone();
             let key_entity = view.clone();
             let key_id = id.clone();
-            let highlighted = state.switcher_index == index;
+            let highlighted = state.switcher_index == index + state.personal_offset();
             menu = menu.child(
                 div()
                     .id(("workspace-menu-choice", index))

@@ -32,6 +32,7 @@ impl Row {
             HarnessId::ClaudeCode => "Claude Code",
             HarnessId::Codex => "Codex",
             HarnessId::Opencode => "OpenCode",
+            HarnessId::Pi => "Pi",
             _ => "",
         };
         let fields: [&str; 5] = [

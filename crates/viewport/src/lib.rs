@@ -532,6 +532,20 @@ impl WorkspaceView {
         .detach();
         cx.subscribe(
             &repository_panel,
+            |this, _, _: &cloud_repositories::UsePersonal, cx| {
+                // Stay on setup if the switch could not start yet.
+                if this
+                    .team_card
+                    .update(cx, |card, cx| card.select_personal(cx))
+                {
+                    this.settings = false;
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &repository_panel,
             |this, _, _: &cloud_repositories::StartChat, cx| {
                 this.settings = false;
                 cx.notify();
@@ -793,6 +807,11 @@ impl WorkspaceView {
                 if request.method == workspace_team::OPEN_CONNECTIONS {
                     this.settings = true;
                     this.select_settings_section(settings_view::Section::CloudAgents, cx);
+                    return;
+                }
+                if request.method == workspace_team::OPEN_SETUP {
+                    this.settings = true;
+                    this.select_settings_section(settings_view::Section::Cloud, cx);
                     return;
                 }
                 let remote = this.call(request.method, request.params.clone());

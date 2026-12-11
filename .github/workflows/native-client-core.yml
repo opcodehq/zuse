@@ -33,6 +33,7 @@ permissions:
 
 jobs:
   portable:
+    # Needs the Swift toolchain in GitHub's Ubuntu image.
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
