@@ -1,4 +1,26 @@
 {
+	"0.28.0-preview.4": {
+		"summary": "Your logins, as before",
+		"scene": "local-logins",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "laptop",
+				"title": "Your logins, as before",
+				"body": "Local agents use this computer's logins, whichever Zuse account you're in."
+			},
+			{
+				"icon": "bolt",
+				"title": "Opens straight away",
+				"body": "Agent checks run after the window is up, not before."
+			},
+			{
+				"icon": "cloud",
+				"title": "Awake for background work",
+				"body": "Cloud computers stay on while subagents or long commands run."
+			}
+		]
+	},
 	"0.28.0-preview.3": {
 		"summary": "Other computers, like cloud chats",
 		"scene": "computers-like-cloud",
