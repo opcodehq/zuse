@@ -590,7 +590,12 @@ mod simulator_tests {
     }
     #[test]
     fn simulator_policy_keeps_mutations_out_of_plan_mode_and_screenshots_as_images() {
-        for name in ["device_open", "device_close", "device_input"] {
+        for name in [
+            "device_open",
+            "device_close",
+            "device_input",
+            "device_install",
+        ] {
             assert_eq!(
                 permission::decide(
                     RuntimeMode::FullAccess,

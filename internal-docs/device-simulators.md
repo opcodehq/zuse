@@ -130,11 +130,35 @@ claiming hardware acceptance.
 | `device_open` | Boot/register a session and prepare the owned agent daemon |
 | `device_screenshot` | Actual PNG image content and dimensions |
 | `device_input` | Normalized tap, text, Home; Android Back/Recents |
-| `device_close` | Disconnect; optional explicit device shutdown |
+| `device_close` | Disconnect; optional explicit device shutdown (cloud phones always stop) |
+| `device_install` | Install an https build on an opened cloud phone, optionally launch it |
 
 Native application tools use the existing `zuse_` prefix and approval categories.
 The engine keeps the CLI target private and fixed; generic shell launchers and
 arbitrary agent CLI arguments are not exposed through these tools.
+
+## Revyl cloud phones
+
+When the execution host has `REVYL_API_KEY` set (optionally `REVYL_API_URL`), the
+catalog for chats with device support enabled also lists Revyl's hosted iOS
+simulators and Android emulators. Ids look like `revyl:ios:iPhone 16@iOS 26.2`,
+`Device.cloud` is true, and the runtime label ends in "· Revyl cloud". They need
+no host tools, so the pane shows the picker while local setup is unfinished.
+
+- **Open** starts a phone for that chat session (`start_device` with a 10-minute
+  idle timeout), waits for the worker and for `health` to report the device
+  connected, and records its screen size. Reopening reuses the phone. Starts skip
+  the host operation lock and refuse duplicates instead.
+- **Screenshots and input** go through Revyl's device proxy. iOS taps use the
+  screen size in points, turned to match the frame; Android taps use screenshot
+  pixels. Typing goes to the last tap point, so agents tap a field first. Recents
+  is unavailable.
+- **Billing**: each running phone is billed, so closing it, closing the pane,
+  turning device support off, deleting the chat and engine shutdown all stop it.
+  Starts that fail or are cancelled stop the phone too. The idle timeout is the
+  backstop when the host dies first.
+
+Build upload (Revyl app builds) is not wired yet; `device_install` takes a URL.
 
 ## Validation and captures
 

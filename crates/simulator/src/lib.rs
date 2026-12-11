@@ -1,19 +1,45 @@
 //! Host simulator controller. No tools are installed and no devices boot on discovery.
 mod agents;
 mod process;
+mod revyl;
 mod setup;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub use process::{Runner, SystemRunner, Toolchain};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::Mutex;
 use zuse_protocol::simulators::{Device, Frame, Input, Platform, Requirement, State, Target};
 
 const MAX_PNG_BYTES: usize = 5 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const BOOT_TIMEOUT: Duration = Duration::from_secs(120);
+const CLOUD_CATALOG_TTL: Duration = Duration::from_secs(600);
+type SessionKey = (String, String);
+/// Revyl phones are billed while running, so each belongs to exactly one chat session.
+#[derive(Default)]
+struct Cloud {
+    devices: Vec<Device>,
+    error: Option<String>,
+    fetched: Option<Instant>,
+    starting: HashSet<SessionKey>,
+    phones: HashMap<SessionKey, revyl::Phone>,
+}
+/// A cloud start in flight for one chat session; released however the start ends.
+struct Reservation(Simulators, SessionKey);
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.cloud().starting.remove(&self.1);
+    }
+}
 #[derive(Default)]
 struct Chat {
+    /// Changes whenever the chat's sessions are dropped, so a cloud start admitted
+    /// before that can tell it must not publish its phone.
+    generation: u64,
     enabled: bool,
     agent_access: bool,
     sessions: HashMap<String, Device>,
@@ -25,7 +51,11 @@ struct Inner {
     setup: Option<setup::DeviceSetup>,
     agents: Option<agents::Agents>,
     catalog: std::sync::Mutex<(Vec<Requirement>, Vec<Device>)>,
+    revyl: Option<revyl::Revyl>,
+    /// Lock order: `chats` before `cloud`.
+    cloud: std::sync::Mutex<Cloud>,
     chats: std::sync::Mutex<HashMap<String, Chat>>,
+    generations: std::sync::atomic::AtomicU64,
     /// Serializes lifecycle and input against shutdown; each capture is bounded.
     operation: Mutex<()>,
 }
@@ -45,7 +75,10 @@ impl Simulators {
             setup: None,
             agents: None,
             catalog: std::sync::Mutex::new((Vec::new(), Vec::new())),
+            revyl: None,
+            cloud: std::sync::Mutex::new(Cloud::default()),
             chats: std::sync::Mutex::new(HashMap::new()),
+            generations: std::sync::atomic::AtomicU64::new(1),
             operation: Mutex::new(()),
         }))
     }
@@ -55,7 +88,60 @@ impl Simulators {
         let inner = Arc::get_mut(&mut simulators.0).unwrap();
         inner.setup = Some(setup::DeviceSetup::system(root.clone(), tools.clone()));
         inner.agents = Some(agents::Agents::new(root, tools));
+        inner.revyl = revyl::Revyl::from_env();
         simulators
+    }
+    #[cfg(test)]
+    fn with_revyl(mut self, revyl: revyl::Revyl) -> Self {
+        Arc::get_mut(&mut self.0).unwrap().revyl = Some(revyl);
+        self
+    }
+    fn cloud(&self) -> std::sync::MutexGuard<'_, Cloud> {
+        self.0.cloud.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Stops every phone whose chat session is gone. Called after any path that drops sessions.
+    fn reap_phones(&self) {
+        let Some(revyl) = &self.0.revyl else { return };
+        let chats = self.chats();
+        let mut cloud = self.cloud();
+        let orphaned: Vec<SessionKey> = cloud
+            .phones
+            .keys()
+            .filter(|(chat, device)| {
+                !chats
+                    .get(chat)
+                    .is_some_and(|c| c.sessions.contains_key(device))
+            })
+            .cloned()
+            .collect();
+        for key in orphaned {
+            if let Some(phone) = cloud.phones.remove(&key) {
+                revyl.stop_detached(phone);
+            }
+        }
+    }
+    async fn refresh_cloud(&self) {
+        let Some(revyl) = &self.0.revyl else { return };
+        if self
+            .cloud()
+            .fetched
+            .is_some_and(|at| at.elapsed() < CLOUD_CATALOG_TTL)
+        {
+            return;
+        }
+        let result = tokio::select! {biased;
+            _=self.stopped()=>return,
+            result=revyl.devices()=>result
+        };
+        let mut cloud = self.cloud();
+        cloud.fetched = Some(Instant::now());
+        match result {
+            Ok(devices) => {
+                cloud.devices = devices;
+                cloud.error = None;
+            }
+            Err(error) => cloud.error = Some(format!("{error:#}")),
+        }
     }
     fn sync_setup(&self) {
         if let Some(setup) = &self.0.setup {
@@ -79,8 +165,14 @@ impl Simulators {
     fn chats(&self) -> std::sync::MutexGuard<'_, HashMap<String, Chat>> {
         self.0.chats.lock().unwrap_or_else(|e| e.into_inner())
     }
+    fn next_generation(&self) -> u64 {
+        self.0
+            .generations
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn forget_chat(&self, chat_id: &str) {
         self.chats().remove(chat_id);
+        self.reap_phones();
         if let Some(agents) = &self.0.agents {
             agents.revoke_chat(chat_id);
         }
@@ -88,6 +180,7 @@ impl Simulators {
     }
     pub fn retain_chats(&self, ids: &std::collections::HashSet<String>) {
         self.chats().retain(|id, _| ids.contains(id));
+        self.reap_phones();
         if let Some(agents) = &self.0.agents {
             agents.retain(ids);
         }
@@ -113,6 +206,7 @@ impl Simulators {
     pub fn shutdown(&self) {
         self.0.stop.send_replace(true);
         self.chats().clear();
+        self.reap_phones();
         if let Some(agents) = &self.0.agents {
             agents.shutdown();
         }
@@ -157,11 +251,16 @@ impl Simulators {
         if self.is_stopped() {
             return;
         }
-        let chat = chats.entry(chat_id.into()).or_default();
+        let generation = self.next_generation();
+        let chat = chats.entry(chat_id.into()).or_insert_with(|| Chat {
+            generation,
+            ..Chat::default()
+        });
         chat.enabled = enabled;
         chat.agent_access = enabled && agent_access;
         if !enabled {
             chat.sessions.clear();
+            chat.generation = generation;
         }
         if let Some(agents) = &self.0.agents {
             if enabled && agent_access {
@@ -171,6 +270,7 @@ impl Simulators {
             }
         }
         drop(chats);
+        self.reap_phones();
         self.sync_setup();
     }
     pub async fn authorize(&self, chat_id: &str, agent: bool) -> Result<()> {
@@ -209,6 +309,9 @@ impl Simulators {
             let catalog = self.discover().await;
             *self.0.catalog.lock().unwrap() = catalog;
         }
+        if enabled {
+            self.refresh_cloud().await;
+        }
         self.snapshot(chat_id)
     }
     /// Mutation replies must remain immediate even if host discovery is slow.
@@ -227,7 +330,20 @@ impl Simulators {
             )
         };
         sessions.sort_by(|a, b| a.id.cmp(&b.id));
-        let (requirements, devices) = self.0.catalog.lock().unwrap().clone();
+        let (mut requirements, mut devices) = self.0.catalog.lock().unwrap().clone();
+        if enabled {
+            let cloud = self.cloud();
+            devices.extend(cloud.devices.iter().cloned());
+            if let Some(error) = &cloud.error {
+                for platform in [Platform::Ios, Platform::Android] {
+                    requirements.push(requirement(
+                        platform,
+                        false,
+                        &format!("Revyl cloud phones are unavailable: {error}"),
+                    ));
+                }
+            }
+        }
         let setup = self.0.setup.as_ref().map(|s| s.snapshot(agent_access));
         State {
             enabled,
@@ -278,7 +394,7 @@ impl Simulators {
                 };
                 devices.extend(names.into_iter().filter(|n| adb.is_ok() && valid_avd(n)).map(|name| {
                     let serial = running.get(&name).cloned();
-                    Device { id: format!("android:{name}"), name, platform: Platform::Android, runtime: "Android AVD".into(), booted: serial.is_some(), serial }
+                    Device { id: format!("android:{name}"), name, platform: Platform::Android, runtime: "Android AVD".into(), booted: serial.is_some(), serial, cloud: false }
                 }));
             }
             Err(_) => requirements.push(requirement(Platform::Android, false, "Install Android Emulator in Android Studio → SDK Manager → SDK Tools; set ANDROID_HOME or ANDROID_SDK_ROOT")),
@@ -324,6 +440,9 @@ impl Simulators {
         Ok(running)
     }
     pub async fn open(&self, target: &Target, agent: bool) -> Result<Device> {
+        if revyl::is_cloud(&target.device_id) {
+            return self.open_cloud(target, agent).await;
+        }
         let _operation = self.0.operation.lock().await;
         self.authorize(&target.chat_id, agent).await?;
         let mut device = self
@@ -412,6 +531,183 @@ impl Simulators {
         chat.sessions.insert(device.id.clone(), device.clone());
         Ok(device)
     }
+    /// Cloud phones skip the host operation lock: they run no host processes, and a start
+    /// can take minutes. Duplicate starts for one chat session are refused instead.
+    async fn open_cloud(&self, target: &Target, agent: bool) -> Result<Device> {
+        self.authorize(&target.chat_id, agent).await?;
+        let revyl = self
+            .0
+            .revyl
+            .clone()
+            .context("Set REVYL_API_KEY on this execution host to use Revyl cloud phones")?;
+        let key: SessionKey = (target.chat_id.clone(), target.device_id.clone());
+        let (platform, model, runtime) =
+            revyl::parse_id(&target.device_id).context("Invalid cloud phone id")?;
+        self.refresh_cloud().await;
+        // Check for an open session and reserve the start in one step, so two opens
+        // can't both start a phone. Lock order: `chats` before `cloud`.
+        let (generation, mut device, reservation) = {
+            let chats = self.chats();
+            let chat = chats
+                .get(&target.chat_id)
+                .filter(|c| c.enabled && (!agent || c.agent_access))
+                .context("Enable device support in this chat's Simulator panel")?;
+            if let Some(device) = chat.sessions.get(&target.device_id) {
+                return Ok(device.clone());
+            }
+            let mut cloud = self.cloud();
+            let device = cloud
+                .devices
+                .iter()
+                .find(|d| d.id == target.device_id)
+                .cloned()
+                .context("Cloud phone not found; refresh the device list")?;
+            ensure!(
+                cloud.starting.insert(key.clone()),
+                "This cloud phone is already starting"
+            );
+            (
+                chat.generation,
+                device,
+                Reservation(self.clone(), key.clone()),
+            )
+        };
+        // Dropping this future (a closed connection) stops the phone through
+        // `Revyl::start`'s own guard and releases the reservation.
+        let started = tokio::select! {biased;
+            _=self.stopped()=>Err(anyhow::anyhow!("Simulator host stopped")),
+            result=revyl.start(platform, model, runtime)=>result
+        };
+        let phone = started?;
+        let mut chats = self.chats();
+        // A close or disable since the start was admitted changes the generation.
+        let Some(chat) = chats.get_mut(&target.chat_id).filter(|c| {
+            c.generation == generation
+                && c.enabled
+                && (!agent || c.agent_access)
+                && !self.is_stopped()
+        }) else {
+            drop(chats);
+            revyl.stop_detached(phone);
+            bail!("The chat closed or device access was revoked while the cloud phone started");
+        };
+        device.booted = true;
+        chat.sessions.insert(device.id.clone(), device.clone());
+        self.cloud().phones.insert(key, phone);
+        drop(chats);
+        drop(reservation);
+        Ok(device)
+    }
+    fn phone(&self, target: &Target) -> Result<(revyl::Revyl, revyl::Phone)> {
+        let revyl = self.0.revyl.clone().context("Revyl is not configured")?;
+        let phone = self
+            .cloud()
+            .phones
+            .get(&(target.chat_id.clone(), target.device_id.clone()))
+            .cloned()
+            .context("Open this cloud phone in this chat first")?;
+        Ok((revyl, phone))
+    }
+    fn update_phone(&self, target: &Target, update: impl FnOnce(&mut revyl::Phone)) {
+        if let Some(phone) = self
+            .cloud()
+            .phones
+            .get_mut(&(target.chat_id.clone(), target.device_id.clone()))
+        {
+            update(phone);
+        }
+    }
+    async fn capture_cloud(&self, target: &Target) -> Result<Frame> {
+        let (revyl, phone) = self.phone(target)?;
+        let bytes = tokio::select! {biased;
+            _=self.stopped()=>bail!("Simulator host stopped"),
+            result=revyl.screenshot(&phone.run)=>result?
+        };
+        let (width, height) = png_size(&bytes)?;
+        self.update_phone(target, |p| p.frame = Some((width, height)));
+        Ok(Frame {
+            data: STANDARD.encode(bytes),
+            mime_type: "image/png".into(),
+            width,
+            height,
+        })
+    }
+    async fn input_cloud(&self, target: &Target, input: Input) -> Result<()> {
+        let (revyl, phone) = self.phone(target)?;
+        let (action, body) = match input {
+            Input::Tap { x, y } => {
+                let frame = match phone.frame {
+                    Some(frame) => frame,
+                    None => {
+                        let frame = self.capture_cloud(target).await?;
+                        (frame.width, frame.height)
+                    }
+                };
+                let (x, y) = revyl::tap_point(&phone, frame, x, y);
+                revyl
+                    .act(&phone.run, "tap", Some(serde_json::json!({"x":x,"y":y})))
+                    .await?;
+                self.update_phone(target, |p| p.last_tap = Some((x, y)));
+                return Ok(());
+            }
+            Input::Text { text } => {
+                let (x, y) = phone
+                    .last_tap
+                    .context("Tap the text field before typing on a cloud phone")?;
+                (
+                    "input",
+                    Some(serde_json::json!({"x":x,"y":y,"text":text,"clear_first":false})),
+                )
+            }
+            Input::Home => ("go_home", None),
+            Input::Back => {
+                ensure!(
+                    phone.platform == Platform::Android,
+                    "Back is available on Android only"
+                );
+                ("back", None)
+            }
+            Input::Recents => bail!("Recents is not available on cloud phones"),
+        };
+        tokio::select! {biased;
+            _=self.stopped()=>bail!("Simulator host stopped"),
+            result=revyl.act(&phone.run, action, body)=>result
+        }
+    }
+    /// Installs a build from a URL on an opened cloud phone, then launches it when asked.
+    pub async fn install(
+        &self,
+        target: &Target,
+        app_url: &str,
+        bundle_id: Option<&str>,
+        agent: bool,
+    ) -> Result<()> {
+        ensure!(
+            revyl::is_cloud(&target.device_id),
+            "device_install supports Revyl cloud phones only"
+        );
+        let url = reqwest::Url::parse(app_url).context("appUrl must be a URL")?;
+        ensure!(url.scheme() == "https", "appUrl must use https");
+        self.session(target, agent).await?;
+        let (revyl, phone) = self.phone(target)?;
+        revyl
+            .act(
+                &phone.run,
+                "install",
+                Some(serde_json::json!({"app_url":app_url})),
+            )
+            .await?;
+        if let Some(bundle_id) = bundle_id.filter(|b| !b.trim().is_empty()) {
+            revyl
+                .act(
+                    &phone.run,
+                    "launch",
+                    Some(serde_json::json!({"bundle_id":bundle_id})),
+                )
+                .await?;
+        }
+        self.authorize(&target.chat_id, agent).await
+    }
     async fn session(&self, target: &Target, agent: bool) -> Result<Device> {
         self.authorize(&target.chat_id, agent).await?;
         let device = self
@@ -442,12 +738,30 @@ impl Simulators {
         if let Some(agents) = &self.0.agents {
             agents.close_chat(chat_id);
         }
+        let generation = self.next_generation();
         if let Some(chat) = self.chats().get_mut(chat_id) {
             chat.sessions.clear();
+            chat.generation = generation;
         }
+        self.reap_phones();
     }
     pub async fn close(&self, target: &Target, shutdown: bool, agent: bool) -> Result<()> {
         self.authorize(&target.chat_id, agent).await?;
+        if revyl::is_cloud(&target.device_id) {
+            // A running cloud phone is billed, so closing it always stops it.
+            self.session(target, agent).await?;
+            let stopped = match self.phone(target) {
+                Ok((revyl, phone)) => revyl.stop(&phone).await,
+                Err(_) => Ok(()),
+            };
+            if let Some(chat) = self.chats().get_mut(&target.chat_id) {
+                chat.sessions.remove(&target.device_id);
+            }
+            self.cloud()
+                .phones
+                .remove(&(target.chat_id.clone(), target.device_id.clone()));
+            return stopped.context("Revyl did not confirm the phone stopped");
+        }
         if let Some(agents) = &self.0.agents {
             agents.close(target);
         }
@@ -489,6 +803,10 @@ impl Simulators {
         Ok(())
     }
     pub async fn screenshot(&self, target: &Target, agent: bool) -> Result<Frame> {
+        if revyl::is_cloud(&target.device_id) {
+            self.session(target, agent).await?;
+            return self.capture_cloud(target).await;
+        }
         let _operation = self.0.operation.lock().await;
         let device = self.session(target, agent).await?;
         self.capture(&device).await
@@ -518,6 +836,11 @@ impl Simulators {
     }
     pub async fn input(&self, target: &Target, input: Input, agent: bool) -> Result<()> {
         validate_input(&input)?;
+        if revyl::is_cloud(&target.device_id) {
+            self.session(target, agent).await?;
+            self.input_cloud(target, input).await?;
+            return self.authorize(&target.chat_id, agent).await;
+        }
         let _operation = self.0.operation.lock().await;
         let device = self.session(target, agent).await?;
         self.verify_device(&device).await?;
@@ -764,10 +1087,13 @@ fn parse_ios(bytes: &[u8]) -> Result<Vec<Device>> {
                     .replace('-', " "),
                 booted: row["state"] == "Booted",
                 serial: None,
+                cloud: false,
             });
         }
     }
     Ok(devices)
 }
+#[cfg(test)]
+mod revyl_tests;
 #[cfg(test)]
 mod tests;
