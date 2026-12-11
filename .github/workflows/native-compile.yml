@@ -51,9 +51,15 @@ jobs:
       # step alone, never dependency build code.
       BUNDLE_REVIEWER: ${{ secrets.ZUSE_REVIEW_TOKEN != '' }}
     steps:
+      # The maintainer's Mac (see mac-runner.yml) keeps its target directory
+      # between releases instead of restoring the GitHub cache.
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref }}
+          clean: ${{ inputs.os != 'zuse-mac' }}
+      - if: inputs.os == 'zuse-mac'
+        name: Remove the previous run's files except build output
+        run: git clean -ffdx -e /target/ -e /target-review/
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -70,6 +76,7 @@ jobs:
       # shared-key omits the caller job name: main prebuilds and tagged releases
       # restore the same default-branch cache, isolated by target and toolchain.
       - uses: Swatinem/rust-cache@v2
+        if: inputs.os != 'zuse-mac'
         with:
           shared-key: release-native-${{ inputs.target }}
           env-vars: HUGEICONS_BUILD_KEY HUGEICONS_SOLID_VERSION MACOSX_DEPLOYMENT_TARGET ZUSE_POSTHOG_KEY ZUSE_POSTHOG_HOST
