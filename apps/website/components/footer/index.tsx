@@ -15,7 +15,6 @@ import { Button } from "@/components/button";
 import { Container } from "@/components/container";
 import { CopyRightIcon, XformerlyTwitter } from "@/components/icons/general";
 import { Logo } from "@/components/logo";
-import { LanguageLinks } from "./language-links";
 import { legalPageLinks } from "@/lib/legal-pages";
 import { localizedHref } from "@/lib/localized-pages";
 import {
@@ -28,6 +27,7 @@ import {
 	RELEASES_URL,
 	X_URL,
 } from "@/lib/site";
+import { LanguageLinks } from "./language-links";
 
 const legalLabels: Record<string, WebsiteMessageKey> = {
 	"/privacy": "navigation:privacy",
@@ -47,6 +47,8 @@ const groupLabels: Record<string, WebsiteMessageKey> = {
 };
 const getData = (t: WebsiteMessage) => ({
 	Product: [
+		{ label: "For teams", href: "/teams" },
+		{ label: "Teams FAQ", href: "/teams/faq" },
 		{ label: t("navigation:sitemap"), href: "/sitemap.xml" },
 		{ label: t("navigation:dither_studio"), href: "/tools/dither" },
 		{ label: t("navigation:download"), href: DOWNLOAD_URL },

@@ -27,6 +27,7 @@ import { LanguageSelector } from "./language-selector";
 import { VerticalLine } from "./line";
 
 const getNavItems = (t: WebsiteMessage) => [
+	{ label: "For teams", href: "/teams" },
 	{ label: t("navigation:how_it_works"), href: "/#workflow" },
 	{ label: t("navigation:zuse_docs"), href: DOCS_START_URL },
 	{ label: t("navigation:pricing"), href: "/pricing" },
