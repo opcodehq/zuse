@@ -164,7 +164,9 @@ function Frame() {
   // The drawer takes focus when it opens and gives it back to whatever opened it.
   let drawer: HTMLElement | undefined;
   let opener: HTMLElement | null = null;
-  createEffect(() => !inComputerFrame() && !multiMode() && narrowLayout() && view.drawerOpen, (open) => {
+  // Store updates must not repeat the focus transfer while the drawer stays open.
+  const drawerOpen = createMemo(() => !inComputerFrame() && !multiMode() && narrowLayout() && view.drawerOpen);
+  createEffect(drawerOpen, (open) => {
     if (open) {
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       queueMicrotask(() => drawer?.focus());
