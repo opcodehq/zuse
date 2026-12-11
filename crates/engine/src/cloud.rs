@@ -13,7 +13,7 @@ pub mod launch;
 pub mod local_terminal;
 #[cfg(unix)]
 pub mod mirror;
-pub mod publications;
+mod publications;
 mod recreation;
 mod repair;
 mod runtime_update;
@@ -1298,22 +1298,12 @@ impl CloudApi {
             self.syncs.hydrate(self, auth, &account)?;
         }
         let mut result = match method {
-            zuse_protocol::methods::CLOUD_LIST_PUBLICATIONS
-            | zuse_protocol::methods::CLOUD_SET_PUBLICATION_VISIBILITY
-            | zuse_protocol::methods::CLOUD_UNPUBLISH_OUTPUT
-            | zuse_protocol::methods::CLOUD_LIST_PUBLICATION_VERSIONS
-            | zuse_protocol::methods::CLOUD_ACTIVATE_PUBLICATION_VERSION
-            | zuse_protocol::methods::CLOUD_LIST_PREVIEWS
-            | zuse_protocol::methods::CLOUD_STOP_PREVIEW
-            | zuse_protocol::methods::CLOUD_WAKE_PREVIEW
-            | zuse_protocol::methods::CLOUD_CONFIGURE_PREVIEW
-            | zuse_protocol::methods::CLOUD_SET_PREVIEW_ACCESS => {
+            _ if publications::route(method).is_some() => {
                 let data =
                     publications::request(self, &token, organization.as_deref(), method, &params)
                         .await?;
                 json!({"accountId":account,"data":data})
             }
-
             zuse_protocol::methods::CLOUD_COMPUTER_CONTROL => {
                 // Computers are the signed-in person's in every scope; a
                 // workspace's chats are reached with its scope.
@@ -3561,7 +3551,8 @@ pub fn start_mirror_reconciliation(auth: Auth) -> MirrorReconciler {
         use futures::StreamExt;
         let mut changes = auth.watch_state();
         loop {
-            if !auth.state().is_signed_in() {
+            // A workspace switched away from reads nothing until it is back.
+            if !auth.state().is_signed_in() || !auth.in_foreground() {
                 if changes.changed().await.is_err() {
                     break;
                 }
@@ -3589,7 +3580,13 @@ pub fn start_mirror_reconciliation(auth: Auth) -> MirrorReconciler {
             recovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 let refresh = tokio::select! {
-                    result=changes.changed()=>{if result.is_err(){return;}break;},
+                    // A token refresh also reports a change; only a different
+                    // account, workspace or foreground restarts the read.
+                    result=changes.changed()=>{
+                        if result.is_err(){return;}
+                        if auth.user_id()==account && auth.state().org_id()==organization.as_deref() && auth.in_foreground(){continue;}
+                        break;
+                    },
                     _=recovery.tick(),if legacy=>true,
                     value=stream.next()=>{
                         let Some(value)=value else{break};

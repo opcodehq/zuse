@@ -130,7 +130,13 @@ What carries over, and what does not:
 - **Remote setup:** if you drove a home server with `t3 up`, install Zuse there, run [`zuse serve`](https://docs.zuse.sh/serve), and either pair over Wi-Fi or Tailscale or link it to your account with `zuse link`.
 - **Cloud:** to stop depending on an always-on host, start a Cloud chat on a GitHub repository with a Codex, Claude or Grok account. The first week is $1.
 
-A sensible trial: keep T3 Code installed, run one real task in Zuse Cloud with the laptop closed, and compare the branch you get back. If you never close your laptop, you may not need to switch at all.
+### Try one task locally without switching tools
+
+1. [Download Zuse](/download) and open the same Git repository you use in T3 Code. Keep T3 Code installed.
+2. Start a chat on **This computer** and choose the agent you already use, such as Claude Code or Codex. For a task that edits files, choose **Worktree** to give the chat its own checkout and branch. [Set up a local worktree](https://docs.zuse.sh/how-to/local-parallel-worktrees).
+3. Give it one task you would normally run in T3 Code. For a first pass without edits, ask it to find the tests for a module you know and explain how to run them. Compare the result in both apps.
+
+Local chats on your own computer don't require Zuse Cloud or a GitHub connection. If you land in Team workspace setup, choose **Use Personal instead** for this test. Your existing agent account still covers model usage. If what you want is to keep a task running after you close your laptop, [try a Cloud chat separately](https://docs.zuse.sh/how-to/cloud-start-chat).
 
 ## Bottom line
 

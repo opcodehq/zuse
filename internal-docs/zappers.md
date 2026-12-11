@@ -402,6 +402,40 @@ Both trees work from the keyboard, as the workspace explorer does:
 editor rebases onto the current version and says that saving replaces it; the
 browser also shows the latest text beside the draft.
 
+## Owner requests, open work and delegation
+
+Each message the owner sends a coordinator is also stored as an `ownerRequest`
+event (`crates/engine/src/zappers/requests.rs`). The event is marked as delivered,
+because the message is already that turn's input, so it never comes back as an
+activity update. It stays unacknowledged until the coordinator calls
+`zapper_acknowledge`, after answering it or after an issue tracks it.
+`zapper_events` returns the full text, capped at 64 KB. A retry with the same
+message id keeps the first text.
+
+From the second turn on, each turn also carries:
+
+- current work: open issues sorted by who needs to act, and open decisions;
+- open requests: a count, the oldest three and the newest three;
+- for harnesses without a system prompt, a line pointing back to `zapper_files`
+  for the brief, AGENTS.md and the purpose.
+
+Compaction or a fresh conversation can drop earlier turns, so these sections
+restate unfinished work from stored state on every turn.
+
+Delegation rules in the brief and guides:
+
+- One issue per outcome the user can check. Its steps go in doneCriteria.
+- Related changes go to one thread on one branch. Parallel threads are only for
+  separate areas of code that can merge on their own.
+- The coordinator decides scope and grouping. The thread reads the code and picks
+  files and approach.
+- A brief has a goal, constraints, done criteria and links.
+- `linkIssueThread` on an open issue the Zapper still owns hands it to that
+  thread and moves it to inProgress, the same as `delegate`. Reusing a thread
+  that already works in an area keeps its branch and context.
+- No hard limits decide how many threads start. New Zappers default to the
+  engine's maximum of 32 (`zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS`);
+  the guides tell the coordinator to start only as many as the work needs.
 
 
 ## Owner requests, open work and delegation

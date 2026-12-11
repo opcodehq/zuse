@@ -18,6 +18,10 @@ pub const MIGRATION: &str = include_str!("../migrations/0002_gateway_leases.sql"
 const UNAVAILABLE: (u16, &str) = (4100, "workspace runtime unavailable");
 const FENCED: (u16, &str) = (4101, "workspace generation changed");
 const EXPIRED: (u16, &str) = (4102, "workspace authorization expired");
+/// The lease ended because the computer paused or slept, not because its
+/// generation changed. Clients reconnect as for any close; the distinct code
+/// keeps a normal sleep from reading as a failure in their logs.
+const PAUSED: (u16, &str) = (4103, "workspace paused");
 const PRESSURE: (u16, &str) = (4104, "workspace gateway backpressure");
 /// How long a relayed frame may wait for room in its destination's queue.
 /// While it waits the source socket is not read, so a large transcript
@@ -266,7 +270,17 @@ impl Hub {
         tokio::spawn(async move {
             let token = uuid::Uuid::new_v4().to_string();
             let lease_requested_at = Instant::now();
-            control.gateway_lease(&workspace, &token, fence).await?;
+            control
+                .gateway_lease(&workspace, &token, fence)
+                .await
+                .map_err(|error| {
+                    // An upgrade refusal keeps its established code.
+                    if error.code == crate::runtime::GATEWAY_PAUSED {
+                        ApiError::unauthorized("workspace_runtime_fenced")
+                    } else {
+                        error
+                    }
+                })?;
             let changes = control.mailbox_changes();
             let room = Arc::new(Room {
                 control: control.runtime_control(),
@@ -299,6 +313,9 @@ impl Hub {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 tick.tick().await;
                 let mut renewed_at = Instant::now();
+                // The final close repeats the reason a break already sent, so
+                // it cannot overwrite it before a peer has read it.
+                let mut end = FENCED;
                 loop {
                     tick.tick().await;
                     let room = &supervisor;
@@ -338,7 +355,8 @@ impl Hub {
                             }
                         }
                         Err(_) => {
-                            room.close_all(EXPIRED);
+                            end = EXPIRED;
+                            room.close_all(end);
                             break;
                         }
                     }
@@ -363,7 +381,8 @@ impl Hub {
                                 *lock(&room.lease_valid_until),
                                 Instant::now(),
                             ) {
-                                room.close_all(FENCED);
+                                end = lease_end_close(&failure);
+                                room.close_all(end);
                                 break;
                             }
                             // Never extend a lease on an ambiguous database response. Forwarding
@@ -374,7 +393,7 @@ impl Hub {
                         }
                     }
                 }
-                supervisor.close_all(FENCED);
+                supervisor.close_all(end);
                 control
                     .release_gateway(&supervisor.workspace, &supervisor.token)
                     .await;
@@ -392,6 +411,15 @@ const LEASE_RENEW_EVERY: Duration = Duration::from_secs(5);
 /// database lease (`GATEWAY_LEASE_MS`) so another process can never forward
 /// for the same workspace at the same time.
 const LEASE_CONFIRMED_FOR: Duration = Duration::from_secs(20);
+
+/// The close sent when lease renewal ends a room: paused for a computer that
+/// paused or slept, otherwise a generation change.
+fn lease_end_close<T>(failure: &Result<Result<(), ApiError>, T>) -> (u16, &'static str) {
+    match failure {
+        Ok(Err(error)) if error.code == crate::runtime::GATEWAY_PAUSED => PAUSED,
+        _ => FENCED,
+    }
+}
 
 fn retain_lease(transient: bool, confirmed_until: Instant, now: Instant) -> bool {
     transient && now < confirmed_until
@@ -413,6 +441,17 @@ mod capacity_tests {
             deadline,
             deadline + Duration::from_millis(1)
         ));
+    }
+
+    #[test]
+    fn a_paused_computer_closes_as_paused_not_as_a_generation_change() {
+        let paused: Result<Result<(), ApiError>, ()> =
+            Ok(Err(ApiError::unauthorized(crate::runtime::GATEWAY_PAUSED)));
+        assert_eq!(lease_end_close(&paused), PAUSED);
+        let fenced: Result<Result<(), ApiError>, ()> =
+            Ok(Err(ApiError::unauthorized("workspace_runtime_fenced")));
+        assert_eq!(lease_end_close(&fenced), FENCED);
+        assert_eq!(lease_end_close::<()>(&Err(())), FENCED);
     }
 
     #[test]

@@ -18,6 +18,80 @@ impl std::fmt::Display for Failure {
     }
 }
 impl std::error::Error for Failure {}
+/// HTTPS, or plain HTTP to this machine, without embedded credentials.
+pub(crate) fn secure_endpoint(url: &reqwest::Url) -> bool {
+    let loopback = url.host_str().is_some_and(|h| {
+        h == "localhost"
+            || h.parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+/// Runtime API calls that stop once the runtime identity they started with is
+/// replaced, closed or expired; renewed credentials are picked up per call.
+#[cfg(feature = "engine")]
+#[derive(Clone)]
+pub(crate) struct Pinned {
+    authority: Authority,
+    credentials: tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    identity: (String, String, i64),
+}
+#[cfg(feature = "engine")]
+impl Pinned {
+    pub(crate) fn new(
+        authority: Authority,
+        credentials: tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    ) -> Self {
+        let boot = credentials.borrow().clone();
+        Self {
+            authority,
+            credentials,
+            identity: (
+                boot.workspace_id,
+                boot.zuse_account_id,
+                boot.runtime_generation,
+            ),
+        }
+    }
+    pub(crate) fn workspace_id(&self) -> &str {
+        &self.identity.0
+    }
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.authority.client
+    }
+    pub(crate) fn current(&self) -> Option<CloudRuntimeBootstrap> {
+        let boot = self.credentials.borrow().clone();
+        (self.credentials.has_changed().is_ok()
+            && (
+                &boot.workspace_id,
+                &boot.zuse_account_id,
+                boot.runtime_generation,
+            ) == (&self.identity.0, &self.identity.1, self.identity.2)
+            && boot.runtime_credential_expires_at > now_ms())
+        .then_some(boot)
+    }
+    /// POST with a body, GET without.
+    pub(crate) async fn call(&self, suffix: &[&str], body: Option<&Value>) -> Result<Value> {
+        let boot = self.current().ok_or_else(|| {
+            anyhow::anyhow!("Cloud runtime identity expired; reconnect the computer")
+        })?;
+        let method = match body {
+            Some(_) => reqwest::Method::POST,
+            None => reqwest::Method::GET,
+        };
+        self.authority
+            .send(
+                method,
+                &boot.workspace_id,
+                suffix,
+                &boot.runtime_credential,
+                body,
+            )
+            .await
+    }
+}
 #[derive(Clone)]
 pub struct Authority {
     client: reqwest::Client,
@@ -36,15 +110,8 @@ impl Authority {
     }
     pub fn new(origin: &str) -> Result<Self> {
         let parsed = reqwest::Url::parse(origin)?;
-        let loopback = parsed.host_str().is_some_and(|h| {
-            h == "localhost"
-                || h.parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
         ensure!(
-            (parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback))
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
+            secure_endpoint(&parsed)
                 && parsed.path() == "/"
                 && parsed.query().is_none()
                 && parsed.fragment().is_none(),

@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS zuse_rust_publications (
 CREATE INDEX IF NOT EXISTS zuse_rust_publications_owner ON zuse_rust_publications(owner_id,created_at DESC);
 CREATE TABLE IF NOT EXISTS zuse_rust_publication_versions (
  version_id text PRIMARY KEY,
- publication_id text NOT NULL REFERENCES zuse_rust_publications(publication_id),
+ publication_id text NOT NULL REFERENCES zuse_rust_publications(publication_id) ON DELETE CASCADE,
  request_id text NOT NULL,
  fingerprint text NOT NULL,
  manifest jsonb NOT NULL,
@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS zuse_rust_publication_versions (
  UNIQUE(publication_id,request_id)
 );
 CREATE TABLE IF NOT EXISTS zuse_rust_publication_audit (
- publication_id text NOT NULL REFERENCES zuse_rust_publications(publication_id),
+ publication_id text NOT NULL REFERENCES zuse_rust_publications(publication_id) ON DELETE CASCADE,
  request_id text NOT NULL,
  action text NOT NULL,
  fingerprint text NOT NULL,

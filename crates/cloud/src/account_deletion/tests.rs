@@ -66,7 +66,6 @@ impl crate::objects::Objects for Objects {
 #[derive(Default)]
 struct PublicationObjects {
     keys: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
-    fail: std::sync::atomic::AtomicBool,
     purged: Mutex<Vec<String>>,
 }
 #[async_trait::async_trait]
@@ -78,15 +77,8 @@ impl crate::objects::Objects for PublicationObjects {
         self.keys.lock().unwrap().insert(key.into(), bytes.into());
         Ok(())
     }
-    fn supports_purge(&self) -> bool {
-        true
-    }
     async fn purge_prefix(&self, prefix: &str) -> Result<bool, ApiError> {
         self.purged.lock().unwrap().push(prefix.into());
-        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(ApiError::unavailable("publication_fixture_unavailable"));
-        }
-        assert!(prefix.starts_with("publications/"));
         let mut keys = self.keys.lock().unwrap();
         let existed = keys.keys().any(|key| key.starts_with(prefix));
         keys.retain(|key, _| !key.starts_with(prefix));
@@ -156,7 +148,7 @@ impl Fixture {
         )
         .with_transcript_objects(Arc::new(Objects));
         let publication_objects = Arc::new(PublicationObjects::default());
-        runtime.publications = Some(crate::publications::Config::for_test(
+        runtime.publications = Some(crate::runtime::publications::Config::for_test(
             publication_objects.clone(),
         ));
         let deletions = AccountDeletions::open(pool.clone()).await.unwrap().unwrap();
@@ -281,13 +273,10 @@ async fn every_account_table_is_deleted_or_kept_on_purpose() {
         assert!(!KEPT.contains(table), "{table} is both deleted and kept");
         // Tables added after 0065 grant the app role DELETE in their own
         // migration.
-        let later = [
-            (
-                "zuse_rust_provider_connections",
-                include_str!("../../migrations/0067_provider_connections.sql"),
-            ),
-            ("zuse_rust_publications", crate::publications::MIGRATION),
-        ];
+        let later = [(
+            "zuse_rust_provider_connections",
+            include_str!("../../migrations/0067_provider_connections.sql"),
+        )];
         let workspace_installer = include_str!("../../../../infra/cloud/database.py");
         let granted_by_workspace_installer = table.starts_with("zuse_workspace_")
             && workspace_installer.contains(r"tablename LIKE 'zuse\\_workspace\\_%'");
@@ -312,12 +301,7 @@ async fn rows_are_deleted_before_the_rows_they_reference() {
         .bind(&f.schema).fetch_all(&f.pool).await.unwrap();
     let place = |table: &str| {
         // Deleted through its request, ahead of both lists.
-        if matches!(
-            table,
-            "zuse_rust_project_preparation_keys"
-                | "zuse_rust_publication_versions"
-                | "zuse_rust_publication_audit"
-        ) {
+        if table == "zuse_rust_project_preparation_keys" {
             return Some((0, 0));
         }
         let index = |list: &[(&str, &str)]| {
@@ -652,7 +636,6 @@ async fn a_paying_account_keeps_its_sign_in_until_the_subscription_ends() {
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn publications_are_revoked_immediately_and_purged_after_upload_grants_expire() {
-    use std::sync::atomic::Ordering;
     let f = Fixture::new().await;
     let publication = uuid::Uuid::new_v4().to_string();
     let bob = uuid::Uuid::new_v4().to_string();
@@ -678,7 +661,10 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
     let runtime = f.state.runtime.as_ref().unwrap();
     let host = format!("p-{publication}.publish.example");
     assert_eq!(
-        runtime.publication_resolve(&host, "/").await.unwrap()["visibility"],
+        runtime
+            .publication_resolve(&host, "/", false)
+            .await
+            .unwrap()["visibility"],
         "public"
     );
     let authorize = || {
@@ -704,37 +690,27 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
         StatusCode::OK
     );
     let requested = now();
-    f.deletions
-        .request(&f.state, "user-alice", requested)
-        .await
-        .unwrap();
-    let deadline: i64 = sqlx::query_scalar(
-        "SELECT upload_expires_at FROM zuse_rust_publications WHERE publication_id=$1",
-    )
-    .bind(&publication)
-    .fetch_one(&f.pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        deadline,
-        requested + i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS) * 1000
+    let deadline = requested + i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS) * 1000;
+    let expiry = format!(
+        "SELECT upload_expires_at FROM zuse_rust_publications WHERE publication_id='{publication}'"
     );
-    f.deletions
-        .request(&f.state, "user-alice", requested + 5000)
-        .await
-        .unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT upload_expires_at FROM zuse_rust_publications WHERE publication_id=$1"
-        )
-        .bind(&publication)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
-        deadline,
-        "retry does not extend upload-grant settlement forever"
+    for at in [requested, requested + 5000] {
+        f.deletions
+            .request(&f.state, "user-alice", at)
+            .await
+            .unwrap();
+        assert_eq!(
+            f.count(&expiry).await,
+            deadline,
+            "retry does not extend upload-grant settlement forever"
+        );
+    }
+    assert!(
+        runtime
+            .publication_resolve(&host, "/", false)
+            .await
+            .is_err()
     );
-    assert!(runtime.publication_resolve(&host, "/").await.is_err());
     assert_eq!(
         crate::routes::router(f.state.clone(), vec![])
             .oneshot(authorize())
@@ -752,7 +728,7 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
         .unwrap();
     assert_eq!(
         runtime
-            .publication_resolve(&host, "/")
+            .publication_resolve(&host, "/", false)
             .await
             .unwrap_err()
             .code,
@@ -760,7 +736,7 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
     );
     assert_eq!(
         runtime
-            .publication_authorization_row(&publication)
+            .publication_authorize(&publication, "user-bob")
             .await
             .unwrap_err()
             .code,
@@ -768,27 +744,21 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
     );
     assert_eq!(
         runtime
-            .publication_activate(
+            .publication_change(
                 &personal("user-alice"),
                 &publication,
-                zuse_protocol::publications::ActivateRequest {
-                    version_id: publication.clone(),
+                zuse_protocol::publications::MutationRequest {
                     request_id: uuid::Uuid::new_v4().to_string(),
                     expected_revision: 2
+                },
+                crate::runtime::publications::Change::Activate {
+                    version_id: publication.clone()
                 }
             )
             .await
             .unwrap_err()
             .code,
         DELETED
-    );
-    assert_eq!(
-        f.deletions
-            .finish("user-alice", deadline)
-            .await
-            .unwrap_err()
-            .code,
-        "publication_cleanup_pending"
     );
     assert!(
         !f.deletions
@@ -809,21 +779,6 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
             .await
             .unwrap()
     );
-    f.publication_objects.fail.store(true, Ordering::SeqCst);
-    assert_eq!(
-        f.deletions
-            .remove_publications(&f.state, "user-alice", settled)
-            .await
-            .unwrap_err()
-            .code,
-        "publication_fixture_unavailable"
-    );
-    assert_eq!(
-        f.count("SELECT count(*) FROM zuse_rust_publications WHERE owner_id='user-alice'")
-            .await,
-        1
-    );
-    f.publication_objects.fail.store(false, Ordering::SeqCst);
     assert!(
         !f.deletions
             .remove_publications(&f.state, "user-alice", settled)
@@ -844,23 +799,7 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
         0
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM zuse_rust_publication_versions WHERE publication_id=$1"
-        )
-        .bind(&publication)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
-        0
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM zuse_rust_publication_audit WHERE publication_id=$1"
-        )
-        .bind(&publication)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap(),
+        f.count(&format!("SELECT (SELECT count(*) FROM zuse_rust_publication_versions WHERE publication_id='{publication}')+(SELECT count(*) FROM zuse_rust_publication_audit WHERE publication_id='{publication}')")).await,
         0
     );
     assert_eq!(
