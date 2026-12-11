@@ -571,7 +571,8 @@ impl WorkspaceView {
                             )),
                         },
                         worker_device_id: form.worker_device.clone(),
-                        max_concurrent_workers: 4,
+                        max_concurrent_workers:
+                            zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS,
                         max_followups: 3,
                         avatar: None,
                         avatar_image: None,

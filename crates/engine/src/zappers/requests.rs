@@ -1,0 +1,196 @@
+//! Owner requests. Each message the owner sends a coordinator is also an
+//! `ownerRequest` event, so it stays listed until the coordinator
+//! acknowledges it, across compaction, restarts and fresh conversations.
+use super::*;
+
+pub(super) const OWNER_REQUEST: &str = "ownerRequest";
+/// Requests longer than this keep their start; the conversation has the rest.
+const MAX_TEXT: usize = 64 * 1024;
+/// The oldest and newest few open requests ride in each turn.
+const SHOWN_EACH_END: usize = 3;
+
+impl Zappers {
+    /// Records an owner message to a coordinator. The message is already
+    /// this turn's input, so it is marked delivered and never sent back as an
+    /// activity update. A retry with the same message id keeps the first text.
+    pub fn capture_request(&self, chat: &str, message: &str, text: &str) -> Result<()> {
+        if text.trim().is_empty()
+            || zuse_protocol::presentation::zapper_message::parse(text).is_some()
+        {
+            return Ok(());
+        }
+        let Some(zapper) = self.coordinator(chat)? else {
+            return Ok(());
+        };
+        let id = format!(
+            "request-{}",
+            &supervision::event_id(&[&zapper.id, chat, message])[..32]
+        );
+        let mut stored: String = text.chars().take(MAX_TEXT).collect();
+        if stored.len() < text.len() {
+            stored.push_str("\n… (truncated; the full message is in your conversation)");
+        }
+        let mut db = self
+            .inner
+            .db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+        let tx = db.transaction()?;
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO zapper_events VALUES(?1,?2,'',?3,?4,0)",
+            params![id, zapper.id, OWNER_REQUEST, stored],
+        )? > 0;
+        tx.execute(
+            "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
+            [supervision::event_id(&[chat, &id])],
+        )?;
+        tx.commit()?;
+        if inserted {
+            self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
+        }
+        Ok(())
+    }
+
+    /// The open-requests section of a turn: a count, the oldest and newest
+    /// requests by event id, and where to read the rest.
+    pub(super) fn open_requests(&self, zapper: &str) -> Result<String> {
+        let open: Vec<_> = self
+            .events(zapper)?
+            .into_iter()
+            .filter(|e| e.kind == OWNER_REQUEST && !e.acknowledged)
+            .collect();
+        if open.is_empty() {
+            return Ok(String::new());
+        }
+        let mut out = format!(
+            "\n\n## Open requests\n{} owner request{} not yet acknowledged. Acknowledge one only after you have answered it or an issue tracks it. Full text: zapper_events {{zapperId}}.\n",
+            open.len(),
+            if open.len() == 1 { "" } else { "s" }
+        );
+        let shown: Vec<_> = if open.len() > 2 * SHOWN_EACH_END {
+            open[..SHOWN_EACH_END]
+                .iter()
+                .chain(&open[open.len() - SHOWN_EACH_END..])
+                .collect()
+        } else {
+            open.iter().collect()
+        };
+        for event in &shown {
+            let line = event
+                .summary
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut preview: String = line.chars().take(160).collect();
+            if preview.len() < line.len() {
+                preview.push('…');
+            }
+            out.push_str(&format!("- {}: {preview}\n", event.id));
+        }
+        if open.len() > shown.len() {
+            out.push_str(&format!(
+                "- {} more between these\n",
+                open.len() - shown.len()
+            ));
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::zappers::tests::create;
+
+    fn open(store: &Zappers) -> Vec<ZapperEvent> {
+        store
+            .events("release")
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == OWNER_REQUEST && !e.acknowledged)
+            .collect()
+    }
+
+    #[test]
+    fn owner_messages_stay_open_until_acknowledged_and_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let chat = store.get("release").unwrap().coordinator_chat_id;
+        store
+            .capture_request(&chat, "m1", "Build the UI and the API")
+            .unwrap();
+        // A retry keeps the first text.
+        store
+            .capture_request(&chat, "m1", "changed on retry")
+            .unwrap();
+        // Thread reports and other chats are not owner requests.
+        let report = zuse_protocol::presentation::zapper_message::activity_from(
+            &store.get("release").unwrap(),
+            "Worker",
+            "Status: done",
+        );
+        store.capture_request(&chat, "m2", &report).unwrap();
+        store
+            .capture_request("some-other-chat", "m3", "Hello")
+            .unwrap();
+        drop(store);
+
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        let requests = open(&store);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].summary, "Build the UI and the API");
+        store
+            .acknowledge("release", std::slice::from_ref(&requests[0].id))
+            .unwrap();
+        assert!(open(&store).is_empty());
+        assert_eq!(store.open_requests("release").unwrap(), "");
+    }
+
+    #[test]
+    fn captured_requests_are_not_sent_back_as_activity_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let chat = store.get("release").unwrap().coordinator_chat_id;
+        store.capture_request(&chat, "m1", "Ship it").unwrap();
+        let id = &open(&store)[0].id;
+        let notified: bool = store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM zapper_notifications WHERE id=?1)",
+                [supervision::event_id(&[&chat, id])],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(notified);
+    }
+
+    #[test]
+    fn the_turn_section_shows_both_ends_of_a_long_backlog() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let chat = store.get("release").unwrap().coordinator_chat_id;
+        store
+            .capture_request(&chat, "first", "Keep the API compatible")
+            .unwrap();
+        for i in 0..20 {
+            store
+                .capture_request(&chat, &format!("m{i}"), &format!("Request {i}"))
+                .unwrap();
+        }
+        store
+            .capture_request(&chat, "last", &"Use the existing theme ".repeat(50))
+            .unwrap();
+        let section = store.open_requests("release").unwrap();
+        assert!(section.contains("22 owner requests"));
+        assert!(section.contains("Keep the API compatible"));
+        assert!(section.contains("Use the existing theme"));
+        assert!(section.contains("- 16 more between these"));
+        assert!(section.len() < 2048, "{}", section.len());
+    }
+}

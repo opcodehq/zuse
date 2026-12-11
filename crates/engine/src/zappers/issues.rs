@@ -168,9 +168,22 @@ pub(super) fn apply(
             if issue.threads.contains(chat_id) {
                 return Ok(());
             }
-            issue.threads.push(chat_id.clone());
-            changes.push(change("thread", None, Some(chat_id.clone())));
-            (issue_id, "thread", format!("Linked thread {chat_id}"))
+            // Handing your own open issue to a thread that already works in
+            // that area is the same handoff as delegating a new thread.
+            if issue.details.current_owner() == Some(ZapperIssueOwner::Zapper)
+                && !issue.details.status.terminal()
+            {
+                hand_to_thread(issue, chat_id, &mut changes);
+                (
+                    issue_id,
+                    "thread",
+                    format!("Handed to thread {chat_id} · In progress"),
+                )
+            } else {
+                issue.threads.push(chat_id.clone());
+                changes.push(change("thread", None, Some(chat_id.clone())));
+                (issue_id, "thread", format!("Linked thread {chat_id}"))
+            }
         }
         ZapperAction::LinkIssuePullRequest {
             issue_id,
@@ -396,27 +409,7 @@ pub(super) fn apply(
                 issue.details.assigned,
                 "assign the issue to this Zapper before starting work"
             );
-            let (before_owner, before_status) =
-                (issue.details.current_owner(), issue.details.status);
-            issue.threads.push(worker.chat_id.clone());
-            issue.details.owner = Some(ZapperIssueOwner::Thread {
-                chat_id: worker.chat_id.clone(),
-            });
-            issue.details.status = ZapperIssueStatus::InProgress;
-            issue.details.normalize(true);
-            changes.push(change("thread", None, Some(worker.chat_id.clone())));
-            changes.push(change(
-                "owner",
-                before_owner.as_ref().map(owner_value),
-                Some(worker.chat_id.clone()),
-            ));
-            if before_status != ZapperIssueStatus::InProgress {
-                changes.push(change(
-                    "status",
-                    Some(wire(&before_status)),
-                    Some(wire(&issue.details.status)),
-                ));
-            }
+            hand_to_thread(issue, &worker.chat_id, &mut changes);
             (
                 issue_id,
                 "thread",
@@ -649,7 +642,7 @@ fn transition(
             ),
             ZapperIssueStatus::InProgress => ensure!(
                 !issue.threads.is_empty() || child_in_progress,
-                "an issue is inProgress only while a thread works on it: delegate {{issueId: \"{}\"}} (which moves it to inProgress for you), or, for a parent issue, start a thread on one of its child issues (details.parent: \"{}\") first",
+                "an issue is inProgress only while a thread works on it: delegate {{issueId: \"{}\"}} or linkIssueThread it to a thread already working in that area (either moves it to inProgress for you), or, for a parent issue, start a thread on one of its child issues (details.parent: \"{}\") first",
                 issue.id,
                 issue.id
             ),
@@ -710,6 +703,30 @@ fn wire(value: &impl serde::Serialize) -> String {
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
+/// Make `chat` the issue's owner and move it to inProgress, recording each change.
+fn hand_to_thread(issue: &mut ZapperIssue, chat: &str, changes: &mut Vec<ZapperIssueChange>) {
+    let (before_owner, before_status) = (issue.details.current_owner(), issue.details.status);
+    issue.threads.push(chat.to_owned());
+    issue.details.owner = Some(ZapperIssueOwner::Thread {
+        chat_id: chat.to_owned(),
+    });
+    issue.details.status = ZapperIssueStatus::InProgress;
+    issue.details.normalize(true);
+    changes.push(change("thread", None, Some(chat.to_owned())));
+    changes.push(change(
+        "owner",
+        before_owner.as_ref().map(owner_value),
+        Some(chat.to_owned()),
+    ));
+    if before_status != ZapperIssueStatus::InProgress {
+        changes.push(change(
+            "status",
+            Some(wire(&before_status)),
+            Some(wire(&issue.details.status)),
+        ));
+    }
+}
+
 fn change(field: &str, before: Option<String>, after: Option<String>) -> ZapperIssueChange {
     ZapperIssueChange {
         field: field.into(),
@@ -1623,6 +1640,27 @@ mod routing_tests {
                 })
                 .unwrap();
         }
+    }
+    #[test]
+    fn linking_a_working_thread_hands_it_an_unstarted_issue() {
+        let (_dir, store) = store();
+        board(&store);
+        // The first link handed the Zapper's own issue to that thread; later
+        // links only add threads.
+        let fix = issue(&store);
+        assert_eq!(fix.details.status, ZapperIssueStatus::InProgress);
+        assert_eq!(
+            fix.details.owner,
+            Some(ZapperIssueOwner::Thread {
+                chat_id: "worker".into()
+            })
+        );
+        assert_eq!(fix.threads, ["worker", "other"]);
+        assert!(
+            fix.activity
+                .iter()
+                .any(|a| a.text.starts_with("Handed to thread worker"))
+        );
     }
     fn reply(id: &str, to: &str) -> ZapperCommand {
         let mut command = command(

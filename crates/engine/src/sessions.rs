@@ -1232,6 +1232,11 @@ impl SessionsEngine {
         self.require_unarchived(chat_id)?;
         if !idle {
             let user_id = message_id.get_or_insert_with(new_id);
+            if let Some(zappers) = self.inner.zappers.get() {
+                zappers
+                    .capture_request(chat_id, user_id, &request.prompt)
+                    .map_err(|e| EngineError::Other(e.to_string()))?;
+            }
             self.begin_usage_turn(chat_id, user_id)?;
         }
         let _activity = self.claim_filesystem_admission(chat_id);
@@ -1841,6 +1846,11 @@ impl SessionsEngine {
         zuse_protocol::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
+        if let Some(zappers) = self.inner.zappers.get() {
+            zappers
+                .capture_request(chat_id, &user_id, prompt)
+                .map_err(|e| EngineError::Other(e.to_string()))?;
+        }
         self.begin_usage_turn(chat_id, &user_id)?;
         let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent)?;
         let delivered = bootstrap.as_deref().unwrap_or(prompt);
