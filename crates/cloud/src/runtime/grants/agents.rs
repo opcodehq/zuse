@@ -38,6 +38,7 @@ impl RuntimeControl {
         let authorized: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM cloud_agent_connections
                 WHERE owner_id=$1 AND connection_id=$2 AND method='api-key'
+                  AND member_id IS NULL
                   AND state='connected' AND credential_ciphertext IS NOT NULL)",
         )
         .bind(chat.owner())
@@ -61,6 +62,25 @@ impl RuntimeControl {
                         .any(|binding| binding["ownerId"].as_str() != Some(chat.owner()))
                 })
         {
+            return Err(ApiError::forbidden(
+                "workspace_model_personal_history_requires_new_chat",
+            ));
+        }
+        // A member connection is held under the workspace's owner too: the
+        // row, not the pin, says it is one member's own.
+        let mut used: Vec<&str> = config["agentConnectionId"].as_str().into_iter().collect();
+        if let Some(bindings) = config["agentConnectionBindings"].as_object() {
+            used.extend(bindings.values().filter_map(|b| b["connectionId"].as_str()));
+        }
+        let member_history: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM cloud_agent_connections
+                WHERE owner_id=$1 AND connection_id=ANY($2) AND member_id IS NOT NULL)",
+        )
+        .bind(chat.owner())
+        .bind(&used)
+        .fetch_one(&mut **tx)
+        .await?;
+        if member_history {
             return Err(ApiError::forbidden(
                 "workspace_model_personal_history_requires_new_chat",
             ));
@@ -116,22 +136,26 @@ pub(in crate::runtime) fn selected(
 
 // Match the native new-draft resolver only when no identity has been bound yet.
 // Existing task bindings and the initial connection never pass through this chooser.
+// Candidates are (owner, connection, member): the chat starter's own row in
+// the workspace wins over a shared one.
 fn unbound_connection(
-    candidates: Vec<(String, String)>,
+    candidates: Vec<(String, String, Option<String>)>,
     agent: &str,
     account: &str,
     actor: &str,
 ) -> Option<(String, String)> {
     candidates
         .into_iter()
-        .filter(|(owner, id)| {
-            crate::connections::connection_usable(agent, owner, account, actor)
+        .filter(|(owner, id, member)| {
+            crate::connections::connection_usable(agent, owner, member.as_deref(), account, actor)
                 && !id.is_empty()
                 && id.trim() == id
         })
         .min_by(|left, right| {
-            (left.0.as_str() != actor, &left.1).cmp(&(right.0.as_str() != actor, &right.1))
+            (left.2.as_deref() != Some(actor), &left.1)
+                .cmp(&(right.2.as_deref() != Some(actor), &right.1))
         })
+        .map(|(owner, id, _)| (owner, id))
 }
 
 impl RuntimeControl {
@@ -162,10 +186,21 @@ impl RuntimeControl {
             .await?,
         };
         if known_agent.as_deref() == Some(agent) {
-            if zuse_protocol::cloud_computers::AgentId::personal_only_id(agent)
-                && !crate::connections::connection_usable(agent, initial_owner, account, actor)
-            {
-                return Err(ApiError::forbidden("agent_connection_personal_only"));
+            // Creation already checked the launch connection; a member-only
+            // login is checked again on every use.
+            if zuse_protocol::cloud_computers::AgentId::member_only_id(agent) {
+                let member =
+                    crate::connections::connection_member(&mut **tx, initial_owner, initial_id)
+                        .await?;
+                if !crate::connections::connection_usable(
+                    agent,
+                    initial_owner,
+                    member.as_deref(),
+                    account,
+                    actor,
+                ) {
+                    return Err(crate::connections::not_usable(agent));
+                }
             }
             let connection = ModelBinding::new(initial_owner, initial_id);
             self.require_shared_model_tx(tx, row, &connection).await?;
@@ -190,11 +225,22 @@ impl RuntimeControl {
             if owner != account && owner != actor {
                 return Err(ApiError::forbidden("agent_connection_owner_mismatch"));
             }
-            if !crate::connections::connection_usable(agent, &owner, account, actor) {
-                return Err(ApiError::forbidden("agent_connection_personal_only"));
+            // A pin names its row; the row says whose it is. Pins written
+            // before member connections need no change.
+            let found: Option<(Option<String>, bool)> = sqlx::query_as("SELECT member_id,(agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL) FROM cloud_agent_connections WHERE owner_id=$1 AND connection_id=$2")
+                .bind(owner).bind(id).bind(agent).fetch_optional(&mut **tx).await?;
+            let Some((member, valid)) = found else {
+                return Err(ApiError::unavailable("agent_connection_reconnect_required"));
+            };
+            if !crate::connections::connection_usable(
+                agent,
+                owner,
+                member.as_deref(),
+                account,
+                actor,
+            ) {
+                return Err(crate::connections::not_usable(agent));
             }
-            let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM cloud_agent_connections WHERE owner_id=$1 AND connection_id=$2 AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL)")
-                .bind(&owner).bind(&id).bind(agent).fetch_one(&mut **tx).await?;
             if !valid {
                 return Err(ApiError::unavailable("agent_connection_reconnect_required"));
             }
@@ -222,7 +268,9 @@ impl RuntimeControl {
             }
             _ => false,
         };
-        let candidates: Vec<(String,String)> = sqlx::query_as("SELECT owner_id,connection_id FROM cloud_agent_connections WHERE owner_id IN($1,$2) AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL AND (owner_id=$2 OR method='api-key') AND (NOT $4 OR (owner_id=$1 AND method='api-key')) AND NOT ($5 AND owner_id=$2 AND owner_id<>$1 AND method='api-key') ORDER BY CASE WHEN owner_id=$2 THEN 0 ELSE 1 END,connection_id LIMIT 2")
+        // The chat starter's own row in this workspace, else a shared one.
+        // A member's own API key counts as a personal key for the policy.
+        let candidates: Vec<(String,String,Option<String>)> = sqlx::query_as("SELECT owner_id,connection_id,member_id FROM cloud_agent_connections WHERE owner_id=$1 AND (member_id=$2 OR member_id IS NULL) AND agent=$3 AND state='connected' AND credential_ciphertext IS NOT NULL AND (member_id IS NOT NULL OR method='api-key') AND (NOT $4 OR (member_id IS NULL AND method='api-key')) AND NOT ($5 AND member_id IS NOT NULL AND method='api-key') ORDER BY CASE WHEN member_id=$2 THEN 0 ELSE 1 END,connection_id LIMIT 2")
             .bind(account).bind(actor).bind(agent).bind(shared).bind(personal_keys_off).fetch_all(&mut **tx).await?;
         let missing = if shared {
             "workspace_model_connection_required_for_shared_edit"
@@ -247,9 +295,10 @@ mod tests {
 
     #[test]
     fn an_organization_chat_never_picks_another_persons_antigravity() {
+        let team = "organization:team".to_owned();
         let candidates = vec![
-            ("organization:team".to_owned(), "agy-org".to_owned()),
-            ("user-b".to_owned(), "agy-b".to_owned()),
+            (team.clone(), "agy-org".to_owned(), None),
+            (team.clone(), "agy-b".to_owned(), Some("user-b".to_owned())),
         ];
         assert_eq!(
             unbound_connection(
@@ -260,16 +309,61 @@ mod tests {
             ),
             None
         );
-        // Other agents may still use the organization's own connection.
+        // Other agents may still use the workspace's shared connection.
         assert_eq!(
             unbound_connection(candidates.clone(), "grok", "organization:team", "user-a"),
-            Some(("organization:team".to_owned(), "agy-org".to_owned()))
+            Some((team.clone(), "agy-org".to_owned()))
         );
         let mut mine = candidates;
-        mine.push(("user-a".to_owned(), "agy-a".to_owned()));
+        mine.push((team.clone(), "agy-a".to_owned(), Some("user-a".to_owned())));
         assert_eq!(
             unbound_connection(mine, "antigravity", "organization:team", "user-a"),
-            Some(("user-a".to_owned(), "agy-a".to_owned()))
+            Some((team, "agy-a".to_owned()))
+        );
+    }
+
+    #[test]
+    fn each_chat_binds_its_starters_own_subscription() {
+        let team = "organization:team".to_owned();
+        // Two members of one workspace each connected their own Claude
+        // subscription; the workspace also shares an API key.
+        let candidates = vec![
+            (
+                team.clone(),
+                "claude-a".to_owned(),
+                Some("user-a".to_owned()),
+            ),
+            (
+                team.clone(),
+                "claude-b".to_owned(),
+                Some("user-b".to_owned()),
+            ),
+            (team.clone(), "claude-key".to_owned(), None),
+        ];
+        for (actor, own) in [("user-a", "claude-a"), ("user-b", "claude-b")] {
+            assert_eq!(
+                unbound_connection(candidates.clone(), "claude", &team, actor),
+                Some((team.clone(), own.to_owned()))
+            );
+        }
+        // A member without their own falls back to the shared key, never to
+        // another member's subscription.
+        assert_eq!(
+            unbound_connection(candidates, "claude", &team, "user-c"),
+            Some((team.clone(), "claude-key".to_owned()))
+        );
+        assert_eq!(
+            unbound_connection(
+                vec![(
+                    team.clone(),
+                    "claude-b".to_owned(),
+                    Some("user-b".to_owned())
+                )],
+                "claude",
+                &team,
+                "user-a"
+            ),
+            None
         );
     }
 
@@ -310,7 +404,7 @@ mod tests {
             .connect(&url)
             .await
             .unwrap();
-        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,request_config jsonb);CREATE TABLE cloud_agent_connections(connection_id text PRIMARY KEY,owner_id text,agent text,state text,credential_ciphertext text,created_at bigint,method text DEFAULT 'api-key');CREATE TABLE zuse_rust_task_command_policies(workspace_id text,owner_id text,policy_revision bigint,ciphertext text)").execute(&pool).await.unwrap();
+        sqlx::raw_sql("CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY,account_id text,request_config jsonb);CREATE TABLE cloud_agent_connections(connection_id text PRIMARY KEY,owner_id text,agent text,state text,credential_ciphertext text,created_at bigint,method text DEFAULT 'api-key',member_id text);CREATE TABLE zuse_rust_task_command_policies(workspace_id text,owner_id text,policy_revision bigint,ciphertext text)").execute(&pool).await.unwrap();
         let encoded = B64.encode([63; 32]);
         let key = ed25519_dalek::SigningKey::from_bytes(&[64; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([64;32]),"x":B64.encode(key.verifying_key().as_bytes())});
@@ -328,15 +422,29 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        for (id, owner, agent) in [
-            ("codex-a", "member", "codex"),
-            ("claude-z", "member", "claude"),
-            ("claude-a", "member", "claude"),
-            ("grok-a", "member", "grok"),
-            ("grok-org", "organization:team", "grok"),
-            ("foreign", "administrator", "claude"),
+        // The launch connection is the member's row from their legacy
+        // personal space (an old pin); the rest are member connections in
+        // the workspace, shared keys, and another member's own rows.
+        for (id, owner, member, agent) in [
+            ("codex-a", "member", Some("member"), "codex"),
+            ("claude-z", "member", Some("member"), "claude"),
+            ("claude-a", "organization:team", Some("member"), "claude"),
+            ("grok-a", "organization:team", Some("member"), "grok"),
+            ("grok-org", "organization:team", None, "grok"),
+            (
+                "foreign",
+                "organization:team",
+                Some("administrator"),
+                "claude",
+            ),
+            (
+                "claude-0-foreign",
+                "organization:team",
+                Some("administrator"),
+                "claude",
+            ),
         ] {
-            sqlx::query("INSERT INTO cloud_agent_connections VALUES($1,$2,$3,'connected','synthetic-never-opened',0,'api-key')").bind(id).bind(owner).bind(agent).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO cloud_agent_connections VALUES($1,$2,$3,'connected','synthetic-never-opened',0,'api-key',$4)").bind(id).bind(owner).bind(agent).bind(member).execute(&pool).await.unwrap();
         }
         let catalog = |id: zuse_protocol::HarnessId| json!({"id":id,"name":"Fixture","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]});
         let policy = json!({"agent":"codex","connectionId":"codex-a","connectionOwnerId":"member","runtimeMode":"auto","initialModel":"fixture","reasoning":null,"modelOptions":{},"catalog":catalog(zuse_protocol::HarnessId::Codex),"catalogs":{"codex":catalog(zuse_protocol::HarnessId::Codex),"claude":catalog(zuse_protocol::HarnessId::ClaudeCode),"grok":catalog(zuse_protocol::HarnessId::Grok)}});
@@ -368,7 +476,7 @@ mod tests {
                 .bind_task_agent_tx(&mut first, &row, "claude")
                 .await
                 .unwrap(),
-            Some(ModelBinding::new("member", "claude-a"))
+            Some(ModelBinding::new("organization:team", "claude-a"))
         );
         let second_started = tokio::sync::Notify::new();
         let second = async {
@@ -385,16 +493,19 @@ mod tests {
         };
         let release = async {
             second_started.notified().await;
-            sqlx::query("INSERT INTO cloud_agent_connections VALUES('claude-0','member','claude','connected','synthetic-never-opened',1,'api-key')")
+            sqlx::query("INSERT INTO cloud_agent_connections VALUES('claude-0','organization:team','claude','connected','synthetic-never-opened',1,'api-key','member')")
                 .execute(&pool).await.unwrap();
             first.commit().await.unwrap();
         };
         let (second, ()) = tokio::join!(second, release);
-        assert_eq!(second, Some(ModelBinding::new("member", "claude-a")));
+        assert_eq!(
+            second,
+            Some(ModelBinding::new("organization:team", "claude-a"))
+        );
         for (agent, expected_owner, expected) in [
             ("codex", "member", "codex-a"),
-            ("claude", "member", "claude-a"),
-            ("grok", "member", "grok-a"),
+            ("claude", "organization:team", "claude-a"),
+            ("grok", "organization:team", "grok-a"),
             ("codex", "member", "codex-a"),
         ] {
             let mut tx = pool.begin().await.unwrap();
@@ -414,7 +525,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO cloud_agent_connections VALUES('claude-b','member','claude','connected','another-synthetic',1,'api-key')").execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO cloud_agent_connections VALUES('claude-b','organization:team','claude','connected','another-synthetic',1,'api-key','member')").execute(&pool).await.unwrap();
         let mut tx = pool.begin().await.unwrap();
         let row: Value = sqlx::query_scalar(
             "SELECT to_jsonb(w)FROM api_cloud_workspaces w WHERE workspace_id='task' FOR UPDATE",
@@ -507,64 +618,64 @@ mod tests {
 #[cfg(test)]
 mod unbound_selection_tests {
     use super::unbound_connection;
+    const TEAM: &str = "organization:team";
+    fn own(id: &str) -> (String, String, Option<String>) {
+        (TEAM.into(), id.into(), Some("member".into()))
+    }
+    fn shared(id: &str) -> (String, String, Option<String>) {
+        (TEAM.into(), id.into(), None)
+    }
 
     #[test]
-    fn first_binding_is_stable_across_response_order_and_prefers_personal_scope() {
-        let personal = vec![
-            ("member".into(), "claude-z".into()),
-            ("member".into(), "claude-a".into()),
-        ];
-        let expected = Some(("member".into(), "claude-a".into()));
+    fn first_binding_is_stable_across_response_order_and_prefers_the_members_own() {
+        let mine = vec![own("claude-z"), own("claude-a")];
+        let expected = Some((TEAM.into(), "claude-a".into()));
         assert_eq!(
-            unbound_connection(personal.clone(), "claude", "organization:team", "member"),
+            unbound_connection(mine.clone(), "claude", TEAM, "member"),
             expected
         );
         assert_eq!(
-            unbound_connection(
-                personal.into_iter().rev().collect(),
-                "claude",
-                "organization:team",
-                "member"
-            ),
+            unbound_connection(mine.into_iter().rev().collect(), "claude", TEAM, "member"),
             expected
         );
-        let both = vec![
-            ("member".into(), "a-personal".into()),
-            ("organization:team".into(), "z-organization".into()),
-        ];
-        let expected = Some(("member".into(), "a-personal".into()));
+        let both = vec![own("z-own"), shared("a-shared")];
+        let expected = Some((TEAM.into(), "z-own".into()));
         assert_eq!(
-            unbound_connection(both.clone(), "claude", "organization:team", "member"),
+            unbound_connection(both.clone(), "claude", TEAM, "member"),
             expected
         );
         assert_eq!(
-            unbound_connection(
-                both.into_iter().rev().collect(),
-                "claude",
-                "organization:team",
-                "member"
-            ),
+            unbound_connection(both.into_iter().rev().collect(), "claude", TEAM, "member"),
             expected
         );
     }
 
     #[test]
-    fn first_binding_never_selects_another_actor_or_malformed_identity() {
+    fn first_binding_never_selects_another_member_or_malformed_identity() {
         assert_eq!(
             unbound_connection(
                 vec![
-                    ("administrator".into(), "a".into()),
-                    ("member".into(), " ".into())
+                    (TEAM.into(), "a".into(), Some("administrator".into())),
+                    (
+                        "administrator".into(),
+                        "b".into(),
+                        Some("administrator".into())
+                    ),
+                    own(" "),
                 ],
                 "claude",
-                "organization:team",
+                TEAM,
                 "member"
             ),
             None
         );
+        // A legacy personal space: every row is the account's own.
         assert_eq!(
             unbound_connection(
-                vec![("member".into(), "z".into()), ("member".into(), "a".into())],
+                vec![
+                    ("member".into(), "z".into(), Some("member".into())),
+                    ("member".into(), "a".into(), Some("member".into()))
+                ],
                 "claude",
                 "member",
                 "member"

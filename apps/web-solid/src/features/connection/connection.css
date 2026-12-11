@@ -36,7 +36,15 @@
 }
 .cx-banner[data-tone="warning"] { color: var(--text); background: color-mix(in srgb, var(--warning) 8%, var(--card)); border-color: color-mix(in srgb, var(--warning) 30%, var(--border-strong)); }
 .cx-banner > [data-icon], .cx-banner > span[aria-hidden="true"] { color: var(--warning); }
+.cx-banner-toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; align-self: stretch;
+  border: 0; border-radius: 4px; padding: 3px 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.cx-banner-toggle:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .cx-banner-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-banner-toggle[aria-expanded="true"] .cx-banner-text { white-space: normal; overflow-wrap: anywhere; }
+
 .cx-gate { height: 100%; display: flex; flex-direction: column; }
 .cx-gate > .cx-gate-frame { flex: 1; min-height: 0; }
 .cx-gate-frame > * { height: 100%; }

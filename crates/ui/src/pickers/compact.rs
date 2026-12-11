@@ -116,7 +116,7 @@ impl Pickers {
             .map(str::trim)
             .filter(|d| row.ambiguous && !d.is_empty())
             .map(|d| SharedString::from(d.to_owned()))
-            .or_else(|| self.account_tag(row));
+            .or_else(|| self.account_tag(row, cx));
         let hovered = self.active == ix;
         let details: SharedString = match row.model.description.as_deref() {
             Some(description) => format!(

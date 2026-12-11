@@ -118,22 +118,17 @@ function Frame() {
     snap = false;
   };
 
-  // A column stays mounted while it eases closed. `enter` marks a mount caused by opening, which eases in from zero;
+  // Keep the sidebar mounted when closed to preserve its scroll position.
+  // The right column stays mounted while it closes. `enter` marks a mount caused by opening;
   // anything already open on first paint (a reload, crossing the narrow breakpoint) appears at its width.
-  const [sidebarMounted, setSidebarMounted] = createSignal(sidebarShown());
   const [rightMounted, setRightMounted] = createSignal(rightOpen() && !narrowLayout());
-  const enter = { sidebar: false, right: false };
+  const enter = { right: false };
   const take = (key: keyof typeof enter) => {
     const value = enter[key];
     enter[key] = false;
     return value;
   };
-  createEffect(sidebarShown, (shown) => {
-    if (shown && !sidebarMounted()) {
-      enter.sidebar = true;
-      setSidebarMounted(true);
-    }
-    if (!shown && narrowLayout()) setSidebarMounted(false);
+  createEffect(sidebarShown, () => {
     // Opening or closing a column re-splits the conversation and the panel, like desktop; both ease together.
     if (rightOpen() && !narrowLayout()) resplit();
   }, { defer: true });
@@ -148,7 +143,6 @@ function Frame() {
     }
   }, { defer: true });
   createEffect(narrowLayout, (narrow) => {
-    setSidebarMounted(sidebarShown());
     setRightMounted(rightOpen() && !narrow);
   }, { defer: true });
   const onResize = () =>
@@ -182,7 +176,7 @@ function Frame() {
       <Show
         when={narrowLayout()}
         fallback={
-          <Show when={sidebarMounted()}>
+          <>
             <Column
               tag="aside"
               class="app-sidebar"
@@ -190,8 +184,7 @@ function Frame() {
               open={sidebarShown()}
               width={sidebarWidth()}
               direct={direct}
-              enter={take("sidebar")}
-              onClosed={() => setSidebarMounted(false)}
+              enter={false}
             >
               <div class="app-sidebar-inner" style={{ width: `${sidebarWidth()}px` }}>
                 <Sidebar />
@@ -211,28 +204,31 @@ function Frame() {
                 })()}
               />
             </Show>
-          </Show>
+          </>
         }
       >
         <Show when={sidebarVisible()}>
           <button type="button" class="app-scrim" aria-label="Close sidebar" tabindex={-1} onClick={() => setSidebarVisible(false)} />
-          <aside
-            ref={drawer}
-            class="app-sidebar"
-            aria-label="Sidebar"
-            tabindex={-1}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && !event.defaultPrevented) {
-                event.preventDefault();
-                setSidebarVisible(false);
-              }
-            }}
-          >
-            <div class="app-sidebar-inner">
-              <Sidebar />
-            </div>
-          </aside>
         </Show>
+        <aside
+          ref={drawer}
+          inert={!sidebarVisible()}
+          aria-hidden={sidebarVisible() ? undefined : "true"}
+          style={{ visibility: sidebarVisible() ? undefined : "hidden" }}
+          class="app-sidebar"
+          aria-label="Sidebar"
+          tabindex={-1}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.defaultPrevented) {
+              event.preventDefault();
+              setSidebarVisible(false);
+            }
+          }}
+        >
+          <div class="app-sidebar-inner">
+            <Sidebar />
+          </div>
+        </aside>
       </Show>
       <div class="app-main">
         <main class="app-pane">
@@ -315,22 +311,29 @@ function Column(props: {
   width: number;
   direct: () => boolean;
   enter: boolean;
-  onClosed: () => void;
+  onClosed?: () => void;
   children: JSX.Element;
 }) {
   let el!: HTMLElement;
   const Tag = dynamic(() => props.tag);
   const move = widthMotion();
+  // eslint-disable-next-line solid/reactivity -- seed the initial visibility; the effect owns later changes
+  const [closed, setClosed] = createSignal(!props.open);
   // eslint-disable-next-line solid/reactivity -- read once: whether this mount eases in
   const enter = props.enter;
   let first = true;
   createEffect(() => [props.open, props.width, props.direct()] as const, ([open, width, immediate]) => {
     const direct = (first && !enter) || immediate;
     first = false;
-    move(el, open ? width : 0, { direct, done: open ? undefined : () => props.onClosed() });
+    if (open) setClosed(false);
+    move(el, open ? width : 0, { direct, done: open ? undefined : () => {
+      setClosed(true);
+      props.onClosed?.();
+    } });
   });
   return (
-    <Tag ref={(node: HTMLElement) => { el = node; if (enter) node.style.width = "0px"; }} class={props.class} aria-label={props.label}>
+    <Tag ref={(node: HTMLElement) => { el = node; if (enter) node.style.width = "0px"; }} class={props.class} aria-label={props.label}
+      inert={!props.open} aria-hidden={props.open ? undefined : "true"} style={{ visibility: closed() ? "hidden" : undefined }}>
       {props.children}
     </Tag>
   );

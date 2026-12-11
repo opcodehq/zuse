@@ -54,5 +54,6 @@ pub mod images;
 
 #[cfg(feature = "hosted-browser")]
 pub mod hosted_browser;
+pub mod personal_migration;
 pub mod plugins;
 pub mod slack;

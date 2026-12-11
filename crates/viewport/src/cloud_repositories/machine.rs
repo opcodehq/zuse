@@ -140,10 +140,6 @@ impl MachineView {
     pub(super) fn image_state(&self) -> Option<&str> {
         self.version.as_ref().map(|v| v.image_state.as_str())
     }
-    /// A customized machine the guide can mark as done.
-    pub(super) fn customized(&self) -> bool {
-        self.version.as_ref().is_some_and(|v| !v.recipe.is_empty())
-    }
 }
 
 pub(super) fn image_copy(state: &str) -> (&'static str, &'static str, bool) {
@@ -813,43 +809,6 @@ impl RepositoryPanel {
             None,
             rows,
         ))
-    }
-
-    /// The setup script alone, with its save bar: the onboarding step.
-    pub(super) fn render_machine_setup(&self, _cx: &mut Context<Self>) -> Div {
-        use super::form;
-        use crate::cloud_settings::kit;
-        let busy = self.pending.values().any(|p| p.kind.starts_with("machine"));
-        let mut root = column().gap(px(kit::SECTION_GAP));
-        if self.machine.version.is_none() {
-            return root.child(kit::section(
-                "Setup script",
-                if busy {
-                    "Loading your machine…"
-                } else {
-                    "Your machine couldn't be loaded. Skip this step and add a script later from Settings → Machine."
-                },
-                None,
-                div(),
-            ));
-        }
-        root = root.child(kit::section(
-            "Setup script",
-            "Runs once with sudo when your image builds: apt packages, runtimes, global CLIs. Leave it empty if your repositories need nothing extra.",
-            None,
-            div()
-                .p(px(kit::INSET))
-                .child(form::script_box(self.machine.setup.clone())),
-        ));
-        if let Some(notice) = &self.machine.notice {
-            root = root.child(form::message(notice, false));
-        }
-        if let Some(error) = &self.machine.error {
-            root = root.child(form::message(error, true));
-        }
-        // Onboarding's Continue saves these edits ("Save and continue").
-        let _ = busy;
-        root
     }
 
     pub(super) fn render_machine(&self, cx: &mut Context<Self>) -> Div {

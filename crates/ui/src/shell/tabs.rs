@@ -197,7 +197,6 @@ impl Shell {
 
     pub(super) fn navigation_overlay_open(&self, cx: &App) -> bool {
         self.overlay_owns_keyboard(cx)
-            || self.sync_flow.has_visible_overlay()
             || self.delete_confirm.is_some()
             || self.zapper_ui.dialog.is_some()
             || self.zapper_overlay_open()

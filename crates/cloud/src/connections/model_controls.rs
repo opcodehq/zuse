@@ -23,11 +23,14 @@ impl ConnectionControl {
                 .ok_or_else(|| ApiError::bad_request("workspace_scope_required"))?,
         )
         .await?;
+        // A member's own keys (their legacy personal rows, or their member
+        // connections in this workspace) count as personal keys. Another
+        // member's own keys are never used.
+        let personal_allowed = policy["allowPersonalKeys"] != false;
         let owners: Vec<&str> = [actor, workspace]
             .into_iter()
             .filter(|owner| {
-                self.accounts.contains(*owner)
-                    && (owner == &workspace || policy["allowPersonalKeys"] != false)
+                self.accounts.contains(*owner) && (owner == &workspace || personal_allowed)
             })
             .collect();
         let preferences: bool = sqlx::query_scalar(
@@ -37,9 +40,9 @@ impl ConnectionControl {
         .await?;
         let rows: Vec<(String, String, String, Option<String>, Option<String>, i64)> =
             if preferences {
-                sqlx::query_as("SELECT c.owner_id,c.connection_id,c.agent,p.endpoint,p.protocol,c.authority_epoch FROM cloud_agent_connections c LEFT JOIN zuse_workspace_model_connection_preferences p ON p.owner_id=c.owner_id AND p.connection_id=c.connection_id WHERE c.owner_id=ANY($1) AND c.method='api-key' AND c.state='connected' AND c.credential_ciphertext IS NOT NULL AND (c.expires_at IS NULL OR c.expires_at>$2) ORDER BY (c.owner_id=$3) DESC,coalesce(p.priority,0),c.created_at,c.connection_id").bind(&owners).bind(chrono::Utc::now().timestamp_millis()).bind(actor).fetch_all(&self.pool).await?
+                sqlx::query_as("SELECT c.owner_id,c.connection_id,c.agent,p.endpoint,p.protocol,c.authority_epoch FROM cloud_agent_connections c LEFT JOIN zuse_workspace_model_connection_preferences p ON p.owner_id=c.owner_id AND p.connection_id=c.connection_id WHERE c.owner_id=ANY($1) AND (c.member_id IS NULL OR c.member_id=$3) AND ($4 OR c.member_id IS NULL) AND c.method='api-key' AND c.state='connected' AND c.credential_ciphertext IS NOT NULL AND (c.expires_at IS NULL OR c.expires_at>$2) ORDER BY (c.member_id IS NOT NULL) DESC,coalesce(p.priority,0),c.created_at,c.connection_id").bind(&owners).bind(chrono::Utc::now().timestamp_millis()).bind(actor).bind(personal_allowed).fetch_all(&self.pool).await?
             } else {
-                sqlx::query_as("SELECT owner_id,connection_id,agent,NULL::text,NULL::text,authority_epoch FROM cloud_agent_connections WHERE owner_id=ANY($1) AND method='api-key' AND state='connected' AND credential_ciphertext IS NOT NULL AND (expires_at IS NULL OR expires_at>$2) ORDER BY (owner_id=$3) DESC,created_at,connection_id").bind(&owners).bind(chrono::Utc::now().timestamp_millis()).bind(actor).fetch_all(&self.pool).await?
+                sqlx::query_as("SELECT owner_id,connection_id,agent,NULL::text,NULL::text,authority_epoch FROM cloud_agent_connections WHERE owner_id=ANY($1) AND (member_id IS NULL OR member_id=$3) AND ($4 OR member_id IS NULL) AND method='api-key' AND state='connected' AND credential_ciphertext IS NOT NULL AND (expires_at IS NULL OR expires_at>$2) ORDER BY (member_id IS NOT NULL) DESC,created_at,connection_id").bind(&owners).bind(chrono::Utc::now().timestamp_millis()).bind(actor).bind(personal_allowed).fetch_all(&self.pool).await?
             };
         Ok(rows
             .into_iter()

@@ -404,7 +404,7 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
     let dir_a = tempfile::tempdir().unwrap();
     // Seed the identity-scoped store with a LEGACY Loro workspace snapshot —
     // what an updated engine finds on its first boot after the registry change.
-    let org_dir = dir_a.path().join("orgs").join("dev-org").join("dev-user");
+    let org_dir = dir_a.path().join("workspaces").join("local").join("local");
     {
         let store = zuse_sync::DocsStore::open(&org_dir).expect("open store");
         let legacy = zuse_doc::WorkspaceDoc::new();

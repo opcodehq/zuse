@@ -4,6 +4,7 @@ import { M } from "@/core/methods";
 import { state } from "@/core/store";
 import { navigate } from "@/core/view";
 import { createEffect, createRoot, createStore } from "solid-js";
+import { POLL_MS, turnEnded, usageStale, workingCount } from "./usage-refresh";
 
 interface UsageWindow {
   label: string;
@@ -113,8 +114,25 @@ createRoot(() => {
   createEffect(() => [(ownerKey)(), (() => state.epoch)(), (available)()] as const, () => {
     setAccount(draft => { Object.assign(draft, { subscribed: null, planError: null, accountError: null, accounts: [], usageLoadedAt: 0, usageError: null }); });
     loadPlan();
+    loadUsage(true);
+  });
+
+  // Usage moves as turns run: re-read it when a session stops working.
+  let working = 0;
+  createEffect(() => workingCount(state.sessions), (count) => {
+    const ended = turnEnded(working, count);
+    working = count;
+    if (ended) loadUsage();
   });
 });
+
+// Keep an open tab current. A hidden tab, or a dropped connection, makes no call.
+const usageVisible = () => typeof document === "undefined" || document.visibilityState === "visible";
+const usageConnected = () => state.connection.kind === "connected";
+if (typeof window !== "undefined") {
+  setInterval(() => { if (usageVisible() && usageConnected()) loadUsage(); }, POLL_MS);
+  document.addEventListener("visibilitychange", () => { if (usageVisible() && usageConnected()) loadUsage(); });
+}
 
 export type PlanLabel = "Loading account" | "Account unavailable" | "Signing in" | "Sign in" | "Account" | "Cloud" | "Free" | "Checking plan";
 
@@ -172,7 +190,11 @@ export function accountAction() {
 
 export const providerAccount = (harness: string) => account.accounts.find((a) => a.harness === harness && a.active);
 
-/** Refresh quickly while something is missing, otherwise at most once a minute. */
+/**
+ * Refresh quickly while something is missing, otherwise at most once a minute. `force` skips that wait.
+ * The engine probes the providers only for a forced list, so every call that passes the wait is forced;
+ * the engine still rate-limits each account.
+ */
 export function loadUsage(force = false) {
   if (!available() || account.pending.usage) return;
   const missing =
@@ -181,12 +203,11 @@ export function loadUsage(force = false) {
       const a = providerAccount(p.harness);
       return !!a && (!!a.usageError || !a.usageWindows.length);
     });
-  const stale = Date.now() - account.usageLoadedAt >= (missing ? 5_000 : 60_000);
-  if (!stale && !force) return;
+  if (!usageStale(Date.now() - account.usageLoadedAt, missing) && !force) return;
   const key = ownerKey();
   setAccount(draft => { draft["pending"]!["usage"] = true; });
   rpc
-    .call<{ accounts?: AgentAccount[] }>(M.LIST_AGENT_ACCOUNTS, { forceUsage: force })
+    .call<{ accounts?: AgentAccount[] }>(M.LIST_AGENT_ACCOUNTS, { forceUsage: true })
     .then(
       (value) => {
         if (key !== ownerKey()) return;

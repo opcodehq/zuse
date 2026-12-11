@@ -636,10 +636,10 @@ impl Pickers {
         // says whose copy each row is. Provider groups name it in their heading.
         let account = (self.model_account.is_none()
             && self.defaults.is_favorite(row.harness, &row.model.id))
-        .then(|| self.account_tag(row))
+        .then(|| self.account_tag(row, cx))
         .flatten();
         let runs_on = if self.cloud_models_active(cx) {
-            self.cloud_model_runs_on(row.harness)
+            self.cloud_model_runs_on(row.harness, row.account_id.as_deref())
         } else {
             zuse_viewport::model_runs_on::harness(&String::from(row.harness), &row.model.id, None)
         };
@@ -924,8 +924,12 @@ impl Pickers {
         });
         let providers = self.rail_descriptors(cx);
         self.compact_motion.frame_height = MENU_HEIGHT.min(self.menu_geometry().height);
-        // A narrowed list always keeps its way back to every model.
-        let rail = (providers.len() > 1 || self.model_scope.is_some()).then(|| {
+        // A narrowed list always keeps its way back to every model, and a
+        // provider with several accounts needs the rail to switch between them.
+        let several_ways = providers
+            .iter()
+            .any(|p| !self.ways(accounts::family(p.id), cx).is_empty());
+        let rail = (providers.len() > 1 || self.model_scope.is_some() || several_ways).then(|| {
             let mut rail = div()
                 .id("model-provider-rail")
                 .overflow_y_scroll()

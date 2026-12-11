@@ -363,6 +363,37 @@ impl Shell {
         }));
     }
 
+    /// Onboarding's "Add a folder on this computer": the system folder
+    /// picker, then the same project creation as Open Project Folder.
+    /// Cancelling leaves nothing open behind onboarding.
+    pub(super) fn add_folder_from_onboarding(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Project Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let path = path.to_string_lossy().into_owned();
+            let _ = this.update(cx, |shell, cx| {
+                shell.open_project_setup(None, cx);
+                let device = shell.project_setup.take().and_then(|setup| setup.device);
+                match device {
+                    Some(device) => shell.open_native_project_folder(device, path, cx),
+                    None => shell.add_space = None,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn project_browse_parent(&mut self, cx: &mut Context<Self>) {
         if self.project_uses_native_folders(cx) {
             self.project_choose_local_folder(true, cx);

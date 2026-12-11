@@ -141,7 +141,7 @@ impl Fixture {
             .connect(&url)
             .await
             .unwrap();
-        sqlx::raw_sql(include_str!("../../migrations/0089_drive.sql"))
+        sqlx::raw_sql(include_str!("../../migrations/0091_drive.sql"))
             .execute(&pool)
             .await
             .unwrap();

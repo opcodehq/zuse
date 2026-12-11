@@ -178,7 +178,12 @@ catalog!(OnboardingStep {
     Plugins,
     Chats,
     Personalize,
-    Launch
+    Launch,
+    Workspace,
+    Repositories,
+    CloudAgents,
+    Anywhere,
+    FirstTask
 });
 catalog!(OnboardingOutcome { Completed, Skipped });
 

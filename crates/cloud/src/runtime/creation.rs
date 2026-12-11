@@ -508,13 +508,17 @@ impl RuntimeControl {
             };
             let selected =
                 selected.ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
+            // The starter's own connection in this workspace, or a shared one.
+            let member =
+                crate::connections::connection_member(&mut *tx, &selected, connection).await?;
             if !crate::connections::connection_usable(
                 agent,
                 &selected,
+                member.as_deref(),
                 owner,
                 &access.actor.account_id,
             ) {
-                return Err(ApiError::forbidden("agent_connection_personal_only"));
+                return Err(crate::connections::not_usable(agent));
             }
             connection_owner = Some(selected);
         }

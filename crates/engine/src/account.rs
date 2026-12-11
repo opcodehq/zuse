@@ -18,6 +18,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio_util::sync::CancellationToken;
 use zuse_browser_page::Outcome;
 use zuse_protocol::UserProfile;
+use zuse_protocol::workspace_account::WorkspaceId;
 
 pub const API_URL: &str = crate::api_origins::DEFAULT_API_URL;
 pub const PUBLIC_CLIENT_ID: &str = "client_01KWGQ818571ARFATQ3G9AR2Y2";
@@ -484,12 +485,27 @@ impl Account {
         .unwrap();
     }
 
-    pub fn selected_workspace(&self) -> Option<String> {
+    /// The workspace the signed-in account works in. Never empty while signed
+    /// in: with nothing saved it is the account's legacy personal workspace
+    /// (docs/adr/0001). `None` only when signed out.
+    pub fn selected_workspace_id(&self) -> Option<WorkspaceId> {
         if let Some((organization, _, _)) = &self.1 {
-            return Some(organization.clone());
+            return Some(WorkspaceId::Organization(organization.clone()));
         }
         let user = self.status().user?;
-        lock(&self.0.workspaces).get(&user.id).cloned()
+        Some(
+            lock(&self.0.workspaces)
+                .get(&user.id)
+                .and_then(|saved| WorkspaceId::parse(saved))
+                .unwrap_or(WorkspaceId::LegacyPersonal),
+        )
+    }
+    /// The selected organization; `None` in the legacy personal workspace,
+    /// which cloud requests address as `personal`, and when signed out.
+    pub fn selected_workspace(&self) -> Option<String> {
+        self.selected_workspace_id()?
+            .organization_id()
+            .map(str::to_owned)
     }
     pub fn selected_membership(&self) -> Option<String> {
         if let Some((_, membership, _)) = &self.1 {
@@ -545,95 +561,89 @@ impl Account {
         }
         content_membership_from_response(&value, organization, require_content)
     }
+    /// The signed-in account and its membership in `workspace`. An
+    /// organization's membership is checked with the server; the legacy
+    /// personal workspace is the account's own and needs no network.
     pub(crate) async fn prepare_workspace_selection(
         &self,
-        organization: &str,
-    ) -> Result<(String, String), AccountError> {
-        if organization.is_empty()
-            || organization.len() > 128
-            || !organization
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
-        {
-            return Err(AccountError::InvalidResponse);
+        workspace: &WorkspaceId,
+    ) -> Result<(String, Option<String>), AccountError> {
+        match workspace {
+            WorkspaceId::LegacyPersonal => {
+                let user = self.status().user.ok_or(AccountError::Changed)?;
+                Ok((user.id, None))
+            }
+            WorkspaceId::Organization(organization) => {
+                let credential = self.credential().await?;
+                let membership = self
+                    .workspace_membership(&credential, organization, false)
+                    .await?;
+                Ok((credential.subject, Some(membership)))
+            }
         }
-        let credential = self.credential().await?;
-        let membership = self
-            .workspace_membership(&credential, organization, false)
-            .await?;
-        Ok((credential.subject, membership))
     }
-    /// Validate fresh membership before publishing or persisting native selection.
-    pub async fn select_workspace(&self, organization: &str) -> Result<(), AccountError> {
-        if organization.is_empty()
-            || organization.len() > 128
-            || !organization
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-        {
-            return Err(AccountError::Unavailable);
-        }
-        let credential = self.credential().await?;
-        let membership = self
-            .workspace_membership(&credential, organization, false)
-            .await?;
-        self.publish_workspace_membership(&credential.subject, organization, &membership)
+    /// Validate fresh membership before publishing or persisting native
+    /// selection. `workspace` is `personal` or an organization id.
+    pub async fn select_workspace(&self, workspace: &str) -> Result<(), AccountError> {
+        let workspace = WorkspaceId::parse(workspace).ok_or(AccountError::Unavailable)?;
+        let (subject, membership) = self.prepare_workspace_selection(&workspace).await?;
+        self.publish_workspace_selection(&subject, &workspace, membership.as_deref())
     }
     #[cfg(test)]
     fn publish_workspace(&self, subject: &str, organization: &str) -> Result<(), AccountError> {
         self.publish_workspace_membership(subject, organization, "test-membership")
     }
+    #[cfg(test)]
     pub(crate) fn publish_workspace_membership(
         &self,
         subject: &str,
         organization: &str,
         membership: &str,
     ) -> Result<(), AccountError> {
+        self.publish_workspace_selection(
+            subject,
+            &WorkspaceId::Organization(organization.to_owned()),
+            Some(membership),
+        )
+    }
+    /// Save `subject`'s selected workspace, with its membership when it is
+    /// an organization.
+    pub(crate) fn publish_workspace_selection(
+        &self,
+        subject: &str,
+        workspace: &WorkspaceId,
+        membership: Option<&str>,
+    ) -> Result<(), AccountError> {
         let state = lock(&self.0.state);
         if state.saved.as_ref().map(|saved| saved.user.id.as_str()) != Some(subject) {
             return Err(AccountError::Changed);
         }
-        let mut memberships = lock(&self.0.memberships);
-        let mut next_memberships = memberships.clone();
-        next_memberships
-            .entry(subject.to_owned())
-            .or_default()
-            .insert(organization.to_owned(), membership.to_owned());
-        if let Some(path) = self.0.store.as_ref().and_then(|path| path.parent()) {
-            persist(&path.join("workspace-memberships.json"), &next_memberships)?;
+        if let (Some(organization), Some(membership)) = (workspace.organization_id(), membership) {
+            let mut memberships = lock(&self.0.memberships);
+            let mut next_memberships = memberships.clone();
+            next_memberships
+                .entry(subject.to_owned())
+                .or_default()
+                .insert(organization.to_owned(), membership.to_owned());
+            if let Some(path) = self.0.store.as_ref().and_then(|path| path.parent()) {
+                persist(&path.join("workspace-memberships.json"), &next_memberships)?;
+            }
+            *memberships = next_memberships;
         }
-        *memberships = next_memberships;
-        drop(memberships);
         let mut selections = lock(&self.0.workspaces);
         let mut next = selections.clone();
-        next.insert(subject.to_owned(), organization.to_owned());
+        // Saved as older builds read it: an organization by bare id, and the
+        // legacy personal workspace as no entry, which is also the default.
+        match workspace.organization_id() {
+            Some(organization) => next.insert(subject.to_owned(), organization.to_owned()),
+            None => next.remove(subject),
+        };
         if let Some(path) = self.0.store.as_ref().and_then(|path| path.parent()) {
             persist(&path.join("workspaces.json"), &next)?;
         }
         *selections = next;
         // Selection changes foreground UI ownership, not actor identity.
         // Retained execution keeps its captured profile and actor lifetime.
-        drop(selections);
-        drop(state);
-        self.0.status.send_modify(|_| {});
-        Ok(())
-    }
-    /// Forget `subject`'s selected workspace, so the next foreground is their
-    /// Personal space. Memberships stay recorded for switching back.
-    pub(crate) fn clear_workspace_selection(&self, subject: &str) -> Result<(), AccountError> {
-        let state = lock(&self.0.state);
-        if state.saved.as_ref().map(|saved| saved.user.id.as_str()) != Some(subject) {
-            return Err(AccountError::Changed);
-        }
-        let mut selections = lock(&self.0.workspaces);
-        let mut next = selections.clone();
-        if next.remove(subject).is_none() {
-            return Ok(());
-        }
-        if let Some(path) = self.0.store.as_ref().and_then(|path| path.parent()) {
-            persist(&path.join("workspaces.json"), &next)?;
-        }
-        *selections = next;
         drop(selections);
         drop(state);
         self.0.status.send_modify(|_| {});
@@ -1589,6 +1599,53 @@ mod tests {
         assert_eq!(account.selected_workspace().as_deref(), Some("org-alice"));
         let reopened = Account::open(root.path()).unwrap();
         assert_eq!(reopened.selected_workspace().as_deref(), Some("org-alice"));
+    }
+
+    #[tokio::test]
+    async fn selection_is_never_empty_and_personal_is_just_a_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let account = Account::configured(
+            root.path(),
+            "http://127.0.0.1:1".into(),
+            "fixture-client".into(),
+            "http://127.0.0.1:1".into(),
+        )
+        .unwrap();
+        assert_eq!(account.selected_workspace_id(), None, "signed out");
+        account.fixture_install("alice");
+        assert_eq!(
+            account.selected_workspace_id(),
+            Some(WorkspaceId::LegacyPersonal),
+            "a signed-in account with nothing saved works in its legacy personal workspace"
+        );
+        assert_eq!(account.selected_workspace(), None);
+        account
+            .publish_workspace_membership("alice", "org_01M9", "member-1")
+            .unwrap();
+        assert_eq!(
+            account.selected_workspace_id(),
+            Some(WorkspaceId::Organization("org_01M9".into()))
+        );
+        assert_eq!(account.selected_membership().as_deref(), Some("member-1"));
+        // Selecting personal needs no network and is saved as older builds read it.
+        account.select_workspace("personal").await.unwrap();
+        assert_eq!(
+            account.selected_workspace_id(),
+            Some(WorkspaceId::LegacyPersonal)
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("account/workspaces.json"))
+                .map(|text| text.contains("alice"))
+                .unwrap_or(false),
+            false
+        );
+        // An older build's `{}` and a saved organization both load.
+        let reopened = Account::open(root.path()).unwrap();
+        assert_eq!(
+            reopened.selected_workspace_id(),
+            Some(WorkspaceId::LegacyPersonal)
+        );
+        assert!(account.select_workspace("not a workspace").await.is_err());
     }
 
     #[test]
