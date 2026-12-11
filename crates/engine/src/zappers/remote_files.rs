@@ -293,6 +293,16 @@ impl Zappers {
             if local.is_empty() && folders.is_empty() {
                 continue;
             }
+            // Local files and explicit folders can have implicit parents.
+            // Keep their full ancestry when reconciling a partial Drive copy.
+            let mut desired_folders = std::collections::BTreeSet::new();
+            for path in folders.iter().chain(local.iter().map(|(path, _)| path)) {
+                for (end, _) in path.match_indices('/') {
+                    desired_folders.insert(path[..end].to_owned());
+                }
+            }
+            desired_folders.extend(folders);
+            let folders: Vec<_> = desired_folders.into_iter().collect();
             let there = remote.list(&zapper.id)?;
             for folder in &folders {
                 if !there.folders.contains(folder) {
@@ -642,6 +652,26 @@ pub(crate) mod tests {
         store
             .command(command(
                 first,
+                "implicit-parents",
+                ZapperAction::WriteFile {
+                    path: "custom/nested/keep.md".into(),
+                    content: "keep through retry".into(),
+                    expected_version: 0,
+                },
+            ))
+            .unwrap();
+        store
+            .command(command(
+                first,
+                "nested-empty-folder",
+                ZapperAction::CreateFolder {
+                    path: "implicit-parent/empty".into(),
+                },
+            ))
+            .unwrap();
+        store
+            .command(command(
+                first,
                 "draft",
                 ZapperAction::WriteFile {
                     path: "reports/draft.md".into(),
@@ -691,6 +721,19 @@ pub(crate) mod tests {
             "new notes"
         );
         assert!(store.file(first, "reports/draft.md").is_err());
+        assert_eq!(
+            store.file(first, "custom/nested/keep.md").unwrap().content,
+            "keep through retry"
+        );
+        let listing = drive.list(first).unwrap();
+        for folder in [
+            "custom",
+            "custom/nested",
+            "implicit-parent",
+            "implicit-parent/empty",
+        ] {
+            assert!(listing.folders.iter().any(|path| path == folder));
+        }
         assert!(
             drive
                 .changes
