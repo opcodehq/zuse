@@ -10655,6 +10655,14 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The Zuse agent's chats wear their model's maker.
+        let model = self
+            .state
+            .read(cx)
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .and_then(|chat| chat.config.as_ref()?.model.clone());
         // The Plugins page owns the main area, so no chat reads as current.
         let selected = selected
             && !matches!(
@@ -11520,7 +11528,9 @@ impl Shell {
                         harness
                             .clone()
                             .filter(|_| !cloud && !two_line)
-                            .map(crate::pickers::harness_brand_icon)
+                            .map(|harness| {
+                                crate::pickers::agent_brand_icon(harness, model.as_deref())
+                            })
                             .map(|(path, tint)| {
                                 div()
                                     .size(px(avatar_size))
@@ -11712,7 +11722,8 @@ impl Shell {
                                 .children(meta_cloud)
                                 .children(harness.map(|harness| {
                                     let name = crate::pickers::harness_display_name(harness);
-                                    let (path, _) = crate::pickers::harness_brand_icon(harness);
+                                    let (path, _) =
+                                        crate::pickers::agent_brand_icon(harness, model.as_deref());
                                     div()
                                         .id(SharedString::from(format!("{row_id}-agent")))
                                         .debug_selector({
@@ -11801,7 +11812,9 @@ impl Shell {
                         }))
                         .children(compact_status)
                         .when_some(
-                            harness.map(crate::pickers::harness_brand_icon),
+                            harness.map(|harness| {
+                                crate::pickers::agent_brand_icon(harness, model.as_deref())
+                            }),
                             |el, (path, tint)| {
                                 el.child(icons::brand_icon(
                                     path,
@@ -16365,17 +16378,23 @@ impl ChatSurface {
             let file_identity_path = detail.as_ref().cloned().unwrap_or_else(|| title.clone());
             let harness_icon = match surface {
                 RightSurface::SideChat(id) => self.chat.side_chats.get(&id).and_then(|tab| {
-                    tab.state
-                        .read(cx)
-                        .selected_chat_row()
-                        .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
+                    tab.state.read(cx).selected_chat_row().and_then(|chat| {
+                        chat.config.as_ref().map(|c| {
+                            crate::pickers::agent_brand_icon(
+                                crate::pickers::chat_provider(c),
+                                c.model.as_deref(),
+                            )
+                        })
+                    })
                 }),
-                RightSurface::Subagent(id) => {
-                    self.chat.subagent_tabs.get(&id).and_then(|tab| tab.harness)
-                }
+                RightSurface::Subagent(id) => self
+                    .chat
+                    .subagent_tabs
+                    .get(&id)
+                    .and_then(|tab| tab.harness)
+                    .map(crate::pickers::harness_brand_icon),
                 _ => None,
-            }
-            .map(crate::pickers::harness_brand_icon);
+            };
             let icon_path = match surface {
                 RightSurface::File(_) => icons::DOCUMENT,
                 RightSurface::Diff(id) => self

@@ -84,7 +84,7 @@ pub(super) enum CompactItem {
     Label(SharedString),
     /// A group heading: the provider (or the starred models) and its count.
     Header {
-        harness: Option<HarnessId>,
+        group: Option<super::ModelGroup>,
         name: SharedString,
         count: usize,
         current: bool,
@@ -102,7 +102,7 @@ impl Pickers {
         let theme = Theme::of(cx).for_popup();
         let selected = self.row_is_selected(row, cx);
         let favorite = self.defaults.is_favorite(row.harness, &row.model.id);
-        let (icon, tint) = harness_brand_icon(row.harness);
+        let (icon, tint) = super::ModelGroup::of(row.harness, &row.model).icon();
         let harness = row.harness;
         let model = row.model.id.clone();
         let label: SharedString = row.model.label.clone().into();
@@ -273,17 +273,20 @@ impl Pickers {
         items.push(CompactItem::Label("Models".into()));
         let effective = self.selection(cx).harness;
         let groups = self.compact_groups(cx);
-        for (gx, (harness, start)) in groups.iter().enumerate() {
+        for (gx, (group, start)) in groups.iter().enumerate() {
             let end = groups.get(gx + 1).map_or(rows.len(), |(_, next)| *next);
-            let name: SharedString = match harness {
-                Some(_) => rows[*start].harness_name.clone(),
+            let name: SharedString = match group {
+                Some(group) => group.name(&rows[*start].harness_name),
                 None => "Starred".into(),
             };
             items.push(CompactItem::Header {
-                harness: *harness,
+                group: *group,
                 name,
                 count: end - start,
-                current: harness.is_some() && *harness == effective,
+                current: group.is_some()
+                    && rows[*start..end]
+                        .iter()
+                        .any(|row| Some(row.harness) == effective && self.row_is_selected(row, cx)),
             });
             items.extend((*start..end).map(CompactItem::Row));
         }
@@ -336,14 +339,14 @@ impl Pickers {
                 .child(SharedString::from(label.to_string()))
                 .into_any_element(),
             CompactItem::Header {
-                harness,
+                group,
                 name,
                 count,
                 current,
             } => {
-                let icon = match harness {
-                    Some(harness) => {
-                        let (icon, tint) = harness_brand_icon(*harness);
+                let icon = match group {
+                    Some(group) => {
+                        let (icon, tint) = group.icon();
                         crate::icons::brand_icon(icon, 14.0, tint.unwrap_or(theme.text))
                     }
                     None => crate::icons::icon(crate::icons::STAR_BOLD)
@@ -483,12 +486,12 @@ impl Pickers {
 
     /// Where each provider's group starts in the unsearched list: starred
     /// models first, then one run per provider.
-    pub(super) fn compact_groups(&self, cx: &App) -> Vec<(Option<HarnessId>, usize)> {
+    pub(super) fn compact_groups(&self, cx: &App) -> Vec<(Option<super::ModelGroup>, usize)> {
         let rows = self.model_rows(cx);
-        let mut groups: Vec<(Option<HarnessId>, usize)> = Vec::new();
+        let mut groups: Vec<(Option<super::ModelGroup>, usize)> = Vec::new();
         for (ix, row) in rows.iter().enumerate() {
-            let group =
-                (!self.defaults.is_favorite(row.harness, &row.model.id)).then_some(row.harness);
+            let group = (!self.defaults.is_favorite(row.harness, &row.model.id))
+                .then(|| super::ModelGroup::of(row.harness, &row.model));
             if groups.last().is_none_or(|(last, _)| *last != group) {
                 groups.push((group, ix));
             }

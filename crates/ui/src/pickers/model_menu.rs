@@ -39,6 +39,8 @@ enum Item {
     Favorites,
     /// A provider's group heading. `first` drops the separator above it.
     Header {
+        group: super::ModelGroup,
+        /// The provider whose ways (accounts or CLIProxyAPI) the heading names.
         provider: HarnessId,
         name: SharedString,
         first: bool,
@@ -283,6 +285,7 @@ impl Pickers {
             rail: self.model_rail,
             scope: self.model_scope,
             account: self.model_account.clone(),
+            maker: self.model_maker,
             effective: self.selection(cx).harness,
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
@@ -330,8 +333,16 @@ impl Pickers {
                     rows.push(row);
                 }
             };
-            for model in models {
-                if matches(&model.id, &model.label) {
+            let mut ordered: Vec<&Model> = models.iter().collect();
+            if provider.id == HarnessId::Zuse {
+                ordered.sort_by_key(|model| ModelMaker::of(&model.id, &model.label));
+            }
+            for model in ordered {
+                let in_maker = self.model_maker.is_none_or(|maker| {
+                    provider.id != HarnessId::Zuse
+                        || ModelMaker::of(&model.id, &model.label) == maker
+                });
+                if in_maker && matches(&model.id, &model.label) {
                     push(ModelRowData {
                         account_id: None,
                         harness: provider.id,
@@ -419,10 +430,12 @@ impl Pickers {
             items.push(Item::Favorites);
         }
         for (index, row) in rows.iter().enumerate() {
+            let group = super::ModelGroup::of(row.harness, &row.model);
             if index >= starred
                 && (index == starred
-                    || rows[index - 1].harness != row.harness
-                    || rows[index - 1].account_id != row.account_id)
+                    || rows[index - 1].account_id != row.account_id
+                    || super::ModelGroup::of(rows[index - 1].harness, &rows[index - 1].model)
+                        != group)
             {
                 let family = accounts::family(row.harness);
                 let provider = if family != row.harness && !self.ways(family, cx).is_empty() {
@@ -431,14 +444,9 @@ impl Pickers {
                     row.harness
                 };
                 items.push(Item::Header {
+                    group,
                     provider,
-                    // CLIProxyAPI's models list under Claude Code, which
-                    // names the proxy among its ways.
-                    name: if provider == row.harness {
-                        row.harness_name.clone()
-                    } else {
-                        "Claude Code".into()
-                    },
+                    name: group.name(&row.harness_name),
                     first: items.is_empty(),
                 });
             }
@@ -556,11 +564,13 @@ impl Pickers {
                 .child("Favorites")
                 .into_any_element(),
             Item::Header {
+                group,
                 provider,
                 name,
                 first,
             } => {
-                let (path, tint) = picker_brand(*provider, theme.text_muted);
+                let (path, tint) = group.icon();
+                let tint = tint.unwrap_or(theme.text_muted);
                 div()
                     .w_full()
                     .when(!first, |el| {
@@ -611,7 +621,8 @@ impl Pickers {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::of(cx).for_popup();
-        let (path, tint) = picker_brand(row.harness, theme.text_muted);
+        let (path, tint) = super::ModelGroup::of(row.harness, &row.model).icon();
+        let tint = tint.unwrap_or(theme.text_muted);
         let selected = self.row_is_selected(row, cx);
         let highlighted = self.active == index;
         let is_default = crate::settings::default_model(cx).is_some_and(|model| {
@@ -730,6 +741,18 @@ impl Pickers {
                                 .text_color(theme.text_muted)
                                 .child(account),
                         )
+                    })
+                    .when(super::is_billed_by_zuse(&row.model.id), |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .rounded(px(4.))
+                                .bg(theme.accent.opacity(0.14))
+                                .text_size(px(10.))
+                                .text_color(theme.accent)
+                                .child("Credits"),
+                        )
                     }),
             )
             .when_some(runs_on, |el, badge| el.child(badge))
@@ -794,6 +817,7 @@ impl Pickers {
         let scope = scope.map(accounts::family);
         self.model_scope = scope;
         self.model_account = account.filter(|_| scope.is_some());
+        self.model_maker = None;
         self.model_rail = if scope.is_none() {
             ModelRail::All
         } else {
@@ -821,10 +845,72 @@ impl Pickers {
         self.scope_model_menu(scope, cx);
     }
 
+    /// The makers of the models the Zuse agent offers, in picker order.
+    fn zuse_makers(&self, cx: &App) -> Vec<ModelMaker> {
+        let mut makers: Vec<ModelMaker> = self
+            .catalog(cx)
+            .models
+            .get(&HarnessId::Zuse)
+            .and_then(Loadable::ready)
+            .into_iter()
+            .flatten()
+            .map(|model| ModelMaker::of(&model.id, &model.label))
+            .collect();
+        makers.sort();
+        makers.dedup();
+        makers
+    }
+
+    /// A maker's rail tab narrows the Zuse agent's models to that maker;
+    /// clicking the highlighted tab again returns to every model.
+    fn pick_maker_tab(&mut self, maker: ModelMaker, cx: &mut Context<Self>) {
+        if self.model_scope == Some(HarnessId::Zuse) && self.model_maker == Some(maker) {
+            self.scope_model_menu(None, cx);
+            return;
+        }
+        self.scope_model_menu(Some(HarnessId::Zuse), cx);
+        self.model_maker = Some(maker);
+        self.active = self.selected_model_index(cx);
+        self.reset_reference_scroll();
+        cx.notify();
+    }
+
     /// The device whose Settings → Providers holds this picker's proxy.
     fn proxy_device(&self, cx: &App) -> Option<String> {
         self.space_target(cx)
             .or_else(|| self.state.read(cx).local_device_id.clone())
+    }
+
+    fn maker_tab(
+        &self,
+        index: usize,
+        maker: ModelMaker,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (path, tint) = super::maker_brand_icon(maker);
+        let label: SharedString = maker.name().into();
+        let active = self.model_scope == Some(HarnessId::Zuse) && self.model_maker == Some(maker);
+        let selector = format!("model-tab {label}");
+        let glyph = crate::icons::brand_icon(path, 16., tint.unwrap_or(theme.text_muted));
+        ui::provider_tab(
+            ("maker-tab", index),
+            label.clone(),
+            active,
+            false,
+            Some(glyph.into_any_element()),
+        )
+        .debug_selector(move || selector)
+        .cursor_pointer()
+        .tip(label)
+        .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                this.pick_maker_tab(maker, cx);
+            }
+        }))
+        .on_click(cx.listener(move |this, _, _, cx| this.pick_maker_tab(maker, cx)))
+        .into_any_element()
     }
 
     fn rail_tab(
@@ -955,6 +1041,14 @@ impl Pickers {
             // mark with the account's initial on a colored badge.
             let claude = providers.iter().any(|p| p.id == HarnessId::ClaudeCode);
             for (index, p) in providers.iter().enumerate() {
+                // The Zuse agent is not a choice users make: its models are
+                // offered under their makers' marks.
+                if p.id == HarnessId::Zuse {
+                    for (n, maker) in self.zuse_makers(cx).into_iter().enumerate() {
+                        rail = rail.child(self.maker_tab(n, maker, &theme, cx));
+                    }
+                    continue;
+                }
                 if p.id == HarnessId::ClaudeProxy && claude {
                     continue;
                 }

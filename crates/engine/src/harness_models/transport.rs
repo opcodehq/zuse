@@ -155,6 +155,14 @@ impl Transport {
         connection_id: &str,
         mut input: ModelInput,
     ) -> Result<ModelOutput, Error> {
+        if input.model.starts_with("managed/") {
+            return self
+                .managed
+                .get()
+                .ok_or(Error::AccountsUnavailable)?
+                .request(connection_id, input, self.wire.as_ref())
+                .await;
+        }
         if input.model.starts_with("workspace/") {
             let workspace = self.workspace.get().ok_or(Error::AccountsUnavailable)?;
             let (model, credential) = workspace.credential(&input.model, &input.root_id).await?;
@@ -249,6 +257,15 @@ impl Transport {
 impl BrokerHost for Transport {
     async fn connections(&self, input: &ModelInput) -> Result<Vec<BrokerConnection>, Error> {
         self.require_model_policy(&input.model).await?;
+        if input.model.starts_with("managed/") {
+            let managed = self.managed.get().ok_or(Error::AccountsUnavailable)?;
+            let (_, credential) = managed.credential(&input.model).await?;
+            return Ok(vec![BrokerConnection {
+                id: credential.connection_id,
+                authorized: true,
+                preferred: true,
+            }]);
+        }
         if input.model.starts_with("workspace/") {
             let workspace = self.workspace.get().ok_or(Error::AccountsUnavailable)?;
             let (_, credential) = workspace.credential(&input.model, &input.root_id).await?;

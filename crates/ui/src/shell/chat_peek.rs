@@ -293,6 +293,27 @@ fn render_chat_peek(peek: &ChatPeek, theme: &Theme) -> AnyElement {
                 peek.branch.clone().unwrap_or_default(),
                 theme,
             ),
+            PeekLine::Agent
+                if peek.agent == Some(zuse_protocol::HarnessId::Zuse) && peek.model.is_some() =>
+            {
+                // The Zuse agent's chats read as their model, and say when
+                // that model runs on credits.
+                let model = peek.model.as_deref().unwrap_or_default();
+                let label =
+                    crate::pickers::known_model_label(model).unwrap_or_else(|| model.to_owned());
+                let text = if crate::pickers::is_billed_by_zuse(model) {
+                    format!("{label} · Zuse credits")
+                } else {
+                    label
+                };
+                let (path, tint) =
+                    crate::pickers::agent_brand_icon(zuse_protocol::HarnessId::Zuse, Some(model));
+                crate::tooltip::card_line(
+                    icons::brand_icon(path, 14.0, tint.unwrap_or(muted)),
+                    text,
+                    theme,
+                )
+            }
             PeekLine::Agent => {
                 let name = peek.agent.map(crate::pickers::harness_display_name);
                 let text = match (name, peek.model.as_deref()) {

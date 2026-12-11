@@ -12,7 +12,7 @@ mod projection;
 mod restricted_portal;
 mod seats;
 pub(in crate::billing) use follow_up::FollowUps;
-pub use models::ModelReservation;
+pub use models::{MODEL_HOLD_MS, ModelReservation};
 
 use super::BillingControl;
 use crate::error::ApiError;

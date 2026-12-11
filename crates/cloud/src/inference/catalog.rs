@@ -1,0 +1,146 @@
+//! Operator-owned model capabilities and customer prices. No secrets.
+use super::*;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Model {
+    pub id: String,
+    pub label: String,
+    pub context_window_tokens: u64,
+    pub max_output_tokens: u32,
+    pub input_micros_per_million: u64,
+    pub output_micros_per_million: u64,
+    pub price_version: String,
+    #[serde(default)]
+    pub reasoning: Vec<String>,
+}
+impl Model {
+    pub(super) fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.id.is_empty()
+                && self.id.len() <= 256
+                && !self.id.chars().any(char::is_whitespace),
+            "Invalid inference model id"
+        );
+        anyhow::ensure!(
+            !self.label.is_empty() && !self.price_version.is_empty(),
+            "Missing inference model label or price version"
+        );
+        anyhow::ensure!(
+            self.context_window_tokens > 0
+                && self.context_window_tokens <= 10_000_000
+                && self.max_output_tokens > 0
+                && u64::from(self.max_output_tokens) <= self.context_window_tokens,
+            "Invalid inference token limits"
+        );
+        anyhow::ensure!(
+            self.input_micros_per_million <= 1_000_000_000
+                && self.output_micros_per_million <= 1_000_000_000,
+            "Invalid inference price"
+        );
+        anyhow::ensure!(
+            self.reasoning
+                .iter()
+                .all(|r| serde_json::from_value::<zuse_protocol::ReasoningLevel>(json!(r)).is_ok()),
+            "Unsupported inference reasoning level"
+        );
+        anyhow::ensure!(
+            self.reasoning.len() <= 16
+                && self.reasoning.iter().all(|s| !s.is_empty()
+                    && s.len() <= 32
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')),
+            "Invalid inference reasoning efforts"
+        );
+        Ok(())
+    }
+    pub(super) fn cost(&self, input: u64, output: u64) -> Result<i64, ApiError> {
+        let total = u128::from(input) * u128::from(self.input_micros_per_million)
+            + u128::from(output) * u128::from(self.output_micros_per_million);
+        i64::try_from(total.div_ceil(1_000_000))
+            .map_err(|_| ApiError::bad_request("inference_cost_overflow"))
+    }
+}
+
+pub(super) fn prepare(mut body: Value, models: &[Model]) -> Result<(Value, Model, i64), ApiError> {
+    let object = body
+        .as_object()
+        .ok_or_else(|| ApiError::bad_request("invalid_inference_request"))?;
+    // Block server-side execution, stored response references and unpriced media.
+    const FIELDS: &[&str] = &[
+        "model",
+        "input",
+        "instructions",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning",
+        "include",
+        "max_output_tokens",
+        "stream",
+        "store",
+        "prompt_cache_key",
+        "text",
+    ];
+    if object.keys().any(|k| !FIELDS.contains(&k.as_str()))
+        || body["stream"] != true
+        || body["store"].as_bool().is_some_and(|b| b)
+    {
+        return Err(ApiError::bad_request("unsupported_inference_request"));
+    }
+    let model = models
+        .iter()
+        .find(|m| body["model"] == m.id)
+        .cloned()
+        .ok_or_else(|| ApiError::bad_request("inference_model_unavailable"))?;
+    if let Some(effort) = body.pointer("/reasoning/effort")
+        && !effort
+            .as_str()
+            .is_some_and(|e| model.reasoning.iter().any(|s| s == e))
+    {
+        return Err(ApiError::bad_request("unsupported_inference_reasoning"));
+    }
+    fn media(value: &Value) -> bool {
+        match value {
+            Value::Object(o) => {
+                o.get("type").and_then(Value::as_str).is_some_and(|s| {
+                    matches!(
+                        s,
+                        "input_image" | "input_audio" | "input_file" | "item_reference"
+                    )
+                }) || o.values().any(media)
+            }
+            Value::Array(a) => a.iter().any(media),
+            _ => false,
+        }
+    }
+    if media(&body["input"]) || !(body["input"].is_array() || body["input"].is_string()) {
+        return Err(ApiError::bad_request("unsupported_inference_input"));
+    }
+    if let Some(tools) = body.get("tools") {
+        let tools = tools
+            .as_array()
+            .ok_or_else(|| ApiError::bad_request("invalid_inference_tools"))?;
+        if tools.len() > 1024 || tools.iter().any(|t| t["type"] != "function") {
+            return Err(ApiError::bad_request("unsupported_inference_tools"));
+        }
+    }
+    let output = match body.get("max_output_tokens") {
+        None => u64::from(model.max_output_tokens),
+        Some(n) => n
+            .as_u64()
+            .filter(|n| *n > 0 && *n <= u64::from(model.max_output_tokens))
+            .ok_or_else(|| ApiError::bad_request("invalid_inference_output_limit"))?,
+    };
+    body["max_output_tokens"] = json!(output);
+    body["store"] = json!(false);
+    // A conservative text token bound includes all tool schemas and instructions.
+    let input_bound = serde_json::to_vec(&body)
+        .map_err(|_| ApiError::bad_request("invalid_inference_request"))?
+        .len() as u64;
+    // The upstream enforces its configured context window; a byte bound should
+    // not reduce the model's advertised usable context to a quarter of that.
+    let input_bound = input_bound.min(model.context_window_tokens.saturating_sub(output));
+    let reserve = model.cost(input_bound, output)?.max(1);
+    Ok((body, model, reserve))
+}

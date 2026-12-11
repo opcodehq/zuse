@@ -75,6 +75,8 @@ impl Models for ModelFixture {
         Ok(["chatgpt/fixture", "chatgpt/next"]
             .into_iter()
             .map(|id| HarnessModel {
+                description: None,
+                reasoning_levels: None,
                 id: id.into(),
                 label: id.into(),
                 context_window_tokens: Some(100000),
@@ -796,4 +798,55 @@ fn journal_files(directory: &std::path::Path) -> Vec<(String, Vec<u8>)> {
                 .map(|bytes| (name.to_owned(), bytes))
         })
         .collect()
+}
+
+struct Inventory(Vec<&'static str>);
+#[async_trait]
+impl Models for Inventory {
+    async fn inventory(&self, _: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+        Ok(self
+            .0
+            .iter()
+            .map(|id| HarnessModel {
+                description: None,
+                reasoning_levels: None,
+                id: (*id).into(),
+                label: (*id).into(),
+                context_window_tokens: Some(100000),
+                auto_compact_token_limit: None,
+                effective_context_window_percent: None,
+            })
+            .collect())
+    }
+    async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {
+        unreachable!("selection never calls the model")
+    }
+    fn remove_root(&self, _: &str) {}
+}
+
+#[tokio::test]
+async fn credit_billed_models_are_never_picked_automatically() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = CancellationToken::new();
+    let mut unpicked = request(root.path());
+    unpicked.model = None;
+    let with = |ids: Vec<&'static str>| NativeHarness {
+        models: Arc::new(Inventory(ids)),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    // A paid model listed first still yields to the user's own sign-in.
+    let mixed = with(vec!["managed/glm", "local/codex/gpt"]);
+    assert_eq!(
+        mixed.options(&unpicked, &cancel).await.unwrap().model,
+        "local/codex/gpt"
+    );
+    // Only paid models: the user must choose one.
+    let paid = with(vec!["managed/glm"]);
+    assert!(paid.options(&unpicked, &cancel).await.is_err());
+    let mut picked = unpicked.clone();
+    picked.model = Some("managed/glm".into());
+    assert_eq!(
+        paid.options(&picked, &cancel).await.unwrap().model,
+        "managed/glm"
+    );
 }

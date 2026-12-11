@@ -237,6 +237,12 @@ icon_assets![
     (DEVIN_MARK, "devin-mark"),
     (GROK_MARK, "grok-mark"),
     (GEMINI_MARK, "gemini-mark"),
+    // Model makers' marks for the picker, from @lobehub/icons-static-svg (MIT).
+    (DEEPSEEK_MARK, "deepseek-mark"),
+    (KIMI_MARK, "kimi-mark"),
+    (GLM_MARK, "glm-mark"),
+    (QWEN_MARK, "qwen-mark"),
+    (MINIMAX_MARK, "minimax-mark"),
     (KIRO_MARK, "kiro-mark"),
     (HERMES_MARK, "hermes-mark"),
     (PI_MARK, "pi-mark"),

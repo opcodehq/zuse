@@ -89,6 +89,7 @@ mod acp_catalog;
 pub mod github_skills;
 mod harness_api;
 mod harness_local;
+mod harness_managed;
 pub mod harness_models;
 pub(crate) mod harness_vendors;
 mod model_catalogs;
@@ -722,7 +723,11 @@ impl EngineCore {
             model_connections::ModelConnections::new(data_dir.to_path_buf(), account.clone());
         let harness_models =
             harness_models::HarnessModels::new(model_connections.clone(), data_dir.join("harness"))
-                .map(|models| models.with_local(agent_accounts.clone(), Arc::downgrade(&registry)))
+                .map(|models| {
+                    models
+                        .with_local(agent_accounts.clone(), Arc::downgrade(&registry))
+                        .with_managed(account.clone())
+                })
                 .map_err(|error| EngineError::Other(error.to_string()))?;
         boot.mark("managed_harness_models");
         #[cfg(unix)]

@@ -1250,7 +1250,10 @@ impl ChatSurface {
         }
         // Native subagents run inside the chat's own provider.
         let brand = chat.config.as_ref().map(|config| {
-            crate::pickers::harness_brand_icon(crate::pickers::chat_provider(config))
+            crate::pickers::agent_brand_icon(
+                crate::pickers::chat_provider(config),
+                config.model.as_deref(),
+            )
         });
         let show_all = self.chat.session_info_folded.contains("agents-all");
         let hidden = if show_all {

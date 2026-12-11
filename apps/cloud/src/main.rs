@@ -2012,6 +2012,19 @@ async fn main() -> Result<()> {
                     .with_native_follow_ups();
                 store = store.with_billing_control(billing);
             }
+            if let Some(inference) = zuse_cloud::inference::Inference::from_env()? {
+                store = store.with_inference(inference);
+                let maintenance = store.clone();
+                tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+                    loop {
+                        interval.tick().await;
+                        if let Err(error) = maintenance.reconcile_inference().await {
+                            tracing::warn!(code = error.code, "Inference reconciliation deferred");
+                        }
+                    }
+                });
+            }
             let identity = WorkosIdentity::new(&config)?;
             store.account_deletions =
                 zuse_cloud::account_deletion::AccountDeletions::open(db.pool.clone())

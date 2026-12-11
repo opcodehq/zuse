@@ -206,6 +206,8 @@ impl ApiModels {
             .filter(|c| self.key(c).is_some())
             .flat_map(|c| {
                 c.models.iter().map(|m| HarnessModel {
+                    description: None,
+                    reasoning_levels: None,
                     id: format!("api/{}/{}", c.id, m.id),
                     label: m.label.clone(),
                     context_window_tokens: Some(m.context_window_tokens),

@@ -123,6 +123,7 @@ const RECORDS: &[(&str, &str)] = &[
 /// every account-tied table is in one of these lists.
 #[cfg(test)]
 const KEPT: &[&str] = &[
+    "zuse_inference_requests",
     // Money: charges, usage and what was paid for, kept for tax and disputes.
     "api_entitlements",
     "api_stripe_customers",
