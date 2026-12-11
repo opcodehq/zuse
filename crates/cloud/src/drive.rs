@@ -276,7 +276,8 @@ impl<'a> Drive<'a> {
             self.authorized(tx, access, &id, true).await?;
             files.push(zuse_protocol::zappers::ZapperFileVersion {
                 path,
-                version: version as u32,
+                version: u32::try_from(version)
+                    .map_err(|_| ApiError::conflict("zapper_file_version_overflow"))?,
             });
         }
         Ok(files)
@@ -463,7 +464,7 @@ impl<'a> Drive<'a> {
             .collect::<Result<_, ApiError>>()?;
         Ok(wire::Content {
             object_id: object,
-            version: version as u32,
+            version: version as u64,
             size_bytes: size as u64,
             sha256,
             links: parts::Links {
