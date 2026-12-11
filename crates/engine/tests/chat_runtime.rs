@@ -134,7 +134,7 @@ async fn start(path: &Path, preparing: bool) -> Rig {
         finish: finish.clone(),
         prompts: prompts.clone(),
     }));
-    let mut profile = EngineProfile::synced(path, "org", "owner").with_durable_command_commits();
+    let mut profile = EngineProfile::legacy_personal(path, "owner").with_durable_command_commits();
     if preparing {
         profile = profile.with_preparation_pending();
     }

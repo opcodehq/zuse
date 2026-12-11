@@ -575,13 +575,10 @@ impl EngineHandle {
 
         boot.mark("instance_lock");
         let auth = Engine::build_auth(&engine_config).await;
-        let workspace_scope = Engine::initial_workspace_scope(&auth);
-        let initial_profile = Engine::resolve_profile(&engine_config, &auth, workspace_scope)?;
-        let workspace_scope = initial_profile
-            .as_ref()
-            .map_or(workspace_scope, |profile| profile.scope());
-        let profile_is_resolved = initial_profile.is_some();
-        let mut engine_info = Engine::engine_info(&engine_config, workspace_scope)?;
+        // The account's selected workspace (the local one when signed out);
+        // older profile folders move into workspace folders first, once.
+        let profile = Engine::resolve_profile(&engine_config)?;
+        let mut engine_info = Engine::engine_info(&engine_config)?;
         engine_info
             .capabilities
             .push(zuse_engine::runtime_host::CAPABILITY.into());
@@ -628,34 +625,6 @@ impl EngineHandle {
         // owns the data dir from the moment it decided to embed.
         let owned_ipc_port = engine_config.ipc_port;
         let boot_task = tokio::spawn(async move {
-            let profile = match initial_profile {
-                Some(profile) => profile,
-                None => {
-                    let mut auth_state = auth.watch_state();
-                    while !auth_state.borrow().is_signed_in() {
-                        if auth_state.changed().await.is_err() {
-                            state_tx.send_replace(DeferredEngineState::Failed(
-                                "authentication state closed before workspace onboarding".into(),
-                            ));
-                            return;
-                        }
-                    }
-                    match Engine::resolve_profile(&engine_config, &auth, workspace_scope) {
-                        Ok(Some(profile)) => profile,
-                        Ok(None) => {
-                            state_tx.send_replace(DeferredEngineState::Failed(
-                                "workspace onboarding completed without an organization".into(),
-                            ));
-                            return;
-                        }
-                        Err(err) => {
-                            state_tx.send_replace(DeferredEngineState::Failed(err.to_string()));
-                            return;
-                        }
-                    }
-                }
-            };
-
             match Engine::assemble_runtime_with_lock(&engine_config, auth.clone(), profile, lock)
                 .await
             {
@@ -710,18 +679,15 @@ impl EngineHandle {
             connection_revision: 0,
         };
         boot.mark("ipc");
-        // Local, development, and already-resolved synced profiles need no
-        // authentication UI while assembling. Keep the viewport Connecting
-        // until their stores and journals are actually open, and surface a
-        // boot failure through the existing bootstrap error path.
-        if profile_is_resolved && let Err(message) = wait_for_deferred_engine(&mut state_rx).await {
+        // Keep the viewport Connecting until the workspace's stores and
+        // journals are actually open, and surface a boot failure through the
+        // existing bootstrap error path.
+        if let Err(message) = wait_for_deferred_engine(&mut state_rx).await {
             handle.shutdown().await;
             return Err(anyhow::anyhow!(message));
         }
         boot.mark("assembly");
-        if profile_is_resolved {
-            handle.engine_info = query_engine_info(handle.client()).await?;
-        }
+        handle.engine_info = query_engine_info(handle.client()).await?;
         boot.mark("engine_info");
         boot.finish();
         Ok(handle)
@@ -6509,7 +6475,7 @@ mod tests {
             !dir.path().join("orgs/dev-org/dev-user").exists(),
             "production boot must not create dev-user data"
         );
-        assert!(dir.path().join("profiles/local").is_dir());
+        assert!(dir.path().join("workspaces/local/local").is_dir());
         handle.shutdown().await;
     }
 
