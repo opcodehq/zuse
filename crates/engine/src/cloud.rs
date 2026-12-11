@@ -85,15 +85,28 @@ fn task_command_unreachable(error: anyhow::Error) -> anyhow::Error {
         error
     }
 }
-/// Whether a refusal means the account lost this workspace. A billing hold,
-/// an ended plan or an agent-account mismatch also answer 403, but the chat
-/// is still the user's: its saved history must stay.
+/// Only a structured refusal from the account API confirms loss of access.
+fn scope_refused(status: u16, code: Option<&str>) -> bool {
+    matches!(
+        (status, code),
+        (
+            403,
+            Some(
+                "workspace_access_denied"
+                    | "cloud_workspace_access_denied"
+                    | "organization_access_denied"
+                    | "organization_workspaces_disabled"
+                    | "account_event_scope_changed"
+                    | "workspace_closing"
+            )
+        )
+    )
+}
 fn withdraws_access(failure: &CloudHttpFailure) -> bool {
-    failure.0.as_u16() == 403
-        && failure
-            .1
-            .as_deref()
-            .is_none_or(|code| forbidden_message(code) == Some(NO_WORKSPACE_ACCESS))
+    scope_refused(failure.status(), failure.code())
+}
+fn is_catalog_list(path: &[&str]) -> bool {
+    matches!(path, ["v1", "cloud", "projects" | "workspaces"])
 }
 /// Prefix of a conflict the app can't explain; the server's code follows.
 pub(crate) const CLOUD_CONFLICT_PREFIX: &str = "Cloud couldn't do this right now";
@@ -698,6 +711,28 @@ impl CloudApi {
         }
         cache.insert(key, (epoch, etag, value));
     }
+    fn catalog_list_error(&self, failure: CloudHttpFailure) -> anyhow::Error {
+        use zuse_protocol::cloud::{CATALOG_SCOPE_REFUSED, CATALOG_SESSION_REFUSED};
+        let code = if withdraws_access(&failure) {
+            CATALOG_SCOPE_REFUSED
+        } else if matches!(
+            (failure.status(), failure.code()),
+            (
+                401,
+                Some("missing_bearer" | "invalid_workos_token" | "account_deleted")
+            )
+        ) {
+            CATALOG_SESSION_REFUSED
+        } else {
+            return failure.into();
+        };
+        self.clear_etag_cache();
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.hosted {
+            sidebar_cache::clear_all();
+        }
+        zuse_rpc::RpcError::Capability(code.into()).into()
+    }
     async fn request_conditional_json(
         &self,
         token: &str,
@@ -729,7 +764,10 @@ impl CloudApi {
         }
         if !status.is_success() {
             let failure = CloudHttpFailure::from_body(status, &bytes);
-            if status.as_u16() == 401 || (status.as_u16() == 403 && withdraws_access(&failure)) {
+            if is_catalog_list(path) {
+                return Err(self.catalog_list_error(failure));
+            }
+            if status.as_u16() == 401 || withdraws_access(&failure) {
                 self.clear_etag_cache();
                 #[cfg(not(target_arch = "wasm32"))]
                 if !self.hosted {
@@ -777,10 +815,14 @@ impl CloudApi {
     ) -> Result<Value> {
         let creating_workspace =
             verb == reqwest::Method::POST && path.len() == 3 && path[2] == "workspaces";
+        let reading_catalog = verb == reqwest::Method::GET && is_catalog_list(path);
         let (status, bytes) = self
             .exchange(token, path, body, organization, query, verb)
             .await?;
         if !status.is_success() {
+            if reading_catalog {
+                return Err(self.catalog_list_error(CloudHttpFailure::from_body(status, &bytes)));
+            }
             // Sharing outcomes are stable codes the client acts on (refresh on a
             // stale revision, hide controls when not the creator).
             if path.len() == 5 && path[2] == "workspaces" && path[4] == "sharing" {
@@ -810,10 +852,7 @@ impl CloudApi {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            if !self.hosted
-                && matches!(status.as_u16(), 401 | 403)
-                && (path == ["v1", "cloud", "projects"] || path == ["v1", "cloud", "workspaces"])
-            {
+            if !self.hosted && matches!(status.as_u16(), 401 | 403) && is_catalog_list(path) {
                 // A 401 is an expired bearer that the next refresh replaces;
                 // only a 403 that means lost access withdraws the account's
                 // catalog (an ended plan refusing a new chat does not).
@@ -1256,6 +1295,9 @@ impl CloudApi {
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"provisional":true,"cacheMiss":true}),
             );
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let catalog_revision =
+            (!self.hosted && sidebar_cache::supports(method)).then(sidebar_cache::revision);
         // This branch only decrypts a platform-protected local snapshot. It does
         // not refresh authorization or create an execution connection. The UI
         // always sends a distinct fresh read to validate access and current data.
@@ -3212,8 +3254,9 @@ impl CloudApi {
             result.insert("apiOrigin".into(), json!(self.origin.as_str()));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if !self.hosted && sidebar_cache::supports(method) {
+        if let Some(revision) = catalog_revision {
             sidebar_cache::store(
+                revision,
                 self.origin.as_str(),
                 &account,
                 organization.as_deref(),
@@ -3720,7 +3763,7 @@ mod context_failure_tests {
         let refusal = |code: Option<&str>| {
             CloudHttpFailure(reqwest::StatusCode::FORBIDDEN, code.map(str::to_owned))
         };
-        assert!(withdraws_access(&refusal(None)));
+        assert!(!withdraws_access(&refusal(None)));
         assert!(withdraws_access(&refusal(Some("workspace_access_denied"))));
         for code in [
             "cloud_usage_hold",
@@ -4178,6 +4221,148 @@ mod etag_cache_tests {
         routing::get,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn catalog_lists_distinguish_scope_refusals_from_proxy_errors() {
+        const CHILD: &str = "ZUSE_TEST_CATALOG_LISTS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let keys = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(CHILD, "1")
+                .env("ZUSE_SECURE_CACHE_DIR", keys.path())
+                .args([
+                    "--exact",
+                    "cloud::etag_cache_tests::catalog_lists_distinguish_scope_refusals_from_proxy_errors",
+                    "--nocapture",
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(catalog_response_matrix());
+    }
+
+    async fn catalog_response_matrix() {
+        use axum::extract::State;
+        use zuse_protocol::{
+            cloud::{CATALOG_SCOPE_REFUSED, CATALOG_SESSION_REFUSED},
+            methods::CLOUD_PROJECTS,
+        };
+
+        struct Controller(CloudApi, Auth);
+
+        #[async_trait::async_trait]
+        impl zuse_rpc::RpcService for Controller {
+            async fn handle(
+                &self,
+                method: &str,
+                params: Value,
+            ) -> std::result::Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+                let result = self
+                    .0
+                    .handle(&self.1, method, params)
+                    .await
+                    .map_err(rpc_error)?;
+                zuse_rpc::RpcReply::value(&result)
+            }
+        }
+
+        async fn list(State(response): State<Arc<AtomicUsize>>) -> axum::response::Response {
+            match response.load(Ordering::SeqCst) {
+                1 => (
+                    StatusCode::FORBIDDEN,
+                    axum::response::Html("<h1>Forbidden</h1>"),
+                )
+                    .into_response(),
+                2 => (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(json!({"error":"organization_workspaces_disabled"})),
+                )
+                    .into_response(),
+                3 => (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({"error":"invalid_workos_token"})),
+                )
+                    .into_response(),
+                _ => axum::Json(json!({"workspaces":[],"projects":[]})).into_response(),
+            }
+        }
+
+        let response = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route("/v1/cloud/workspaces", get(list))
+            .route("/v1/cloud/projects", get(list))
+            .with_state(response.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = CloudApi::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let origin = api.origin.as_str().to_owned();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let directory = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            directory.path(),
+            crate::account::API_URL.into(),
+            "owner",
+        );
+        let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+            .with_account(Some(account));
+        let client = zuse_rpc::memory_client(Arc::new(Controller(api, auth)));
+        let params = json!({"expectedAccountId":"owner","expectedOrganizationId":null});
+        let saved =
+            json!({"expectedAccountId":"owner","expectedOrganizationId":null,"cacheOnly":true});
+
+        for method in [CLOUD_PROJECTS, LIST] {
+            for (mode, refusal) in [
+                (1, None),
+                (2, Some(CATALOG_SCOPE_REFUSED)),
+                (3, Some(CATALOG_SESSION_REFUSED)),
+            ] {
+                response.store(0, Ordering::SeqCst);
+                for part in [CLOUD_PROJECTS, LIST] {
+                    client.call(part, params.clone()).await.unwrap();
+                    let cached = client.call(part, saved.clone()).await.unwrap();
+                    assert_ne!(cached["cacheMiss"], true, "{part} should be saved");
+                }
+                let revision = sidebar_cache::revision();
+                response.store(mode, Ordering::SeqCst);
+                let error = client.call(method, params.clone()).await.unwrap_err();
+                match refusal {
+                    Some(expected) => assert!(matches!(
+                        error,
+                        zuse_rpc::RpcError::Capability(code) if code == expected
+                    )),
+                    None => assert!(matches!(error, zuse_rpc::RpcError::Failed(_))),
+                }
+
+                // An older success reaching the store after invalidation cannot
+                // repopulate the saved catalog.
+                if refusal.is_some() {
+                    sidebar_cache::store(
+                        revision,
+                        &origin,
+                        "owner",
+                        None,
+                        LIST,
+                        &json!({"workspaces":[]}),
+                    );
+                }
+                for part in [CLOUD_PROJECTS, LIST] {
+                    let cached = client.call(part, saved.clone()).await.unwrap();
+                    assert_eq!(cached["cacheMiss"] == true, refusal.is_some(), "{part}");
+                }
+            }
+        }
+        task.abort();
+    }
 
     #[tokio::test]
     async fn cloud_api_reuses_304_etag_cache_isolates_scopes_and_clears_on_403() {

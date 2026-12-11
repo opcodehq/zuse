@@ -280,18 +280,10 @@ enum Failure {
 // Only these service errors confirm denial of the requested account scope.
 // An HTTP rejection can also come from an intermediary or the upgrade itself.
 fn scoped_http_failure(status: u16, code: Option<&str>) -> Option<Failure> {
+    if super::scope_refused(status, code) {
+        return Some(Failure::Denied);
+    }
     match (status, code) {
-        (
-            403,
-            Some(
-                "workspace_access_denied"
-                | "cloud_workspace_access_denied"
-                | "organization_access_denied"
-                | "organization_workspaces_disabled"
-                | "account_event_scope_changed"
-                | "workspace_closing",
-            ),
-        ) => Some(Failure::Denied),
         (
             409,
             Some(

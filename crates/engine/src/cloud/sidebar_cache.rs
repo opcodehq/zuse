@@ -66,13 +66,7 @@ pub(super) fn archived(origin: &str, account: &str, organization: Option<&str>, 
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(workspace.to_owned(), Instant::now());
-    let key = namespace(origin, account, organization, LIST);
-    if let Some(saved) = zuse_cloud_projection::protected_metadata::read(&key) {
-        zuse_cloud_projection::protected_metadata::write(
-            &key,
-            &without_workspace(saved, workspace),
-        );
-    }
+    remove_workspace(origin, account, organization, workspace);
 }
 /// A task came back from the archive; saved lists may list it again.
 pub(super) fn unarchived(workspace: &str) {
@@ -181,11 +175,9 @@ pub(super) fn upsert_workspace(
     organization: Option<&str>,
     row: &Value,
 ) {
-    let key = namespace(origin, account, organization, LIST);
-    if let Some(saved) = zuse_cloud_projection::protected_metadata::read(&key) {
-        let updated = apply_workspace_upsert(saved, row, &recently_archived);
-        zuse_cloud_projection::protected_metadata::write(&key, &updated);
-    }
+    edit_workspaces(origin, account, organization, |saved| {
+        apply_workspace_upsert(saved, row, &recently_archived)
+    });
 }
 pub(super) fn remove_workspace(
     origin: &str,
@@ -193,12 +185,20 @@ pub(super) fn remove_workspace(
     organization: Option<&str>,
     workspace: &str,
 ) {
+    edit_workspaces(origin, account, organization, |saved| {
+        without_workspace(saved, workspace)
+    });
+}
+fn edit_workspaces(
+    origin: &str,
+    account: &str,
+    organization: Option<&str>,
+    edit: impl FnOnce(Value) -> Value,
+) {
+    let _revision = REVISION.lock().unwrap();
     let key = namespace(origin, account, organization, LIST);
     if let Some(saved) = zuse_cloud_projection::protected_metadata::read(&key) {
-        zuse_cloud_projection::protected_metadata::write(
-            &key,
-            &without_workspace(saved, workspace),
-        );
+        zuse_cloud_projection::protected_metadata::write(&key, &edit(saved));
     }
 }
 pub(super) fn read(origin: &str, account: &str, organization: Option<&str>, method: &str) -> Value {
@@ -215,14 +215,22 @@ pub(super) fn read(origin: &str, account: &str, organization: Option<&str>, meth
     value["provisional"] = json!(true);
     value
 }
+// A list already in flight when access is withdrawn must not repopulate disk.
+static REVISION: Mutex<u64> = Mutex::new(0);
+
+pub(super) fn revision() -> u64 {
+    *REVISION.lock().unwrap()
+}
 pub(super) fn store(
+    revision: u64,
     origin: &str,
     account: &str,
     organization: Option<&str>,
     method: &str,
     value: &Value,
 ) {
-    if supports(method) {
+    let current = REVISION.lock().unwrap();
+    if revision == *current {
         zuse_cloud_projection::protected_metadata::write(
             &namespace(origin, account, organization, method),
             &snapshot(method, value),
@@ -230,6 +238,8 @@ pub(super) fn store(
     }
 }
 pub(super) fn clear_all() {
+    let mut revision = REVISION.lock().unwrap();
+    *revision += 1;
     zuse_cloud_projection::protected_metadata::clear(None);
 }
 #[cfg(test)]
