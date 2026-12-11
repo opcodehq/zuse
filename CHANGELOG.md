@@ -27,6 +27,35 @@
 - A steered Devin turn no longer leaves the running command's chip stuck before the steer.
 - Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
 
+## 0.28.0-preview.5 - 2026-12-12
+
+### Added
+
+- Use Zuse from other apps over MCP. Add your computer's `/mcp` URL in another app, sign in, and pick which projects it can reach, on this computer or your other ones.
+- Pick which agent account a new cloud chat runs on from the model picker when you have more than one.
+- Revyl cloud phones in the Simulator pane, paid with Zuse credit or your own key.
+- A resolved question shows its question and answer in the transcript.
+
+### Changed
+
+- Every account works inside a workspace. Your first one is named during onboarding, you can invite people into any workspace, and switching workspace switches plugins, cloud agent accounts, GitHub, billing and chats. Agent logins on this computer stay as they are.
+- Opening a computer that's offline stops at "Connecting…" after 20 seconds and offers Retry.
+- Sidebar usage limits stay up to date without pressing Refresh.
+- The sidebar keeps its place and returns to the selected chat.
+- Files staged in the composer survive a reload.
+- Connection banners expand when you tap them.
+- Reasoning changes stay on the model you picked.
+- Zappers keep every request and stop splitting one feature into many threads.
+
+### Fixed
+
+- Cloud chats no longer vanish from the sidebar with "Cloud access changed" every few minutes when you also have a team workspace.
+- Cloud chats with images, and large files such as videos and PDFs, load instead of reconnecting every few seconds.
+- Reconnecting Codex for cloud chats no longer hangs on "Getting a sign-in code", and a cloud login refresh that never reached the provider is retried.
+- Failed turns pause the queue instead of skipping ahead, short provider outages are retried, and agents can read uploaded images after a restart.
+- The "Thread archived" toast stays open while you hover it.
+- Automations pick the right cloud project.
+
 ## 0.28.0-preview.4 - 2026-12-11
 
 ### Added

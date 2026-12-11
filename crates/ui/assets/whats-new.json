@@ -1,4 +1,26 @@
 {
+	"0.28.0-preview.5": {
+		"summary": "Every account, a workspace",
+		"scene": "every-workspace",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "folder",
+				"title": "Every account, a workspace",
+				"body": "Invite people into any workspace; plugins, cloud accounts and chats switch with it."
+			},
+			{
+				"icon": "globe",
+				"title": "Zuse from other apps",
+				"body": "Add your computer's /mcp URL in another app and pick the projects it can reach."
+			},
+			{
+				"icon": "cloud",
+				"title": "Steadier cloud chats",
+				"body": "Chats stay in the sidebar, and images, videos and PDFs load."
+			}
+		]
+	},
 	"0.28.0-preview.4": {
 		"summary": "Your logins, as before",
 		"scene": "local-logins",
