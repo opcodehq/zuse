@@ -11,10 +11,10 @@ use zuse_protocol::{cloud_computers::AgentId, cloud_connections::*};
 pub(super) struct AgentView {
     connections: Vec<AgentConnection>,
     edit: Option<(AgentId, ConnectionMethod)>,
-    credential_scope: ConnectionScope,
+    credential_owner: ConnectionOwner,
     /// Which section the open form adds to: your connections or the
     /// workspace's (API keys only).
-    pub(super) form_scope: ConnectionScope,
+    pub(super) form_owner: ConnectionOwner,
     operation: Option<LoginOperation>,
     selection: Option<Binding>,
     managed_connection: Option<String>,
@@ -43,9 +43,9 @@ impl AgentView {
     }
     /// Sets which section the open form adds to. A workspace form only
     /// takes API keys, owned by the workspace.
-    pub(super) fn set_form_scope(&mut self, scope: ConnectionScope) {
-        self.form_scope = scope;
-        if scope == ConnectionScope::Workspace {
+    pub(super) fn set_form_owner(&mut self, scope: ConnectionOwner) {
+        self.form_owner = scope;
+        if scope == ConnectionOwner::Shared {
             if let Some((agent, _)) = self.edit {
                 if self
                     .selection
@@ -55,7 +55,7 @@ impl AgentView {
                     self.edit = Some((agent, ConnectionMethod::ApiKey));
                 }
             }
-            self.credential_scope = ConnectionScope::Workspace;
+            self.credential_owner = ConnectionOwner::Shared;
         } else if self
             .edit
             .is_some_and(|(_, method)| method == ConnectionMethod::ApiKey)
@@ -64,7 +64,7 @@ impl AgentView {
                 .as_ref()
                 .is_none_or(|binding| binding.connection.is_none())
         {
-            self.credential_scope = ConnectionScope::Personal;
+            self.credential_owner = ConnectionOwner::Member;
         }
     }
     /// Any connection the guide can treat as a usable coding agent.
@@ -112,8 +112,8 @@ impl AgentView {
         Self {
             connections: vec![],
             edit: None,
-            credential_scope: ConnectionScope::Personal,
-            form_scope: ConnectionScope::Personal,
+            credential_owner: ConnectionOwner::Member,
+            form_owner: ConnectionOwner::Member,
             operation: None,
             selection: None,
             managed_connection: None,
@@ -135,8 +135,8 @@ impl AgentView {
     pub fn reset(&mut self, cx: &mut Context<RepositoryPanel>) {
         self.connections.clear();
         self.edit = None;
-        self.credential_scope = ConnectionScope::Personal;
-        self.form_scope = ConnectionScope::Personal;
+        self.credential_owner = ConnectionOwner::Member;
+        self.form_owner = ConnectionOwner::Member;
         self.operation = None;
         self.selection = None;
         self.managed_connection = None;
@@ -195,7 +195,7 @@ impl AgentView {
             error_code: None,
             credential_update: None,
             credential_update_key: None,
-            owner_scope: None,
+            owner: None,
         });
     }
     /// A request failed: undo what the row showed optimistically.
@@ -711,7 +711,7 @@ impl RepositoryPanel {
             self.agents.operation = None;
             self.agents.login_binding = None;
         }
-        self.agents.credential_scope = connection
+        self.agents.credential_owner = connection
             .as_ref()
             .and_then(|id| {
                 self.agents
@@ -719,11 +719,11 @@ impl RepositoryPanel {
                     .iter()
                     .find(|c| &c.connection_id == id)
             })
-            .and_then(|c| c.owner_scope)
+            .and_then(|c| c.owner)
             .unwrap_or(if method == ConnectionMethod::ApiKey && owner.1.is_some() {
-                ConnectionScope::Workspace
+                ConnectionOwner::Shared
             } else {
-                ConnectionScope::Personal
+                ConnectionOwner::Member
             });
         self.agents.managed_connection = connection.clone();
         self.agents.selection = Some(
@@ -822,7 +822,7 @@ impl RepositoryPanel {
             };
             self.agents.login_binding = Some(binding.clone());
             self.agents.operation = None;
-            self.call("agent-login",methods::CLOUD_AGENT_LOGIN,json!({"agent":agent,"connectionId":connection,"connectionScope":self.agents.credential_scope,"idempotencyKey":binding.idempotency_key}),cx);
+            self.call("agent-login",methods::CLOUD_AGENT_LOGIN,json!({"agent":agent,"connectionId":connection,"connectionScope":self.agents.credential_owner,"idempotencyKey":binding.idempotency_key}),cx);
         } else {
             let secret = method.normalize_secret(agent, &self.agents.secret.read(cx).value(cx));
             if secret.trim().is_empty() {
@@ -881,7 +881,7 @@ impl RepositoryPanel {
             self.agents.login_binding = connection.as_ref().map(|_| binding.clone());
             self.agents.operation = None;
             self.call("agent-configure",methods::CLOUD_AGENT_CONFIGURE,
-                json!({"agent":agent,"method":method,"secret":secret,"connectionId":connection,"connectionScope":self.agents.credential_scope,"idempotencyKey":binding.idempotency_key}),cx);
+                json!({"agent":agent,"method":method,"secret":secret,"connectionId":connection,"connectionScope":self.agents.credential_owner,"idempotencyKey":binding.idempotency_key}),cx);
             self.agents
                 .secret
                 .update(cx, |input, cx| input.set_value(String::new(), cx));
@@ -967,6 +967,17 @@ fn agent_tile(agent: AgentId) -> Div {
 }
 
 /// What an account is called: its label, else how it signed in.
+/// An account row's text. In an organization workspace it also says whose
+/// it is: "You" for the member's own, "Shared with workspace" otherwise.
+fn owned_account_name(connection: &AgentConnection, workspace: bool) -> String {
+    let name = account_name(connection);
+    if !workspace {
+        return name;
+    }
+    let owner = connection.owner.unwrap_or(ConnectionOwner::Member);
+    format!("{name} · {}", owner.label())
+}
+
 fn account_name(connection: &AgentConnection) -> String {
     connection
         .account_label
@@ -1083,9 +1094,9 @@ impl RepositoryPanel {
             return;
         }
         self.cancel_agent_edit(cx);
-        // Signing in from the agent rows is always a personal connection.
-        self.agents.set_form_scope(ConnectionScope::Personal);
-        self.agents.credential_scope = ConnectionScope::Personal;
+        // Signing in from the agent rows is always the member's own connection.
+        self.agents.set_form_owner(ConnectionOwner::Member);
+        self.agents.credential_owner = ConnectionOwner::Member;
         self.select_agent_target(agent, None, owner, cx);
         self.agent_form_opened(agent, cx);
     }
@@ -1102,7 +1113,7 @@ impl RepositoryPanel {
             return;
         }
         self.cancel_agent_edit(cx);
-        self.agents.set_form_scope(ConnectionScope::Personal);
+        self.agents.set_form_owner(ConnectionOwner::Member);
         self.select_agent_target(agent, Some(connection), owner, cx);
         self.agent_form_opened(agent, cx);
     }
@@ -1383,7 +1394,7 @@ impl RepositoryPanel {
         }
         let agents = kit::section(
             "Coding agents",
-            "Cloud chats use your own subscription or API key. Connect once, then pick the account per chat. Agents on this computer are under Providers & accounts.",
+            "Your own subscriptions and keys. Only your cloud chats in this workspace use them, so connect them again in each workspace. Agents on this computer are under Providers & accounts.",
             Some(
                 cs::icon_button("refresh-cloud-agents", "refresh", "Refresh", busy, false)
                     .tip("Refresh")
@@ -1396,9 +1407,9 @@ impl RepositoryPanel {
             body,
         );
         let workspace = self.owner.as_ref().is_some_and(|o| o.1.is_some());
-        // Personal subscriptions and keys sign in inline per agent above; a
+        // The member's own subscriptions and keys sign in inline per agent above; a
         // workspace key's form opens inside the workspace section.
-        let workspace_form = (workspace && self.agents.form_scope == ConnectionScope::Workspace)
+        let workspace_form = (workspace && self.agents.form_owner == ConnectionOwner::Shared)
             .then(|| self.workspace_key_form(busy, cx))
             .flatten();
         let mut root = column().gap(px(kit::SECTION_GAP)).child(agents);
@@ -1425,7 +1436,7 @@ impl RepositoryPanel {
         let (agent, method) = self.agents.edit?;
         let label = agent_name(agent);
         let alternative = sign_in_method(agent);
-        let workspace_key = self.agents.form_scope == ConnectionScope::Workspace;
+        let workspace_key = self.agents.form_owner == ConnectionOwner::Shared;
         let replacing = self
             .agents
             .selection
@@ -1481,10 +1492,10 @@ impl RepositoryPanel {
                     });
                     this.agents.login_binding = None;
                     this.agents.operation = None;
-                    this.agents.credential_scope = if choice == ConnectionMethod::ApiKey {
-                        this.agents.form_scope
+                    this.agents.credential_owner = if choice == ConnectionMethod::ApiKey {
+                        this.agents.form_owner
                     } else {
-                        ConnectionScope::Personal
+                        ConnectionOwner::Member
                     };
                     this.agents.edit = Some((agent, choice));
                     this.agents
@@ -1723,6 +1734,7 @@ impl RepositoryPanel {
     /// connect form when it is open.
     fn agent_block(&self, first: bool, agent: AgentId, busy: bool, cx: &mut Context<Self>) -> Div {
         let owner = self.owner.clone();
+        let workspace = owner.as_ref().is_some_and(|o| o.1.is_some());
         let accounts: Vec<&AgentConnection> = self
             .agents
             .connections
@@ -1731,13 +1743,13 @@ impl RepositoryPanel {
                 c.agent == agent
                     && c.state != ConnectionState::Revoked
                     && !self.agents.disconnecting.contains(&c.connection_id)
-                    // Workspace keys are listed under Workspace connections.
-                    && c.owner_scope != Some(ConnectionScope::Workspace)
+                    // Shared keys are listed under "Shared with workspace".
+                    && c.owner != Some(ConnectionOwner::Shared)
             })
             .collect();
         // A workspace key's form opens in the workspace section instead.
         let open = self.agents.edit.is_some_and(|(open, _)| open == agent)
-            && self.agents.form_scope != ConnectionScope::Workspace;
+            && self.agents.form_owner != ConnectionOwner::Shared;
         let other_open = self.agents.edit.is_some() && !open;
         let target = self
             .agents
@@ -1766,7 +1778,7 @@ impl RepositoryPanel {
                 }),
             ),
             [account] => (
-                account_name(account),
+                owned_account_name(account, workspace),
                 Some(self.account_trailing(agent, account, true, busy, cx)),
             ),
             // Each account row below carries its own status.
@@ -1809,7 +1821,7 @@ impl RepositoryPanel {
                                 .text_size(px(12.))
                                 .line_height(px(16.))
                                 .text_color(palette::rgb(TEXT))
-                                .child(account_name(account)),
+                                .child(owned_account_name(account, workspace)),
                         )
                         .child(self.account_trailing(agent, account, false, busy, cx)),
                 );

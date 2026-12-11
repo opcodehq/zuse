@@ -2031,16 +2031,18 @@ impl RuntimeControl {
         } else {
             format!("personal:{owner}")
         };
-        // A workspace chat also uses its creator's personal plugins.
-        let personal = chat
+        // A workspace chat signs in to "each member" plugins as its creator.
+        // It uses the workspace's plugins only: its creator's personal
+        // plugins stay in their personal space.
+        let creator = chat
             .revision()
             .ok()
             .flatten()
             .map(|policy| policy.creator_subject().to_owned());
         tx.commit().await?;
-        // Personal plugins follow a current member only: a creator who left
-        // (or whose membership changed) contributes none.
-        let personal = match personal {
+        // Only a current member signs in: a creator who left (or whose
+        // membership changed) contributes no sign-ins.
+        let creator = match creator {
             Some(creator) => self
                 .scope_access(workspace, Some(&creator), false)
                 .await
@@ -2058,12 +2060,12 @@ impl RuntimeControl {
         Ok(crate::plugins::PluginIdentity {
             tenant,
             member: if organization {
-                personal.clone()
+                creator
             } else {
                 Some(owner.clone())
             },
             subject: owner,
-            personal,
+            personal: None,
         })
     }
 }

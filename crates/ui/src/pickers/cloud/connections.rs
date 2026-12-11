@@ -22,7 +22,7 @@ mod tests {
     fn row(id: &str, agent: AgentId, scope: &str) -> Value {
         // Use the actual public authority contract, then add the route's scope tag.
         let mut row = serde_json::to_value(AgentConnection {
-            owner_scope: None,
+            owner: None,
             connection_id: id.into(),
             agent,
             method: ConnectionMethod::ApiKey,

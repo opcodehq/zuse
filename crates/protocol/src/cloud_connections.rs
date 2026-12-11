@@ -2,11 +2,42 @@
 use super::cloud_computers::AgentId;
 use serde::{Deserialize, Serialize};
 
+/// Who a cloud agent connection belongs to inside the current workspace.
+///
+/// The wire values keep the names older apps read and send (`personal`,
+/// `workspace`), so a desktop from before member connections still works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ConnectionScope {
-    Personal,
-    Workspace,
+pub enum ConnectionOwner {
+    /// The member's own connection in this workspace (a subscription, a
+    /// sign-in or their own key). Only their own chats use it.
+    #[serde(rename = "personal")]
+    Member,
+    /// Set up by the workspace's admins for every member (API keys).
+    #[serde(rename = "workspace")]
+    Shared,
+}
+impl ConnectionOwner {
+    /// What a row shows for its owner.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Member => "You",
+            Self::Shared => "Shared with workspace",
+        }
+    }
+    /// The owner a new connection gets when the request names none: API keys
+    /// are shared, every subscription or sign-in is the member's own.
+    pub fn default_for(method: ConnectionMethod) -> Self {
+        if method == ConnectionMethod::ApiKey {
+            Self::Shared
+        } else {
+            Self::Member
+        }
+    }
+    /// Only API keys can be shared with a workspace. A subscription or
+    /// sign-in always belongs to the member who connected it.
+    pub fn allows(self, method: ConnectionMethod) -> bool {
+        self == Self::Member || method == ConnectionMethod::ApiKey
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,8 +102,12 @@ pub enum ConnectionState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentConnection {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_scope: Option<ConnectionScope>,
+    #[serde(
+        default,
+        rename = "ownerScope",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub owner: Option<ConnectionOwner>,
     pub connection_id: String,
     pub agent: AgentId,
     pub method: ConnectionMethod,
@@ -90,8 +125,12 @@ pub struct AgentConnection {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConfigureConnection {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection_scope: Option<ConnectionScope>,
+    #[serde(
+        default,
+        rename = "connectionScope",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub owner: Option<ConnectionOwner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<String>,
     pub agent: AgentId,
@@ -103,8 +142,12 @@ pub struct ConfigureConnection {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartConnectionLogin {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection_scope: Option<ConnectionScope>,
+    #[serde(
+        default,
+        rename = "connectionScope",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub owner: Option<ConnectionOwner>,
     pub agent: AgentId,
     pub connection_id: Option<String>,
     pub idempotency_key: String,
@@ -176,8 +219,59 @@ mod tests {
             serde_json::to_value(ConnectionMethod::GoogleSignIn).unwrap(),
             "google-sign-in"
         );
-        assert!(AgentId::Antigravity.personal_only());
-        assert!(!AgentId::Grok.personal_only());
+        assert!(AgentId::Antigravity.member_only());
+        assert!(!AgentId::Grok.member_only());
+    }
+
+    #[test]
+    fn owners_keep_the_wire_names_older_apps_use() {
+        assert_eq!(
+            serde_json::to_value(ConnectionOwner::Member).unwrap(),
+            "personal"
+        );
+        assert_eq!(
+            serde_json::to_value(ConnectionOwner::Shared).unwrap(),
+            "workspace"
+        );
+        let old: StartConnectionLogin = serde_json::from_value(serde_json::json!({
+            "connectionScope":"personal","agent":"claude","connectionId":null,"idempotencyKey":"k"
+        }))
+        .unwrap();
+        assert_eq!(old.owner, Some(ConnectionOwner::Member));
+        let old: AgentConnection = serde_json::from_value(serde_json::json!({
+            "ownerScope":"workspace","connectionId":"c","agent":"codex","method":"api-key",
+            "state":"connected","accountLabel":null,"expiresAt":null,"version":1,"errorCode":null
+        }))
+        .unwrap();
+        assert_eq!(old.owner, Some(ConnectionOwner::Shared));
+        assert_eq!(
+            serde_json::to_value(&old).unwrap()["ownerScope"],
+            "workspace"
+        );
+    }
+
+    #[test]
+    fn rows_read_you_or_shared_and_only_keys_are_shared() {
+        assert_eq!(ConnectionOwner::Member.label(), "You");
+        assert_eq!(ConnectionOwner::Shared.label(), "Shared with workspace");
+        assert_eq!(
+            ConnectionOwner::default_for(ConnectionMethod::ApiKey),
+            ConnectionOwner::Shared
+        );
+        for method in [
+            ConnectionMethod::SetupToken,
+            ConnectionMethod::DeviceCode,
+            ConnectionMethod::GoogleSignIn,
+        ] {
+            assert_eq!(
+                ConnectionOwner::default_for(method),
+                ConnectionOwner::Member
+            );
+            assert!(!ConnectionOwner::Shared.allows(method));
+            assert!(ConnectionOwner::Member.allows(method));
+        }
+        assert!(ConnectionOwner::Shared.allows(ConnectionMethod::ApiKey));
+        assert!(ConnectionOwner::Member.allows(ConnectionMethod::ApiKey));
     }
 
     #[test]

@@ -27,7 +27,7 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 use std::{sync::Arc, time::Duration};
 use zuse_protocol::plugins::{
     PluginConnection, PluginConnectionState, PluginDefinition, PluginRequest, PluginResponse,
-    PluginReturnTo, PluginSharer, PluginSignIn, PluginTenant, PluginToolRequest, plugin_name_key,
+    PluginReturnTo, PluginSharer, PluginSignIn, PluginTenant, PluginToolRequest,
     validate_workspace_plugin_name,
 };
 
@@ -172,9 +172,9 @@ pub struct PluginIdentity {
     pub subject: String,
     /// Verified subject used to select each-member sign-ins in this tenant.
     pub member: Option<String>,
-    /// The account whose personal plugins join an organization tenant's tools:
-    /// the chat's creator. Personal plugins win over workspace plugins with
-    /// the same name. `None` in Personal tenants (already personal).
+    /// The caller whose personal plugins an organization snapshot lists so
+    /// they can be shared into the workspace. They never join the
+    /// workspace's tools or chats. `None` in Personal tenants and for chats.
     pub personal: Option<String>,
 }
 impl PluginIdentity {
@@ -886,8 +886,9 @@ impl PluginControl {
     }
 
     /// The tenant's plugins as the caller sees them. A workspace snapshot also
-    /// lists the caller's personal plugins (with their own `tenantId`): a chat
-    /// in the workspace uses both, and personal plugins win on a name clash.
+    /// lists the caller's personal plugins (with their own `tenantId`) so they
+    /// can be shared into the workspace; the workspace's chats use only its
+    /// own plugins.
     async fn snapshot(
         &self,
         identity: &PluginIdentity,
@@ -918,7 +919,6 @@ impl PluginControl {
                 public.can_unshare =
                     (sharer || actor.can_manage) && Self::unshare_source(&view.rows, row).is_some();
                 public.can_remove = actor.can_manage;
-                public.shadowed = effective.personal_override(&row.label);
                 connections.push(public);
             }
             for row in personal_rows {
@@ -2352,22 +2352,6 @@ impl PluginControl {
         let result = self.tools(identity, request).await;
         self.engine(json!({"operation":"mcp","message":message,"headers":headers,"result":result.as_ref().ok(),"failed":result.is_err()})).await
     }
-}
-
-/// Keeps every personal entry and the workspace entries whose name no
-/// personal entry uses: a chat's personal plugins win on a name clash.
-fn personal_first<T>(personal: Vec<T>, workspace: Vec<T>, label: impl Fn(&T) -> &str) -> Vec<T> {
-    let names: std::collections::HashSet<String> = personal
-        .iter()
-        .map(|entry| plugin_name_key(label(entry)))
-        .collect();
-    let mut merged = personal;
-    merged.extend(
-        workspace
-            .into_iter()
-            .filter(|entry| !names.contains(&plugin_name_key(label(entry)))),
-    );
-    merged
 }
 
 async fn record_revocation(

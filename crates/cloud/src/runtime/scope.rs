@@ -551,7 +551,8 @@ mod tests {
             .unwrap();
         assert_eq!(hosted.tenant, "organization:team");
         assert_eq!(hosted.member.as_deref(), Some("creator"));
-        assert_eq!(hosted.personal.as_deref(), Some("creator"));
+        // A workspace chat never uses its creator's personal plugins.
+        assert!(hosted.personal.is_none());
         let calls = identity.calls.load(Ordering::SeqCst);
         control.scope_access("task", None, true).await.unwrap();
         assert_eq!(identity.calls.load(Ordering::SeqCst), calls);
