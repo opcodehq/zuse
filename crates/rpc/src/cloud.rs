@@ -311,9 +311,18 @@ enum PumpEnd {
     Stopped,
     Silent,
     Availability,
-    Closed { code: Option<u16>, reason: String },
+    Closed {
+        code: Option<u16>,
+        reason: String,
+    },
     ReadEnded,
-    InvalidFrame,
+    /// What was wrong with the frame (a fixed label) and its size on the wire
+    /// and as declared in the compression header. Never the frame's content.
+    InvalidFrame {
+        detail: &'static str,
+        bytes: usize,
+        declared: Option<u32>,
+    },
     ClientStalled,
     ClientGone,
     OutgoingEnded,
@@ -328,7 +337,7 @@ impl PumpEnd {
             Self::Availability => "availability_changed",
             Self::Closed { .. } => "closed_by_gateway",
             Self::ReadEnded => "read_error_or_eof",
-            Self::InvalidFrame => "invalid_frame",
+            Self::InvalidFrame { .. } => "invalid_frame",
             Self::ClientStalled => "rpc_client_stalled",
             Self::ClientGone => "rpc_client_gone",
             Self::OutgoingEnded => "outgoing_ended",
@@ -366,6 +375,18 @@ impl PumpEnd {
                 end = self.code(),
                 close_code = ?code,
                 close_reason = %reason,
+                "Cloud channel ended"
+            ),
+            Self::InvalidFrame {
+                detail,
+                bytes,
+                declared,
+            } => tracing::info!(
+                workspace,
+                end = self.code(),
+                detail,
+                bytes,
+                declared = ?declared,
                 "Cloud channel ended"
             ),
             _ => tracing::info!(workspace, end = self.code(), "Cloud channel ended"),
@@ -497,7 +518,11 @@ where
                     match decode_gateway_binary(dec, &bytes) {
                         Ok(Payload::Text(text)) if is_availability(&text) => Err(PumpEnd::Availability),
                         Ok(Payload::Text(text)) => deliver(&mut socket,&mut encoder,&input,&mut out,&stop,text).await,
-                        _ => Err(PumpEnd::InvalidFrame),
+                        decoded => Err(PumpEnd::InvalidFrame {
+                            detail: if decoded.is_ok() { "binary_payload" } else { "decode_failed" },
+                            bytes: bytes.len(),
+                            declared: bytes.get(2..6).map(|n| u32::from_le_bytes([n[0], n[1], n[2], n[3]])),
+                        }),
                     }
                 }
                 Some(Ok(Message::Ping(bytes)))=>match tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Pong(bytes))).await {
@@ -506,7 +531,12 @@ where
                 },
                 Some(Ok(Message::Pong(_)))=>Ok(()),
                 Some(Ok(Message::Close(frame)))=>Err(PumpEnd::closed(frame)),
-                Some(Ok(_))=>Err(PumpEnd::InvalidFrame),
+                Some(Ok(Message::Binary(bytes)))=>Err(PumpEnd::InvalidFrame {
+                    detail: if compressed { "binary_without_compression_header" } else { "binary_on_text_channel" },
+                    bytes: bytes.len(),
+                    declared: None,
+                }),
+                Some(Ok(_))=>Err(PumpEnd::InvalidFrame { detail: "raw_frame", bytes: 0, declared: None }),
                 Some(Err(_))|None=>Err(PumpEnd::ReadEnded),
             }},
             next=out.recv()=>send_outgoing(&mut socket,&mut encoder,next).await,
