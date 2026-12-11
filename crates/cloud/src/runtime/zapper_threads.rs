@@ -15,19 +15,16 @@ const THREADS_SCHEMA: &str = "SELECT to_regclass('zuse_rust_zapper_thread_report
 const MAX_ATTEMPTS: i32 = 20;
 
 impl RuntimeControl {
-    /// Remember that `child` works for a Zapper on `parent`. The coordinator
-    /// chat must be a conversation registered on that computer.
-    pub(crate) async fn link_zapper_thread(
+    pub(crate) async fn validate_zapper_thread(
         &self,
         parent: &str,
-        child: &str,
         link: &ZapperThread,
-        now: i64,
     ) -> Result<(), ApiError> {
         let valid = |s: &str| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
         if !valid(&link.zapper_id)
             || !valid(&link.coordinator_chat_id)
             || !valid(&link.worker_chat_id)
+            || !valid(&link.name)
             || link.name.len() > 256
         {
             return Err(ApiError::bad_request("zapper_thread_invalid"));
@@ -40,21 +37,50 @@ impl RuntimeControl {
         if !registered {
             return Err(ApiError::bad_request("zapper_thread_coordinator_unknown"));
         }
-        sqlx::query("INSERT INTO zuse_rust_zapper_threads VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(child_workspace) DO NOTHING")
+        Ok(())
+    }
+
+    /// Remember that `child` works for a Zapper on `parent`. The coordinator
+    /// chat must be a conversation registered on that computer.
+    pub(crate) async fn link_zapper_thread(
+        &self,
+        parent: &str,
+        child: &str,
+        link: &ZapperThread,
+        initial_delivery: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        self.validate_zapper_thread(parent, link).await?;
+        let mut tx = self.pool.begin().await?;
+        // Progress takes the same computer lock. Whichever wins, either the
+        // live progress path or the backfill below records every ended turn.
+        locked_workspace(&mut tx, child).await?;
+        sqlx::query("INSERT INTO zuse_rust_zapper_threads VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(child_workspace) DO NOTHING")
             .bind(child)
             .bind(parent)
             .bind(&link.coordinator_chat_id)
             .bind(&link.zapper_id)
             .bind(&link.worker_chat_id)
             .bind(&link.name)
+            .bind(initial_delivery)
             .bind(now)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        if crate::db::schema::present_in(
+            &mut *tx,
+            "SELECT to_regclass('zuse_rust_task_command_execution') IS NOT NULL",
+        )
+        .await?
+        {
+            sqlx::query("INSERT INTO zuse_rust_zapper_thread_reports(child_workspace,command_id,state,error_code,created_at,due_at) SELECT workspace_id,command_id||':'||state,state,error_code,updated_at,$2 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND state IN ('completed','cancelled','failed','outcome-unknown','waiting-input') ON CONFLICT DO NOTHING")
+                .bind(child).bind(now).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
     /// Whether `child` is a worker thread of a Zapper on `parent`.
-    pub(in crate::runtime) async fn is_zapper_thread(
+    pub(crate) async fn is_zapper_thread(
         &self,
         parent: &str,
         child: &str,
@@ -111,7 +137,7 @@ impl RuntimeControl {
         let Some((child, command, state, error, attempts)) = due else {
             return Ok(false);
         };
-        let (parent, coordinator, zapper, worker, name): (String, String, String, String, String) = sqlx::query_as("SELECT parent_workspace,coordinator_chat,zapper_id,worker_chat,name FROM zuse_rust_zapper_threads WHERE child_workspace=$1")
+        let (parent, coordinator, zapper, worker, name, initial_delivery): (String, String, String, String, String, String) = sqlx::query_as("SELECT parent_workspace,coordinator_chat,zapper_id,worker_chat,name,initial_delivery FROM zuse_rust_zapper_threads WHERE child_workspace=$1")
             .bind(&child)
             .fetch_one(&self.pool)
             .await?;
@@ -139,8 +165,14 @@ impl RuntimeControl {
         // id. Keep it in the report so delayed delivery cannot read a later turn.
         let reply: Option<String> = sqlx::query_scalar("SELECT turn_id FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND command_id=$2")
             .bind(&child).bind(turn).fetch_optional(&self.pool).await?.flatten();
+        let delivery: Option<String> = sqlx::query_scalar("SELECT a.command_id FROM zuse_rust_task_command_actions a JOIN zuse_rust_task_command_queue q ON q.workspace_id=a.workspace_id AND q.session_id=a.session_id AND q.queue_id=a.acceptance->>'id' WHERE q.workspace_id=$1 AND q.claimed_command_id=$2 ORDER BY a.created_at LIMIT 1")
+            .bind(&child).bind(turn).fetch_optional(&self.pool).await?;
+        let delivery = delivery
+            .as_deref()
+            .or_else(|| (turn == launch_command_id(&child)).then_some(initial_delivery.as_str()))
+            .unwrap_or_default();
         let body = format!(
-            "Status: {state}{}\nTurn: {turn}\nReply: {}\nThe thread finished a turn on its own computer; read its reply in its conversation.",
+            "Status: {state}{}\nTurn: {turn}\nDelivery: {delivery}\nReply: {}\nThe thread finished a turn on its own computer; read its reply in its conversation.",
             error.map(|e| format!(" ({e})")).unwrap_or_default(),
             reply.as_deref().unwrap_or_default()
         );

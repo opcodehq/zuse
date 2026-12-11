@@ -1528,9 +1528,11 @@ async fn run() -> Result<()> {
                 zuse_cloud_runtime::zappers::DriveFiles::new(authority.clone(), updates.clone()),
             );
             let core = core.clone();
+            let cancel = cancel.clone();
             tokio::task::spawn_blocking(move || {
                 let mut retry = std::time::Duration::from_secs(1);
                 loop {
+                    if cancel.is_cancelled() { return; }
                     match core.zappers.use_remote_files(drive.clone()) {
                         Ok(moved) => {
                             if moved > 0 {
@@ -1540,7 +1542,11 @@ async fn run() -> Result<()> {
                         }
                         Err(error) => {
                             tracing::warn!(%error, "Zapper file move to Drive deferred");
-                            std::thread::sleep(retry);
+                            let deadline = std::time::Instant::now() + retry;
+                            while std::time::Instant::now() < deadline {
+                                if cancel.is_cancelled() { return; }
+                                std::thread::sleep(std::time::Duration::from_millis(100).min(deadline.saturating_duration_since(std::time::Instant::now())));
+                            }
                             retry = (retry * 2).min(std::time::Duration::from_secs(60));
                         }
                     }

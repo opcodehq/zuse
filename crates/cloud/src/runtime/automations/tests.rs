@@ -1111,6 +1111,7 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     use zuse_protocol::cloud_task_commands::ExecutionState;
     let f = Fixture::new().await;
     let t = now();
+    sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-alice','rust',1,0) ON CONFLICT DO NOTHING").execute(&f.control.pool).await.unwrap();
     let queue = |state: ExecutionState, command: &'static str| {
         let control = &f.control;
         async move {
@@ -1140,12 +1141,21 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     };
     assert!(
         f.control
-            .link_zapper_thread("ws-bob", "ws-alice", &link("unknown-chat"), t)
+            .link_zapper_thread("ws-bob", "ws-alice", &link("unknown-chat"), "delegate-1", t)
             .await
             .is_err()
     );
+    // A fast worker can finish before the request handler saves its link.
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_execution(workspace_id text,command_id text,state text,error_code text,updated_at bigint); INSERT INTO zuse_rust_task_command_execution VALUES('ws-alice','fast-turn','completed',NULL,1)")
+        .execute(&f.control.pool).await.unwrap();
     f.control
-        .link_zapper_thread("ws-bob", "ws-alice", &link("zapper-release-0"), t)
+        .link_zapper_thread(
+            "ws-bob",
+            "ws-alice",
+            &link("zapper-release-0"),
+            "delegate-1",
+            t,
+        )
         .await
         .unwrap();
     // Only the Zapper's own computer may wake this thread.
@@ -1173,6 +1183,102 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     .fetch_all(&f.control.pool)
     .await
     .unwrap();
-    assert_eq!(reports, ["turn-1:completed", "turn-1:waiting-input"]);
+    assert_eq!(
+        reports,
+        [
+            "fast-turn:completed",
+            "turn-1:completed",
+            "turn-1:waiting-input"
+        ]
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn zapper_drive_containers_are_member_private_and_removed_members_lose_runtime_access() {
+    use crate::auth::{Identity, Membership, MembershipRole, Principal};
+    use crate::runtime::zapper_files::Request;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Members(AtomicBool);
+    #[async_trait::async_trait]
+    impl Identity for Members {
+        async fn verify(&self, _: &str) -> Result<Principal, ApiError> {
+            unreachable!()
+        }
+        async fn membership(
+            &self,
+            actor: &str,
+            organization: &str,
+        ) -> Result<Membership, ApiError> {
+            if self.0.load(Ordering::SeqCst) {
+                return Err(ApiError::forbidden("organization_access_denied"));
+            }
+            Ok(Membership {
+                id: format!("member-{actor}"),
+                user_id: actor.into(),
+                organization_id: organization.into(),
+                status: "active".into(),
+                role: MembershipRole {
+                    slug: "member".into(),
+                },
+            })
+        }
+    }
+    let f = Fixture::build(Some(Arc::new(MemoryObjects::default()))).await;
+    for migration in [
+        include_str!("../../../migrations/0091_drive.sql"),
+        include_str!("../../../migrations/0093_zapper_drive.sql"),
+    ] {
+        sqlx::raw_sql(migration)
+            .execute(&f.control.pool)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql("CREATE TABLE api_github_enrollments(organization_id text,account_id text,installation_id bigint,data jsonb); CREATE TABLE api_github_join_policies(organization_id text,installation_id bigint,data jsonb)").execute(&f.control.pool).await.unwrap();
+    let members = Arc::new(Members(AtomicBool::new(false)));
+    f.control
+        .configure_scope_authority(members.clone(), None, vec!["team".into()])
+        .unwrap();
+    let t = now();
+    for actor in ["alice", "bob"] {
+        let extra = json!({"rustActorId":actor,"sharingPolicy":{"audience":"private","permission":"view","creatorSubject":actor,"creatorMembershipId":format!("member-{actor}"),"grants":[]}});
+        sqlx::query("UPDATE api_cloud_workspaces SET account_id='organization:team',request_config=request_config || $1 WHERE workspace_id='ws-bob'").bind(extra).execute(&f.control.pool).await.unwrap();
+        f.control
+            .runtime_zapper_files(
+                "ws-bob",
+                "fixture-credential",
+                actor,
+                Request::Write {
+                    command_id: format!("write-{actor}"),
+                    path: "NOTES.md".into(),
+                    content: actor.into(),
+                    expected_version: 0,
+                },
+                t,
+            )
+            .await
+            .unwrap();
+    }
+    // Both members initialize independently without sharing their private roots.
+    let roots: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_drive_items WHERE owner_id='organization:team' AND parent_id IS NULL").fetch_one(&f.control.pool).await.unwrap();
+    assert_eq!(roots, 2);
+    members.0.store(true, Ordering::SeqCst);
+    f.control
+        .invalidate_organization_access("team", "bob")
+        .await;
+    for state in ["paused", "ready"] {
+        sqlx::query("UPDATE api_cloud_workspaces SET state=$1 WHERE workspace_id='ws-bob'")
+            .bind(state)
+            .execute(&f.control.pool)
+            .await
+            .unwrap();
+        assert!(
+            f.control
+                .runtime_zapper_files("ws-bob", "fixture-credential", "bob", Request::List, t)
+                .await
+                .is_err()
+        );
+    }
     f.close().await;
 }

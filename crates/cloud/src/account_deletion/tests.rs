@@ -823,3 +823,44 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
     );
     f.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn account_deletion_waits_for_drive_grants_and_preserves_other_scopes() {
+    let f = Fixture::new().await;
+    sqlx::raw_sql(include_str!("../../migrations/0091_drive.sql"))
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let t = now();
+    for owner in ["user-alice", "user-bob", "organization:team"] {
+        sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,name,kind,created_by,sharing,created_at,updated_at) VALUES($1,'folder','Private','folder','user-alice','{}',0,0)")
+            .bind(owner).execute(&f.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO zuse_drive_uploads(owner_id,upload_id,object_id,item_id,name,size_bytes,sealed_key,created_by,expires_at) VALUES('user-alice','upload','object','file','File',1,'key','user-alice',$1)")
+        .bind(t).execute(&f.pool).await.unwrap();
+    assert!(
+        !f.deletions
+            .remove_drive(&f.state, "user-alice", t + SETTLE_MS - 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        f.deletions
+            .remove_drive(&f.state, "user-alice", t + SETTLE_MS)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_drive_items WHERE owner_id='user-alice'")
+            .await,
+        0
+    );
+    assert_eq!(
+        f.count("SELECT count(*) FROM zuse_drive_uploads WHERE owner_id='user-alice'")
+            .await,
+        0
+    );
+    assert_eq!(f.count("SELECT count(*) FROM zuse_drive_items WHERE owner_id IN ('user-bob','organization:team')").await,2);
+    f.close().await;
+}
