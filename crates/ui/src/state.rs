@@ -66,6 +66,9 @@ fn unreachable_error(error: &anyhow::Error) -> bool {
     })
 }
 
+/// How long opening another computer may take before it shows as offline.
+const REMOTE_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
 fn targets_remote_computer(config: &EngineBootConfig) -> bool {
     matches!(
         config.target,
@@ -4687,7 +4690,21 @@ impl AppState {
             return;
         }
         let started_at = std::time::Instant::now();
-        let boot = Tokio::spawn(cx, EngineHandle::bootstrap(config));
+        let boot = Tokio::spawn(cx, async move {
+            if !remote {
+                return EngineHandle::bootstrap(config).await;
+            }
+            // Another computer that never answers (asleep, or a relay that
+            // accepted and went quiet) must end as offline with Retry, never
+            // as "Connecting…" forever.
+            tokio::time::timeout(REMOTE_CONNECT_DEADLINE, EngineHandle::bootstrap(config))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(anyhow::Error::new(RpcError::Transport(
+                        "The computer didn't answer".into(),
+                    )))
+                })
+        });
         cx.spawn(async move |cx| {
             let outcome = match boot.await {
                 Ok(Ok(handle)) => Ok(handle),
@@ -6311,6 +6328,16 @@ pub fn attention_label(state: zuse_protocol::AttentionState, now: DateTime<Utc>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer that never answers ends as unreachable (offline, with
+    /// Retry), the same as one the network refused.
+    #[test]
+    fn a_remote_connect_that_times_out_counts_as_unreachable() {
+        let timed_out =
+            anyhow::Error::new(RpcError::Transport("The computer didn't answer".into()));
+        assert!(unreachable_error(&timed_out));
+        assert!(REMOTE_CONNECT_DEADLINE <= std::time::Duration::from_secs(30));
+    }
     use chrono::TimeDelta;
     use gpui::AppContext;
 
