@@ -23,6 +23,9 @@ pub const OPEN_SETTINGS: &str = "ui.workspace.settings";
 /// Local host navigation to where model connections are added (Cloud → Agents).
 /// `params.scope` is `"personal"` or `"workspace"`; never forwarded.
 pub const OPEN_CONNECTIONS: &str = "ui.workspace.connections";
+/// Local host navigation to the new workspace's setup (Cloud overview), shown
+/// right after creating it. Never forwarded.
+pub const OPEN_SETUP: &str = "ui.workspace.setup";
 pub struct Request {
     pub id: u64,
     pub method: &'static str,
@@ -161,6 +164,22 @@ impl TeamCard {
     }
     pub fn focus_switcher(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.switcher_focus, cx);
+    }
+    /// Leave the selected team workspace for this person's Personal space.
+    pub fn select_personal(&mut self, cx: &mut Context<Self>) {
+        if self.pending.is_some() || self.selected_id().is_none() {
+            self.switcher_open = false;
+            cx.notify();
+            return;
+        }
+        self.send(
+            Kind::Select,
+            methods::SELECT_ORG,
+            json!({"personal":true}),
+            cx,
+        );
+        self.switcher_open = false;
+        cx.notify();
     }
     fn select_workspace(&mut self, id: String, cx: &mut Context<Self>) {
         if self.pending.is_some() {
@@ -465,6 +484,14 @@ impl TeamCard {
                         self.workspaces.push(workspace.clone());
                     }
                     self.select_workspace(id.to_owned(), cx);
+                    if kind == Kind::Create {
+                        // A new workspace starts in its setup: GitHub, then a plan.
+                        cx.emit(Request {
+                            id: 0,
+                            method: OPEN_SETUP,
+                            params: Value::Null,
+                        });
+                    }
                 } else {
                     self.error = Some("Refresh your workspaces and select the team.".into());
                 }

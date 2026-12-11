@@ -2746,6 +2746,9 @@ pub struct Shell {
     /// connection and data. The UI (the chat in front, tabs, panels) is this
     /// shell's and its chat area's alone.
     computers: crate::computers::Computers,
+    /// A team workspace is in front on this computer. Paired computers belong
+    /// to Personal, so the sidebar lists only this computer's workspace rows.
+    team_workspace_foreground: bool,
     local_computer_collapsed: bool,
     update_restart: Option<update_restart::RestartPlan>,
     update_restart_task: Option<Task<()>>,
@@ -3815,6 +3818,7 @@ impl Shell {
             row_computer_names: Default::default(),
             sidebar_undoing: false,
             computers: crate::computers::Computers::new(state.clone()),
+            team_workspace_foreground: false,
             local_computer_collapsed: false,
             boot,
             data_dir,
@@ -14869,6 +14873,9 @@ impl Shell {
 
     /// The window's own page in the main column: everything but a chat.
     fn render_route_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(gate) = self.render_workspace_setup_gate(cx) {
+            return gate;
+        }
         if matches!(self.route, Route::Zapper) {
             return self.render_zapper_page(window, cx);
         }
@@ -18578,7 +18585,19 @@ impl Render for Shell {
                 // pane; the window's own pages sit in the same card. No inset
                 // cards (user request): the conversation column sits flush
                 // and unbordered, the transcript directly on the frost glass.
-                let content: AnyElement = if on_chat {
+                let gate = if on_chat {
+                    self.render_workspace_setup_gate(cx)
+                } else {
+                    None
+                };
+                let content: AnyElement = if let Some(gate) = gate {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(gate)
+                        .into_any_element()
+                } else if on_chat {
                     div()
                         .flex_1()
                         .min_w_0()

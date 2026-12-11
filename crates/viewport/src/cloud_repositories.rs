@@ -44,7 +44,7 @@ pub fn build_error_copy(code: &str) -> &'static str {
 pub fn phase_fraction(phase: &str) -> f32 {
     machine::build_fraction(phase)
 }
-pub use onboarding::{FirstChatRepository, StartChat};
+pub use onboarding::{FirstChatRepository, StartChat, UsePersonal};
 gpui::actions!(
     cloud_setup_overlay,
     [CloseRepositoryPicker, CloseImageHistory, SaveChanges]
@@ -155,11 +155,17 @@ pub struct RepositoryPanel {
     plan_tier: Option<(plan::Tier, bool)>,
     plan_read: bool,
     plan_summary: Option<Value>,
+    /// The plan offer the onboarding Plan step will check out.
+    plan_offer: &'static str,
+    /// Checkout is open in the browser; the plan is being watched for.
+    plan_checkout_open: bool,
+    plan_poll: Option<Task<()>>,
     page: CloudPage,
 }
 impl EventEmitter<Request> for RepositoryPanel {}
 impl EventEmitter<OpenPage> for RepositoryPanel {}
 impl EventEmitter<StartChat> for RepositoryPanel {}
+impl EventEmitter<UsePersonal> for RepositoryPanel {}
 impl EventEmitter<machine::StartSetupChat> for RepositoryPanel {}
 impl RepositoryPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -230,6 +236,9 @@ impl RepositoryPanel {
             plan_tier: None,
             plan_read: false,
             plan_summary: None,
+            plan_offer: zuse_protocol::cloud_billing::plans::CLOUD_OFFER,
+            plan_checkout_open: false,
+            plan_poll: None,
             page: CloudPage::All,
         }
     }
@@ -280,6 +289,8 @@ impl RepositoryPanel {
         self.plan_tier = None;
         self.plan_read = false;
         self.plan_summary = None;
+        self.plan_checkout_open = false;
+        self.plan_poll = None;
         self.owner = owner;
         self.loaded = false;
         self.projects.clear();
@@ -377,9 +388,10 @@ impl RepositoryPanel {
             cx.notify();
         }
     }
+    /// Subscribed when the host says so, or when this panel's own plan read
+    /// (which checkout polling refreshes) has found a plan.
     fn cloud_subscribed(&self) -> bool {
-        self.host_subscribed
-            .unwrap_or(self.plan_read && self.plan_tier.is_some())
+        self.host_subscribed == Some(true) || (self.plan_read && self.plan_tier.is_some())
     }
     /// Whether the first-run onboarding fills the Overview page right now.
     pub fn onboarding_active(&self) -> bool {
@@ -439,6 +451,10 @@ impl RepositoryPanel {
                 }
             });
             self.receive_connections(pending.kind, result, cx);
+            return;
+        }
+        if pending.kind == "plan-checkout" {
+            self.receive_plan_checkout(result, cx);
             return;
         }
         if pending.kind.starts_with("plan-") {

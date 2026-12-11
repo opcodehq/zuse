@@ -26,6 +26,12 @@ impl Shell {
                 }
                 Navigate::StartCloudChat(start) => this.start_first_cloud_chat(start, cx),
                 Navigate::StartSetupChat(start) => this.start_machine_setup_chat(start, cx),
+                Navigate::UsePersonal => {
+                    this.set_route(Route::Chat, cx);
+                    if let Some(card) = this.workspace_card.clone() {
+                        card.update(cx, |card, cx| card.select_personal(cx));
+                    }
+                }
             },
         ));
         self.cloud_billing_page = Some(page.clone());

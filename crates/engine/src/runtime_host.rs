@@ -418,6 +418,9 @@ impl NativeRuntimeHost {
                 "Workspace changed. Reopen this workspace before continuing.".into(),
             ));
         }
+        if params["personal"] == true {
+            return self.select_personal().await;
+        }
         let organization = params["orgId"]
             .as_str()
             .or_else(|| params["organizationId"].as_str())
@@ -465,6 +468,54 @@ impl NativeRuntimeHost {
             binding: uuid::Uuid::new_v4().to_string(),
         };
         let reply = serde_json::json!({"ok":true,"restartRequired":false,"profileChanged":true,"orgId":organization,"profileId":profile_id(&foreground.key),"profileBinding":foreground.binding});
+        drop(foreground);
+        self.remember_binding().await;
+        RpcReply::value(&reply)
+    }
+    /// Leave the selected workspace for the signed-in person's Personal space:
+    /// the local profile on this device. The caller holds the selection lock.
+    async fn select_personal(&self) -> Result<RpcReply, RpcError> {
+        let user = self
+            .account
+            .status()
+            .user
+            .map(|user| user.id)
+            .ok_or_else(|| RpcError::Failed("Sign in to continue.".into()))?;
+        self.account
+            .clear_workspace_selection(&user)
+            .map_err(|e| RpcError::Failed(e.to_string()))?;
+        let profile = EngineProfile::local(&self.config.data_dir)
+            .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?;
+        let key = profile.store_root().to_string_lossy().into_owned();
+        self.discard_revoked_graph(&key).await;
+        if !self.profiles.lock().await.contains_key(&key) {
+            let runtime = Engine::assemble_runtime_shared(
+                &self.config,
+                self.auth.clone(),
+                profile,
+                self.lock.clone(),
+            )
+            .await
+            .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?;
+            let profile = Self::serve_profile(runtime)
+                .await
+                .map_err(|e| RpcError::Failed(format!("Could not serve Personal: {e}")))?;
+            self.profiles.lock().await.insert(key.clone(), profile);
+            self.install_profile_services(&key).await;
+        }
+        let mut foreground = self.foreground.lock().await;
+        if let Some(grant) = self.bindings.lock().await.get_mut(&foreground.binding) {
+            grant.created = std::time::Instant::now();
+        }
+        foreground.generation.cancel();
+        *foreground = Foreground {
+            key,
+            generation: CancellationToken::new(),
+            actor: Some(user),
+            selection: None,
+            binding: uuid::Uuid::new_v4().to_string(),
+        };
+        let reply = serde_json::json!({"ok":true,"restartRequired":false,"profileChanged":true,"orgId":null,"profileId":profile_id(&foreground.key),"profileBinding":foreground.binding});
         drop(foreground);
         self.remember_binding().await;
         RpcReply::value(&reply)
@@ -721,6 +772,24 @@ mod tests {
         assert_eq!(ownership.creator_membership_id, "membership-native-default");
         assert!(host.profiles.lock().await.contains_key(&old_key));
         assert!(!actor_lifetime.is_cancelled());
+
+        // Use Personal returns to the local profile and forgets the selection.
+        let reply = match host
+            .select(serde_json::json!({"personal":true}), None)
+            .await
+            .unwrap()
+        {
+            RpcReply::Value(value) => value,
+            _ => panic!("value"),
+        };
+        assert_eq!(reply["profileChanged"], true);
+        assert!(reply["orgId"].is_null());
+        let foreground = host.foreground.lock().await;
+        assert_eq!(foreground.key, old_key);
+        assert!(foreground.selection.is_none());
+        assert_eq!(foreground.actor.as_deref(), Some("alice"));
+        drop(foreground);
+        assert_eq!(account.selected_workspace(), None);
         host.shutdown().await;
     }
     struct Feed {
