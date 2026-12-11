@@ -1,15 +1,15 @@
 use super::*;
-use crate::runtime::preview_controls::{
-    AccessRequest, ConfigureRequest, RuntimeConfigureRequest, StopRequest,
+use crate::runtime::previews::{
+    AccessRequest, Caller, ConfigureRequest, RuntimeConfigureRequest, StopRequest,
 };
+use zuse_protocol::cloud_previews::{ProvisionRequest, ProvisionResponse};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct WakeRequest {
     request_id: String,
 }
-pub(super) fn register(router: Router<AppState>) -> Router<AppState> {
-    router
-        .route("/v1/cloud/workspaces/{id}/previews", get(list))
+pub(super) fn routes(app: Router<AppState>) -> Router<AppState> {
+    app.route("/v1/cloud/workspaces/{id}/previews", get(list))
         .route("/v1/cloud/workspaces/{id}/previews/access", post(access))
         .route(
             "/v1/cloud/workspaces/{id}/previews/{service}/configure",
@@ -22,6 +22,10 @@ pub(super) fn register(router: Router<AppState>) -> Router<AppState> {
         .route(
             "/v1/cloud/workspaces/{id}/previews/{service}/stop",
             post(stop),
+        )
+        .route(
+            "/v1/cloud/workspaces/{id}/runtime/previews",
+            post(provision).layer(DefaultBodyLimit::max(8192)),
         )
         .route(
             "/v1/cloud/workspaces/{id}/runtime/previews/startup",
@@ -49,7 +53,7 @@ async fn configure(
     let access = state.access(&headers, AccessKind::Content).await?;
     Ok(Json(
         runtime(&state)?
-            .preview_configure(&id, &service, &access, r)
+            .preview_configure(&id, &service, Caller::Person(&access), r)
             .await?,
     ))
 }
@@ -90,6 +94,20 @@ async fn wake(
             .await?,
     ))
 }
+async fn provision(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<ProvisionRequest>, JsonRejection>,
+) -> Result<Json<ProvisionResponse>, ApiError> {
+    let token = runtime_bearer(&headers)?;
+    let Json(request) = body.map_err(|_| ApiError::bad_request("invalid_cloud_previews"))?;
+    Ok(Json(
+        runtime(&state)?
+            .provision_previews(&id, token, request)
+            .await?,
+    ))
+}
 async fn startup(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -107,9 +125,10 @@ async fn runtime_configure(
     Path(id): Path<String>,
     Json(r): Json<RuntimeConfigureRequest>,
 ) -> Result<Json<Value>, ApiError> {
+    let (service, r) = r.split();
     Ok(Json(
         runtime(&state)?
-            .preview_runtime_configure(&id, runtime_bearer(&headers)?, r)
+            .preview_configure(&id, &service, Caller::Runtime(runtime_bearer(&headers)?), r)
             .await?,
     ))
 }

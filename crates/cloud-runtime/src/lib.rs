@@ -76,10 +76,9 @@ pub mod automations;
 pub mod plugins;
 pub mod project_cache;
 
-#[cfg(feature = "engine")]
-pub mod previews;
-
-pub mod publications;
-
 #[cfg(all(target_os = "linux", feature = "engine"))]
 pub mod preview_startup;
+#[cfg(feature = "engine")]
+pub mod previews;
+#[cfg(feature = "engine")]
+pub mod publications;
