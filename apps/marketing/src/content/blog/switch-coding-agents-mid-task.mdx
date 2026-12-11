@@ -3,6 +3,7 @@ title: "Switch from Claude Code to Codex mid-task without losing context"
 seoTitle: "Switch Coding Agents Without Losing Context"
 description: "Hit a usage limit halfway through a change? How to hand an unfinished task from Claude Code to Codex, Cursor or another agent without re-explaining everything: what carries over, what doesn't, and which tools help."
 date: "2026-12-03"
+updated: "2026-12-11"
 category: "Guide"
 related: ["run-six-agents-side-by-side", "git-worktrees-for-every-chat", "review-the-evidence"]
 timeToRead: "9 min read"
@@ -63,7 +64,7 @@ They solve the conversation problem only; you still manage branches, diffs and t
 
 ### Agent workspaces
 
-Desktop workspaces that drive several agents can keep the task in one place across a switch. [Synara](https://www.trysynara.com), for example, advertises provider handoffs where the next agent "continues in the same environment with the context Synara passes forward." Here is how Zuse does it.
+Desktop workspaces that drive several agents can keep the task in one place across a switch. [Synara](https://www.trysynara.com), for example, advertises provider handoffs where the next agent "continues in the same environment with the context Synara passes forward." Here is how Zuse does it, and [the short version](/product/handoff) if you only want the summary.
 
 ## How a handoff works in Zuse
 
@@ -71,13 +72,13 @@ Zuse is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace that runs Clau
 
 **The chat owns the checkout.** A Zuse chat is one unit of work with one checkout: a fresh **Worktree**, your **Local** folder, or a **Cloud** computer. Every conversation tab in that chat works against the same files ([projects, chats and sessions](https://docs.zuse.sh/concepts/project-chat-session)). Switching agents never moves you to a different branch.
 
-**Switch the agent, keep the conversation.** You can change a conversation's agent or model from the model picker, or open another conversation tab with a different agent on the same checkout. When the new agent starts a fresh provider session, Zuse gives it the earlier conversation as context.
+**Switch the agent, keep the conversation.** You can change a conversation's agent or model from the model picker. When the new agent starts a fresh provider session, Zuse gives it the earlier conversation as context. To keep the original conversation exactly as it is, use **Fork in new tab** on a reply and pick the other agent in the new tab's model picker. Don't use the **+** beside the conversation tabs for a handoff: it starts a blank conversation in the same checkout, so the earlier transcript doesn't come along.
 
 - The new agent gets the earlier conversation, and is asked not to redo work that is already done.
 - On very long chats it gets the most important parts. If the agent has access to conversation-history tools, you can ask it to read the rest, including earlier tool output; otherwise, restate the key points.
 - The previous model's hidden reasoning and internal state are not carried. The next agent sees what was said and done, not what the previous model was thinking.
 
-**On a usage limit.** The chat shows **Usage limit reached**. Choose **Switch account** if you have another account for that provider, or switch the conversation to another agent and carry on ([recover a task](https://docs.zuse.sh/how-to/local-recover-task)). If a provider's own thread can't resume, the docs recommend keeping the same chat and giving a concise handoff based on the timeline and current diff.
+**On a usage limit.** The chat shows **Usage limit reached**. Choose **Switch account** if you have another account for that provider, or switch the conversation to another agent and carry on. The step-by-step version, including what carries over and what stays with the old provider, is in the guide to [resuming with another provider](https://docs.zuse.sh/how-to/resume-with-another-provider); for other failures, see [recover a task](https://docs.zuse.sh/how-to/local-recover-task). If a provider's own thread can't resume, the docs recommend keeping the same chat and giving a concise handoff based on the timeline and current diff.
 
 **Review in one place.** The chat's **Changes** view shows the working tree, the whole branch, or only the latest turn, whichever agent made it ([review changes](https://docs.zuse.sh/how-to/local-review-changes)). Terminal output stays with the chat.
 
