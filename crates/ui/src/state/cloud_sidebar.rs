@@ -156,7 +156,7 @@ pub(super) struct Feed {
     /// the catalog the computer reads.
     origin: Option<String>,
     /// A refusal can arrive before a reply identifies the catalog's API.
-    pending_denial: Option<(Part, Read, &'static str)>,
+    pending_denials: [Option<(Read, &'static str)>; 2],
     loading: bool,
     refresh: Arc<tokio::sync::Notify>,
     /// Changes another computer makes to the shared catalogs reach this
@@ -831,7 +831,7 @@ impl AppState {
     /// again. The catalog itself stays for other computers in its scope.
     pub(super) fn clear_cloud_sidebar(&mut self) {
         self.cloud_feed.origin = None;
-        self.cloud_feed.pending_denial = None;
+        self.cloud_feed.pending_denials = [None; 2];
         self.cloud_feed.loading = false;
     }
     fn begin_cloud_sidebar_read(&mut self, cx: &mut Context<Self>) -> Read {
@@ -840,8 +840,11 @@ impl AppState {
     fn sidebar_error(&mut self, part: Part, error: &RpcError, read: Read, cx: &mut Context<Self>) {
         let denial = refusal(error);
         if self.cloud_feed.origin.is_none() {
-            if let Some(label) = denial {
-                self.cloud_feed.pending_denial = Some((part, read, label));
+            let pending = &mut self.cloud_feed.pending_denials[part.index()];
+            if let Some(label) = denial
+                && pending.is_none_or(|(prior, _)| read >= prior)
+            {
+                *pending = Some((read, label));
             }
             return;
         }
@@ -885,14 +888,16 @@ impl AppState {
             account,
         };
         let reader = cx.weak_entity();
-        let pending_denial = self.cloud_feed.pending_denial.take();
+        let pending_denials = std::mem::take(&mut self.cloud_feed.pending_denials);
         self.update_cloud_catalogs(cx, |catalogs, cx| {
             catalogs.join(&scope, reader);
-            if let Some((part, denied_read, label)) = pending_denial {
-                catalogs.fail(&scope, part, Some(label), denied_read);
+            for part in [Part::Projects, Part::Workspaces] {
+                if let Some((denied_read, label)) = pending_denials[part.index()] {
+                    catalogs.fail(&scope, part, Some(label), denied_read);
+                }
             }
             let applied = catalogs.apply(&scope, part, value, read);
-            if applied || pending_denial.is_some() {
+            if applied || pending_denials.iter().any(Option::is_some) {
                 cx.notify();
             }
             applied
@@ -952,6 +957,26 @@ fn refreshes_catalog(kind: &str) -> bool {
         "workspace" | "environment" | "github" | "connection" | "authentication"
     )
 }
+fn open_events(
+    handle: &EngineHandle,
+    scope: &Scope,
+    executor: &gpui::BackgroundExecutor,
+    retry_seconds: &mut u64,
+) -> Task<Option<zuse_rpc::RpcSubscription>> {
+    let handle = handle.clone();
+    let params = scope.params();
+    let delay = std::time::Duration::from_secs(*retry_seconds);
+    *retry_seconds = (*retry_seconds * 2).min(30);
+    let timer = executor.clone();
+    executor.spawn(async move {
+        timer.timer(delay).await;
+        tokio::select! {
+            result = handle.client().subscribe_scoped(methods::CLOUD_EVENTS, params) => result.ok(),
+            _ = timer.timer(std::time::Duration::from_secs(30)) => None,
+        }
+    })
+}
+
 pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()> {
     // Cloud computers are a beta; without it there is nothing to list.
     if !crate::cloud_beta() {
@@ -985,6 +1010,8 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                     }
                     let Some(scope) = scope else { continue; };
                     let mut events: Option<zuse_rpc::RpcSubscription> = None;
+                    let mut event_retry_seconds = 2;
+                    let mut opening = Some(open_events(&handle, &scope, &executor, &mut event_retry_seconds));
                     let mut initial = true;
                     let mut load_projects = true;
                     let mut retry_seconds = 2;
@@ -1010,7 +1037,55 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                         initial = false;
                         let mut retry = false;
                         let mut retry_projects = false;
-                        while !reads.is_empty() {
+                        let mut refresh_pending = false;
+                        let mut retry_timer = None;
+                        let mut revalidate = None;
+                        let delay = std::time::Duration::from_secs(retry_seconds);
+                        let Ok(manual) = this.update(cx, |state, _| state.cloud_feed.refresh.clone()) else { return; };
+                        loop {
+                            if reads.is_empty() && revalidate.is_none() {
+                                if this.update(cx, |state, cx| {
+                                    state.cloud_feed.loading = false;
+                                    cx.notify();
+                                }).is_err() {
+                                    return;
+                                }
+                                if retry {
+                                    retry_timer.get_or_insert_with(|| executor.timer(delay));
+                                    retry_seconds = (retry_seconds * 2).min(30);
+                                } else {
+                                    retry_seconds = 2;
+                                    if refresh_pending {
+                                        load_projects = true;
+                                        break;
+                                    }
+                                }
+                                revalidate = Some(executor.timer(SIDEBAR_REVALIDATE));
+                            }
+                            let event = async {
+                                match &mut events {
+                                    Some(events) => events.recv().await,
+                                    None => futures::future::pending().await,
+                                }
+                            };
+                            let connect = async {
+                                match opening.as_mut() {
+                                    Some(task) => task.await,
+                                    None => futures::future::pending().await,
+                                }
+                            };
+                            let retry_wait = async {
+                                match retry_timer.as_mut() {
+                                    Some(timer) => timer.await,
+                                    None => futures::future::pending().await,
+                                }
+                            };
+                            let revalidate_wait = async {
+                                match revalidate.as_mut() {
+                                    Some(timer) => timer.await,
+                                    None => futures::future::pending().await,
+                                }
+                            };
                             tokio::select! { biased;
                                 value = auth.recv() => {
                                     let Some(value) = value else { break 'account; };
@@ -1019,11 +1094,86 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                         continue 'account;
                                     }
                                 }
-                                value = reads.next() => {
-                                    let Some((part, provisional, result)) = value else { break; };
+                                // The list retry and the event connection own separate timers.
+                                _ = retry_wait => { load_projects = retry_projects; break; }
+                                _ = revalidate_wait => { load_projects = retry_projects; break; }
+                                value = event => {
+                                    let Some(value) = value else {
+                                        events = None;
+                                        opening = Some(open_events(&handle, &scope, &executor, &mut event_retry_seconds));
+                                        continue;
+                                    };
+                                    if !scope.accepts(&value) {
+                                        continue;
+                                    }
+                                    let data = &value["data"];
+                                    let kind = data["type"].as_str();
+                                    let authority_denied = kind == Some("error") && (
+                                        data["code"] == "cloud_event_access_denied"
+                                        || (data["status"] == 403 && data["cacheRevoked"] == true)
+                                    );
+                                    let disconnected = matches!(kind, Some("error" | "closed"));
+                                    if matches!(kind, Some("connected" | "events")) || data["live"] == true {
+                                        event_retry_seconds = 2;
+                                    }
+                                    if this.update(cx, |state, cx| {
+                                        if !scope.matches(state) {
+                                            return;
+                                        }
+                                        if let Some(revoked) = data["revokedWorkspaceIds"].as_array() {
+                                            state.update_cloud_catalog(cx, |catalogs, scope| catalogs.revoke(scope, revoked));
+                                        }
+                                        let error = if authority_denied {
+                                            Some(RpcError::Capability("workspace_access_denied".into()))
+                                        } else if disconnected {
+                                            Some(RpcError::Transport("Cloud events disconnected".into()))
+                                        } else {
+                                            None
+                                        };
+                                        if let Some(error) = error {
+                                            let read = state.begin_cloud_sidebar_read(cx);
+                                            state.sidebar_error(Part::Projects, &error, read, cx);
+                                            if authority_denied {
+                                                // Both lists can have newer in-flight reads than this
+                                                // feed. Record the refusal for each list until its API
+                                                // origin is known, or a fresh reply supersedes it.
+                                                state.sidebar_error(Part::Workspaces, &error, read, cx);
+                                            }
+                                        }
+                                        cx.notify();
+                                    }).is_err() {
+                                        return;
+                                    }
+                                    if disconnected {
+                                        events = None;
+                                        opening = Some(open_events(&handle, &scope, &executor, &mut event_retry_seconds));
+                                        retry = true;
+                                        retry_projects = true;
+                                        if authority_denied || reads.is_empty() {
+                                            retry_timer.get_or_insert_with(|| executor.timer(delay));
+                                        }
+                                        continue;
+                                    }
+                                    let refresh = matches!(kind, Some("connected" | "reset"))
+                                        || (kind == Some("revalidate") && data["live"] != false)
+                                        || data["events"].as_array().into_iter().flatten().any(|event| {
+                                            event["kind"].as_str().is_some_and(refreshes_catalog)
+                                        });
+                                    if refresh {
+                                        retry_projects = true;
+                                        if reads.is_empty() && retry_timer.is_none() {
+                                            load_projects = true;
+                                            break;
+                                        }
+                                        if !reads.is_empty() {
+                                            refresh_pending = true;
+                                        }
+                                    }
+                                }
+                                value = reads.next(), if !reads.is_empty() => {
+                                    let Some((part, provisional, result)) = value else { continue; };
                                     if let Err(error) = &result && !provisional {
                                         retry = true;
-                                        // A refusal invalidates both lists.
                                         retry_projects |= part == Part::Projects || refusal(error).is_some();
                                     }
                                     if this.update(cx, |state, cx| {
@@ -1046,111 +1196,17 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                         return;
                                     }
                                 }
-                            }
-                        }
-                        let Ok(manual) = this.update(cx, |state, cx| {
-                            if scope.matches(state) {
-                                state.cloud_feed.loading = false;
-                                cx.notify();
-                            }
-                            state.cloud_feed.refresh.clone()
-                        }) else { return; };
-                        let delay = std::time::Duration::from_secs(retry_seconds);
-                        retry_seconds = if retry { (retry_seconds * 2).min(30) } else { 2 };
-                        let mut retry_timer = retry.then(|| executor.timer(delay));
-                        let mut revalidate = executor.timer(SIDEBAR_REVALIDATE);
-                        loop {
-                            let needs_connect = events.is_none();
-                            let connect = async {
-                                if !needs_connect {
-                                    futures::future::pending::<()>().await;
-                                }
-                                executor.timer(std::time::Duration::from_secs(2)).await;
-                                let open = handle.client().subscribe_scoped(methods::CLOUD_EVENTS, scope.params());
-                                futures::pin_mut!(open);
-                                tokio::select! {
-                                    value = &mut open => value.ok(),
-                                    _ = executor.timer(std::time::Duration::from_secs(30)) => None,
-                                }
-                            };
-                            let event = async {
-                                match &mut events {
-                                    Some(events) => events.recv().await,
-                                    None => futures::future::pending().await,
-                                }
-                            };
-                            let retry_wait = async {
-                                match retry_timer.as_mut() {
-                                    Some(timer) => timer.await,
-                                    None => futures::future::pending().await,
-                                }
-                            };
-                            tokio::select! { biased;
-                                value = auth.recv() => {
-                                    let Some(value) = value else { break 'account; };
-                                    if Scope::from_value(&value).as_ref() != Some(&scope) {
-                                        pending = Some(value);
-                                        continue 'account;
-                                    }
-                                }
-                                _ = manual.notified() => {
+                                _ = manual.notified(), if reads.is_empty() => {
                                     load_projects = true;
                                     retry_seconds = 2;
                                     break;
                                 }
-                                // Both timers belong to the read, so an unrelated event
-                                // or a fast-closing event connection can't postpone them.
-                                _ = retry_wait => { load_projects = retry_projects; break; }
-                                _ = &mut revalidate => { load_projects = retry_projects; break; }
                                 connection = connect => {
+                                    opening = None;
                                     if let Some(connection) = connection {
                                         events = Some(connection);
-                                    }
-                                }
-                                value = event => {
-                                    let Some(value) = value else { events = None; continue; };
-                                    if !scope.accepts(&value) {
-                                        continue;
-                                    }
-                                    let data = &value["data"];
-                                    // A closed feed keeps the saved list while it reconnects.
-                                    let authority_denied = data["code"] == "cloud_event_access_denied";
-                                    let disconnected = matches!(data["type"].as_str(), Some("error" | "closed"));
-                                    if this.update(cx, |state, cx| {
-                                        if !scope.matches(state) {
-                                            return;
-                                        }
-                                        if let Some(revoked) = data["revokedWorkspaceIds"].as_array() {
-                                            state.update_cloud_catalog(cx, |catalogs, scope| catalogs.revoke(scope, revoked));
-                                        }
-                                        let error = if authority_denied {
-                                            Some(RpcError::Capability("workspace_access_denied".into()))
-                                        } else if disconnected {
-                                            Some(RpcError::Transport("Cloud events disconnected".into()))
-                                        } else {
-                                            None
-                                        };
-                                        if let Some(error) = error {
-                                            let read = state.begin_cloud_sidebar_read(cx);
-                                            state.sidebar_error(Part::Projects, &error, read, cx);
-                                        }
-                                        cx.notify();
-                                    }).is_err() {
-                                        return;
-                                    }
-                                    if disconnected && !authority_denied {
-                                        events = None;
-                                        retry_projects = true;
-                                        retry_timer.get_or_insert_with(|| executor.timer(delay));
-                                        continue;
-                                    }
-                                    let refresh = matches!(data["type"].as_str(), Some("connected" | "reset" | "revalidate"))
-                                        || data["events"].as_array().into_iter().flatten().any(|event| {
-                                            event["kind"].as_str().is_some_and(refreshes_catalog)
-                                        });
-                                    if refresh {
-                                        load_projects = true;
-                                        break;
+                                    } else {
+                                        opening = Some(open_events(&handle, &scope, &executor, &mut event_retry_seconds));
                                     }
                                 }
                             }
@@ -1293,40 +1349,175 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn event_reconnect_does_not_postpone_the_sidebar_project_retry(cx: &mut TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (mut rpc, client) = ScriptedRpc::new();
-        let state = start_sidebar(cx, client);
-        pump(&runtime, cx);
+    fn sign_in(rpc: &mut ScriptedRpc, runtime: &tokio::runtime::Runtime, cx: &mut TestAppContext) {
+        pump(runtime, cx);
         let auth = sidebar_request(&rpc.requests(), methods::CLOUD_ACCOUNT_STATUS, false).id;
         rpc.reply(ServerFrame {
             id: auth,
             item: Some(json!({"user":{"id":"owner"}})),
             ..Default::default()
         });
-        pump(&runtime, cx);
-        let reads = rpc.requests();
+        pump(runtime, cx);
+    }
+
+    fn account_event(rpc: &ScriptedRpc, id: u64, account: &str, data: Value) {
+        rpc.reply(ServerFrame {
+            id,
+            item: Some(json!({"accountId":account,"data":data})),
+            ..Default::default()
+        });
+    }
+
+    fn reply_to_sidebar_reads(rpc: &ScriptedRpc, reads: &[ClientFrame], include_cache: bool) {
         for part in [Part::Projects, Part::Workspaces] {
-            for cached in [true, false] {
+            reply(
+                rpc,
+                sidebar_request(reads, part.method(), false),
+                sidebar_reply(part, false),
+            );
+            if include_cache {
                 reply(
-                    &rpc,
-                    sidebar_request(&reads, part.method(), cached),
-                    sidebar_reply(part, cached),
+                    rpc,
+                    sidebar_request(reads, part.method(), true),
+                    sidebar_reply(part, true),
                 );
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_newer_workspace_read_does_not_hide_an_earlier_project_refusal(cx: &mut TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut rpc, client) = ScriptedRpc::new();
+        let (mut other, other_client) = ScriptedRpc::new();
+        let seeded = cx.new(|_| AppState::new());
+        seeded.update(cx, |state, cx| {
+            state.apply_cloud_account(json!({"user":{"id":"owner"}}));
+            assert!(state.apply_cloud_sidebar_catalog(
+                &sidebar_reply(Part::Projects, false),
+                &sidebar_reply(Part::Workspaces, false),
+                cx,
+            ));
+        });
+        let attached = start_sidebar(cx, client);
+        sign_in(&mut rpc, &runtime, cx);
+        let reads = rpc.requests();
+        for part in [Part::Projects, Part::Workspaces] {
+            fail(
+                &rpc,
+                sidebar_request(&reads, part.method(), false),
+                SESSION_REFUSED,
+            );
+            pump(&runtime, cx);
+        }
+
+        seeded.update(cx, |state, cx| {
+            state
+                .watch_tasks
+                .push(spawn(cx, EngineHandle::from_test_client(other_client)));
+        });
+        sign_in(&mut other, &runtime, cx);
+        let newer = other.requests();
+        reply(
+            &other,
+            sidebar_request(&newer, methods::CLOUD_WORKSPACES, false),
+            sidebar_reply(Part::Workspaces, false),
+        );
+        pump(&runtime, cx);
+        seeded.read_with(cx, |state, cx| {
+            assert_eq!(state.cloud_sidebar_projects(cx).len(), 1);
+            assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1);
+        });
+
+        reply(
+            &rpc,
+            sidebar_request(&reads, methods::CLOUD_WORKSPACES, true),
+            sidebar_reply(Part::Workspaces, true),
+        );
+        pump(&runtime, cx);
+        for state in [&seeded, &attached] {
+            state.read_with(cx, |state, cx| {
+                assert!(state.cloud_sidebar_projects(cx).is_empty());
+                assert!(state.cloud_sidebar_workspaces(cx).is_empty());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_scoped_event_denial_clears_both_lists_and_reopens_the_feed(cx: &mut TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut rpc, client) = ScriptedRpc::new();
+        let state = start_sidebar(cx, client);
+        sign_in(&mut rpc, &runtime, cx);
+        let reads = rpc.requests();
+        reply_to_sidebar_reads(&rpc, &reads, true);
         pump(&runtime, cx);
         cx.background_executor.advance_clock(Duration::from_secs(2));
         pump(&runtime, cx);
         let events = sidebar_request(&rpc.requests(), methods::CLOUD_EVENTS, false).id;
-
-        // Leave the event stream open while a manual refresh and its first
-        // retry fail. The next project retry is four seconds away.
+        account_event(&rpc, events, "owner", json!({"type":"events","events":[]}));
         state.update(cx, |state, cx| state.retry_cloud_sidebar(cx));
         pump(&runtime, cx);
-        for _ in 0..2 {
+        let outstanding = rpc.requests();
+        sidebar_request(&outstanding, methods::CLOUD_WORKSPACES, false);
+        sidebar_request(&outstanding, methods::CLOUD_PROJECTS, false);
+
+        let denied = json!({"type":"error","status":403,"code":"organization_access_denied","cacheRevoked":true});
+        account_event(&rpc, events, "other", denied.clone());
+        pump(&runtime, cx);
+        state.read_with(cx, |state, cx| {
+            assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1)
+        });
+        account_event(&rpc, events, "owner", denied);
+        pump(&runtime, cx);
+        state.read_with(cx, |state, cx| {
+            assert!(state.cloud_sidebar_workspaces(cx).is_empty());
+            assert!(state.cloud_sidebar_projects(cx).is_empty());
+            assert!(state.cloud_sidebar_error(cx).is_some());
+        });
+        cx.background_executor.advance_clock(Duration::from_secs(1));
+        pump(&runtime, cx);
+        assert!(rpc.requests().is_empty());
+        cx.background_executor.advance_clock(Duration::from_secs(1));
+        pump(&runtime, cx);
+        let reads = rpc.requests();
+        let replacement = sidebar_request(&reads, methods::CLOUD_EVENTS, false).id;
+        assert_ne!(replacement, events);
+        account_event(
+            &rpc,
+            replacement,
+            "owner",
+            json!({"type":"revalidate","live":false}),
+        );
+        reply_to_sidebar_reads(&rpc, &reads, false);
+        pump(&runtime, cx);
+        state.read_with(cx, |state, cx| {
+            assert_eq!(state.cloud_sidebar_projects(cx).len(), 1);
+            assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1);
+            assert!(state.cloud_sidebar_error(cx).is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn event_reconnect_does_not_postpone_the_sidebar_project_retry(cx: &mut TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut rpc, client) = ScriptedRpc::new();
+        let state = start_sidebar(cx, client);
+        sign_in(&mut rpc, &runtime, cx);
+        let reads = rpc.requests();
+        reply_to_sidebar_reads(&rpc, &reads, true);
+        pump(&runtime, cx);
+        cx.background_executor.advance_clock(Duration::from_secs(2));
+        pump(&runtime, cx);
+        let events = sidebar_request(&rpc.requests(), methods::CLOUD_EVENTS, false).id;
+        account_event(&rpc, events, "owner", json!({"type":"events","events":[]}));
+        state.update(cx, |state, cx| state.retry_cloud_sidebar(cx));
+        pump(&runtime, cx);
+
+        for wait in [2, 1] {
             let reads = rpc.requests();
             fail(
                 &rpc,
@@ -1339,23 +1530,40 @@ mod tests {
                 sidebar_reply(Part::Workspaces, false),
             );
             pump(&runtime, cx);
-            cx.background_executor.advance_clock(Duration::from_secs(2));
+            cx.background_executor
+                .advance_clock(Duration::from_secs(wait));
             pump(&runtime, cx);
         }
         assert!(rpc.requests().is_empty());
-        rpc.reply(ServerFrame {
-            id: events,
-            item: Some(json!({
-                "accountId":"owner",
-                "data":{"type":"closed","cacheRevoked":true}
-            })),
-            ..Default::default()
-        });
+        account_event(
+            &rpc,
+            events,
+            "owner",
+            json!({"type":"closed","cacheRevoked":true}),
+        );
         pump(&runtime, cx);
         state.read_with(cx, |state, cx| {
             assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1);
         });
         cx.background_executor.advance_clock(Duration::from_secs(2));
+        pump(&runtime, cx);
+        let reconnect = rpc.requests();
+        let replacement = sidebar_request(&reconnect, methods::CLOUD_EVENTS, false).id;
+        assert_ne!(replacement, events);
+        assert_eq!(
+            reconnect.len(),
+            1,
+            "the list retry is still one second away"
+        );
+        account_event(
+            &rpc,
+            replacement,
+            "owner",
+            json!({"type":"revalidate","live":false}),
+        );
+        pump(&runtime, cx);
+        assert!(rpc.requests().is_empty());
+        cx.background_executor.advance_clock(Duration::from_secs(1));
         pump(&runtime, cx);
         sidebar_request(&rpc.requests(), methods::CLOUD_PROJECTS, false);
     }

@@ -237,7 +237,7 @@ async fn run(
                     &scope,
                     json!({"type":"reset","cacheRevoked":true,"reason":"cursor_expired"}),
                 );
-                continue;
+                failures = failures.saturating_add(1);
             }
             Err(Failure::Denied) => {
                 cursor = None;
@@ -245,7 +245,7 @@ async fn run(
                 publish(
                     &feed,
                     &scope,
-                    json!({"type":"error","code":"cloud_event_access_denied","cacheRevoked":true}),
+                    json!({"type":"error","code":"cloud_event_access_denied","status":403,"cacheRevoked":true}),
                 );
                 tokio::select! {_=cancel.cancelled()=>break,_=changes.changed()=>{},_=async{if let Some(f)=feed.upgrade(){f.retry.notified().await;}}=>{}};
                 continue;
@@ -268,6 +268,7 @@ async fn run(
     cancel.cancel();
     publish(&feed, &scope, json!({"type":"closed","cacheRevoked":true}));
 }
+#[derive(Debug, PartialEq, Eq)]
 enum Failure {
     /// The ticket request was malformed for this server (400/422).
     Legacy,
@@ -276,6 +277,43 @@ enum Failure {
     Disabled,
     Transient,
 }
+// Only these service errors confirm denial of the requested account scope.
+// An HTTP rejection can also come from an intermediary or the upgrade itself.
+fn scoped_http_failure(status: u16, code: Option<&str>) -> Option<Failure> {
+    match (status, code) {
+        (
+            403,
+            Some(
+                "workspace_access_denied"
+                | "cloud_workspace_access_denied"
+                | "organization_access_denied"
+                | "organization_workspaces_disabled"
+                | "account_event_scope_changed"
+                | "workspace_closing",
+            ),
+        ) => Some(Failure::Denied),
+        (
+            409,
+            Some(
+                "account_event_cursor_resync_required"
+                | "account_event_cursor_ahead"
+                | "account_event_scope_resync_required",
+            ),
+        ) => Some(Failure::Reset),
+        _ => None,
+    }
+}
+
+fn socket_failure(frame: &Value) -> Failure {
+    match (frame["status"].as_u64(), frame["cacheRevoked"].as_bool()) {
+        (Some(403), Some(true)) => Failure::Denied,
+        (Some(409), _) => {
+            scoped_http_failure(409, frame["code"].as_str()).unwrap_or(Failure::Transient)
+        }
+        _ => Failure::Transient,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn connect(
     api: &CloudApi,
@@ -339,11 +377,10 @@ async fn connect(
         body.extend_from_slice(&chunk);
     }
     let grant: Value = serde_json::from_slice(&body).map_err(|_| Failure::Transient)?;
+    if let Some(failure) = scoped_http_failure(status, grant["error"].as_str()) {
+        return Err(failure);
+    }
     match status {
-        409 => return Err(Failure::Reset),
-        // An expired bearer; the next attempt presents a refreshed one.
-        401 => return Err(Failure::Transient),
-        403 => return Err(Failure::Denied),
         404 => return Err(Failure::Disabled),
         503 if grant["error"] == "account_events_disabled" => return Err(Failure::Disabled),
         200 => {}
@@ -353,7 +390,10 @@ async fn connect(
         .as_str()
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or(Failure::Transient)?;
-    if grant["protocol"] != PROTOCOL || !scope.matches(auth) {
+    if grant["protocol"] != PROTOCOL {
+        return Err(Failure::Transient);
+    }
+    if !scope.matches(auth) {
         return Err(Failure::Denied);
     }
     let mut socket_url = api
@@ -379,14 +419,22 @@ async fn connect(
     )
     .await
     .map_err(|_| Failure::Transient)?
-    .map_err(|_| Failure::Transient)?;
+    .map_err(|error| match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            let body = response.body().as_deref().unwrap_or_default();
+            let value: Value = serde_json::from_slice(body).unwrap_or_default();
+            scoped_http_failure(response.status().as_u16(), value["error"].as_str())
+                .unwrap_or(Failure::Transient)
+        }
+        _ => Failure::Transient,
+    })?;
     if response
         .headers()
         .get("Sec-WebSocket-Protocol")
         .and_then(|v| v.to_str().ok())
         != Some(PROTOCOL)
     {
-        return Err(Failure::Denied);
+        return Err(Failure::Transient);
     }
     while let Some(frame) =
         tokio::select! {_=cancel.cancelled()=>return Ok(()),frame=socket.next()=>frame}
@@ -432,24 +480,17 @@ async fn connect(
                         *cursor = Some(next);
                     }
                     Some("error") => {
-                        let revoked = value["cacheRevoked"] == true;
-                        let expired = value["status"] == 401;
-                        let effect = frame_cache_effect(&value);
-                        apply_cache_effect(api, effect).await;
-                        if expired {
-                            // The socket's bearer outlived its lifetime. That
-                            // is not a loss of access: reconnect with a
-                            // refreshed token, and don't tell views (or open
-                            // computer streams) that access changed.
-                            publish(feed, scope, json!({"type":"reconnecting"}));
-                            return Err(Failure::Transient);
+                        let failure = socket_failure(&value);
+                        // The feed owner emits a confirmed denial or reset after
+                        // invalidating the cache. Other server errors still reach
+                        // consumers that reopen the feed. Expiry and unconfirmed
+                        // 403s retry through the engine.
+                        if failure == Failure::Transient
+                            && !matches!(value["status"].as_u64(), Some(401 | 403))
+                        {
+                            publish(feed, scope, value);
                         }
-                        publish(feed, scope, value);
-                        return Err(if revoked {
-                            Failure::Denied
-                        } else {
-                            Failure::Transient
-                        });
+                        return Err(failure);
                     }
                     _ => return Err(Failure::Transient),
                 }
@@ -531,14 +572,6 @@ enum CacheEffect {
     ClearAll,
 }
 fn frame_cache_effect(frame: &Value) -> CacheEffect {
-    if frame["type"] == "error" {
-        // 401 = the socket's bearer expired. Refresh fixes it; nothing was lost.
-        return if frame["cacheRevoked"] == true && frame["status"] != 401 {
-            CacheEffect::ClearAll
-        } else {
-            CacheEffect::Keep
-        };
-    }
     let revoked: Vec<String> = frame["revokedWorkspaceIds"]
         .as_array()
         .into_iter()
@@ -611,21 +644,41 @@ mod tests {
         assert!(Arc::ptr_eq(&manager.get(api, team).unwrap(), &other));
         assert!(!other.cancel.is_cancelled());
     }
-    /// The server re-verifies the socket's bearer every few seconds, so each
-    /// access-token expiry ends the socket with a 401 `cacheRevoked` error.
-    /// That used to wipe every saved chat, leaving nothing to paint after a
-    /// restart. Only a real denial clears everything.
     #[test]
-    fn an_expired_socket_bearer_keeps_saved_history_and_only_denial_clears_it() {
+    fn only_confirmed_account_refusals_are_denials() {
+        for code in [
+            "workspace_access_denied",
+            "organization_access_denied",
+            "account_event_scope_changed",
+        ] {
+            assert_eq!(scoped_http_failure(403, Some(code)), Some(Failure::Denied));
+        }
+        assert_eq!(scoped_http_failure(403, None), None);
+        assert_eq!(
+            scoped_http_failure(403, Some("account_event_origin_rejected")),
+            None
+        );
+        assert_eq!(
+            scoped_http_failure(409, Some("workspace_seat_payment_pending")),
+            None
+        );
+        assert_eq!(
+            scoped_http_failure(409, Some("account_event_cursor_resync_required")),
+            Some(Failure::Reset)
+        );
         let expired =
             json!({"type":"error","code":"invalid_workos_token","status":401,"cacheRevoked":true});
-        assert_eq!(frame_cache_effect(&expired), CacheEffect::Keep);
+        assert_eq!(socket_failure(&expired), Failure::Transient);
         let denied = json!({"type":"error","code":"workspace_access_denied","status":403,"cacheRevoked":true});
-        assert_eq!(frame_cache_effect(&denied), CacheEffect::ClearAll);
+        assert_eq!(socket_failure(&denied), Failure::Denied);
         let resync = json!({"type":"error","code":"account_event_scope_resync_required","status":409,"cacheRevoked":true});
-        assert_eq!(frame_cache_effect(&resync), CacheEffect::ClearAll);
-        let unavailable = json!({"type":"error","code":"x","status":503,"cacheRevoked":false});
-        assert_eq!(frame_cache_effect(&unavailable), CacheEffect::Keep);
+        assert_eq!(socket_failure(&resync), Failure::Reset);
+        let unavailable = json!({"type":"error","code":"x","status":503,"cacheRevoked":true});
+        assert_eq!(socket_failure(&unavailable), Failure::Transient);
+    }
+
+    #[test]
+    fn reset_only_invalidates_the_catalog_and_workspace_revocation_is_specific() {
         let revoked = json!({"type":"events","events":[],"revokedWorkspaceIds":["gone"]});
         assert_eq!(
             frame_cache_effect(&revoked),

@@ -1116,7 +1116,7 @@ pub struct AppState {
     pub(crate) computer_label: Option<String>,
     pub devices: Vec<Device>,
     pub project_creations: HashMap<String, Vec<zuse_protocol::project_creation::ProjectCreation>>,
-    project_creation_watches: HashMap<String, Task<()>>,
+    project_creation_watches: HashMap<String, Option<Task<()>>>,
     // Last published device presentation. Heartbeats refresh the underlying
     // timestamps without invalidating every view when no displayed value changed.
     device_presentation: Option<Vec<(Device, bool, String)>>,
@@ -1560,57 +1560,60 @@ impl AppState {
             return;
         }
         let Some(engine) = self.engine.clone() else {
+            self.project_creation_watches.insert(device, None);
             return;
         };
-        let local = self.local_device_id.clone();
+        let params = if self.local_device_id.as_ref() == Some(&device) {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({"targetDeviceId": device})
+        };
         let target = device.clone();
         let task = cx.spawn(async move |this, cx| {
-            let params = if local.as_deref() == Some(target.as_str()) {
-                serde_json::json!({})
-            } else {
-                serde_json::json!({"targetDeviceId": target})
-            };
+            let mut backoff = WatchBackoff::default();
             loop {
+                if !engine.same_connection(&engine.current_connection()) {
+                    return;
+                }
                 match engine
                     .client()
-                    .subscribe_scoped(zuse_protocol::project_creation::WATCH, params.clone())
+                    .subscribe_checked(zuse_protocol::project_creation::WATCH, params.clone())
                     .await
                 {
                     Ok(mut stream) => {
                         while let Some(value) = stream.recv().await {
-                            if let Ok(operations) = serde_json::from_value::<
+                            let Ok(operations) = serde_json::from_value::<
                                 Vec<zuse_protocol::project_creation::ProjectCreation>,
-                            >(value)
+                            >(value) else {
+                                continue;
+                            };
+                            backoff.received_frame();
+                            if this
+                                .update(cx, |state, cx| {
+                                    if state
+                                        .engine()
+                                        .is_some_and(|current| current.same_connection(&engine))
+                                        && state.project_creations.get(&target) != Some(&operations)
+                                    {
+                                        state.project_creations.insert(target.clone(), operations);
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
                             {
-                                if this
-                                    .update(cx, |state, cx| {
-                                        if state.project_creations.get(&target) != Some(&operations)
-                                        {
-                                            state
-                                                .project_creations
-                                                .insert(target.clone(), operations);
-                                            cx.notify();
-                                        }
-                                    })
-                                    .is_err()
-                                {
-                                    return;
-                                }
+                                return;
                             }
                         }
                     }
-                    Err(zuse_rpc::RpcError::UnknownMethod(_)) => return,
+                    Err(RpcError::UnknownMethod(_)) => return,
                     Err(_) => {}
                 }
-                if this.update(cx, |_, _| {}).is_err() {
+                if !backoff.retry(&engine, cx.background_executor()).await {
                     return;
                 }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(2))
-                    .await;
             }
         });
-        self.project_creation_watches.insert(device, task);
+        self.project_creation_watches.insert(device, Some(task));
     }
 
     /// Device to address terminal RPCs at, when it isn't this engine.
@@ -2872,10 +2875,11 @@ impl AppState {
         if self.sub_watch_tasks.contains_key(&doc_id) {
             return;
         }
+        self.sub_transcripts.entry(doc_id.clone()).or_default();
         let Some(handle) = self.engine.clone() else {
+            self.sub_watch_tasks.insert(doc_id, None);
             return;
         };
-        self.sub_transcripts.entry(doc_id.clone()).or_default();
         let history = self.sub_history.entry(doc_id.clone()).or_default();
         history.generation = uuid::Uuid::new_v4();
         let task = spawn_subagent_watch(cx, handle, doc_id.clone(), history.generation);
@@ -4889,6 +4893,9 @@ impl AppState {
         self.change_request_tasks.clear();
         self.diff_stat_tasks.clear();
         // Keep the live document keys so attachment can reopen those tabs.
+        for task in self.project_creation_watches.values_mut() {
+            *task = None;
+        }
         for task in self.sub_watch_tasks.values_mut() {
             *task = None;
         }
@@ -4977,7 +4984,6 @@ impl AppState {
         self.boot_attempt.in_flight = None;
         self.boot_attempt.waking = None;
         self.boot_attempt.wake_error = None;
-        self.project_creation_watches.clear();
         self.project_creations.clear();
         self.reset_configuration_transport();
         self.cloud_account = None;
@@ -4999,7 +5005,6 @@ impl AppState {
         Self::offer_this_computer_engine(&handle, cx);
         self.engine = Some(handle.clone());
         self.start_desktop_delivery(handle.clone(), cx);
-        self.watch_project_creations(engine_info.device_id.clone(), cx);
         self.connection_tasks.clear();
         if let Some(task) = spawn_deferred_engine_watch(cx, handle.clone()) {
             self.connection_tasks.push(task);
@@ -5119,6 +5124,11 @@ impl AppState {
             ));
         }
         self.watch_tasks = watch_tasks;
+        let previous = std::mem::take(&mut self.project_creation_watches);
+        self.watch_project_creations(handle.engine_info().device_id.clone(), cx);
+        for device in previous.into_keys() {
+            self.watch_project_creations(device, cx);
+        }
         self.change_request_tasks.clear();
         self.diff_stat_tasks.clear();
         self.reconcile_change_request_watches(cx);
