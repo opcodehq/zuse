@@ -35,6 +35,9 @@ pub enum ProfileWorkspace {
     LegacyPersonal,
     /// An organization workspace, by organization id.
     Organization(String),
+    /// A cloud computer's runtime, by the workspace id its bootstrap names.
+    /// Its folder keeps the path computers already store their chats under.
+    Hosted(String),
 }
 
 impl ProfileWorkspace {
@@ -51,6 +54,7 @@ impl ProfileWorkspace {
             Self::Local => "local".into(),
             Self::LegacyPersonal => WorkspaceId::LEGACY_PERSONAL.into(),
             Self::Organization(org) => format!("org_{}", sanitize_path_id(org)),
+            Self::Hosted(id) => format!("hosted_{}", sanitize_path_id(id)),
         }
     }
 
@@ -60,7 +64,7 @@ impl ProfileWorkspace {
         match self {
             Self::Local => "local",
             Self::LegacyPersonal => WorkspaceId::LEGACY_PERSONAL,
-            Self::Organization(org) => org,
+            Self::Organization(org) | Self::Hosted(org) => org,
         }
     }
 
@@ -122,23 +126,30 @@ impl EngineProfile {
         ))
     }
 
+    /// A cloud computer's runtime: `{data_dir}/orgs/<workspace>/<account>/`,
+    /// where computers already keep their chats.
+    pub fn hosted(data_dir: &Path, workspace_id: &str, account_id: &str) -> Self {
+        let store_root = data_dir
+            .join("orgs")
+            .join(sanitize_path_id(workspace_id))
+            .join(sanitize_path_id(account_id));
+        Self {
+            workspace: ProfileWorkspace::Hosted(workspace_id.to_owned()),
+            membership: account_id.to_owned(),
+            device_root: data_dir.to_path_buf(),
+            uploads_root: store_root.join("uploads"),
+            store_root,
+            user_id: account_id.to_owned(),
+            durable_command_commits: false,
+            managed_recovery: false,
+            preparation_pending: false,
+        }
+    }
+
     /// A signed-in account's legacy personal space. Each account has its own
     /// folder, keyed by its user id, so it is the account's membership.
     pub fn legacy_personal(data_dir: &Path, user_id: &str) -> Self {
         Self::new(data_dir, ProfileWorkspace::LegacyPersonal, user_id, user_id)
-    }
-
-    /// A hosted computer's database path is part of its enrolled storage
-    /// identity and recovery grants. Keep that layout until the storage
-    /// format provides a verified migration; authorization stays on the server.
-    pub fn hosted_runtime(data_dir: &Path, computer: &str, account: &str) -> Self {
-        let mut profile = Self::legacy_personal(data_dir, account);
-        profile.store_root = data_dir
-            .join("orgs")
-            .join(sanitize_path_id(computer))
-            .join(sanitize_path_id(account));
-        profile.uploads_root = profile.store_root.join("uploads");
-        profile
     }
 
     /// The (workspace, membership) an account selects to open this folder;
@@ -484,9 +495,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hosted_runtime_preserves_enrolled_paths_without_fabricating_membership() {
+    fn hosted_profile_preserves_enrolled_paths_without_fabricating_membership() {
         let dir = tempfile::tempdir().unwrap();
-        let profile = EngineProfile::hosted_runtime(dir.path(), "computer", "account");
+        let profile = EngineProfile::hosted(dir.path(), "computer", "account");
         assert_eq!(
             profile.store_root(),
             dir.path().join("orgs/computer/account")

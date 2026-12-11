@@ -174,6 +174,9 @@ const KEPT: &[&str] = &[
     "zuse_brokeboy_workspace_agreements",
     "zuse_brokeboy_model_requests",
     "zuse_rust_project_cache_resources",
+    // Which organization a legacy personal space moved into: billing follows
+    // it, and the operator reverse reads it.
+    "zuse_personal_workspace_migrations",
     // Content-free tombstones that billing rows reference; scrubbed below.
     "api_cloud_workspaces",
     "api_cloud_projects",

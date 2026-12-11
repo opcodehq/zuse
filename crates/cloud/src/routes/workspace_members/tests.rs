@@ -639,14 +639,13 @@ async fn invitation_inbox_and_acceptance_follow_verified_recipient_and_seat_auth
         call("fay", "/v1/workspaces", None).await.1["workspaces"][0]["id"],
         "new-team"
     );
-    // Clients that treat every space as a workspace see the legacy personal
-    // space first, then the organizations.
+    // The legacy personal space is listed only while it holds data; fay has
+    // none, so her organization is her only workspace.
     let listed = call("fay", "/v1/workspaces?includePersonal=true", None)
         .await
         .1;
-    assert_eq!(listed["workspaces"][0]["id"], "personal");
-    assert_eq!(listed["workspaces"][0]["legacy"], true);
-    assert_eq!(listed["workspaces"][1]["id"], "new-team");
+    assert_eq!(listed["workspaces"][0]["id"], "new-team");
+    assert_eq!(listed["workspaces"].as_array().unwrap().len(), 1);
 
     sqlx::raw_sql("INSERT INTO zuse_brokeboy_agreement_terms(plan_id,terms,created_at)
         VALUES('seat-test','{\"seatPriceMicros\":1000000}',0);
