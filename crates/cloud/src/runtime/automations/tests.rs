@@ -1011,17 +1011,10 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
                 expected_version: Some(1),
             },
         };
+        let before = call("atomic", Request::List).await.unwrap();
         assert!(call("atomic", request()).await.is_err());
         let listing = call("atomic", Request::List).await.unwrap();
-        let expected = match op {
-            "write" => json!([]),
-            "move" => json!([{"path":"atomic.md","version":1,"sizeBytes":8}]),
-            _ => json!([{"path":"moved.md","version":1,"sizeBytes":8}]),
-        };
-        assert_eq!(
-            listing["files"], expected,
-            "{op} must roll back with its receipt"
-        );
+        assert_eq!(listing, before, "{op} must roll back with its receipt");
         sqlx::raw_sql("DROP TRIGGER reject_drive_receipt ON zuse_rust_zapper_drive_writes")
             .execute(&f.control.pool)
             .await
@@ -1084,7 +1077,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     .unwrap();
     assert_eq!(first["content"], "");
     // Folders appear as needed; files move and delete.
-    call("release", write("c4", "reports/day-1.md", "all green", 0))
+    let report_file = call("release", write("c4", "reports/day-1.md", "all green", 0))
         .await
         .unwrap();
     call(
@@ -1113,7 +1106,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     let listed = call("release", Request::List).await.unwrap();
     assert_eq!(
         listed["files"],
-        json!([{"path":"handoffs/day-1.md","version":1,"sizeBytes":9}])
+        json!([{"path":"handoffs/day-1.md","version":1,"sizeBytes":9,"itemId":report_file["itemId"]}])
     );
     assert_eq!(listed["folders"], json!(["handoffs", "reports"]));
     // History lists every version; a stale delete conflicts; a folder
