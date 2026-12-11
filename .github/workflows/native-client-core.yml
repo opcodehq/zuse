@@ -33,7 +33,8 @@ permissions:
 
 jobs:
   portable:
-    runs-on: instabox-medium
+    # Needs the Swift toolchain in GitHub's Ubuntu image.
+    runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
@@ -41,7 +42,7 @@ jobs:
 
   apple-builds:
     # Project and syntax validation stays on the automatic path.
-    runs-on: instabox-medium
+    runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
