@@ -301,6 +301,8 @@ fn decode_gateway_binary(
 /// keep flowing meanwhile. Below `PAUSE_GAP`, so a wait never reads as a
 /// paused machine.
 const INPUT_STALL_LIMIT: Duration = Duration::from_secs(10);
+/// Close code the gateway sends when the computer paused or slept.
+const GATEWAY_CLOSE_PAUSED: u16 = 4103;
 /// Longest close reason kept in logs (gateway reasons are short fixed text).
 const CLOSE_REASON_LOG_BYTES: usize = 64;
 
@@ -326,6 +328,12 @@ impl PumpEnd {
             Self::Stopped => "stopped",
             Self::Silent => "heartbeat_silence",
             Self::Availability => "availability_changed",
+            // The gateway's "workspace paused": the computer slept. The
+            // channel reconnects as for any close; only the log differs.
+            Self::Closed {
+                code: Some(GATEWAY_CLOSE_PAUSED),
+                ..
+            } => "workspace_paused",
             Self::Closed { .. } => "closed_by_gateway",
             Self::ReadEnded => "read_error_or_eof",
             Self::InvalidFrame => "invalid_frame",
@@ -1157,6 +1165,15 @@ mod pump_tests {
             }
         );
         assert_eq!(end.code(), "closed_by_gateway");
+    }
+
+    #[test]
+    fn a_paused_computer_close_is_logged_as_paused() {
+        let end = PumpEnd::closed(Some(CloseFrame {
+            code: CloseCode::from(4103),
+            reason: "workspace paused".into(),
+        }));
+        assert_eq!(end.code(), "workspace_paused");
     }
 
     #[test]
