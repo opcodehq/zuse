@@ -7,15 +7,19 @@ use zuse_protocol::{
 };
 
 fn target_owner(source: &Value, target: &Value) -> Result<(), ApiError> {
+    target_owner_for(source, target, false)
+}
+fn target_owner_for(source: &Value, target: &Value, allow_archived: bool) -> Result<(), ApiError> {
     if source["account_id"].as_str().is_none() || source["account_id"] != target["account_id"] {
         return Err(ApiError::not_found("cloud_workspace_not_found"));
     }
+    let deleting = matches!(target["state"].as_str(), Some("deleting" | "deleted"))
+        || target["desired_state"] == "deleted"
+        || target["request_config"]["cloudMailboxLifecyclePending"]["action"] == "delete"
+        || target["request_config"]["cloudMailboxLifecycleDelivered"]["action"] == "delete";
     if !task_commands::command_mode(target)
-        || blocked(target)
-        || matches!(
-            target["desired_state"].as_str(),
-            Some("archived" | "deleted")
-        )
+        || deleting
+        || (!allow_archived && (blocked(target) || target["desired_state"] == "archived"))
     {
         return Err(ApiError::conflict("cloud_workspace_unavailable"));
     }
@@ -91,7 +95,11 @@ impl RuntimeControl {
             });
         let target: Value = sqlx::query_scalar("SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1 AND account_id=$2")
             .bind(&request.workspace_id).bind(owner).fetch_optional(&self.pool).await?.ok_or_else(||ApiError::not_found("cloud_workspace_not_found"))?;
-        target_owner(&source, &target)?;
+        target_owner_for(
+            &source,
+            &target,
+            matches!(request.action, Action::ArchiveThread { .. }),
+        )?;
         // Organization targets must recheck the originating actor against their own policy.
         let target_access = self
             .scope_access(&request.workspace_id, Some(&actor), request.is_mutation())
@@ -618,5 +626,19 @@ mod database_tests {
             .await
             .unwrap();
         admin.close().await;
+    }
+}
+
+#[cfg(test)]
+mod archive_retry_tests {
+    use super::*;
+    #[test]
+    fn archive_retries_can_reach_the_canonical_lifecycle_receipt() {
+        let source = json!({"account_id":"owner"});
+        let mut target = json!({"account_id":"owner","state":"archived","desired_state":"archived","request_config":{"commandDeliveryMode":zuse_protocol::cloud_task_commands::MODE,"rustCommandAdmissionVersion":zuse_protocol::cloud_task_commands::VERSION,"rustCommandMailboxEnabled":true,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC}});
+        assert!(target_owner(&source, &target).is_err());
+        assert!(target_owner_for(&source, &target, true).is_ok());
+        target["desired_state"] = json!("deleted");
+        assert!(target_owner_for(&source, &target, true).is_err());
     }
 }
