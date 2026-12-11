@@ -1121,12 +1121,6 @@ impl Composer {
         if self.native_cloud_target().is_some() {
             return None;
         }
-        // A remote computer this workspace can't reach: its cached chats stay
-        // readable, and Retry tries it once more. Nothing retries on its own.
-        // A held message's row already says the computer is away.
-        if state.computer_offline() && self.pending_held_send(cx).is_some() {
-            return None;
-        }
         // A cloud computer that went to sleep: say so, and offer Wake (the
         // same resume a cloud chat's Wake asks for). Not a refusal.
         if state.computer_asleep() {
@@ -1147,11 +1141,19 @@ impl Composer {
                     })
                     .into_any_element()
             };
-            return Some(
-                TrayPill::new("tray-computer-asleep", "Sleeping")
-                    .glyph(icons::MOON)
-                    .action(action),
-            );
+            let mut pill = TrayPill::new("tray-computer-asleep", "Sleeping")
+                .glyph(icons::MOON)
+                .action(action);
+            if let Some(error) = state.computer_wake_error() {
+                pill = pill.subtitle(error.to_owned());
+            }
+            return Some(pill);
+        }
+        // A remote computer this workspace can't reach: its cached chats stay
+        // readable, and Retry tries it once more. Nothing retries on its own.
+        // A held message's row already says the computer is away.
+        if state.computer_offline() && self.pending_held_send(cx).is_some() {
+            return None;
         }
         if state.computer_offline() {
             let theme = Theme::of(cx);
