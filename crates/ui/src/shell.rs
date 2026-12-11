@@ -19355,7 +19355,7 @@ impl Shell {
     ) {
         self.shortcuts_panel_open = false;
         self.chat(cx)
-            .transcript
+            .transcript()
             .clone()
             .update(cx, |t, cx| t.close_find(cx));
         match kind {
@@ -19375,7 +19375,7 @@ impl Shell {
             "shortcuts" => self.shortcuts_panel_open = true,
             _ => self
                 .chat(cx)
-                .composer
+                .composer()
                 .clone()
                 .update(cx, |c, cx| c.fixture_editing_visual(kind, window, cx)),
         }
@@ -19515,6 +19515,10 @@ impl ChatSurface {
 
 #[cfg(feature = "browser-fixture")]
 impl Shell {
+    pub fn fixture_open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_open_model_picker(window, cx));
+    }
+
     /// Opens a composer menu (review routes `<page>/access-menu`,
     /// `<page>/device-menu`, `<page>/project-menu`) or Cmd+K
     /// (`<page>/palette-menu`); `new/…` starts on the new-chat canvas.
@@ -19590,7 +19594,7 @@ impl Shell {
             self.set_surfaces_open(false, cx);
             self.fixture_seed_transcript(true, cx);
             self.chat(cx)
-                .transcript
+                .transcript()
                 .clone()
                 .update(cx, |transcript, cx| transcript.fixture_open_outline(cx));
         }
@@ -19888,13 +19892,13 @@ impl Shell {
                 self.fixture_seed_transcript(false, cx);
             }
             self.chat(cx)
-                .composer
+                .composer()
                 .clone()
                 .update(cx, |composer, cx| composer.fixture_seed_trays(kind, cx));
             // `tray-queue` also shows the jump-to-latest pill above the tray.
             if kind == "queue" {
                 self.chat(cx)
-                    .transcript
+                    .transcript()
                     .clone()
                     .update(cx, |transcript, cx| transcript.fixture_show_jump_button(cx));
             }
@@ -19921,7 +19925,7 @@ impl Shell {
             self.fixture_reset_panels(cx);
             self.set_surfaces_open(false, cx);
             self.chat(cx)
-                .transcript
+                .transcript()
                 .clone()
                 .update(cx, |transcript, cx| {
                     transcript.fixture_image_generation(status, cx)
@@ -20071,7 +20075,7 @@ impl Shell {
             // `:transcript-fork` opens the Fork menu on the hovered reply.
             if variant == "transcript-fork" {
                 self.chat(cx)
-                    .transcript
+                    .transcript()
                     .clone()
                     .update(cx, |transcript, cx| transcript.fixture_fork_menu("a1", cx));
             }

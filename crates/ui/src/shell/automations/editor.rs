@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use zuse_engine::registry::HarnessDescriptor;
 use zuse_protocol::{ChatConfig, HarnessId, Model, SandboxLevel};
 
+mod cloud_project;
 mod options;
 mod triggers;
 
@@ -29,7 +30,6 @@ enum Field {
     Name,
     Description,
     Prompt,
-    CloudProject,
     Rate,
     Concurrency,
     Trigger(u64),
@@ -103,7 +103,6 @@ pub(super) struct Editor {
     name: Entity<ComposerInput>,
     description: Entity<ComposerInput>,
     prompt: Entity<ComposerInput>,
-    cloud_project: Entity<ComposerInput>,
     rate: Entity<ComposerInput>,
     concurrency: Entity<ComposerInput>,
     triggers: Vec<TriggerDraft>,
@@ -157,6 +156,13 @@ fn form_errors(config: &a::AutomationConfig) -> BTreeMap<String, String> {
     }
     if config.prompt.trim().is_empty() {
         errors.insert("prompt".into(), "Describe what the agent should do.".into());
+    }
+    if config
+        .cloud_machine
+        .as_ref()
+        .is_some_and(|machine| machine.project_id.trim().is_empty())
+    {
+        errors.insert("cloudProject".into(), "Choose a cloud project.".into());
     }
     if config.triggers.is_empty() {
         errors.insert("triggers".into(), "Add at least one trigger.".into());
@@ -557,17 +563,6 @@ impl Shell {
             &mut subs,
             cx,
         );
-        let cloud_project = self.automation_input(
-            "Cloud project ID",
-            true,
-            c.cloud_machine
-                .as_ref()
-                .map(|m| m.project_id.as_str())
-                .unwrap_or(""),
-            Field::CloudProject,
-            &mut subs,
-            cx,
-        );
         let rate = self.automation_input(
             "50",
             true,
@@ -615,7 +610,6 @@ impl Shell {
             name,
             description,
             prompt,
-            cloud_project,
             rate,
             concurrency,
             triggers,
@@ -685,12 +679,6 @@ impl Shell {
             Field::Name => e.config.name = text(&e.name),
             Field::Description => e.config.description = text(&e.description),
             Field::Prompt => e.config.prompt = text(&e.prompt),
-            Field::CloudProject => {
-                let project = text(&e.cloud_project).trim().to_owned();
-                if let Some(machine) = e.config.cloud_machine.as_mut() {
-                    machine.project_id = project;
-                }
-            }
             Field::Rate => e.config.rate_limit.count = text(&e.rate).trim().parse().unwrap_or(0),
             Field::Concurrency => {
                 e.config.queue.max_concurrency = text(&e.concurrency).trim().parse().unwrap_or(0)
@@ -872,12 +860,21 @@ impl Shell {
     }
 
     /// Runs on: a new cloud agent for each run.
-    fn set_automation_cloud(&mut self, cx: &mut Context<Self>) {
-        self.update_editor(cx, |e, cx| {
+    pub(super) fn set_automation_cloud(&mut self, cx: &mut Context<Self>) {
+        if self
+            .automations
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.config.cloud_machine.is_some())
+        {
+            return;
+        }
+        let project = self.default_automation_cloud_project(cx);
+        self.update_editor(cx, |e, _| {
             e.config.cloud_machine = Some(a::AutomationCloudMachine {
-                project_id: e.cloud_project.read(cx).text().trim().to_owned(),
+                project_id: project.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
                 provider_id: "boxd".into(),
-                base_ref: "main".into(),
+                base_ref: project.map(|p| p.branch).unwrap_or_else(|| "main".into()),
             });
             // A cloud agent always starts fresh in its own machine.
             e.config.worktree = false;
@@ -1082,6 +1079,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = Theme::of(cx).clone();
+        self.resolve_automation_cloud_project(cx);
         let editor = self.automations.editor.as_mut()?;
         if std::mem::take(&mut editor.focus_pending) {
             window.focus(&editor.name.focus_handle(cx), cx);
@@ -1300,7 +1298,7 @@ impl Shell {
         let config = editor.config.clone();
         let device = editor.device.clone();
         let project = editor.project.clone();
-        let cloud_project = editor.cloud_project.clone();
+        let cloud_project_error = editor.shown("cloudProject");
         let existing = config.action == a::AutomationAction::ExistingSession;
         let machine = config.cloud_machine.clone();
 
@@ -1308,13 +1306,12 @@ impl Shell {
         let runs_on = self.render_runs_on(theme, cx);
         cells.push(c::field(theme, "Runs on", runs_on, None).into_any_element());
         cells.push(if machine.is_some() {
-            c::field(
-                theme,
-                "Cloud project",
-                c::input_frame(theme, &cloud_project, false),
-                None,
-            )
-            .into_any_element()
+            let picker = self.render_automation_cloud_project(theme, cx);
+            c::field(theme, "Cloud project", picker, None)
+                .when_some(cloud_project_error, |el, error| {
+                    el.child(c::field_error(theme, error))
+                })
+                .into_any_element()
         } else if existing {
             div().into_any_element()
         } else {
