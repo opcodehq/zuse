@@ -4,7 +4,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,6 +136,25 @@ impl AccountBroker {
                             .collect(),
                     );
                 }
+                // Replaying an attempt after visible text/thinking would append a
+                // second answer to the same segment. Only retry before output.
+                let emitted = Arc::new(AtomicBool::new(false));
+                let text = portable.text.clone();
+                let seen = emitted.clone();
+                portable.text = Arc::new(move |delta| {
+                    if !delta.is_empty() {
+                        seen.store(true, Ordering::Release);
+                    }
+                    text(delta);
+                });
+                let thinking = portable.thinking.clone();
+                let seen = emitted.clone();
+                portable.thinking = Arc::new(move |delta| {
+                    if !delta.is_empty() {
+                        seen.store(true, Ordering::Release);
+                    }
+                    thinking(delta);
+                });
                 let result = tokio::select! {biased;_=input.cancel.cancelled()=>return Err(Error::Interrupted),result=self.host.request(&connection.id,portable)=>result};
                 match result {
                     Ok(result) => return Ok(result),
@@ -154,9 +176,16 @@ impl AccountBroker {
                         return Err(error);
                     }
                     Err(Error::Model { ref code, status })
-                        if status == Some(502)
-                            || status == Some(503)
-                            || code == "subscription_sharing_unavailable" =>
+                        if !emitted.load(Ordering::Acquire)
+                            && (matches!(status, Some(500 | 502 | 503 | 504))
+                                || matches!(
+                                    code.as_str(),
+                                    "subscription_sharing_unavailable"
+                                        | "model_connection_failed"
+                                        | "model_headers_timeout"
+                                        | "model_stream_timeout"
+                                        | "stream_interrupted"
+                                )) =>
                     {
                         if retry == 2 {
                             return Err(Error::Model {
