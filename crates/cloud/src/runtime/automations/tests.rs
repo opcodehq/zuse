@@ -1324,7 +1324,7 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
     use zuse_protocol::cloud_task_commands::ExecutionState;
     let f = Fixture::new().await;
     let t = now();
-    sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-alice','rust',1,0) ON CONFLICT DO NOTHING").execute(&f.control.pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_rust_control_owners SELECT 'workspace',workspace_id,'rust',(request_config->>'runtimeGeneration')::bigint,0 FROM api_cloud_workspaces WHERE workspace_id='ws-alice' ON CONFLICT DO NOTHING").execute(&f.control.pool).await.unwrap();
     let queue = |state: ExecutionState, command: &'static str| {
         let control = &f.control;
         async move {
