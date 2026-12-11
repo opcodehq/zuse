@@ -2,19 +2,29 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { UndoSlot } from "./undo-slot";
 
-test("expires after five seconds by default", () => {
+test("stays available until it is cleared", () => {
   const slot = new UndoSlot();
-  slot.remember(1000, () => {});
-  assert.equal(slot.available(5999), true);
-  assert.equal(slot.available(6000), false);
+  assert.equal(slot.available(), false);
+  slot.remember(() => {});
+  assert.equal(slot.available(), true);
+  slot.clear();
+  assert.equal(slot.available(), false);
 });
 
-test("stays available until cleared when it has no expiry", () => {
+test("take returns the action once and empties the slot", () => {
   const slot = new UndoSlot();
   let ran = 0;
-  slot.remember(1000, () => { ran++; }, Infinity);
-  assert.equal(slot.available(1_000_000), true);
-  slot.take(1_000_000)?.();
+  slot.remember(() => { ran++; });
+  slot.take()?.();
   assert.equal(ran, 1);
-  assert.equal(slot.available(1_000_001), false);
+  assert.equal(slot.take(), null);
+});
+
+test("a newer action replaces the older one", () => {
+  const slot = new UndoSlot();
+  const ran: string[] = [];
+  slot.remember(() => ran.push("old"));
+  slot.remember(() => ran.push("new"));
+  slot.take()?.();
+  assert.deepEqual(ran, ["new"]);
 });
