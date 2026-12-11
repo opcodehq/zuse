@@ -269,6 +269,12 @@ async fn every_account_table_is_deleted_or_kept_on_purpose() {
         .chain(RECORDS)
         .map(|(table, _)| *table)
         .chain(KEPT.iter().copied())
+        // These rows are removed only after their scoped R2 prefix is purged.
+        .chain([
+            "zuse_drive_items",
+            "zuse_drive_uploads",
+            "zuse_drive_versions",
+        ])
         .map(str::to_owned)
         .collect();
     let missing: Vec<_> = owned.difference(&listed).collect();
@@ -540,7 +546,7 @@ INSERT INTO api_cloud_workspace_usage(event_id,workspace_id,account_id,provider,
         f.text("SELECT waiting_on FROM zuse_rust_account_deletions")
             .await
             .as_deref(),
-        Some("sign-in,cloud-computers,images,settling")
+        Some("sign-in,cloud-computers,images,drive,settling")
     );
     assert_eq!(
         f.count("SELECT count(*) FROM api_devices WHERE account_id='user-alice'")
@@ -573,7 +579,7 @@ INSERT INTO api_cloud_workspace_usage(event_id,workspace_id,account_id,provider,
         f.text("SELECT waiting_on FROM zuse_rust_account_deletions")
             .await
             .as_deref(),
-        Some("cloud-computers,images")
+        Some("cloud-computers,images,drive")
     );
     assert_eq!(
         f.count("SELECT count(*) FROM zuse_rust_account_deletions WHERE completed_at IS NULL")
