@@ -91,7 +91,7 @@ async fn handle(
     axum::Json(reply).into_response()
 }
 /// No host toolchain, so the catalog holds only cloud phones whatever the machine has installed.
-struct NoLocalTools;
+pub(crate) struct NoLocalTools;
 #[async_trait::async_trait]
 impl Runner for NoLocalTools {
     async fn run(&self, program: &str, _: &[String], _: Duration) -> Result<Vec<u8>> {
@@ -107,8 +107,9 @@ async fn serve() -> (Simulators, Arc<Server>) {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new().fallback(handle).with_state(server.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let simulators = Simulators::new(Arc::new(NoLocalTools), Toolchain::default())
-        .with_revyl(revyl::Revyl::new(&base, "key").polling(Duration::from_millis(5)));
+    let simulators = Simulators::new(Arc::new(NoLocalTools), Toolchain::default()).with_own_phones(
+        Arc::new(zuse_revyl::Client::new(&base, "key").polling(Duration::from_millis(5))),
+    );
     (simulators, server)
 }
 fn target(id: &str) -> Target {
@@ -145,8 +146,12 @@ async fn cloud_phones_join_the_catalog_only_for_enabled_chats() {
     );
     assert_eq!(cloud[0].runtime, "iOS 26.2 · Revyl cloud");
     assert_eq!(
-        revyl::parse_id(IPHONE),
-        Some((Platform::Ios, "iPhone 16", "iOS 26.2"))
+        phones::parse_id(IPHONE),
+        Some(phones::Target {
+            platform: Platform::Ios,
+            model: "iPhone 16".into(),
+            os_version: "iOS 26.2".into()
+        })
     );
     simulators.state("chat").await;
     assert_eq!(
@@ -322,24 +327,29 @@ async fn failed_starts_are_reported_and_never_left_running() {
 
 #[test]
 fn ios_taps_follow_rotation_and_android_taps_use_pixels() {
-    let phone = |platform| revyl::Phone {
-        run: "run".into(),
-        session: String::new(),
+    let host: Arc<dyn phones::PhoneHost> =
+        Arc::new(zuse_revyl::Client::new("http://127.0.0.1:1", "key"));
+    let phone = |platform| phones::Phone {
+        host: host.clone(),
+        handle: phones::Handle {
+            id: "run".into(),
+            session: String::new(),
+        },
         platform,
         screen: Some((393, 852)),
         frame: None,
         last_tap: None,
     };
     assert_eq!(
-        revyl::tap_point(&phone(Platform::Ios), (2556, 1179), 1.0, 1.0),
+        phones::tap_point(&phone(Platform::Ios), (2556, 1179), 1.0, 1.0),
         (851, 392)
     );
     assert_eq!(
-        revyl::tap_point(&phone(Platform::Android), (1080, 2400), 0.5, 0.5),
+        phones::tap_point(&phone(Platform::Android), (1080, 2400), 0.5, 0.5),
         (540, 1200)
     );
-    assert_eq!(revyl::parse_id("revyl:web:x@y"), None);
-    assert_eq!(revyl::parse_id("android:Pixel_8"), None);
+    assert_eq!(phones::parse_id("revyl:web:x@y"), None);
+    assert_eq!(phones::parse_id("android:Pixel_8"), None);
 }
 
 #[tokio::test]

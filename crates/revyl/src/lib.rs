@@ -1,38 +1,44 @@
-//! Revyl cloud phones: hosted iOS simulators and Android emulators, billed while running.
-//! Every phone started here is stopped when its chat session ends; Revyl's idle timeout
-//! is the backstop when the host dies before it can stop one.
-use anyhow::{Context, Result, anyhow, bail, ensure};
+//! Revyl's device API: hosted iOS simulators and Android emulators, billed while running.
+//! Used directly by an execution host with its own Revyl key, and by Zuse cloud with the
+//! key of the account a phone bills to. A start that fails or is cancelled stops its phone;
+//! Revyl's idle timeout is the backstop when the caller dies first.
+use anyhow::{Context, Result, anyhow, bail};
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
-use zuse_protocol::simulators::{Device, Platform};
+pub use zuse_protocol::simulators::Platform;
 
-const PREFIX: &str = "revyl:";
 const DEFAULT_URL: &str = "https://backend.revyl.ai";
 const READY_TIMEOUT: Duration = Duration::from_secs(300);
-const IDLE_TIMEOUT_SECONDS: u64 = 600;
-pub(crate) const RUNTIME_SUFFIX: &str = " · Revyl cloud";
+/// Revyl stops a phone nobody has touched for this long.
+pub const IDLE_TIMEOUT_SECONDS: u64 = 600;
 
 #[derive(Clone)]
-pub(crate) struct Revyl {
+pub struct Client {
     http: reqwest::Client,
     base: String,
     key: String,
     poll: Duration,
 }
 
-/// A started phone. `screen` is the input space Revyl reports (iOS points, Android pixels).
+/// A model and OS version Revyl can start.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Phone {
-    pub run: String,
-    pub session: String,
+pub struct Target {
     pub platform: Platform,
-    pub screen: Option<(u32, u32)>,
-    pub frame: Option<(u32, u32)>,
-    pub last_tap: Option<(i64, i64)>,
+    pub model: String,
+    pub os_version: String,
 }
 
-impl Revyl {
+/// A running phone. `screen` is Revyl's input space (iOS points, Android pixels).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Started {
+    pub run: String,
+    pub session: String,
+    pub screen: Option<(u32, u32)>,
+}
+
+impl Client {
+    /// The execution host's own key (`REVYL_API_KEY`, optional `REVYL_API_URL`).
     pub fn from_env() -> Option<Self> {
         let key = std::env::var("REVYL_API_KEY")
             .ok()
@@ -42,6 +48,9 @@ impl Revyl {
             .filter(|u| !u.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_URL.into());
         Some(Self::new(&base, key.trim()))
+    }
+    pub fn with_key(key: &str) -> Self {
+        Self::new(DEFAULT_URL, key)
     }
     pub fn new(base: &str, key: &str) -> Self {
         Self {
@@ -54,7 +63,7 @@ impl Revyl {
             poll: Duration::from_secs(1),
         }
     }
-    #[cfg(test)]
+    /// Readiness poll interval; tests shorten it.
     pub fn polling(mut self, poll: Duration) -> Self {
         self.poll = poll;
         self
@@ -72,10 +81,7 @@ impl Revyl {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request
-            .send()
-            .await
-            .with_context(|| format!("Could not reach Revyl ({path})"))?;
+        let response = request.send().await.context("Could not reach Revyl")?;
         let status = response.status();
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
@@ -91,25 +97,38 @@ impl Revyl {
         serde_json::from_str(&text).context("Revyl returned invalid JSON")
     }
 
-    /// Every model and OS pair Revyl can start, as picker devices.
-    pub async fn devices(&self) -> Result<Vec<Device>> {
+    /// Every model and OS pair this account can start.
+    pub async fn targets(&self) -> Result<Vec<Target>> {
         let targets = self
             .json(Method::GET, "/api/v1/execution/device-targets", None)
             .await?;
         Ok(parse_targets(&targets))
     }
 
-    /// Starts a phone and returns once it accepts input. A phone that never becomes ready,
-    /// or whose start is cancelled, is stopped rather than left running.
-    pub async fn start(&self, platform: Platform, model: &str, runtime: &str) -> Result<Phone> {
+    /// Starts a phone and returns once it accepts input.
+    pub async fn start(&self, target: &Target) -> Result<Started> {
+        let begun = self.begin(target).await?;
+        let mut guard = StopOnDrop(self.clone(), Some(begun));
+        let screen = self.ready(&guard.1.as_ref().unwrap().run).await?;
+        let mut phone = guard.1.take().unwrap();
+        if target.platform == Platform::Ios && screen.is_none() {
+            self.stop_detached(phone);
+            bail!("Revyl did not report this iPhone's screen size, which taps need");
+        }
+        phone.screen = screen;
+        Ok(phone)
+    }
+    /// Requests a phone without waiting for it. The caller owns stopping it, including
+    /// when [`Client::ready`] fails.
+    pub async fn begin(&self, target: &Target) -> Result<Started> {
         let started = self
             .json(
                 Method::POST,
                 "/api/v1/execution/start_device",
                 Some(json!({
-                    "platform": platform_key(platform),
-                    "device_model": model,
-                    "os_version": runtime,
+                    "platform": platform_key(target.platform),
+                    "device_model": target.model,
+                    "os_version": target.os_version,
                     "idle_timeout_seconds": IDLE_TIMEOUT_SECONDS,
                 })),
             )
@@ -131,27 +150,15 @@ impl Revyl {
             .filter(safe_id)
             .unwrap_or_default()
             .to_owned();
-        let mut guard = StopOnDrop(
-            self.clone(),
-            Some(Phone {
-                run,
-                session,
-                platform,
-                screen: None,
-                frame: None,
-                last_tap: None,
-            }),
-        );
-        let screen = self.wait_ready(&guard.1.as_ref().unwrap().run).await?;
-        let mut phone = guard.1.take().unwrap();
-        ensure!(
-            platform != Platform::Ios || screen.is_some(),
-            "Revyl did not report this iPhone's screen size, which taps need"
-        );
-        phone.screen = screen;
-        Ok(phone)
+        Ok(Started {
+            run,
+            session,
+            screen: None,
+        })
     }
-    async fn wait_ready(&self, run: &str) -> Result<Option<(u32, u32)>> {
+    /// Waits until a begun phone accepts input and returns its input space.
+    pub async fn ready(&self, run: &str) -> Result<Option<(u32, u32)>> {
+        anyhow::ensure!(safe_id(&run), "Invalid phone run id");
         let deadline = Instant::now() + READY_TIMEOUT;
         let mut worker = false;
         let mut last = String::from("waiting for a phone");
@@ -223,6 +230,7 @@ impl Revyl {
         self.json(method, &Self::proxy(run, action), body).await
     }
     pub async fn screenshot(&self, run: &str) -> Result<Vec<u8>> {
+        anyhow::ensure!(safe_id(&run), "Invalid phone run id");
         let response = self
             .send(Method::GET, &Self::proxy(run, "screenshot"), None)
             .await?;
@@ -230,6 +238,8 @@ impl Revyl {
     }
     /// Runs a device action; Revyl reports refused actions as `success: false`.
     pub async fn act(&self, run: &str, action: &str, body: Option<Value>) -> Result<()> {
+        anyhow::ensure!(safe_id(&run), "Invalid phone run id");
+        anyhow::ensure!(ACTIONS.contains(&action), "Unsupported phone action");
         let reply = self.proxy_json(run, action, body).await?;
         if reply["success"] == false {
             bail!(
@@ -239,27 +249,33 @@ impl Revyl {
         }
         Ok(())
     }
-    pub async fn stop(&self, phone: &Phone) -> Result<()> {
-        let path = if phone.session.is_empty() {
-            format!("/api/v1/execution/device/status/cancel/{}", phone.run)
+    pub async fn stop(&self, run: &str, session: &str) -> Result<()> {
+        let path = if safe_id(&session) {
+            format!("/api/v1/execution/device/sessions/{session}/stop")
         } else {
-            format!("/api/v1/execution/device/sessions/{}/stop", phone.session)
+            anyhow::ensure!(safe_id(&run), "Invalid phone run id");
+            format!("/api/v1/execution/device/status/cancel/{run}")
         };
         self.send(Method::POST, &path, None).await?;
         Ok(())
     }
     /// Best effort for paths that cannot wait, such as shutdown and revoked consent.
-    pub fn stop_detached(&self, phone: Phone) {
+    pub fn stop_detached(&self, phone: Started) {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let revyl = self.clone();
+            let client = self.clone();
             runtime.spawn(async move {
-                let _ = revyl.stop(&phone).await;
+                let _ = client.stop(&phone.run, &phone.session).await;
             });
         }
     }
 }
 
-struct StopOnDrop(Revyl, Option<Phone>);
+/// Device actions a caller may proxy. Everything else (logs, app data, scripts) stays closed.
+pub const ACTIONS: [&str; 7] = [
+    "tap", "input", "go_home", "back", "swipe", "install", "launch",
+];
+
+struct StopOnDrop(Client, Option<Started>);
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         if let Some(phone) = self.1.take() {
@@ -268,30 +284,21 @@ impl Drop for StopOnDrop {
     }
 }
 
-pub(crate) fn is_cloud(id: &str) -> bool {
-    id.starts_with(PREFIX)
-}
-pub(crate) fn device_id(platform: Platform, model: &str, runtime: &str) -> String {
-    format!("{PREFIX}{}:{model}@{runtime}", platform_key(platform))
-}
-/// Returns the platform, model, and OS version encoded in a cloud device id.
-pub(crate) fn parse_id(id: &str) -> Option<(Platform, &str, &str)> {
-    let (platform, rest) = id.strip_prefix(PREFIX)?.split_once(':')?;
-    let platform = match platform {
-        "ios" => Platform::Ios,
-        "android" => Platform::Android,
-        _ => return None,
-    };
-    let (model, runtime) = rest.rsplit_once('@')?;
-    (!model.is_empty() && !runtime.is_empty()).then_some((platform, model, runtime))
-}
-fn platform_key(platform: Platform) -> &'static str {
+pub fn platform_key(platform: Platform) -> &'static str {
     match platform {
         Platform::Ios => "ios",
         Platform::Android => "android",
     }
 }
-fn safe_id(id: &&str) -> bool {
+pub fn parse_platform(key: &str) -> Option<Platform> {
+    match key {
+        "ios" => Some(Platform::Ios),
+        "android" => Some(Platform::Android),
+        _ => None,
+    }
+}
+/// Run and session ids are path segments, so only plain ids are accepted.
+pub fn safe_id(id: &&str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -308,44 +315,70 @@ fn detail(text: &str) -> String {
                 .find_map(|key| v[key].as_str().map(str::to_owned))
         })
         .unwrap_or_else(|| text.trim().to_owned());
-    let mut message: String = message.chars().take(300).collect();
+    let message: String = message.chars().take(300).collect();
     if message.is_empty() {
-        message = "no detail".into();
+        "no detail".into()
+    } else {
+        message
     }
-    message
 }
-pub(crate) fn parse_targets(targets: &Value) -> Vec<Device> {
-    let mut devices = Vec::new();
+pub fn parse_targets(targets: &Value) -> Vec<Target> {
+    let mut found = Vec::new();
     for platform in [Platform::Ios, Platform::Android] {
         let entry = &targets["platforms"][platform_key(platform)];
         let models = entry["available_models"].as_array().into_iter().flatten();
         for model in models.filter_map(Value::as_str) {
             let runtimes = entry["compatible_runtimes"][model].as_array();
             for runtime in runtimes.into_iter().flatten().filter_map(Value::as_str) {
-                devices.push(Device {
-                    id: device_id(platform, model, runtime),
-                    name: model.into(),
+                found.push(Target {
                     platform,
-                    runtime: format!("{runtime}{RUNTIME_SUFFIX}"),
-                    booted: false,
-                    serial: None,
-                    cloud: true,
+                    model: model.into(),
+                    os_version: runtime.into(),
                 });
             }
         }
     }
-    devices
+    sort_targets(&mut found);
+    found
 }
-/// Maps a normalized tap to Revyl's input space. iOS takes points, turned to match the
-/// frame after a rotation; Android takes screenshot pixels.
-pub(crate) fn tap_point(phone: &Phone, frame: (u32, u32), x: f64, y: f64) -> (i64, i64) {
-    let (width, height) = match (phone.platform, phone.screen) {
-        (Platform::Ios, Some((w, h))) if (w > h) != (frame.0 > frame.1) && frame.0 != frame.1 => {
-            (h, w)
-        }
-        (Platform::Ios, Some(screen)) => screen,
-        _ => frame,
+/// iOS first, then newest OS version, then model name.
+pub fn sort_targets(targets: &mut [Target]) {
+    let version = |s: &str| {
+        s.split(|c: char| !c.is_ascii_digit())
+            .filter_map(|n| n.parse::<u32>().ok())
+            .collect::<Vec<_>>()
     };
-    let scale = |v: f64, size: u32| (v * (f64::from(size) - 1.).max(0.)).round() as i64;
-    (scale(x, width), scale(y, height))
+    targets.sort_by(|a, b| {
+        (a.platform != Platform::Ios)
+            .cmp(&(b.platform != Platform::Ios))
+            .then_with(|| version(&b.os_version).cmp(&version(&a.os_version)))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn targets_sort_newest_first_and_ids_stay_plain() {
+        let targets = parse_targets(&json!({"platforms":{
+            "ios":{"available_models":["iPhone 16","iPhone 18 Pro"],"compatible_runtimes":{"iPhone 16":["iOS 26.2","iOS 18.5"],"iPhone 18 Pro":["iOS 27.0"]}},
+            "android":{"available_models":["Pixel 7"],"compatible_runtimes":{"Pixel 7":["Android 14"]}}}}));
+        let labels: Vec<_> = targets
+            .iter()
+            .map(|t| format!("{} {}", t.model, t.os_version))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "iPhone 18 Pro iOS 27.0",
+                "iPhone 16 iOS 26.2",
+                "iPhone 16 iOS 18.5",
+                "Pixel 7 Android 14"
+            ]
+        );
+        assert!(safe_id(&"run-1_a"));
+        assert!(!safe_id(&"../stop"));
+        assert!(!safe_id(&""));
+    }
 }
