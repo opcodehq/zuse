@@ -926,6 +926,7 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     for migration in [
         include_str!("../../../migrations/0091_drive.sql"),
         include_str!("../../../migrations/0093_zapper_drive.sql"),
+        include_str!("../../../migrations/0095_drive_cleanup_and_thread_delivery.sql"),
     ] {
         sqlx::raw_sql(migration)
             .execute(&f.control.pool)
@@ -1251,6 +1252,12 @@ async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn(
         .execute(&f.control.pool)
         .await
         .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/0095_drive_cleanup_and_thread_delivery.sql"
+    ))
+    .execute(&f.control.pool)
+    .await
+    .unwrap();
     let link = |coordinator: &str| ZapperThread {
         zapper_id: "release".into(),
         coordinator_chat_id: coordinator.into(),
@@ -1347,6 +1354,7 @@ async fn zapper_drive_containers_are_member_private_and_removed_members_lose_run
     for migration in [
         include_str!("../../../migrations/0091_drive.sql"),
         include_str!("../../../migrations/0093_zapper_drive.sql"),
+        include_str!("../../../migrations/0095_drive_cleanup_and_thread_delivery.sql"),
     ] {
         sqlx::raw_sql(migration)
             .execute(&f.control.pool)

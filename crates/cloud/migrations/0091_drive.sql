@@ -51,7 +51,6 @@ CREATE TABLE IF NOT EXISTS zuse_drive_uploads (
  created_by text NOT NULL,
  expires_at bigint NOT NULL,
  committed_version bigint,
- purge_attempt_at bigint,
  PRIMARY KEY(owner_id,upload_id)
 );
 CREATE INDEX IF NOT EXISTS zuse_drive_uploads_expired ON zuse_drive_uploads(expires_at) WHERE committed_version IS NULL;

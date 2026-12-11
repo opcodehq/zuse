@@ -8,7 +8,6 @@ CREATE TABLE IF NOT EXISTS zuse_rust_zapper_threads (
  zapper_id text NOT NULL,
  worker_chat text NOT NULL,
  name text NOT NULL,
- initial_delivery text NOT NULL,
  created_at bigint NOT NULL
 );
 CREATE INDEX IF NOT EXISTS zuse_rust_zapper_threads_parent ON zuse_rust_zapper_threads(parent_workspace);

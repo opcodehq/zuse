@@ -153,6 +153,12 @@ impl Fixture {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0095_drive_cleanup_and_thread_delivery.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         Self {
             admin,

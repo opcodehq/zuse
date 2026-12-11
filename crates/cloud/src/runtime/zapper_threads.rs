@@ -55,7 +55,7 @@ impl RuntimeControl {
         // Progress takes the same computer lock. Whichever wins, either the
         // live progress path or the backfill below records every ended turn.
         locked_workspace(&mut tx, child).await?;
-        sqlx::query("INSERT INTO zuse_rust_zapper_threads VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(child_workspace) DO NOTHING")
+        sqlx::query("INSERT INTO zuse_rust_zapper_threads(child_workspace,parent_workspace,coordinator_chat,zapper_id,worker_chat,name,initial_delivery,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(child_workspace) DO NOTHING")
             .bind(child)
             .bind(parent)
             .bind(&link.coordinator_chat_id)
