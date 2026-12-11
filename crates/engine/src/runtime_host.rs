@@ -473,7 +473,8 @@ impl NativeRuntimeHost {
         RpcReply::value(&reply)
     }
     /// Leave the selected workspace for the signed-in person's Personal space:
-    /// the local profile on this device. The caller holds the selection lock.
+    /// the profile this build opens with no workspace selected. The caller
+    /// holds the selection lock.
     async fn select_personal(&self) -> Result<RpcReply, RpcError> {
         let user = self
             .account
@@ -484,7 +485,12 @@ impl NativeRuntimeHost {
         self.account
             .clear_workspace_selection(&user)
             .map_err(|e| RpcError::Failed(e.to_string()))?;
-        let profile = EngineProfile::local(&self.config.data_dir)
+        // Personal is whatever this build boots into without a workspace
+        // selected: the development profile on dev builds, else the local one.
+        let profile = Engine::resolve_profile(&self.config, &self.auth, (self.scope)(&self.auth))
+            .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?
+            .map(Ok)
+            .unwrap_or_else(|| EngineProfile::local(&self.config.data_dir))
             .map_err(|e| RpcError::Failed(format!("Could not open Personal: {e}")))?;
         let key = profile.store_root().to_string_lossy().into_owned();
         self.discard_revoked_graph(&key).await;
@@ -724,7 +730,10 @@ mod tests {
             core,
             host_relay: std::sync::Mutex::new(None),
         };
-        let host = NativeRuntimeHost::new(config, auth, runtime).await.unwrap();
+        let host =
+            NativeRuntimeHost::new_with_scope(config, auth, runtime, |_| WorkspaceScope::Local)
+                .await
+                .unwrap();
         let old_key = host.foreground.lock().await.key.clone();
         let actor_lifetime = account.session_cancellation();
         account
