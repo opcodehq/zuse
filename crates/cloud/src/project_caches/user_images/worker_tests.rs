@@ -60,6 +60,7 @@ impl Database {
             include_str!("../../../tests/fixtures/legacy-catalog.sql"),
             include_str!("../../../tests/fixtures/projects.sql"),
             include_str!("../../../migrations/0009_computers.sql"),
+            include_str!("../../../migrations/0089_member_agent_connections.sql"),
             "ALTER TABLE cloud_managed_bases ADD COLUMN runtime_manifest jsonb",
             include_str!("../../../migrations/0023_managed_base_admission_lock.sql"),
             include_str!("../../../migrations/0031_machine_images.sql"),
