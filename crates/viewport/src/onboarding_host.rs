@@ -3,7 +3,7 @@
 //! computer), driving the same workspace card and cloud setup panel as
 //! Settings.
 use super::*;
-use crate::onboarding::{Event, Onboarding};
+use crate::onboarding::{Event, Onboarding, Step};
 
 /// Onboarding on this page: whether it is up, and whether it was finished
 /// or skipped through this session.
@@ -42,6 +42,11 @@ impl WorkspaceView {
                     {
                         this.account_action_error = None;
                         this.call(methods::CLOUD_ACCOUNT_SIGN_IN, json!({}));
+                    }
+                }
+                Event::SignOut => {
+                    if this.connected {
+                        this.call(methods::CLOUD_ACCOUNT_SIGN_OUT, json!({}));
                     }
                 }
                 Event::ConnectLinear => {
@@ -123,11 +128,30 @@ impl WorkspaceView {
         let status = self.cloud_account.clone();
         self.onboarding
             .update(cx, |view, cx| view.set_account(&status, cx));
+        // The first task is a dialog over the app instead.
+        if self.onboarding.read(cx).step() == Step::FirstTask {
+            return None;
+        }
         Some(
             div()
                 .size_full()
                 .child(self.onboarding.clone())
                 .into_any_element(),
+        )
+    }
+
+    /// The first task, as a dialog over the app.
+    pub(super) fn onboarding_overlay(&self, cx: &App) -> Option<AnyElement> {
+        (self.onboarding_route.open && self.onboarding.read(cx).step() == Step::FirstTask).then(
+            || {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .child(self.onboarding.clone())
+                    .into_any_element()
+            },
         )
     }
 }

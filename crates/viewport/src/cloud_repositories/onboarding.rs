@@ -3,6 +3,21 @@
 //! connected repositories for the first task, and the `StartChat` request
 //! the first task sends. The flow itself lives in `crate::onboarding`.
 use super::*;
+use crate::onboarding::look;
+
+/// Where GitHub stands for onboarding's Connect GitHub step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GithubStep {
+    /// The first GitHub read hasn't answered yet.
+    Loading,
+    /// This server has no GitHub App, or someone else manages it here.
+    Unavailable,
+    /// Nothing connected yet.
+    Connect,
+    /// A GitHub sign-in or install is under way.
+    Waiting,
+    Connected,
+}
 
 /// What this workspace's cloud setup already has, from loaded account state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,7 +77,258 @@ impl RepositoryPanel {
             })
             .collect()
     }
-    /// What is known about the machine image a first chat starts from.
+    /// Where GitHub stands, for onboarding's primary action.
+    pub fn github_step(&self) -> GithubStep {
+        if self.github_connected() {
+            return GithubStep::Connected;
+        }
+        if self.github_operation.is_some()
+            || self.pending.values().any(|p| p.kind == "github-install")
+        {
+            return GithubStep::Waiting;
+        }
+        match &self.github {
+            None => GithubStep::Loading,
+            Some(github) if !github.configured || !self.can_manage() => GithubStep::Unavailable,
+            Some(_) => GithubStep::Connect,
+        }
+    }
+    /// Starts connecting GitHub (installing the app) from onboarding.
+    pub fn connect_github(&mut self, cx: &mut Context<Self>) {
+        if !self.repository_busy() && self.can_manage() {
+            self.error = None;
+            self.call(
+                "github-install",
+                methods::CLOUD_GITHUB_INSTALL,
+                json!({}),
+                cx,
+            );
+            cx.notify();
+        }
+    }
+    /// Repositories ticked in onboarding's list and not yet added.
+    pub fn chosen_repositories(&self) -> usize {
+        let connected = self.connected_repositories();
+        self.selected
+            .iter()
+            .filter(|name| !connected.contains(&name.to_lowercase()))
+            .count()
+    }
+    /// Adds the ticked repositories.
+    pub fn add_chosen_repositories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let connected = self.connected_repositories();
+        let names: Vec<String> = self
+            .selected
+            .iter()
+            .filter(|name| !connected.contains(&name.to_lowercase()))
+            .cloned()
+            .collect();
+        self.add_repositories(names, window, cx);
+    }
+    /// Ticks a repository as onboarding's list does. For fixtures.
+    #[doc(hidden)]
+    pub fn fixture_choose(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.toggle_choice(name.to_owned(), cx);
+    }
+    /// Repositories are being added or the list is being read.
+    pub fn repositories_busy(&self) -> bool {
+        self.repository_busy() || !self.adding.is_empty()
+    }
+
+    /// Onboarding's Choose repositories section: a search field over one
+    /// card of repositories to tick, then how many are chosen and where
+    /// GitHub access is managed. Until GitHub is connected only its sign-in
+    /// progress shows; the step's primary button connects it.
+    pub(super) fn onboarding_repositories(&mut self, cx: &mut Context<Self>) -> Div {
+        let mut body = column().w_full().gap(px(12.));
+        if let Some(rows) = self.github_operation_rows(cx) {
+            body = body.child(look::card(vec![rows.into_any_element()]));
+        }
+        let Some(github) = self.github.as_ref().filter(|_| self.github_connected()) else {
+            match self.github.as_ref() {
+                Some(github) if !github.configured => {
+                    body = body.child(look::note(
+                        "GitHub isn't set up on this server yet. You can skip this for now.",
+                    ))
+                }
+                Some(_) if !self.can_manage() => {
+                    body = body.child(look::note(
+                        "An owner or admin connects GitHub for this workspace.",
+                    ))
+                }
+                _ => {}
+            }
+            if let Some(error) = &self.error {
+                body = body.child(look::error(error.clone()));
+            }
+            return body;
+        };
+        let query = self.search.read(cx).value(cx);
+        let connected = self.connected_repositories();
+        let mut repositories: Vec<&GithubRepository> = github
+            .repositories
+            .iter()
+            .filter(|r| {
+                query.trim().is_empty()
+                    || super::repository_palette::fuzzy(query.trim(), &r.name_with_owner).is_some()
+            })
+            .collect();
+        repositories.sort_by(|a, b| {
+            let added =
+                |r: &GithubRepository| connected.contains(&r.name_with_owner.to_lowercase());
+            added(b)
+                .cmp(&added(a))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+        });
+        let manage = github.installations.first().map(installation_url_for);
+        let total = github.repositories.len();
+        let can_manage = self.can_manage();
+        let mut rows = Vec::new();
+        for (index, repository) in repositories.iter().enumerate() {
+            let name = repository.name_with_owner.clone();
+            let key = name.to_lowercase();
+            let added = connected.contains(&key);
+            let adding = self.adding.contains(&key);
+            let chosen = added || self.selected.contains(&name);
+            let label = if adding {
+                "Adding…"
+            } else if added {
+                "Added"
+            } else if repository.is_private {
+                "Private"
+            } else {
+                ""
+            };
+            let toggle = name.clone();
+            rows.push(
+                div()
+                    .id(("onboarding-repository", index))
+                    .role(Role::CheckBox)
+                    .aria_label(SharedString::from(name.clone()))
+                    .aria_toggled(if chosen {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .tab_index(if added { -1 } else { 0 })
+                    .w_full()
+                    .h(px(44.))
+                    .flex_none()
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .when(index > 0, |v| v.border_t_1().border_color(look::hairline()))
+                    .when(!added && can_manage, |v| {
+                        v.cursor_pointer()
+                            .hover(|v| v.bg(s::frame_bg().opacity(0.6)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_choice(toggle.clone(), cx)
+                            }))
+                    })
+                    .child(look::checkbox(chosen, added))
+                    .child(icon("site-github").size(px(14.)).text_color(look::muted()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(look::text())
+                            .child(name),
+                    )
+                    .when(!label.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(look::muted())
+                                .child(label),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        let list = if rows.is_empty() {
+            look::card(vec![
+                div()
+                    .py(px(20.))
+                    .flex()
+                    .justify_center()
+                    .child(look::note(if total == 0 {
+                        "No repositories yet. Give Zuse access to some on GitHub."
+                    } else {
+                        "No repositories match."
+                    }))
+                    .into_any_element(),
+            ])
+        } else {
+            look::card(vec![
+                div()
+                    .id("onboarding-repository-list")
+                    .w_full()
+                    .max_h(px(352.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(rows)
+                    .into_any_element(),
+            ])
+        };
+        let chosen = self.chosen_repositories();
+        let summary = if chosen > 0 {
+            format!("{chosen} selected")
+        } else if !self.projects.is_empty() {
+            format!("{} added", self.projects.len())
+        } else {
+            String::new()
+        };
+        let loading = self.pending.values().any(|p| p.kind == "github");
+        body.child(
+            look::field()
+                .child(icon("magnifer").size(px(14.)).text_color(look::muted()))
+                .child(div().flex_1().min_w_0().child(self.search.clone())),
+        )
+        .child(list)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(12.))
+                .child(look::note(summary))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(4.))
+                        .when_some(manage, |v, url| {
+                            v.child(
+                                underlined(look::link(
+                                    "onboarding-manage-github",
+                                    "Manage GitHub access",
+                                ))
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                            )
+                        })
+                        .child(
+                            underlined(look::link(
+                                "onboarding-refresh-github",
+                                if loading {
+                                    "Checking GitHub…"
+                                } else {
+                                    "Check GitHub access again"
+                                },
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_repositories(cx))),
+                        ),
+                ),
+        )
+        .when_some(self.error.clone(), |v, error| v.child(look::error(error)))
+    }
+
     pub fn first_task_image(&self) -> ImageReadiness {
         self.image_readiness()
     }
@@ -85,4 +351,13 @@ pub struct StartChat {
     pub repository: Option<FirstChatRepository>,
     pub image: super::ImageReadiness,
     pub prompt: Option<String>,
+}
+
+fn installation_url_for(install: &zuse_protocol::cloud_projects::GithubInstallation) -> String {
+    super::presentation::installation_url(install)
+}
+
+/// The smaller, text-coloured links under the repository list.
+fn underlined(link: Stateful<Div>) -> Stateful<Div> {
+    link.text_size(px(13.)).text_color(look::text()).underline()
 }

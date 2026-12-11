@@ -608,6 +608,12 @@ impl RepositoryPanel {
         if self.usage_only {
             return self.render_storage(window, cx);
         }
+        // Onboarding draws its sections in its own look.
+        match self.onboarding_section() {
+            Some(CloudPage::Repositories) => return self.onboarding_repositories(cx),
+            Some(CloudPage::Agents) => return self.onboarding_agents(cx),
+            _ => {}
+        }
         match self.onboarding_section().unwrap_or(self.page) {
             CloudPage::All => {}
             CloudPage::Overview => {

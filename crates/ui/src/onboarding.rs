@@ -212,6 +212,7 @@ impl FirstRun {
     fn on_event(&mut self, event: &Event, cx: &mut Context<Self>) {
         match event {
             Event::SignIn => self.sign_in(cx),
+            Event::SignOut => self.sign_out(cx),
             Event::SetLocalAgent { harness, enabled } => self.set_harness(*harness, *enabled, cx),
             Event::AddFolder => cx.emit(Request::AddFolder),
             Event::ConnectLinear => cx.emit(Request::ConnectLinear),
@@ -301,6 +302,27 @@ impl FirstRun {
         }));
     }
 
+    /// Signs the account out; the account status then returns the flow to
+    /// sign-in.
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        let Some(engine) = crate::computers::local_engine(cx) else {
+            return;
+        };
+        let job = gpui_tokio::Tokio::spawn(cx, async move {
+            engine
+                .client()
+                .call_scoped(methods::CLOUD_ACCOUNT_SIGN_OUT, json!({}))
+                .await
+                .map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |_, _| {
+            if let Err(error) = job.await.unwrap_or_else(|e| Err(e.to_string())) {
+                tracing::warn!("onboarding sign-out failed: {error}");
+            }
+        })
+        .detach();
+    }
+
     fn load_harnesses(&mut self, cx: &mut Context<Self>) {
         let Some(engine) = self.engine(cx) else {
             return;
@@ -374,12 +396,14 @@ impl Render for FirstRun {
         let theme = Theme::of(cx).clone();
         zuse_viewport::palette::set_light(theme.appearance.is_light());
         let view = self.ensure_view(window, cx);
+        // The first task is a dialog over the app; every other step covers it.
+        let covers = view.read(cx).step() != Step::FirstTask;
         div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .bg(theme.bg)
+            .when(covers, |v| v.bg(theme.bg))
             .child(view)
             .into_any_element()
     }

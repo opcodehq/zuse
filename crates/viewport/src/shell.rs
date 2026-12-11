@@ -1673,6 +1673,9 @@ impl Render for WorkspaceView {
             .when(self.zappers.form.is_some(), |d| {
                 d.child(self.zapper_form(cx))
             })
+            .when_some(self.onboarding_overlay(cx), |d, onboarding| {
+                d.child(onboarding)
+            })
             .into_any_element()
     }
 }

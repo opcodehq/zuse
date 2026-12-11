@@ -9,7 +9,9 @@
 //! host already has (the workspace card, the cloud setup panel, Slack) and
 //! asks the host, through [`Event`], for what only it can do: start the
 //! browser sign-in, switch a local agent, pick a folder, connect Linear.
+mod art;
 mod flow;
+pub(crate) mod look;
 mod view;
 
 pub use flow::{Facts, Flow, Path, Step};

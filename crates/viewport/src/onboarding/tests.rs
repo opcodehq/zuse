@@ -1,5 +1,5 @@
 use super::*;
-use gpui::TestAppContext;
+use gpui::{AppContext as _, TestAppContext};
 use serde_json::json;
 
 fn desktop() -> Facts {
@@ -265,6 +265,65 @@ fn skipping_the_rest_finishes_without_a_chat(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(started.get(), 0);
+}
+
+/// Opens onboarding for a signed-in account whose workspace list is
+/// `workspaces` and no organization selected, and returns the step it lands on.
+fn landing_step(cx: &mut TestAppContext, workspaces: serde_json::Value) -> Step {
+    use crate::workspace_team::{Request, TeamCard};
+    cx.update(crate::initialize);
+    let window = cx.add_window(|window, cx| Onboarding::new(false, window, cx));
+    let team = window
+        .update(cx, |_, window, cx| cx.new(|cx| TeamCard::new(window, cx)))
+        .unwrap();
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(u64, &str)>::new()));
+    let seen = requests.clone();
+    cx.update(|cx| {
+        cx.subscribe(&team, move |_, request: &Request, _| {
+            seen.borrow_mut().push((request.id, request.method));
+        })
+        .detach();
+    });
+    team.update(cx, |card, cx| card.set_owner(Some(("u1".into(), None)), cx));
+    let replies: Vec<(u64, &str)> = requests.borrow().clone();
+    for (id, method) in replies {
+        let data = match method {
+            zuse_protocol::methods::CLOUD_WORKSPACE_LIST => {
+                json!({"workspaces": workspaces.clone(), "available": true})
+            }
+            _ => json!({"invitations": []}),
+        };
+        team.update(cx, |card, cx| {
+            card.receive(
+                id,
+                Ok(json!({"accountId": "u1", "organizationId": null, "data": data})),
+                cx,
+            )
+        });
+    }
+    window
+        .update(cx, |view, _, cx| {
+            view.set_team(Some(team.clone()), cx);
+            view.set_account(&json!({"user": {"id": "u1"}}), cx);
+            view.step()
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn a_legacy_personal_space_counts_as_a_workspace(cx: &mut TestAppContext) {
+    // The engine moves this space into its own workspace in the background,
+    // so onboarding never asks for a new one.
+    let step = landing_step(
+        cx,
+        json!([{"id": "personal", "name": "Personal", "legacy": true}]),
+    );
+    assert_eq!(step, Step::Repositories);
+}
+
+#[gpui::test]
+fn an_account_without_any_workspace_names_one(cx: &mut TestAppContext) {
+    assert_eq!(landing_step(cx, json!([])), Step::Workspace);
 }
 
 struct StartChatSeen {

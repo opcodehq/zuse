@@ -44,7 +44,7 @@ pub fn build_error_copy(code: &str) -> &'static str {
 pub fn phase_fraction(phase: &str) -> f32 {
     machine::build_fraction(phase)
 }
-pub use onboarding::{CloudSetup, FirstChatRepository, StartChat};
+pub use onboarding::{CloudSetup, FirstChatRepository, GithubStep, StartChat};
 gpui::actions!(
     cloud_setup_overlay,
     [CloseRepositoryPicker, CloseImageHistory, SaveChanges]

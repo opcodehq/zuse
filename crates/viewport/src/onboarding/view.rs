@@ -1,14 +1,16 @@
-//! The onboarding page: the step's form on the left and a quiet panel on
-//! the right, Back above the title, Skip beside the primary action. No
-//! stepper; each step says what it sets up and why.
+//! The onboarding page: a centred form column on the left (logo and Sign
+//! out above it; title, one or two lines of why, the step's content, one
+//! dark primary button, then Back and Skip) and a decorative panel on the
+//! right that hides on narrow windows. No stepper. The first task opens as
+//! a dialog over the app instead.
 use super::flow::{Facts, Flow, Path, Step};
+use super::{art, look};
 use crate::{
     assets::icon,
-    cloud_repositories::{CloudPage, FirstChatRepository, RepositoryPanel, StartChat},
-    cloud_settings::kit,
+    cloud_repositories::{CloudPage, FirstChatRepository, GithubStep, RepositoryPanel, StartChat},
     input::TextInput,
     palette, settings_style as s,
-    shell::{BG, BORDER, MUTED, TEXT, column, row},
+    shell::{BG, column, row},
     slack_settings::SlackPanel,
     workspace_team::TeamCard,
 };
@@ -27,6 +29,8 @@ pub enum Event {
     AddFolder,
     /// Start connecting the Linear plugin.
     ConnectLinear,
+    /// Sign the account out (`CLOUD_ACCOUNT_SIGN_OUT`).
+    SignOut,
     /// The flow is done (finished or skipped through). `pair_phone` asks the
     /// host to open Remote access next.
     Finished { pair_phone: bool },
@@ -91,31 +95,64 @@ pub struct LocalAgent {
 /// A first job to hand an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StarterTask {
+    /// The heading it is listed under.
+    pub group: &'static str,
+    pub glyph: &'static str,
     pub title: &'static str,
     pub detail: &'static str,
+    /// What comes back: "Write-up" or "Pull request".
+    pub tag: &'static str,
     pub prompt: &'static str,
 }
 
-pub const STARTER_TASKS: [StarterTask; 4] = [
+pub const STARTER_TASKS: [StarterTask; 6] = [
     StarterTask {
+        group: "Get to know it",
+        glyph: "folder-tree",
         title: "Explain this codebase",
-        detail: "A tour of the main parts and how they fit together.",
+        detail: "Maps the main parts, how they fit together and where to start reading.",
+        tag: "Write-up",
         prompt: "Give me a tour of this repository: the main parts, how they fit together, and where to start reading.",
     },
     StarterTask {
+        group: "Get to know it",
+        glyph: "dashboard-speed",
+        title: "Look over CI",
+        detail: "Finds the slow or flaky steps in your pipeline and explains each fix.",
+        tag: "Write-up",
+        prompt: "Review this repository's CI configuration. Find the slowest and flakiest steps and explain how to fix each one.",
+    },
+    StarterTask {
+        group: "Ship a fix",
+        glyph: "action-debug",
         title: "Find and fix a bug",
-        detail: "Track down a real bug, explain it and fix it with a test.",
+        detail: "Tracks down a real bug, fixes it and adds a test that proves it.",
+        tag: "Pull request",
         prompt: "Look for a real bug in this repository. Explain what goes wrong, then fix it and add a test that covers it.",
     },
     StarterTask {
+        group: "Ship a fix",
+        glyph: "document",
+        title: "Bring the README up to date",
+        detail: "Checks setup and usage against the code and fixes what's stale.",
+        tag: "Pull request",
+        prompt: "Read the README and the code, then update the README so its setup and usage steps are accurate.",
+    },
+    StarterTask {
+        group: "Ship a fix",
+        glyph: "action-test",
         title: "Add missing tests",
-        detail: "Cover an important part that has few tests today.",
+        detail: "Covers an important part that has few tests today, using your setup.",
+        tag: "Pull request",
         prompt: "Find an important part of this repository with little test coverage and add focused tests for it.",
     },
     StarterTask {
-        title: "Bring the README up to date",
-        detail: "Check setup and usage against the code and fix what's stale.",
-        prompt: "Read the README and the code, then update the README so its setup and usage steps are accurate.",
+        group: "Ship a fix",
+        glyph: "trash-bin-minimalistic",
+        title: "Clear out unused code",
+        detail: "Removes code and dependencies nothing uses, then runs your checks.",
+        tag: "Pull request",
+        prompt: "Find code and dependencies in this repository that nothing uses. Remove them, then run the checks to confirm nothing broke.",
     },
 ];
 
@@ -151,7 +188,7 @@ impl Onboarding {
     /// `desktop`: this computer's agents and folders can be set up here.
     pub fn new(desktop: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
-            TextInput::new("Workspace name", window, cx).with_single_line_metrics(14., 20.)
+            TextInput::new("Workspace name", window, cx).with_single_line_metrics(15., 22.)
         });
         let subscriptions = vec![
             cx.observe(&name, |_, _, cx| cx.notify()),
@@ -210,6 +247,12 @@ impl Onboarding {
     pub fn set_account(&mut self, status: &Value, cx: &mut Context<Self>) {
         let account = Account::from_status(status);
         if self.account != account {
+            // Signed out mid-flow: start again from sign-in.
+            if self.account.signed_in && !account.signed_in && self.flow.path() != Path::Local {
+                self.flow = Flow::default();
+                self.name_seeded = false;
+                self.create_own = false;
+            }
             self.account = account;
             self.sync(cx);
         }
@@ -386,51 +429,86 @@ impl Onboarding {
         self.sync(cx);
     }
 
-    /// The primary action's label and whether it can run now.
-    fn primary(&self, cx: &App) -> (String, bool) {
-        let setup = self
-            .repositories
-            .as_ref()
-            .map(|p| p.read(cx).cloud_setup())
-            .unwrap_or_default();
+    /// The primary action's label, whether it can run now and its glyph.
+    fn primary(&self, cx: &App) -> (String, bool, Option<&'static str>) {
+        let panel = self.repositories.as_ref().map(|p| p.read(cx));
+        let setup = panel.map(|p| p.cloud_setup()).unwrap_or_default();
         match self.flow.current() {
-            Step::SignIn if self.account.signing_in => ("Waiting for your browser…".into(), false),
-            Step::SignIn => ("Sign in with your browser".into(), true),
+            Step::SignIn if self.account.signing_in => {
+                ("Waiting for your browser…".into(), false, None)
+            }
+            Step::SignIn => ("Continue with your browser".into(), true, None),
             Step::Workspace => {
                 let busy = self.team.as_ref().is_some_and(|t| t.read(cx).busy());
                 match self.invitations(cx).first() {
                     Some(invitation) if !self.create_own => {
-                        (format!("Join {}", invitation.workspace), !busy)
+                        (format!("Join {}", invitation.workspace), !busy, None)
                     }
                     _ => (
                         if busy {
                             "Creating…".into()
                         } else {
-                            "Create workspace".into()
+                            "Continue".into()
                         },
                         !busy && !self.name.read(cx).value(cx).trim().is_empty(),
+                        None,
                     ),
                 }
             }
-            Step::Repositories => {
-                if setup.repositories > 0 || self.folder.is_some() {
-                    ("Continue".into(), true)
+            Step::Repositories if self.flow.path() == Path::Local => {
+                if self.folder.is_some() {
+                    ("Continue".into(), true, None)
                 } else {
-                    ("Add one to continue".into(), false)
+                    ("Add a folder to continue".into(), false, None)
+                }
+            }
+            Step::Repositories => {
+                let Some(panel) = panel else {
+                    return ("Continue".into(), self.folder.is_some(), None);
+                };
+                let chosen = panel.chosen_repositories();
+                let busy = panel.repositories_busy();
+                match panel.github_step() {
+                    _ if self.folder.is_some() && setup.repositories == 0 && chosen == 0 => {
+                        ("Continue".into(), true, None)
+                    }
+                    GithubStep::Connect => {
+                        ("Continue with GitHub".into(), true, Some("site-github"))
+                    }
+                    GithubStep::Waiting => {
+                        ("Waiting for GitHub…".into(), false, Some("site-github"))
+                    }
+                    GithubStep::Loading => ("Checking GitHub…".into(), false, None),
+                    GithubStep::Unavailable => ("Continue".into(), true, None),
+                    GithubStep::Connected if chosen > 0 => (
+                        if busy {
+                            "Adding…".into()
+                        } else if chosen == 1 {
+                            "Add 1 repository".into()
+                        } else {
+                            format!("Add {chosen} repositories")
+                        },
+                        !busy,
+                        None,
+                    ),
+                    GithubStep::Connected if setup.repositories > 0 => {
+                        ("Continue".into(), true, None)
+                    }
+                    GithubStep::Connected => ("Choose one to continue".into(), false, None),
                 }
             }
             Step::CloudAgents => {
                 if setup.agents {
-                    ("Continue".into(), true)
+                    ("Continue".into(), true, None)
                 } else {
-                    ("Connect one to continue".into(), false)
+                    ("Connect one to continue".into(), false, None)
                 }
             }
-            Step::FirstTask => ("Start task".into(), true),
-            Step::LocalAgents | Step::Anywhere => ("Continue".into(), true),
+            Step::FirstTask => ("Start task".into(), true, None),
+            Step::LocalAgents | Step::Anywhere => ("Continue".into(), true, None),
         }
     }
-    fn run_primary(&mut self, cx: &mut Context<Self>) {
+    fn run_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.flow.current() {
             Step::SignIn => cx.emit(Event::SignIn),
             Step::Workspace => match self.invitations(cx).first() {
@@ -440,6 +518,28 @@ impl Onboarding {
                 }
                 _ => self.create_workspace(cx),
             },
+            Step::Repositories if self.flow.path() != Path::Local => {
+                let Some(panel) = self.repositories.clone() else {
+                    return self.advance(cx);
+                };
+                let (step, chosen, added) = {
+                    let p = panel.read(cx);
+                    (
+                        p.github_step(),
+                        p.chosen_repositories(),
+                        p.cloud_setup().repositories,
+                    )
+                };
+                match step {
+                    GithubStep::Connect if !(self.folder.is_some() && added == 0) => {
+                        panel.update(cx, |p, cx| p.connect_github(cx))
+                    }
+                    GithubStep::Connected if chosen > 0 => {
+                        panel.update(cx, |p, cx| p.add_chosen_repositories(window, cx))
+                    }
+                    _ => self.advance(cx),
+                }
+            }
             Step::FirstTask => self.start_first_task(cx),
             _ => self.advance(cx),
         }
@@ -454,103 +554,31 @@ impl Onboarding {
 
 // ---- rendering ----
 
-fn title(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(24.))
-        .line_height(px(30.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette::rgb(TEXT))
-        .child(text.into())
-}
-
-fn lede(text: impl Into<SharedString>) -> Div {
-    div()
-        .max_w(px(440.))
-        .text_size(px(13.))
-        .line_height(px(19.))
-        .text_color(palette::rgb(MUTED))
-        .child(text.into())
-}
-
-fn note(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(12.))
-        .line_height(px(17.))
-        .text_color(palette::rgb(MUTED))
-        .child(text.into())
-}
-
-fn error(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(12.))
-        .line_height(px(17.))
-        .text_color(s::destructive_text())
-        .child(text.into())
-}
-
-fn link(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .cursor_pointer()
-        .text_size(px(12.))
-        .text_color(palette::rgb(MUTED))
-        .hover(|v| v.text_color(palette::rgb(TEXT)))
-        .child(label)
-}
-
-fn done_mark(text: impl Into<SharedString>) -> Div {
-    row()
-        .gap(px(6.))
-        .text_size(px(12.))
-        .text_color(palette::rgb(TEXT))
-        .child(icon("check-circle").size(px(14.)).text_color(kit::accent()))
-        .child(text.into())
-}
-
-fn radio(selected: bool) -> Div {
-    div()
-        .flex_none()
-        .size(px(14.))
-        .rounded_full()
-        .border_1()
-        .border_color(if selected {
-            kit::accent()
-        } else {
-            Hsla::from(palette::rgb(MUTED)).opacity(0.6)
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(selected, |v| {
-            v.child(div().size(px(6.)).rounded_full().bg(kit::accent()))
-        })
-}
-
-/// One inner card of rows, without a section title.
-fn rows(children: Vec<AnyElement>) -> Div {
-    s::frame().child(s::card().children(children))
+/// A row's trailing "Connect"-style button.
+fn row_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    look::small_button(id, label)
 }
 
 impl Onboarding {
     fn sign_in_body(&self, cx: &mut Context<Self>) -> Div {
         column()
-            .gap(px(14.))
-            .when(self.account.signing_in, |v| {
-                v.child(note(
-                    "Finish signing in in your browser. This page continues by itself.",
-                ))
-            })
-            .when_some(self.account.error.clone(), |v, e| v.child(error(e)))
+            .w_full()
+            .gap(px(12.))
+            .when_some(self.account.error.clone(), |v, e| v.child(look::error(e)))
+            .child(self.primary_button(cx))
+            .child(row().w_full().justify_center().child(look::note("or")))
             .child(
-                link(
+                look::secondary(
                     "onboarding-local",
                     "Use on this computer without an account",
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.use_locally(cx))),
             )
+            .when(self.account.signing_in, |v| {
+                v.child(div().pt(px(4.)).child(look::note(
+                    "Finish signing in in your browser. This page carries on by itself.",
+                )))
+            })
     }
 
     fn workspace_body(&self, cx: &mut Context<Self>) -> Div {
@@ -566,30 +594,34 @@ impl Onboarding {
             )
         };
         let invitations = self.invitations(cx);
-        let mut body = column().gap(px(14.));
+        let mut body = column().w_full().gap(px(12.));
         if !loaded {
-            return body.child(note("Checking for invitations…"));
+            return body.child(
+                row()
+                    .gap(px(8.))
+                    .child(look::spinner("onboarding-invitations", 14.))
+                    .child(look::note("Checking for invitations…")),
+            );
         }
         if !invitations.is_empty() && !self.create_own {
             let mut list = Vec::new();
             for (index, invitation) in invitations.iter().enumerate() {
                 let id = invitation.id.clone();
-                let join = kit::primary_button(
+                let join = row_button(
                     SharedString::from(format!("onboarding-join-{}", invitation.id)),
                     "Join",
-                    !busy,
                 )
                 .when(!busy, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| this.join(&id, cx)))
                 });
                 list.push(
-                    kit::row_item(
+                    look::list_row(
                         index == 0,
                         Some(
                             crate::workspace_team::avatar(
                                 &invitation.id,
                                 &invitation.workspace,
-                                28.,
+                                32.,
                             )
                             .into_any_element(),
                         ),
@@ -600,46 +632,49 @@ impl Onboarding {
                     .into_any_element(),
                 );
             }
-            body = body.child(rows(list)).child(
-                link("onboarding-create-own", "Create my own workspace instead").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.create_own = true;
-                        cx.notify();
-                    }),
-                ),
-            );
+            body = body
+                .child(look::card(list))
+                .child(self.primary_button(cx))
+                .child(
+                    look::link("onboarding-create-own", "Create my own workspace instead")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.create_own = true;
+                            cx.notify();
+                        })),
+                );
         } else {
-            body = body.child(
-                column().gap(px(6.)).child(note("Workspace name")).child(
-                    s::field()
-                        .h(px(36.))
-                        .max_w(px(420.))
-                        .child(div().flex_1().child(self.name.clone())),
-                ),
-            );
+            body = body
+                .child(look::field().child(div().flex_1().min_w_0().child(self.name.clone())))
+                .child(self.primary_button(cx));
             if !invitations.is_empty() {
                 body = body.child(
-                    link("onboarding-back-to-invites", "Join an invitation instead").on_click(
-                        cx.listener(|this, _, _, cx| {
+                    look::link("onboarding-back-to-invites", "Join an invitation instead")
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.create_own = false;
                             cx.notify();
-                        }),
-                    ),
+                        })),
                 );
             }
         }
-        body.when_some(failure, |v, e| v.child(error(e)))
+        body.when_some(failure, |v, e| v.child(look::error(e)))
     }
 
     fn local_agents_body(&self, cx: &mut Context<Self>) -> Div {
-        let mut body = column().gap(px(12.));
+        let mut body = column().w_full().gap(px(12.));
         match &self.local_agents {
-            None => body = body.child(note("Looking for agents on this computer…")),
-            Some(Err(e)) => body = body.child(error(e.clone())),
+            None => {
+                body = body.child(
+                    row()
+                        .gap(px(8.))
+                        .child(look::spinner("onboarding-local-agents", 14.))
+                        .child(look::note("Looking for agents on this computer…")),
+                )
+            }
+            Some(Err(e)) => body = body.child(look::error(e.clone())),
             Some(Ok(agents)) => {
                 let installed: Vec<&LocalAgent> = agents.iter().filter(|a| a.installed).collect();
                 if installed.is_empty() {
-                    body = body.child(note(
+                    body = body.child(look::note(
                         "No agent CLIs found yet. Install Claude Code, Codex or another agent, then turn it on in Settings → Agents.",
                     ));
                 } else {
@@ -663,12 +698,13 @@ impl Onboarding {
                                         enabled: !enabled,
                                     })
                                 }))
-                                .child(kit::row_item(
+                                .child(look::list_row(
                                     index == 0,
                                     Some(
-                                        icon(crate::shell::provider_icon(&id))
-                                            .size(px(18.))
-                                            .into_any_element(),
+                                        look::tile(
+                                            icon(crate::shell::provider_icon(&id)).size(px(16.)),
+                                        )
+                                        .into_any_element(),
                                     ),
                                     agent.name.clone(),
                                     status,
@@ -686,11 +722,11 @@ impl Onboarding {
                                 .into_any_element(),
                         );
                     }
-                    body = body.child(rows(list));
+                    body = body.child(look::card(list));
                 }
                 let missing = agents.iter().filter(|a| !a.installed).count();
                 if missing > 0 {
-                    body = body.child(note(format!(
+                    body = body.child(look::note(format!(
                         "{missing} more can be installed later from Settings → Agents."
                     )));
                 }
@@ -701,36 +737,36 @@ impl Onboarding {
 
     fn folder_row(&self, first: bool, cx: &mut Context<Self>) -> AnyElement {
         let trailing = match &self.folder {
-            Some(name) => done_mark(format!("{name} added")).into_any_element(),
-            None => kit::quiet_button("onboarding-add-folder", "Choose folder")
+            Some(name) => look::connected(format!("{name} added")).into_any_element(),
+            None => row_button("onboarding-add-folder", "Choose folder")
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::AddFolder)))
                 .into_any_element(),
         };
-        kit::row_item(
+        look::list_row(
             first,
-            Some(kit::icon_tile("folder", 28.).into_any_element()),
-            "Add a folder on this computer",
-            "Agents work on it here, with your local tools.",
+            Some(look::glyph_tile("folder").into_any_element()),
+            "A folder on this computer",
+            "Agents work on it here, with your local tools",
             Some(trailing),
         )
         .into_any_element()
     }
 
     fn repositories_body(&self, cx: &mut Context<Self>) -> Div {
-        let mut body = column().gap(px(14.));
+        let mut body = column().w_full().gap(px(12.));
         if self.flow.path() != Path::Local
             && let Some(panel) = &self.repositories
         {
             body = body.child(panel.clone());
         }
         if self.desktop {
-            body = body.child(rows(vec![self.folder_row(true, cx)]));
+            body = body.child(look::card(vec![self.folder_row(true, cx)]));
         }
         body
     }
 
     fn cloud_agents_body(&self) -> Div {
-        let mut body = column().gap(px(14.));
+        let mut body = column().w_full();
         if let Some(panel) = &self.repositories {
             body = body.child(panel.clone());
         }
@@ -741,15 +777,15 @@ impl Onboarding {
         let mut list = Vec::new();
         if crate::slack_settings::SHOW_SLACK_SETTINGS && self.slack.is_some() {
             list.push(
-                kit::row_item(
+                look::list_row(
                     true,
-                    Some(kit::icon_tile("chat-round-line", 28.).into_any_element()),
+                    Some(look::tile(img("icons/slack-mark.svg").size(px(16.))).into_any_element()),
                     "Slack",
-                    "Mention Zuse in a channel to start a cloud task.",
+                    "Start cloud tasks from a channel",
                     Some(
-                        kit::quiet_button(
+                        row_button(
                             "onboarding-slack",
-                            if self.slack_open { "Hide" } else { "Set up" },
+                            if self.slack_open { "Hide" } else { "Connect" },
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.slack_open = !this.slack_open;
@@ -762,9 +798,9 @@ impl Onboarding {
             );
         }
         let linear = if self.linear_started {
-            note("Finish in your browser").into_any_element()
+            look::note("Finish in your browser").into_any_element()
         } else {
-            kit::quiet_button("onboarding-linear", "Connect")
+            row_button("onboarding-linear", "Connect")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.linear_started = true;
                     cx.emit(Event::ConnectLinear);
@@ -773,50 +809,27 @@ impl Onboarding {
                 .into_any_element()
         };
         list.push(
-            kit::row_item(
+            look::list_row(
                 list.is_empty(),
                 Some(
-                    img("plugin-icons/linear.app")
-                        .size(px(28.))
-                        .rounded(px(7.))
+                    look::tile(img("plugin-icons/linear.app").size(px(18.)).rounded(px(4.)))
                         .into_any_element(),
                 ),
                 "Linear",
-                "Agents read and update your issues.",
+                "Hand issues to agents",
                 Some(linear),
-            )
-            .into_any_element(),
-        );
-        list.push(
-            kit::row_item(
-                false,
-                Some(kit::icon_tile("dither-send", 28.).into_any_element()),
-                "Phone",
-                "Follow and answer your agents from the Zuse mobile app.",
-                Some(
-                    s::toggle(
-                        "onboarding-phone",
-                        self.pair_phone,
-                        "Pair my phone after setup",
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pair_phone = !this.pair_phone;
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                ),
             )
             .into_any_element(),
         );
         if !self.desktop {
             list.push(
-                kit::row_item(
+                look::list_row(
                     false,
-                    Some(kit::icon_tile("dither-monitor", 28.).into_any_element()),
+                    Some(look::glyph_tile("laptop").into_any_element()),
                     "Desktop app",
-                    "Run agents on your own computer, with your local tools.",
+                    "Run agents on your own computer",
                     Some(
-                        kit::quiet_button("onboarding-desktop", "Download")
+                        row_button("onboarding-desktop", "Download")
                             .on_click(|_, _, cx| cx.open_url("https://www.zuse.sh"))
                             .into_any_element(),
                     ),
@@ -824,11 +837,39 @@ impl Onboarding {
                 .into_any_element(),
             );
         }
+        list.push(
+            look::list_row(
+                false,
+                Some(look::glyph_tile("smartphone").into_any_element()),
+                "Phone",
+                "Follow and answer agents from the Zuse app",
+                Some(if self.pair_phone {
+                    div()
+                        .id("onboarding-phone")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pair_phone = false;
+                            cx.notify();
+                        }))
+                        .child(look::connected("After setup"))
+                        .into_any_element()
+                } else {
+                    row_button("onboarding-phone", "Pair")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pair_phone = true;
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                }),
+            )
+            .into_any_element(),
+        );
         column()
-            .gap(px(14.))
-            .child(rows(list))
+            .w_full()
+            .gap(px(12.))
+            .child(look::card(list))
             .when(self.pair_phone, |v| {
-                v.child(note(
+                v.child(look::note(
                     "Remote access opens when you finish, with a code to scan.",
                 ))
             })
@@ -838,20 +879,224 @@ impl Onboarding {
             )
     }
 
-    fn first_task_body(&self, cx: &mut Context<Self>) -> Div {
+    fn heading(&self, cx: &App) -> (String, &'static str) {
+        let github = self
+            .repositories
+            .as_ref()
+            .map(|p| p.read(cx).github_step())
+            .unwrap_or(GithubStep::Connected);
+        match self.flow.current() {
+            Step::SignIn => (
+                "Sign in to Zuse".into(),
+                "Your workspace, repositories and agents follow you to every computer.",
+            ),
+            Step::Workspace => match self.invitations(cx).first() {
+                Some(invitation) if !self.create_own => (
+                    format!("Join {}", invitation.workspace),
+                    "You were invited. Join to work with your team's repositories and agents.",
+                ),
+                _ => (
+                    "Name your workspace".into(),
+                    "Your team, repositories and agents live here. You can rename it any time.",
+                ),
+            },
+            Step::LocalAgents => (
+                "Agents on this computer".into(),
+                "Turn on the agents you want to use. Their logins stay on this computer.",
+            ),
+            Step::Repositories if self.flow.path() == Path::Local => (
+                "Add a project".into(),
+                "Pick a folder on this computer for agents to work in.",
+            ),
+            Step::Repositories if github != GithubStep::Connected => (
+                "Connect GitHub".into(),
+                "Agents work in their own cloud computer and only see the repositories you pick.",
+            ),
+            Step::Repositories => (
+                "Choose repositories".into(),
+                "Agents can work on these. Add more any time in Settings.",
+            ),
+            Step::CloudAgents => (
+                "Bring your AI subscriptions".into(),
+                "Run cloud agents on the plans you already pay for. Logins on this computer aren't touched.",
+            ),
+            Step::Anywhere => (
+                "Work from anywhere".into(),
+                "Agents get more done when they're where you already work.",
+            ),
+            Step::FirstTask => (
+                "Give your agent its first job".into(),
+                "It opens as a new chat you can edit before sending.",
+            ),
+        }
+    }
+
+    fn primary_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (label, enabled, glyph) = self.primary(cx);
+        look::primary("onboarding-primary", label, enabled, glyph).when(enabled, |b| {
+            b.on_click(cx.listener(|this, _, window, cx| this.run_primary(window, cx)))
+        })
+    }
+
+    /// Back on the left and Skip on the right, as quiet text.
+    fn back_and_skip(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let facts = self.facts(cx);
+        let step = self.flow.current();
+        let back = self.flow.can_go_back(&facts);
+        // Sign-in's skip is the "without an account" button.
+        let skip = step.skippable() && step != Step::SignIn;
+        (back || skip).then(|| {
+            row()
+                .w_full()
+                .justify_between()
+                .child(if back {
+                    look::link("onboarding-back", "Back")
+                        .child(icon("arrow-left").size(px(14.)).text_color(look::muted()))
+                        .flex_row_reverse()
+                        .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                })
+                .when(skip, |v| {
+                    v.child(
+                        look::link("onboarding-skip", "Skip")
+                            .on_click(cx.listener(|this, _, _, cx| this.skip(cx))),
+                    )
+                })
+        })
+    }
+
+    /// Logo and wordmark on the left; Sign out on the right when signed in.
+    fn top_bar(&self, cx: &mut Context<Self>) -> Div {
+        row()
+            .w_full()
+            .h(px(72.))
+            .flex_none()
+            .px(px(32.))
+            .justify_between()
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(icon("zuse-logo").size(px(22.)).text_color(look::text()))
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(look::text())
+                            .child("Zuse"),
+                    ),
+            )
+            .when(self.account.signed_in, |v| {
+                v.child(
+                    look::link("onboarding-sign-out", "Sign out")
+                        .text_size(px(13.))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::SignOut))),
+                )
+            })
+    }
+
+    /// The step's form: title, why, content, the primary action, then Back
+    /// and Skip.
+    fn form(&self, cx: &mut Context<Self>) -> Div {
+        let (heading, summary) = self.heading(cx);
+        let step = self.flow.current();
+        // Sign-in and the workspace step place the primary button inside
+        // their content, beside the field it submits.
+        let inline_primary = matches!(step, Step::SignIn | Step::Workspace);
+        let body = match step {
+            Step::SignIn => self.sign_in_body(cx),
+            Step::Workspace => self.workspace_body(cx),
+            Step::LocalAgents => self.local_agents_body(cx),
+            Step::Repositories => self.repositories_body(cx),
+            Step::CloudAgents => self.cloud_agents_body(),
+            Step::Anywhere => self.anywhere_body(cx),
+            Step::FirstTask => column(),
+        };
+        column()
+            .w_full()
+            .max_w(px(look::FORM_WIDTH))
+            .child(look::title(heading))
+            .child(div().pt(px(6.)).child(look::subtitle(summary)))
+            .child(div().pt(px(24.)).child(body))
+            .when(!inline_primary, |v| {
+                v.child(div().pt(px(16.)).child(self.primary_button(cx)))
+            })
+            .when_some(self.back_and_skip(cx), |v, row| {
+                v.child(div().pt(px(20.)).child(row))
+            })
+    }
+
+    /// The first task: grouped cards in a dialog over the app.
+    fn first_task_dialog(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let repositories = self.first_task_repositories(cx);
         let chosen = self
             .repository
             .clone()
             .filter(|id| repositories.iter().any(|r| &r.project_id == id))
             .or_else(|| repositories.first().map(|r| r.project_id.clone()));
-        let mut body = column().gap(px(14.));
-        if !repositories.is_empty() {
-            let mut list = Vec::new();
-            for (index, repository) in repositories.iter().take(5).enumerate() {
+        let chosen_name = repositories
+            .iter()
+            .find(|r| Some(&r.project_id) == chosen.as_ref())
+            .map(|r| r.display_name.clone());
+        let subtitle = match &chosen_name {
+            Some(name) => row()
+                .flex_wrap()
+                .gap(px(4.))
+                .child(look::note("It works on"))
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(icon("site-github").size(px(13.)).text_color(look::text()))
+                        .child(
+                            div()
+                                .font_family("Geist Mono")
+                                .text_size(px(12.))
+                                .text_color(look::text())
+                                .child(name.clone()),
+                        ),
+                )
+                .child(look::note(
+                    "in a cloud computer while you look around, then reports back.",
+                )),
+            None => row().child(look::note(
+                "It opens as a new chat you can edit before sending.",
+            )),
+        };
+        let mut card = look::dialog_card(640.)
+            .id("onboarding-first-task")
+            .role(Role::Dialog)
+            .aria_label("Give your agent its first job")
+            .max_h(px(
+                (f32::from(window.viewport_size().height) - 48.).max(320.)
+            ))
+            .overflow_y_scroll()
+            .p(px(20.))
+            .child(
+                row()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .line_height(px(26.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(look::text())
+                            .child("Give your agent its first job"),
+                    )
+                    .child(
+                        look::close_button("onboarding-first-task-close")
+                            .on_click(cx.listener(|this, _, _, cx| this.skip(cx))),
+                    ),
+            )
+            .child(div().pt(px(4.)).child(subtitle));
+        if repositories.len() > 1 {
+            let mut chips = row().flex_wrap().gap(px(6.)).pt(px(12.));
+            for repository in repositories.iter().take(6) {
                 let selected = chosen.as_deref() == Some(repository.project_id.as_str());
                 let id = repository.project_id.clone();
-                list.push(
+                chips = chips.child(
                     div()
                         .id(SharedString::from(format!(
                             "onboarding-repo-{}",
@@ -861,245 +1106,236 @@ impl Onboarding {
                         .aria_label(SharedString::from(repository.display_name.clone()))
                         .aria_selected(selected)
                         .tab_index(0)
+                        .h(px(26.))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(13.))
+                        .border_1()
+                        .border_color(if selected {
+                            look::ink()
+                        } else {
+                            look::hairline()
+                        })
                         .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(if selected {
+                            look::text()
+                        } else {
+                            look::muted()
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.repository = Some(id.clone());
                             cx.notify();
                         }))
-                        .child(kit::row_item(
-                            index == 0,
-                            Some(icon("folder").size(px(14.)).into_any_element()),
-                            repository.display_name.clone(),
-                            "",
-                            Some(radio(selected).into_any_element()),
-                        ))
-                        .into_any_element(),
+                        .child(repository.display_name.clone()),
                 );
             }
-            body = body.child(note("Repository")).child(rows(list));
+            card = card.child(chips);
         }
-        let mut cards = Vec::new();
+        let mut groups: Vec<(&'static str, Vec<usize>)> = Vec::new();
         for (index, task) in STARTER_TASKS.iter().enumerate() {
-            let selected = index == self.task;
-            cards.push(
-                div()
-                    .id(("onboarding-task", index))
-                    .role(Role::RadioButton)
-                    .aria_label(task.title)
-                    .aria_selected(selected)
-                    .tab_index(0)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.task = index;
-                        cx.notify();
-                    }))
-                    .child(kit::row_item(
-                        index == 0,
-                        None,
-                        task.title,
-                        task.detail,
-                        Some(radio(selected).into_any_element()),
-                    ))
-                    .into_any_element(),
-            );
+            match groups.iter_mut().find(|(name, _)| *name == task.group) {
+                Some((_, tasks)) => tasks.push(index),
+                None => groups.push((task.group, vec![index])),
+            }
         }
-        body.child(note("Task")).child(rows(cards))
-    }
-
-    fn heading(&self, cx: &App) -> (String, &'static str) {
-        let setup = self
-            .repositories
-            .as_ref()
-            .map(|p| p.read(cx).cloud_setup())
-            .unwrap_or_default();
-        match self.flow.current() {
-            Step::SignIn => (
-                "Sign in to Zuse".into(),
-                "Your workspace, repositories and agents follow you to every computer and the browser.",
-            ),
-            Step::Workspace => match self.invitations(cx).first() {
-                Some(invitation) if !self.create_own => (
-                    format!("Join {}", invitation.workspace),
-                    "You were invited. Join to work with your team's repositories and agents.",
-                ),
-                _ => (
-                    "Name your workspace".into(),
-                    "Your projects, repositories and agents live here. You can rename it any time.",
-                ),
-            },
-            Step::LocalAgents => (
-                "Agents on this computer".into(),
-                "Turn on the agent CLIs you want to use. Their logins stay on this computer.",
-            ),
-            Step::Repositories if self.flow.path() == Path::Local => (
-                "Add a project".into(),
-                "Pick a folder on this computer for agents to work in.",
-            ),
-            Step::Repositories if !setup.github => (
-                "Connect GitHub".into(),
-                "Connect the GitHub account or organization your repositories live in.",
-            ),
-            Step::Repositories => (
-                "Choose repositories".into(),
-                "Agents can check out, commit to and open pull requests on the repositories you pick.",
-            ),
-            Step::CloudAgents => (
-                "Bring your AI subscriptions".into(),
-                "Cloud computers sign in with your own Claude, Codex or Grok account for this workspace. Logins on this computer aren't touched.",
-            ),
-            Step::Anywhere => (
-                "Work from anywhere".into(),
-                "Start and follow agents from the tools you already use.",
-            ),
-            Step::FirstTask => (
-                "Give your agent its first job".into(),
-                "Pick a starter task. It opens as a new chat you can edit before sending.",
-            ),
+        for (group, tasks) in groups {
+            let mut grid = column()
+                .gap(px(4.))
+                .p(px(4.))
+                .rounded(px(12.))
+                .bg(s::frame_bg());
+            for pair in tasks.chunks(2) {
+                let mut line = row().items_stretch().gap(px(4.));
+                for &index in pair {
+                    line = line.child(self.task_card(index, cx));
+                }
+                if pair.len() == 1 {
+                    line = line.child(div().flex_1());
+                }
+                grid = grid.child(line);
+            }
+            card = card
+                .child(
+                    div()
+                        .pt(px(16.))
+                        .pb(px(6.))
+                        .px(px(2.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(look::muted())
+                        .child(group),
+                )
+                .child(grid);
         }
-    }
-
-    fn glyph(&self) -> &'static str {
-        match self.flow.current() {
-            Step::SignIn => "zuse-logo",
-            Step::Workspace => "dither-cloud",
-            Step::LocalAgents => "dither-term",
-            Step::Repositories => "dither-branch",
-            Step::CloudAgents => "dither-key",
-            Step::Anywhere => "dither-plug",
-            Step::FirstTask => "dither-send",
-        }
-    }
-
-    fn footer(&self, cx: &mut Context<Self>) -> Div {
-        let (label, enabled) = self.primary(cx);
-        let step = self.flow.current();
-        // Sign-in's skip is the quiet "without an account" link.
-        let skip = step.skippable() && step != Step::SignIn;
-        row()
-            .gap(px(8.))
-            .pt(px(8.))
-            .child(
-                kit::primary_button("onboarding-primary", label, enabled).when(enabled, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.run_primary(cx)))
-                }),
-            )
-            .when(skip, |v| {
-                v.child(
-                    kit::quiet_button("onboarding-skip", "Skip")
+        card = card.child(
+            row()
+                .pt(px(20.))
+                .justify_end()
+                .gap(px(16.))
+                .child(
+                    look::link("onboarding-first-task-skip", "Skip")
                         .on_click(cx.listener(|this, _, _, cx| this.skip(cx))),
                 )
-            })
-    }
-
-    /// The decorative half: the step's glyph on a soft wash.
-    fn panel(&self) -> Div {
+                .child(
+                    look::primary("onboarding-start-task", "Start task", true, None)
+                        .w_auto()
+                        .h(px(34.))
+                        .px(px(14.))
+                        .text_size(px(13.))
+                        .on_click(cx.listener(|this, _, _, cx| this.start_first_task(cx))),
+                ),
+        );
         div()
-            .flex_1()
-            .h_full()
-            .min_w_0()
-            .border_l_1()
-            .border_color(palette::rgb(BORDER))
-            .bg(linear_gradient(
-                160.,
-                linear_color_stop(kit::accent().opacity(0.10), 0.),
-                linear_color_stop(Hsla::from(palette::rgb(BG)).opacity(0.), 0.7),
-            ))
+            .id("onboarding-first-task-scrim")
+            .occlude()
+            .size_full()
+            .bg(look::scrim())
             .flex()
             .items_center()
             .justify_center()
+            .p(px(24.))
+            .child(card)
+            .into_any_element()
+    }
+
+    fn task_card(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let task = STARTER_TASKS[index];
+        let selected = index == self.task;
+        div()
+            .id(("onboarding-task", index))
+            .role(Role::RadioButton)
+            .aria_label(task.title)
+            .aria_selected(selected)
+            .tab_index(0)
+            .flex_1()
+            .min_w_0()
+            .p(px(12.))
+            .rounded(px(9.))
+            .border_1()
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .cursor_pointer()
+            .map(|v| {
+                if selected {
+                    v.bg(look::surface())
+                        .border_color(look::hairline())
+                        .shadow(vec![BoxShadow {
+                            color: hsla(0., 0., 0., 0.06),
+                            offset: point(px(0.), px(1.)),
+                            blur_radius: px(3.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                } else {
+                    v.border_color(gpui::transparent_black())
+                        .hover(|v| v.bg(look::surface().opacity(0.5)))
+                }
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.task = index;
+                cx.notify();
+            }))
             .child(
-                div()
-                    .size(px(132.))
-                    .rounded(px(32.))
-                    .bg(s::frame_bg())
-                    .border_1()
-                    .border_color(palette::rgb(BORDER))
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                icon(task.glyph)
+                    .mt(px(2.))
+                    .size(px(15.))
+                    .text_color(look::text()),
+            )
+            .child(
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(3.))
                     .child(
-                        icon(self.glyph())
-                            .size(px(56.))
-                            .text_color(palette::rgb(TEXT)),
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(look::text())
+                            .child(task.title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(look::muted())
+                            .line_clamp(2)
+                            .child(task.detail),
+                    )
+                    .child(
+                        row().pt(px(6.)).child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(s::frame_bg())
+                                .border_1()
+                                .border_color(look::hairline())
+                                .text_size(px(11.))
+                                .text_color(look::muted())
+                                .child(task.tag),
+                        ),
                     ),
             )
+            .child(look::checkbox(selected, false))
+            .into_any_element()
     }
 }
 
 impl Render for Onboarding {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (heading, summary) = self.heading(cx);
-        let facts = self.facts(cx);
-        let body = match self.flow.current() {
-            Step::SignIn => self.sign_in_body(cx),
-            Step::Workspace => self.workspace_body(cx),
-            Step::LocalAgents => self.local_agents_body(cx),
-            Step::Repositories => self.repositories_body(cx),
-            Step::CloudAgents => self.cloud_agents_body(),
-            Step::Anywhere => self.anywhere_body(cx),
-            Step::FirstTask => self.first_task_body(cx),
-        };
-        let back = self.flow.can_go_back(&facts).then(|| {
-            row()
-                .id("onboarding-back")
-                .role(Role::Button)
-                .aria_label("Back")
-                .tab_index(0)
-                .cursor_pointer()
-                .gap(px(4.))
-                .text_size(px(12.))
-                .text_color(palette::rgb(MUTED))
-                .hover(|v| v.text_color(palette::rgb(TEXT)))
-                .child(icon("arrow-left").size(px(13.)))
-                .child("Back")
-                .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
-        });
-        let wide = window.viewport_size().width > px(900.);
-        let form = column()
-            .id("onboarding-form")
-            .flex_none()
-            .w(if wide { relative(0.55) } else { relative(1.) })
-            .h_full()
-            .overflow_y_scroll()
-            .px(px(if wide { 64. } else { 28. }))
-            .pt(px(56.))
-            .pb(px(40.))
-            .child(
-                row()
-                    .h(px(24.))
-                    .justify_between()
-                    .child(
-                        icon("zuse-logo")
-                            .size(px(20.))
-                            .text_color(palette::rgb(TEXT)),
-                    )
-                    .children(back),
-            )
-            .child(
-                column()
-                    .max_w(px(560.))
-                    .pt(px(48.))
-                    .gap(px(20.))
-                    .child(
-                        column()
-                            .gap(px(8.))
-                            .child(title(heading))
-                            .child(lede(summary)),
-                    )
-                    .child(body)
-                    .child(self.footer(cx)),
-            );
-        div()
+        let root = div()
             .id("onboarding")
             .key_context("Onboarding")
             .role(Role::Dialog)
             .aria_label("Set up Zuse")
             .occlude()
             .size_full()
-            .flex()
-            .bg(palette::rgb(BG))
-            .text_color(palette::rgb(TEXT))
-            .child(form)
-            .when(wide, |v| v.child(self.panel()))
+            .text_color(look::text());
+        if self.flow.current() == Step::FirstTask {
+            return root.child(self.first_task_dialog(window, cx));
+        }
+        let wide = window.viewport_size().width > px(960.);
+        let page = palette::rgb(BG);
+        let form = column()
+            .flex_none()
+            .w(if wide { relative(0.5) } else { relative(1.) })
+            .h_full()
+            .min_w_0()
+            .child(self.top_bar(cx))
+            .child(
+                div()
+                    .id("onboarding-form")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .min_h(relative(1.))
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .px(px(if wide { 48. } else { 24. }))
+                            .pt(px(24.))
+                            .pb(px(96.))
+                            .child(self.form(cx)),
+                    ),
+            );
+        root.flex().bg(page).child(form).when(wide, |v| {
+            v.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .py(px(12.))
+                    .pr(px(12.))
+                    .child(art::panel(16., page.into())),
+            )
+        })
     }
 }

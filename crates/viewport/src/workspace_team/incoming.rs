@@ -1,5 +1,6 @@
 use super::*;
 use crate::cloud_settings::kit;
+use zuse_protocol::workspace_account::WorkspaceId;
 
 #[derive(Default)]
 pub(super) struct Invitations {
@@ -43,9 +44,21 @@ impl TeamCard {
     pub fn workspace_choices_loaded(&self) -> bool {
         (self.incoming.loaded || self.incoming.error.is_some()) && self.workspaces_loaded
     }
-    /// A workspace is selected for this account.
+    /// A workspace is selected for this account, or it still works in its
+    /// legacy personal space, which the engine moves into a workspace of its
+    /// own in the background. Either way there is nothing to name.
     pub fn has_workspace(&self) -> bool {
-        self.selected_id().is_some()
+        self.selected_id().is_some() || self.in_legacy_personal()
+    }
+    /// No organization is selected and the workspace list reports the
+    /// account's legacy personal space (`{"id":"personal","legacy":true}`).
+    fn in_legacy_personal(&self) -> bool {
+        self.selected_id().is_none()
+            && self.workspaces.iter().any(|row| {
+                row["legacy"] == true
+                    || row["id"].as_str().and_then(WorkspaceId::parse)
+                        == Some(WorkspaceId::LegacyPersonal)
+            })
     }
     /// False once the server reports workspaces are turned off.
     pub fn workspaces_available(&self) -> bool {

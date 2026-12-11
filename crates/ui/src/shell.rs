@@ -20592,7 +20592,7 @@ impl Shell {
 
     pub fn fixture_appshots_transcript_start(&self, cx: &mut Context<Self>) {
         self.chat(cx)
-            .transcript
+            .transcript()
             .clone()
             .update(cx, |t, cx| t.fixture_appshots_start(cx));
     }
