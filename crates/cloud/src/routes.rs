@@ -52,6 +52,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
+pub(crate) use workspace_models::scoped as workspace_scoped;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -258,6 +259,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 || state.store.computers.is_some()
                 || state.store.plugins.is_some()
                 || state.store.provider_connections.is_some()
+                || state.store.inference.is_some()
             {
                 vec![Method::GET, Method::POST, Method::PUT, Method::DELETE]
             } else {
@@ -267,6 +269,8 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .allow_headers([
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
+            header::HeaderName::from_static("x-zuse-request-id"),
+            header::HeaderName::from_static("x-zuse-chat-id"),
             header::HeaderName::from_static("dpop"),
             header::HeaderName::from_static("x-zuse-workspace"),
             header::HeaderName::from_static("x-zuse-device-id"),
@@ -573,6 +577,22 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .route(
             "/v1/cloud/projects/{id}",
             axum::routing::delete(project_remove),
+        )
+        .route("/v1/inference/models", get(crate::inference::models))
+        .route(
+            "/v1/inference/responses",
+            post(crate::inference::responses)
+                .layer(DefaultBodyLimit::max(crate::inference::BODY_LIMIT)),
+        )
+        // A team workspace's members spend its pooled credits.
+        .route(
+            "/v1/workspaces/{organization}/inference/models",
+            get(crate::inference::workspace_models),
+        )
+        .route(
+            "/v1/workspaces/{organization}/inference/responses",
+            post(crate::inference::workspace_responses)
+                .layer(DefaultBodyLimit::max(crate::inference::BODY_LIMIT)),
         )
         .route("/v1/billing/entitlements", get(entitlements))
         .route("/v1/billing/portal", post(billing_portal))
@@ -4602,6 +4622,8 @@ mod http_compression_and_etag_tests {
             devices: None,
             plugins: None,
             provider_connections: None,
+            inference_writer: None,
+            inference: None,
             phones: None,
             images: None,
             github: None,

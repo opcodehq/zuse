@@ -176,6 +176,7 @@ pub(crate) const RECORDS: &[(&str, &str)] = &[
 #[cfg(test)]
 const KEPT: &[&str] = &[
     // Money: charges, usage and what was paid for, kept for tax and disputes.
+    "zuse_inference_requests",
     "api_entitlements",
     "api_stripe_customers",
     "api_stripe_subscription_migrations",

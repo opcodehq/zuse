@@ -285,14 +285,9 @@ impl Pickers {
         if self.row_is_selected(&row, cx) {
             return true;
         }
-        if self.selection(cx).harness != Some(harness) {
-            if self.harness_locked(cx) {
-                return false;
-            }
-            self.pick_harness(harness, cx);
+        if !self.pick_model_row(&row, cx) {
+            return false;
         }
-        self.pick_row_account(&row, cx);
-        self.pick_model(model.to_owned(), cx);
         self.follow_row(harness, model, row.account_id.as_deref(), cx);
         self.row_is_selected(&row, cx)
     }
@@ -401,7 +396,8 @@ impl Pickers {
         let harness = detail.row.harness;
         let model_id: SharedString = detail.row.model.id.clone().into();
         let label: SharedString = detail.row.model.label.clone().into();
-        let (path, tint) = harness_brand_icon(harness);
+        let group = super::ModelGroup::of(harness, &detail.row.model);
+        let (path, tint) = group.icon();
         let divider = || div().h(px(1.)).flex_none().bg(theme.border.opacity(0.5));
         let way = self.way_label(&detail.row, cx);
         let provider_name: SharedString = if harness == HarnessId::ClaudeProxy && way.is_some() {
@@ -456,7 +452,10 @@ impl Pickers {
                             .truncate()
                             .text_size(crate::typography::text_xs())
                             .text_color(theme.text_muted)
-                            .child(provider_name),
+                            .child(match group {
+                                super::ModelGroup::Maker(maker) => SharedString::from(maker.name()),
+                                super::ModelGroup::Agent(_) => provider_name,
+                            }),
                     )
                     .when_some(card_note(&detail.row), |el, note| el.tip(note)),
             );
@@ -489,6 +488,38 @@ impl Pickers {
                             .child(way),
                     ),
             );
+        }
+        if super::is_billed_by_zuse(&detail.row.model.id) {
+            let line = |name: &'static str, value: SharedString| {
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .text_size(crate::typography::text_xs())
+                    .child(div().flex_none().text_color(theme.text_muted).child(name))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.text)
+                            .child(value),
+                    )
+            };
+            if let Some(price) = detail.row.model.description.clone() {
+                body = body.child(line("Price", price.into()));
+            }
+            body = body.child(line("Billing", "Zuse cloud credits".into()));
+            // Credits stand in for a plan the user could connect instead.
+            let maker = super::ModelMaker::of(&detail.row.model.id, &detail.row.model.label);
+            if let Some(plan) = maker.subscription() {
+                body = body.child(
+                    div()
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(format!("Connect {plan} to use your own plan instead.")),
+                );
+            }
         }
         if let Some(effort) = detail.effort.as_ref() {
             let current = effort

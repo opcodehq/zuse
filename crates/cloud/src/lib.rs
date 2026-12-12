@@ -68,6 +68,7 @@ pub mod provider_connections;
 pub mod github;
 
 pub mod images;
+pub mod inference;
 
 #[cfg(feature = "hosted-browser")]
 pub mod hosted_browser;

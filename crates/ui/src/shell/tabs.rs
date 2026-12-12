@@ -1030,6 +1030,7 @@ impl ChatSurface {
                         .to_owned()
                         .into(),
                     brand: chat.config.as_ref().map(crate::pickers::chat_provider),
+                    model: chat.config.as_ref().and_then(|c| c.model.clone()),
                     working,
                     background,
                 }
@@ -1095,10 +1096,12 @@ impl Shell {
                     .or_else(|| chat.last_message_preview.clone())
                     .unwrap_or_else(|| "Side chat".into())
                     .into();
-                let brand = chat
-                    .config
-                    .as_ref()
-                    .map(|c| crate::pickers::harness_brand_icon(crate::pickers::chat_provider(c)));
+                let brand = chat.config.as_ref().map(|c| {
+                    crate::pickers::agent_brand_icon(
+                        crate::pickers::chat_provider(c),
+                        c.model.as_deref(),
+                    )
+                });
                 let id = chat.id;
                 let rename = self.rename_input_for(&id, ChatRenameSurface::Tab);
                 let (open_id, menu_id, rename_id) = (id.clone(), id.clone(), id.clone());

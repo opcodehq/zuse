@@ -644,6 +644,7 @@ struct ModelRowsKey {
     rail: ModelRail,
     scope: Option<HarnessId>,
     account: Option<String>,
+    maker: Option<ModelMaker>,
     effective: Option<HarnessId>,
     locked: bool,
     catalog_rev: u64,
@@ -726,6 +727,86 @@ enum SettingScope {
     Tray,
     Card,
 }
+
+/// Models served through the Zuse cloud and charged to the account's shared
+/// credits, as opposed to a subscription or the user's own key.
+pub(crate) fn is_billed_by_zuse(model: &str) -> bool {
+    model.starts_with("managed/")
+}
+
+pub(crate) use zuse_protocol::model_maker::ModelMaker;
+
+/// How the picker lists a row. Models the Zuse agent or Claude Code runs are
+/// listed by who makes them; every other agent keeps its own group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ModelGroup {
+    Maker(ModelMaker),
+    Agent(HarnessId),
+}
+
+impl ModelGroup {
+    pub(crate) fn of(harness: HarnessId, model: &Model) -> Self {
+        match harness {
+            HarnessId::ClaudeCode => Self::Maker(ModelMaker::Claude),
+            HarnessId::Zuse => Self::Maker(ModelMaker::of(&model.id, &model.label)),
+            other => Self::Agent(other),
+        }
+    }
+
+    pub(crate) fn name(self, harness_name: &SharedString) -> SharedString {
+        match self {
+            Self::Maker(maker) => maker.name().into(),
+            Self::Agent(_) => harness_name.clone(),
+        }
+    }
+
+    pub(crate) fn icon(self) -> (&'static str, Option<gpui::Hsla>) {
+        match self {
+            Self::Maker(maker) => maker_brand_icon(maker),
+            Self::Agent(harness) => harness_brand_icon(harness),
+        }
+    }
+}
+
+/// The mark a chat wears: the Zuse agent's chats show their model's maker,
+/// every other agent its own mark.
+pub(crate) fn agent_brand_icon(
+    harness: HarnessId,
+    model: Option<&str>,
+) -> (&'static str, Option<gpui::Hsla>) {
+    match model.filter(|_| harness == HarnessId::Zuse) {
+        Some(model) => {
+            let label = known_model_label(model).unwrap_or_default();
+            maker_brand_icon(ModelMaker::of(model, &label))
+        }
+        None => harness_brand_icon(harness),
+    }
+}
+
+/// A model maker's mark, tinted like its own brand where it has a colour.
+pub(crate) fn maker_brand_icon(maker: ModelMaker) -> (&'static str, Option<gpui::Hsla>) {
+    match maker {
+        ModelMaker::Claude => (
+            crate::icons::CLAUDE_MARK,
+            Some(crate::icons::claude_brand()),
+        ),
+        ModelMaker::OpenAi => (crate::icons::OPENAI_MARK, None),
+        ModelMaker::Grok => (crate::icons::GROK_MARK, None),
+        ModelMaker::Gemini => (crate::icons::GEMINI_MARK, Some(gpui::rgb(0x4285f4).into())),
+        ModelMaker::DeepSeek => (
+            crate::icons::DEEPSEEK_MARK,
+            Some(gpui::rgb(0x4d6bfe).into()),
+        ),
+        ModelMaker::Kimi => (crate::icons::KIMI_MARK, None),
+        ModelMaker::Glm => (crate::icons::GLM_MARK, None),
+        ModelMaker::Qwen => (crate::icons::QWEN_MARK, Some(gpui::rgb(0x615ced).into())),
+        ModelMaker::MiniMax => (crate::icons::MINIMAX_MARK, Some(gpui::rgb(0xe2167e).into())),
+        ModelMaker::Other => (crate::icons::CHAT_ROUND_LINE, None),
+    }
+}
+
+pub(crate) const BILLED_BY_ZUSE_NOTICE: &str =
+    "This model uses Zuse credits, billed to the current workspace at API token rates.";
 
 /// A model whose options pick what it runs (Devin Fusion: `lead` and
 /// `sidekick`, plus effort and fast mode) is configured from a card that
@@ -849,6 +930,8 @@ pub struct Pickers {
     /// harness's list). Re-primed on every open.
     model_rail: ModelRail,
     model_scope: Option<HarnessId>,
+    /// The model maker a rail tab narrows the Zuse agent's models to.
+    model_maker: Option<ModelMaker>,
     /// The saved account a rail tab narrows `model_scope` to, when that
     /// provider has more than one.
     model_account: Option<String>,
@@ -1175,6 +1258,7 @@ impl Pickers {
             open,
             model_rail: ModelRail::default(),
             model_scope: None,
+            model_maker: None,
             model_account: None,
             ways_view: HashMap::new(),
             model_menu: Default::default(),
@@ -1563,8 +1647,11 @@ impl Pickers {
                 .selection(cx)
                 .harness
                 .or_else(|| self.rail_descriptors(cx).first().map(|p| p.id))
-                .map(accounts::family);
+                .map(accounts::family)
+                // The Zuse agent has no tab of its own; its makers do.
+                .filter(|harness| *harness != HarnessId::Zuse);
             self.model_account = None;
+            self.model_maker = None;
             if !self.ways_view.is_empty() {
                 self.ways_view.clear();
                 self.catalog_rev += 1;
@@ -1617,6 +1704,7 @@ impl Pickers {
             // is open; a second one here would race it for stale slots.
             self.model_rail = ModelRail::All;
             self.model_scope = None;
+            self.model_maker = None;
         } else if kind == PickerKind::HarnessModel {
             let locked = self.harness_locked(cx);
             let effective = self.selection(cx).harness;
@@ -1630,6 +1718,7 @@ impl Pickers {
             };
             if self.compact_model_picker(cx) && self.model_rail == ModelRail::Favorites {
                 self.model_scope = None;
+                self.model_maker = None;
                 self.prefetch_models(false, cx);
             }
         }
@@ -2482,6 +2571,7 @@ impl Pickers {
             rail: self.model_rail,
             scope: self.model_scope,
             account: self.model_account.clone(),
+            maker: self.model_maker,
             effective: self.selection(cx).harness,
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
@@ -2627,6 +2717,24 @@ impl Pickers {
     /// Pick the visible row at `ix` — a foreign-harness row (favorites /
     /// search) switches the harness first, exactly like clicking its rail
     /// icon and then the model.
+    /// All row and detail controls select through the same billing transition.
+    fn pick_model_row(&mut self, row: &ModelRowData, cx: &mut Context<Self>) -> bool {
+        let starts_billing = is_billed_by_zuse(&row.model.id)
+            && !self.selection(cx).model_id.is_some_and(is_billed_by_zuse);
+        if self.selection(cx).harness != Some(row.harness) {
+            if self.harness_locked(cx) {
+                return false;
+            }
+            self.pick_harness(row.harness, cx);
+        }
+        self.pick_row_account(row, cx);
+        self.pick_model(row.model.id.clone(), cx);
+        if starts_billing {
+            crate::toast::info(cx, BILLED_BY_ZUSE_NOTICE);
+        }
+        true
+    }
+
     fn activate_model_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.is_settings_model() && (!self.is_open() || self.settings_model.pending.is_some()) {
             return;
@@ -2637,14 +2745,9 @@ impl Pickers {
         if row.selected_only {
             return;
         }
-        if self.selection(cx).harness != Some(row.harness) {
-            if self.harness_locked(cx) {
-                return;
-            }
-            self.pick_harness(row.harness, cx);
+        if !self.pick_model_row(&row, cx) {
+            return;
         }
-        self.pick_row_account(&row, cx);
-        self.pick_model(row.model.id, cx);
         if self.compact_model_picker(cx) {
             self.compact_model_list = true;
             self.focus_on_mount = false;
@@ -6038,6 +6141,7 @@ impl Pickers {
             self.ways_view
                 .insert(HarnessId::ClaudeCode, accounts::Way::Proxy);
         }
+        self.model_maker = None;
         self.model_rail = if set_up {
             ModelRail::Harness
         } else {
@@ -6509,11 +6613,26 @@ pub fn offered_harnesses(list: &[HarnessDescriptor]) -> Vec<HarnessDescriptor> {
     offered_harnesses_impl(list, mock_harness_enabled())
 }
 
+/// Agents whose models now run inside the Zuse agent on the same sign-in.
+/// Chats already using them keep them; new chats are not offered them.
+pub(crate) const RUN_THROUGH_ZUSE: [HarnessId; 2] = [HarnessId::Codex, HarnessId::Grok];
+
 fn offered_harnesses_impl(list: &[HarnessDescriptor], allow_mock: bool) -> Vec<HarnessDescriptor> {
+    runnable_harnesses_impl(list, allow_mock, true)
+}
+fn runnable_harnesses_impl(
+    list: &[HarnessDescriptor],
+    allow_mock: bool,
+    migrate: bool,
+) -> Vec<HarnessDescriptor> {
+    let replacement = list.iter().any(|d| {
+        d.id == HarnessId::Zuse && d.installed && zuse_engine::registry::descriptor_enabled(d)
+    });
     visible_harnesses_impl(list, allow_mock)
         .into_iter()
         .filter(|d| {
-            d.installed
+            (!migrate || !replacement || !RUN_THROUGH_ZUSE.contains(&d.id))
+                && d.installed
                 // An agent that only runs signed in, without a login (or a
                 // key standing in for one), would only fail at send.
                 && (d.signed_in != Some(false) || d.id == HarnessId::ClaudeProxy)
@@ -6771,6 +6890,8 @@ impl Render for Pickers {
             match &model_name {
                 ModelName::Named(label) => label.clone().into(),
                 ModelName::None { no_agents: true } => "No agents available".into(),
+                // Only credit-billed models remain: they are never picked for the user.
+                ModelName::None { .. } if selection.harness.is_some() => "Choose a model".into(),
                 ModelName::Loading | ModelName::None { .. } => SharedString::default(),
             }
         };
@@ -6786,6 +6907,11 @@ impl Render for Pickers {
         let chip_label_loading = self.title.is_none() && model_name == ModelName::Loading;
         let chip_harness = selection.chip_harness();
         let harness_icon: (&'static str, Option<gpui::Hsla>) = match chip_harness {
+            // The Zuse agent shows the model's maker, never a mark of its own.
+            Some(HarnessId::Zuse) => match selection.model {
+                Some(model) => ModelGroup::of(HarnessId::Zuse, model).icon(),
+                None => (crate::icons::CHAT_ROUND_LINE, Some(theme.text_muted)),
+            },
             Some(harness) => harness_brand_icon(harness),
             None if self.title.is_some() || offline => {
                 (crate::icons::CHAT_ROUND_LINE, Some(theme.text_muted))
@@ -6946,6 +7072,25 @@ impl Render for Pickers {
 mod tests {
     use super::*;
     use zuse_protocol::Model;
+
+    #[test]
+    fn target_catalog_keeps_agents_without_a_runnable_replacement() {
+        let agents = vec![
+            descriptor(HarnessId::Codex, "Codex"),
+            descriptor(HarnessId::Grok, "Grok"),
+        ];
+        assert_eq!(offered_harnesses_impl(&agents, false).len(), 2);
+        let mut catalog = agents;
+        catalog.push(descriptor(HarnessId::Zuse, "Zuse"));
+        let offered = offered_harnesses_impl(&catalog, false);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].id, HarnessId::Zuse);
+        catalog[2].enabled = Some(false);
+        assert_eq!(offered_harnesses_impl(&catalog, false).len(), 2);
+        catalog[2].enabled = Some(true);
+        catalog[2].installed = false;
+        assert_eq!(offered_harnesses_impl(&catalog, false).len(), 2);
+    }
 
     pub(super) fn bare_model(id: &str, label: &str) -> Model {
         Model {

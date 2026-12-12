@@ -87,10 +87,17 @@ impl NativeHarness {
             .map_err(failure)?;
         let selected = match &request.model {
             Some(id) => inventory.iter().find(|model| &model.id == id),
-            None => inventory.first(),
+            // Credits are spent only on a model the user picked.
+            None => inventory
+                .iter()
+                .find(|model| !model.id.starts_with("managed/") && !model.id.starts_with("local/claude/")),
         }
         .ok_or_else(|| {
-            failure("Sign in to a local Codex, Claude, or Grok CLI, connect a model account, or add a Kimi or GLM API key in Settings, then refresh the model list.")
+            if request.model.is_none() && !inventory.is_empty() {
+                failure("Choose a model. Models billed to your Zuse cloud credits are never picked automatically.")
+            } else {
+                failure("Sign in to your Zuse account for managed models, or configure a model connection in Settings, then refresh the model list.")
+            }
         })?;
         let mut options = Options::new(&selected.id);
         self.scheduling.apply(&mut options).map_err(failure)?;
@@ -155,11 +162,12 @@ impl Harness for NativeHarness {
             source: "live",
             models: models
                 .into_iter()
+                .filter(|model| !model.id.starts_with("local/claude/"))
                 .map(|model| Model {
                     id: model.id,
                     label: model.label,
-                    description: None,
-                    reasoning_levels: REASONING.to_vec(),
+                    description: model.description,
+                    reasoning_levels: model.reasoning_levels.unwrap_or_else(|| REASONING.to_vec()),
                     options: vec![],
                 })
                 .collect(),
