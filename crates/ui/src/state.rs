@@ -2190,13 +2190,62 @@ impl AppState {
         changed || self.selected_space != previous_selection
     }
 
+    pub(crate) fn experiment_scope(&self) -> Option<String> {
+        if let Some(id) = self
+            .auth_user()
+            .map(|user| user.id.as_str())
+            .or_else(|| self.cloud_user_id())
+        {
+            return (!id.is_empty()).then(|| format!("user:{id}"));
+        }
+        if self.auth.is_none() && self.engine().is_some() {
+            return None;
+        }
+        self.local_device_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("device:{id}"))
+    }
+
+    pub fn zappers_enabled(&self, cx: &gpui::App) -> bool {
+        self.experiment_scope()
+            .is_some_and(|scope| crate::settings::zappers_enabled(&scope, cx))
+    }
+
+    pub(crate) fn is_zapper_chat(&self, id: &str) -> bool {
+        self.zapper_chat_matches(id, self.chats.iter().find(|chat| chat.id == id))
+    }
+
+    pub(crate) fn is_zapper_row(&self, chat: &Chat) -> bool {
+        self.zapper_chat_matches(&chat.id, Some(chat))
+    }
+
+    fn zapper_chat_matches(&self, id: &str, chat: Option<&Chat>) -> bool {
+        use zuse_protocol::presentation::zapper_panel::{zapper_chat_id, zapper_keeps_chat};
+        let parent = chat.and_then(|chat| chat.parent_chat_id.as_deref());
+        let thread = chat.and_then(|chat| chat.thread_id.as_deref());
+        zapper_chat_id(id)
+            || parent.is_some_and(zapper_chat_id)
+            || thread.is_some_and(zapper_chat_id)
+            || zapper_keeps_chat(&self.zappers, id, parent, thread)
+    }
+
     /// Whether the selected chat is a Zapper's coordinator, current or earlier.
     /// These run in the Zapper's own folder, with no repository or checkout.
     pub fn selected_chat_is_zapper_coordinator(&self) -> bool {
-        self.selected_chat.as_ref().is_some_and(|chat| {
-            self.zappers.iter().any(|z| {
-                &z.coordinator_chat_id == chat || z.previous_coordinator_chats.contains(chat)
-            })
+        self.selected_chat
+            .as_deref()
+            .and_then(|chat| self.coordinator_for_chat(chat))
+            .is_some()
+    }
+
+    pub(crate) fn coordinator_for_chat(
+        &self,
+        chat: &str,
+    ) -> Option<&zuse_protocol::zappers::Zapper> {
+        self.zappers.iter().find(|z| {
+            z.coordinator_chat_id == chat
+                || z.previous_coordinator_chats.iter().any(|id| id == chat)
         })
     }
 
@@ -5269,6 +5318,12 @@ impl AppState {
         }
         if self.chats.iter().any(|chat| chat.id == link.chat_id) {
             self.pending_deep_link = None;
+            if !self.zappers_enabled(cx) && self.is_zapper_chat(&link.chat_id) {
+                self.deep_link_notice = Some(
+                    "Enable Zappers in Settings → Experimental to open this conversation.".into(),
+                );
+                return true;
+            }
             self.select_chat(Some(link.chat_id), cx);
             true
         } else if self.chats_synced {
@@ -6592,6 +6647,27 @@ pub fn attention_label(state: zuse_protocol::AttentionState, now: DateTime<Utc>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experiments_follow_the_signed_in_user_not_the_workspace() {
+        let mut state = AppState::new();
+        assert_eq!(state.experiment_scope(), None);
+        state.local_device_id = Some("local".into());
+        state.apply_auth(AuthState::SignedOut);
+        assert_eq!(state.experiment_scope().as_deref(), Some("device:local"));
+        for id in ["alice", "bob"] {
+            state.apply_auth(AuthState::NeedsOrganization {
+                user: zuse_protocol::UserProfile {
+                    id: id.into(),
+                    email: String::new(),
+                    name: None,
+                },
+            });
+            assert_eq!(state.experiment_scope(), Some(format!("user:{id}")));
+        }
+        assert!(state.is_zapper_chat("zapper-worker-test"));
+        assert!(!state.is_zapper_chat("ordinary-chat"));
+    }
 
     /// A computer that never answers ends as unreachable (offline, with
     /// Retry), the same as one the network refused.

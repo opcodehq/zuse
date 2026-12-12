@@ -22,6 +22,8 @@ mod plan_review;
 mod private_secrets;
 mod question_tray;
 mod skill_completion;
+mod zapper_prompt;
+pub(crate) use zapper_prompt::ZapperDecisionAnswer;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -6883,6 +6885,7 @@ pub struct Composer {
     /// that changes).
     attachment_limit_note: Option<(String, String, usize)>,
     wizard: Option<Wizard>,
+    zapper_prompt: zapper_prompt::Prompt,
     pub(crate) private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
     wizard_focus: FocusHandle,
     /// Requests already answered locally (suppresses the panel until the doc
@@ -7768,6 +7771,7 @@ impl Composer {
             failure: None,
             queued_after_turn: None,
             wizard: None,
+            zapper_prompt: Default::default(),
             private_input: None,
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
@@ -8039,6 +8043,7 @@ impl Composer {
             || self.staging_in_flight > 0
             || self.picker_task.is_some()
             || self.sending
+            || self.zapper_prompt.has_draft(cx)
             || self.wizard.as_ref().is_some_and(|wizard| {
                 wizard.holds_answers() || !self.drafts.text(&self.current_key).is_empty()
             })
@@ -10326,6 +10331,7 @@ impl Composer {
             let from = std::mem::take(&mut self.current_key);
             self.swap_cloud_launch(&from, &key, cx);
             self.current_key = key;
+            self.zapper_prompt = Default::default();
             self.recall.reset();
             self.escape_presses.reset();
             // `failure` deliberately survives navigation: chat-scoped
@@ -10367,6 +10373,7 @@ impl Composer {
             self.input.update(cx, |input, cx| input.set_text(draft, cx));
         }
 
+        let pending = self.sync_zapper_prompt(pending, cx);
         // A pending agent question must not take over an active queue edit.
         if self.editing_queued.is_some() {
             self.on_input_edited(cx);
@@ -13180,7 +13187,6 @@ impl Composer {
             return;
         };
         self.advance_task = None;
-        self.answered_requests.insert(wizard.request_id.clone());
         let draft = self.drafts.text(&self.current_key).to_owned();
         self.input.update(cx, |input, cx| {
             input.set_text(draft, cx);
@@ -13188,13 +13194,22 @@ impl Composer {
             input.set_placeholder("Do anything…", cx);
             input.set_key_context(MESSAGE_COMPOSER_CONTEXT, cx);
         });
+        self.queue_input_answers(wizard.request_id, answers, cx);
+    }
+
+    fn queue_input_answers(
+        &mut self,
+        request_id: String,
+        answers: Vec<UserInputAnswer>,
+        cx: &mut Context<Self>,
+    ) {
+        self.answered_requests.insert(request_id.clone());
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
         let Some(chat_id) = self.state.read(cx).selected_chat.clone() else {
             return;
         };
-        let request_id = wizard.request_id.clone();
         let command = SessionCommandPayload::RespondInput {
             request_id: request_id.clone(),
             answers,
@@ -14213,6 +14228,7 @@ impl Render for Composer {
             let wizard = self.render_wizard(window, cx);
             return container.child(motion::fade_quick("composer-wizard", div().child(wizard)));
         }
+        let container = container.children(self.render_zapper_prompt(window, cx));
         // A cloud chat's computer command waits for approval in the
         // composer's place, as a local permission prompt does.
         if let Some(approval) = self.render_computer_approval(window, cx) {

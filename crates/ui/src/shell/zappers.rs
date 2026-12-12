@@ -9,6 +9,7 @@ use zuse_protocol::zappers::*;
 
 #[derive(Default)]
 pub(super) struct ZapperUi {
+    pub(super) enabled_scope: Option<String>,
     /// The key of the computer the Zapper pages, dialogs and panel act on:
     /// the one a Zapper menu or the new Zapper picker named, else the
     /// computer in front ("" is this computer).
@@ -348,6 +349,9 @@ impl ChatSurface {
     /// The placeholder for the selected Zapper thread, when it has no
     /// conversation yet (queued, or delegated and still starting).
     pub(super) fn selected_thread_placeholder(&self, cx: &App) -> Option<ThreadPlaceholder> {
+        if !self.local_state.read(cx).zappers_enabled(cx) {
+            return None;
+        }
         let state = self.source().read(cx);
         let selected = state.selected_chat.as_deref()?;
         thread_placeholder(
@@ -439,6 +443,9 @@ impl ChatSurface {
 
 impl Shell {
     pub(super) fn selected_zapper(&self, cx: &App) -> Option<Zapper> {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return None;
+        }
         selected_zapper(self.zapper_state(cx).read(cx))
     }
 }
@@ -446,19 +453,106 @@ impl Shell {
 /// The Zapper whose coordinator chat is selected, if any.
 pub(super) fn selected_zapper(state: &AppState) -> Option<Zapper> {
     state
-        .zappers
-        .iter()
-        .find(|z| {
-            let selected = state.selected_chat.as_ref();
-            Some(&z.coordinator_chat_id) == selected
-                || z.previous_coordinator_chats
-                    .iter()
-                    .any(|c| Some(c) == selected)
-        })
+        .coordinator_for_chat(state.selected_chat.as_deref()?)
         .cloned()
 }
 
 impl Shell {
+    pub(super) fn experimental_settings(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use settings::widgets;
+        let theme = Theme::of(cx).for_settings_surface();
+        let scope = self.state.read(cx).experiment_scope();
+        let enabled = self.state.read(cx).zappers_enabled(cx);
+        let toggle = widgets::toggle_switch(&theme, enabled, "experimental-zappers")
+            .id("experimental-zappers-toggle")
+            .debug_selector(|| "experimental-zappers-toggle".into())
+            .role(gpui::Role::Switch)
+            .aria_label("Zappers")
+            .aria_toggled(if enabled {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .when(scope.is_none(), |toggle| toggle.opacity(0.4))
+            .when_some(scope, |toggle, scope| {
+                toggle
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_2().border_color(theme.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.state.read(cx).experiment_scope().as_ref() != Some(&scope) {
+                            return;
+                        }
+                        settings::update(settings::SavePolicy::Immediate, cx, |settings| {
+                            if !settings.experimental_zappers.remove(&scope) {
+                                settings.experimental_zappers.insert(scope.clone());
+                            }
+                        });
+                        cx.notify();
+                    }))
+            });
+        let row = widgets::card_row(&theme, true)
+            .child(widgets::row_copy(&theme, "Zappers", "Show Zappers in the sidebar. Turning this off hides them without stopping their work."))
+            .child(toggle);
+        div().id("experimental-settings").size_full().overflow_y_scroll()
+            .child(widgets::settings_page_column(window)
+                .child(widgets::section_title(&theme, "Experimental", "Try features that are still in development. Your choices apply on this computer."))
+                .child(widgets::section_card(&theme).child(row)))
+            .into_any_element()
+    }
+
+    pub(super) fn hidden_zapper_entry(&self, entry: &NavEntry, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        !state.zappers_enabled(cx)
+            && match entry {
+                NavEntry::NewZapper => true,
+                NavEntry::Chat(id) => state.is_zapper_chat(id),
+                NavEntry::ComputerChat(target) => self
+                    .computers
+                    .client_of(&target.computer)
+                    .is_some_and(|source| source.read(cx).is_zapper_chat(&target.chat)),
+                _ => false,
+            }
+    }
+
+    pub(super) fn reconcile_zapper_experiment(&mut self, cx: &mut Context<Self>) {
+        let scope = self
+            .state
+            .read(cx)
+            .experiment_scope()
+            .filter(|scope| settings::zappers_enabled(scope, cx));
+        if self.zapper_ui.enabled_scope != scope {
+            if self.zapper_ui.enabled_scope.is_some() {
+                for page in self.zapper_ui.tabs.open_tabs().to_vec() {
+                    self.release_zapper_page(&page, cx);
+                }
+                self.close_zapper_menu(cx);
+                self.hide_usage_dashboard(cx);
+                self.usage_dashboard = None;
+                self.zapper_ui = ZapperUi::default();
+            }
+            self.zapper_ui.enabled_scope = scope;
+        }
+        if self.zapper_ui.enabled_scope.is_some() {
+            return;
+        }
+        if self.settings_return_route == Route::Zapper {
+            self.settings_return_route = Route::Chat;
+        }
+        if matches!(self.route, Route::Zapper) {
+            self.set_route(Route::Chat, cx);
+        }
+        if let Some(front) = self.front_chat(cx)
+            && self.front_source(cx).read(cx).is_zapper_chat(&front.chat)
+        {
+            self.show_front(super::front_conversation::Front::Canvas, cx);
+        }
+    }
+
     pub(super) fn new_zapper_selected(&self, _cx: &App) -> bool {
         self.zapper_ui.choosing_computer || self.creating_zapper()
     }
@@ -859,6 +953,9 @@ impl Shell {
 
     /// The Zapper a thread works for, if any.
     pub(super) fn zapper_of_thread(&self, chat_id: &str, cx: &App) -> Option<Zapper> {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return None;
+        }
         self.zapper_state(cx)
             .read(cx)
             .zappers
@@ -921,6 +1018,9 @@ impl Shell {
         viewport: gpui::Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return Vec::new();
+        }
         let theme = Theme::of(cx).for_popup();
         let zappers = self.zapper_state(cx).read(cx).zappers.clone();
         let mut overlays = Vec::new();
@@ -3130,6 +3230,10 @@ impl Shell {
         step: &str,
         cx: &mut Context<Self>,
     ) {
+        if step == "experimental" {
+            self.open_settings(SettingsSection::Experimental, cx);
+            return;
+        }
         let Some(zapper) = self.selected_zapper(cx) else {
             return;
         };
@@ -3174,6 +3278,7 @@ impl Shell {
         })
         .collect();
         match step {
+            "chat" | "working" | "question" | "approval" => self.zapper_ui.panel_hidden = true,
             "overview" => self.show_zapper_page(ZapperPage::Section(ZapperTab::Overview), cx),
             // The Overview with Open issues and Drive folded to their headers.
             "overview-folded" => {

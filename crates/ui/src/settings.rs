@@ -507,6 +507,11 @@ pub fn current(cx: &App) -> UiSettings {
         .unwrap_or_default()
 }
 
+pub(crate) fn zappers_enabled(scope: &str, cx: &App) -> bool {
+    cx.try_global::<SettingsStore>()
+        .is_some_and(|store| store.current.experimental_zappers.contains(scope))
+}
+
 pub(crate) fn cloud_desktop_enabled(cx: &App) -> bool {
     zuse_viewport::cloud_gate::enabled()
         && cx
@@ -1236,6 +1241,7 @@ pub struct UiSettings {
     pub pull_requests: zuse_protocol::pull_request_settings::PullRequestSettings,
     #[serde(default)]
     pub cloud_desktop_enabled: bool,
+    pub experimental_zappers: std::collections::BTreeSet<String>,
     pub right_pane_width: f32,
     /// Width of the pull request pane beside the board.
     pub pull_request_pane_width: f32,
@@ -1431,6 +1437,7 @@ impl Default for UiSettings {
             pr_auto_fix: Default::default(),
             pull_requests: Default::default(),
             cloud_desktop_enabled: false,
+            experimental_zappers: Default::default(),
             right_pane_width: RIGHT_PANE_DEFAULT,
             pull_request_pane_width: PULL_REQUEST_PANE_DEFAULT,
             right_pane_open: false,
@@ -2357,6 +2364,7 @@ impl UiSettings {
             pr_auto_fix,
             pull_requests,
             cloud_desktop_enabled,
+            experimental_zappers,
             right_pane_width,
             pull_request_pane_width,
             right_pane_open,
@@ -2634,6 +2642,25 @@ pub use zuse_protocol::SidebarSection;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experimental_zappers_opt_in_survives_restart_and_other_windows_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = UiSettings::load(dir.path());
+        assert!(base.experimental_zappers.is_empty());
+        let mut opted_in = base.clone();
+        opted_in.experimental_zappers.insert("user:alice".into());
+        opted_in.save(dir.path()).unwrap();
+        let restored = UiSettings::load(dir.path());
+        let mut geometry = base.clone();
+        geometry.sidebar_collapsed = !base.sidebar_collapsed;
+        let mut merged = UiSettings::merge_changes(&base, &geometry, restored);
+        assert!(merged.experimental_zappers.contains("user:alice"));
+        assert!(!merged.experimental_zappers.contains("user:bob"));
+        merged.experimental_zappers.remove("user:alice");
+        merged.save(dir.path()).unwrap();
+        assert!(UiSettings::load(dir.path()).experimental_zappers.is_empty());
+    }
 
     #[test]
     fn malformed_crop_preserves_other_settings() {

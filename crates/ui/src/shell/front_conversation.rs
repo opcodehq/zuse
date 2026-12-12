@@ -84,6 +84,12 @@ impl ChatSurface {
     /// computer's conversation back in front first. `Chat` and `Canvas` act
     /// on the computer in front: a remote conversation stays in front.
     pub(super) fn show_front(&mut self, front: Front, cx: &mut Context<Self>) {
+        if let Front::Chat(id) = &front
+            && !self.local_state.read(cx).zappers_enabled(cx)
+            && self.source().read(cx).is_zapper_chat(id)
+        {
+            return;
+        }
         if matches!(front, Front::Cloud(_) | Front::Launch) {
             self.show_local(cx);
         }
@@ -230,9 +236,11 @@ impl ChatSurface {
             if !state.chats_synced || state.selected_chat.is_some() || state.auto_selected {
                 return;
             }
+            let zappers = self.local_state.read(cx).zappers_enabled(cx);
             state
                 .overview_chats(Utc::now())
-                .first()
+                .into_iter()
+                .find(|(_, chat)| zappers || !state.is_zapper_row(chat))
                 .map(|(_, c)| c.id.clone())
         };
         if let Some(first) = first {
