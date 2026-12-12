@@ -526,10 +526,9 @@ impl Form {
         if kind != "checkout" {
             const LINK_BOUNDARY: char = '\u{1f}';
             doc.select("button").remove();
-            for link in doc
-                .select("nav a, [role=navigation] a, header a, footer a")
-                .iter()
-            {
+            let navigation = doc.select("nav, [role=navigation], header, footer");
+            navigation.select("br").replace_with_html(" ");
+            for link in navigation.select("a").iter() {
                 let label = link.formatted_text().replace(['\r', '\n'], " ");
                 link.set_text(format!("{LINK_BOUNDARY}{label}{LINK_BOUNDARY}").as_str());
             }

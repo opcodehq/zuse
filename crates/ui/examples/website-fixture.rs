@@ -524,11 +524,13 @@ impl Scenario {
         let withdrawal = "<p>View past orders and charges and authorize recurring withdrawals.</p>";
         let linked_terms =
             "<footer>By continuing, you consent to <a href='/terms'>monthly payments</a>.</footer>";
+        let split_terms = "<footer>By continuing, you consent to<br><a href='/terms'>monthly payments</a>.</footer>";
         for notice in [
             payment_terms,
             recurring,
             withdrawal,
             linked_terms,
+            split_terms,
             "<p>View past charges. You authorize <strong>Acme Inc.</strong> to collect monthly payments.</p>",
             "<p>By continuing, you authorize monthly purchases on your saved card.</p>",
             "<p>You consent to a recurring <strong>purchase</strong> each week.</p>",
@@ -549,6 +551,7 @@ impl Scenario {
             (recurring, "unavailable"),
             (withdrawal, "unavailable"),
             (linked_terms, "unavailable"),
+            (split_terms, "unavailable"),
             (
                 "<p>Your saved card will be charged $24.95.</p>",
                 "unavailable",
