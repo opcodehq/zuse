@@ -1,5 +1,5 @@
-//! First run on the desktop: the shared onboarding
-//! (`zuse_viewport::onboarding`) over the app on a fresh install. This side
+//! Workspace setup on the desktop: the shared onboarding
+//! (`zuse_viewport::onboarding`) over the whole app for each new workspace. This side
 //! decides when it shows, finds the agent CLIs on this computer, starts the
 //! browser sign-in and hands the shell what only it can do (pick a folder,
 //! connect Linear, open the first chat). Chat import and personal defaults
@@ -39,6 +39,7 @@ pub struct FirstRun {
     view: Option<Entity<Onboarding>>,
     /// A step asked for before the view existed.
     open_at: Option<Option<String>>,
+    workspace: Option<String>,
     decided: bool,
     visible: bool,
     recorded: Option<Step>,
@@ -55,7 +56,7 @@ impl FirstRun {
         desktop: Entity<desktop_import::Onboarding>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let embedded = !settings::current(cx).onboarding_completed;
+        let embedded = true;
         // While onboarding may show, the previous-version import waits for
         // it instead of opening its own dialog.
         desktop.update(cx, |desktop, cx| desktop.set_embedded(embedded, cx));
@@ -70,7 +71,8 @@ impl FirstRun {
             desktop,
             view: None,
             open_at: None,
-            decided: !embedded,
+            workspace: None,
+            decided: false,
             visible: false,
             recorded: None,
             harnesses: None,
@@ -85,21 +87,54 @@ impl FirstRun {
         self.visible
     }
 
-    /// Show onboarding once on every computer, existing chats or not; it
-    /// walks past sign-in and naming a workspace when those are done. Only
-    /// an interrupted import to resume is marked done without seeing it.
+    /// Re-evaluate on startup and every account/workspace update. A reconnect
+    /// without an identity is not a new workspace. Each workspace gets a fresh
+    /// flow; completed and skipped workspaces stay closed.
     fn decide(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.state.read(cx).workspace_identity() else {
+            return;
+        };
+        if self.workspace.as_ref() != Some(&workspace) {
+            self.workspace = Some(workspace.clone());
+            self.decided = false;
+            self.visible = false;
+            self.view = None;
+            self.open_at = None;
+            self.recorded = None;
+            self.desktop
+                .update(cx, |desktop, cx| desktop.set_embedded(true, cx));
+            cx.notify();
+        }
         if self.decided {
             return;
         }
-        let Some(discovery) = self.desktop.read(cx).discovery() else {
-            return;
-        };
-        self.decided = true;
-        if discovery.pending {
-            self.finish_silently(cx);
+        if settings::current(cx).onboarding_completed {
+            settings::update(settings::SavePolicy::Immediate, cx, |s| {
+                s.migrate_onboarding_completion(&workspace);
+            });
+        }
+        if settings::current(cx)
+            .onboarding_completed_workspaces
+            .contains(&workspace)
+        {
+            self.decided = true;
+            self.desktop
+                .update(cx, |desktop, cx| desktop.set_embedded(false, cx));
             return;
         }
+        // Account/workspace onboarding must not depend on local CLI discovery
+        // after a join/switch. Only local mode waits for the import discovery.
+        if workspace == "local" {
+            let Some(discovery) = self.desktop.read(cx).discovery() else {
+                return;
+            };
+            if discovery.pending {
+                self.decided = true;
+                self.finish_silently(cx);
+                return;
+            }
+        }
+        self.decided = true;
         self.show(cx);
     }
 
@@ -269,9 +304,11 @@ impl FirstRun {
     }
 
     fn finish_silently(&mut self, cx: &mut Context<Self>) {
-        settings::update(settings::SavePolicy::Immediate, cx, |s| {
-            s.onboarding_completed = true
-        });
+        if let Some(workspace) = self.workspace.clone() {
+            settings::update(settings::SavePolicy::Immediate, cx, |s| {
+                s.onboarding_completed_workspaces.insert(workspace);
+            });
+        }
         self.desktop
             .update(cx, |desktop, cx| desktop.set_embedded(false, cx));
     }
@@ -406,5 +443,79 @@ impl Render for FirstRun {
             .when(covers, |v| v.bg(theme.bg))
             .child(view)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FirstRun;
+    use crate::{desktop_import, settings, state::AppState, theme::Theme};
+    use ::core::prelude::v1::test;
+    use gpui::{AppContext, TestAppContext};
+    use serde_json::json;
+
+    #[gpui::test]
+    fn completed_setup_is_not_reopened_on_first_run(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            for key in ["onboardingCompleted", "workspaceOnboardingCompleted"] {
+                let saved = serde_json::from_value(json!({key: true})).unwrap();
+                settings::init(saved, dir.path(), cx);
+                let state = cx.new(|_| {
+                    let mut state = AppState::new();
+                    state.cloud_account = Some(json!({"user":{"id":"alice"},"orgId":"old"}));
+                    state
+                });
+                let desktop = cx.new(|cx| desktop_import::Onboarding::new(state.clone(), cx));
+                let first_run = cx.new(|cx| FirstRun::new(state, desktop, cx));
+                assert!(first_run.read(cx).decided, "{key}");
+                assert!(!first_run.read(cx).visible(), "{key}");
+                first_run.update(cx, |this, cx| this.decide(cx));
+                assert!(!first_run.read(cx).visible(), "{key}");
+            }
+        });
+    }
+    #[gpui::test]
+    fn workspace_onboarding_follows_startup_join_switch_and_completion(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            settings::init(Default::default(), dir.path(), cx);
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.cloud_account = Some(json!({"user":{"id":"alice"},"orgId":"one"}));
+                state
+            });
+            let desktop = cx.new(|cx| desktop_import::Onboarding::new(state.clone(), cx));
+            let first = cx.new(|cx| FirstRun::new(state.clone(), desktop, cx));
+            assert!(first.read(cx).visible());
+            first.update(cx, |first, cx| first.complete(false, cx));
+            assert!(!first.read(cx).visible());
+            for org in [Some("two"), Some("one"), None, Some("two")] {
+                state.update(cx, |state, cx| {
+                    state.apply_cloud_account(json!({"user":{"id":"alice"},"orgId":org}));
+                    cx.notify();
+                });
+                first.update(cx, |first, cx| first.decide(cx));
+                assert_eq!(first.read(cx).visible(), org != Some("one"));
+            }
+            first.update(cx, |first, cx| first.complete(false, cx));
+            assert!(
+                settings::current(cx)
+                    .onboarding_completed_workspaces
+                    .contains("workspace:two")
+            );
+            // Recreating the controller models a restart in the completed workspace.
+            let desktop = cx.new(|cx| desktop_import::Onboarding::new(state.clone(), cx));
+            let restarted = cx.new(|cx| FirstRun::new(state.clone(), desktop, cx));
+            assert!(!restarted.read(cx).visible());
+            // Bootstrap/reconnect gaps do not reopen onboarding or consume migration.
+            state.update(cx, |state, _| state.cloud_account = None);
+            restarted.update(cx, |first, cx| first.decide(cx));
+            assert!(!restarted.read(cx).visible());
+        });
     }
 }

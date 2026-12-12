@@ -10118,13 +10118,33 @@ impl Composer {
             ));
         }
         let engine = state.engine()?;
-        Some(match engine.profile_id() {
+        let mut profile = match engine.profile_id() {
             Some(profile) => format!("profile:{profile}"),
             // Older engines have no account profile. Their chats don't depend
             // on the signed-in account, and cloud drafts already leave with
             // the account they were written under (`drop_revoked_canvas_scope`).
             None => "legacy".to_owned(),
-        })
+        };
+        if let Some(workspace) = &state.workspace_presentation_scope {
+            profile.push(':');
+            profile.push_str(workspace);
+        }
+        Some(profile)
+    }
+
+    /// Retire the visible draft immediately, even while the replacement engine
+    /// is disconnected. Sends already in flight keep their captured engine.
+    pub(crate) fn leave_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.profile_scope.is_empty() {
+            self.profile_scope = "retired-workspace".into();
+        }
+        let scope = Self::state_profile_scope(self.state.read(cx)).unwrap_or_else(|| {
+            format!(
+                "workspace:{}",
+                self.state.read(cx).workspace_identity().unwrap_or_default()
+            )
+        });
+        self.switch_profile_scope(scope, cx);
     }
 
     fn switch_profile_scope(&mut self, scope: String, cx: &mut Context<Self>) {

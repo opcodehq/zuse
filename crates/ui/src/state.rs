@@ -1173,6 +1173,10 @@ pub struct AppState {
     /// [`Self::chats`] until a frame confirms it.
     chat_changes: overlay::Overlay<Chat>,
     pub(crate) runtime_generation: u64,
+    /// Foreground namespace admitted by a confirmed workspace switch. Initial
+    /// identity discovery and reconnects must not rekey live drafts or panes.
+    /// Retained through runtime replacement until the next workspace switch.
+    pub(crate) workspace_presentation_scope: Option<String>,
     pub(crate) chat_configuration: crate::chat_configuration::ChatConfiguration,
     /// This side chat's state holds its chat as created and it was started
     /// by hand: nothing has minted it, no registry row, no doc, until its
@@ -1451,6 +1455,7 @@ impl AppState {
             chats: Vec::new(),
             chat_changes: Default::default(),
             runtime_generation: 0,
+            workspace_presentation_scope: None,
             chat_configuration: Default::default(),
             unsaved_side_chat: false,
             sessions: Vec::new(),
@@ -2804,6 +2809,23 @@ impl AppState {
 
     pub fn cloud_organization_id(&self) -> Option<&str> {
         self.cloud_account.as_ref()?["orgId"].as_str()
+    }
+
+    /// Stable setup/presentation identity, including account-scoped legacy personal
+    /// workspaces. No identity during bootstrap: never mistake reconnecting for
+    /// switching to a local workspace.
+    pub(crate) fn workspace_identity(&self) -> Option<String> {
+        if let Some(account) = &self.cloud_account {
+            if let Some(user) = account["user"]["id"].as_str() {
+                return Some(match account["orgId"].as_str() {
+                    Some(org) => format!("workspace:{org}"),
+                    None => format!("personal:{user}"),
+                });
+            }
+        }
+        (self.workspace_scope == Some(WorkspaceScope::Local)
+            && (self.cloud_account.is_some() || !zuse_viewport::cloud_gate::enabled()))
+        .then(|| "local".to_owned())
     }
 
     /// The signed-in user, if the engine reports one.
