@@ -95,11 +95,11 @@ impl Scenario {
         let kind = match path {
             "missing" | "unclear" => "checkout",
             "contact" => "fields",
-            "verify" => "login",
+            "verify" | "sms" => "login",
             _ => path,
         };
         let fields = match kind {
-            "login" if path == "verify" => serde_json::json!([]),
+            "login" if path != "login" => serde_json::json!([]),
             "login" => serde_json::json!([
                 {"name":"account","type":"username","label":"Account"},
                 {"name":"password","type":"current-password","label":"Password"},
@@ -286,6 +286,8 @@ impl Scenario {
         let transcript = serde_json::to_string(&doc.doc().read_entries().unwrap()).unwrap();
         for value in [
             "syntheticpass",
+            "freshpassword",
+            "975215",
             "gardener",
             "花花花花gardenphrase",
             "localcardphrase",
@@ -387,15 +389,17 @@ impl Scenario {
             posts.lock().unwrap().as_slice()
                 == ["password=syntheticpass&account=gardener&otp=752301&csrf=signed%26state"]
         );
-        let changed_login = self.open("shop.test", "verify", cx).await;
-        self.type_in("website-passphrase", "花花花花gardenphrase", cx)
-            .await;
-        self.click("website-unlock", cx).await;
-        self.ready("website-saved-0", cx).await;
-        self.ready("website-field-1", cx).await;
-        self.ready("website-field-2", cx).await;
-        self.click("website-decline", cx).await;
-        assert_eq!(changed_login.await.unwrap(), "cancelled");
+        for path in ["verify", "sms"] {
+            let changed_login = self.open("shop.test", path, cx).await;
+            self.type_in("website-passphrase", "花花花花gardenphrase", cx)
+                .await;
+            self.click("website-unlock", cx).await;
+            self.ready("website-saved-0", cx).await;
+            self.ready("website-field-1", cx).await;
+            self.ready("website-field-2", cx).await;
+            self.click("website-decline", cx).await;
+            assert_eq!(changed_login.await.unwrap(), "cancelled");
+        }
         let other = self.open("other.test", "login", cx).await;
         assert!(composer::website_target("website-unlock").is_none());
         self.click("website-decline", cx).await;
@@ -426,7 +430,7 @@ impl Scenario {
             self.open("shop.test", "missing", cx).await.await.unwrap(),
             "unsupported"
         );
-        for path in ["register", "details", "checkout"] {
+        for path in ["register", "details", "submit", "checkout"] {
             for kind in ["fields", "login"] {
                 let result = self
                     .call(self.tools.clone(), self.request(path, kind))
@@ -546,27 +550,54 @@ impl Scenario {
         self.click("website-send", cx).await;
         assert_eq!(contact.await.unwrap(), "submitted");
         assert!(posts.lock().unwrap()[3] == "ship_zip=87292&phone=%2B447700900123");
-        let verify = self.open("shop.test", "verify", cx).await;
-        self.click("website-save", cx).await;
-        self.type_in("website-passphrase", "localverifyphrase", cx)
-            .await;
-        self.type_in("website-field-0", "123456789012", cx).await;
-        self.type_in("website-field-1", "634239", cx).await;
-        self.type_in("website-field-2", "357813", cx).await;
-        self.click("website-send", cx).await;
-        assert_eq!(verify.await.unwrap(), "submitted");
-        assert!(posts.lock().unwrap()[4] == "account=123456789012&password=634239&loginPin=357813");
-        let fresh = self.open("shop.test", "verify", cx).await;
+        for (path, expected) in [
+            (
+                "verify",
+                "account=123456789012&password=634239&loginPin=357813",
+            ),
+            (
+                "sms",
+                "account=123456789012&password=634239&accountPassword=357813",
+            ),
+        ] {
+            let verify = self.open("shop.test", path, cx).await;
+            self.click("website-save", cx).await;
+            self.type_in("website-passphrase", "localverifyphrase", cx)
+                .await;
+            self.type_in("website-field-0", "123456789012", cx).await;
+            self.type_in("website-field-1", "634239", cx).await;
+            self.type_in("website-field-2", "357813", cx).await;
+            self.click("website-send", cx).await;
+            assert_eq!(verify.await.unwrap(), "submitted");
+            assert!(posts.lock().unwrap().last().unwrap() == expected);
+            let fresh = self.open("shop.test", path, cx).await;
+            self.type_in("website-passphrase", "localverifyphrase", cx)
+                .await;
+            self.click("website-unlock", cx).await;
+            self.ready("website-saved-0", cx).await;
+            self.ready("website-field-1", cx).await;
+            self.ready("website-field-2", cx).await;
+            self.click("website-send", cx).await;
+            self.ready("website-error", cx).await;
+            if path == "verify" {
+                self.click("website-forget", cx).await;
+            }
+            self.click("website-decline", cx).await;
+            assert_eq!(fresh.await.unwrap(), "cancelled");
+        }
+        let login = self.open("shop.test", "login", cx).await;
         self.type_in("website-passphrase", "localverifyphrase", cx)
             .await;
         self.click("website-unlock", cx).await;
-        self.ready("website-saved-0", cx).await;
-        self.ready("website-field-1", cx).await;
-        self.ready("website-field-2", cx).await;
+        self.ready("website-saved-1", cx).await;
+        self.type_in("website-field-0", "freshpassword", cx).await;
+        self.type_in("website-field-2", "975215", cx).await;
         self.click("website-send", cx).await;
-        self.ready("website-error", cx).await;
-        self.click("website-decline", cx).await;
-        assert_eq!(fresh.await.unwrap(), "cancelled");
+        assert_eq!(login.await.unwrap(), "submitted");
+        assert!(
+            posts.lock().unwrap()[6]
+                == "password=freshpassword&account=123456789012&otp=975215&csrf=signed%26state"
+        );
         let stopped = self.review("checkout", cx).await;
         let sessions = self.core.sessions.clone();
         let chat = self.chat.clone();
@@ -577,7 +608,7 @@ impl Scenario {
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
-        assert_eq!(posts.lock().unwrap().len(), 5);
+        assert_eq!(posts.lock().unwrap().len(), 7);
         self.assert_private();
     }
 }

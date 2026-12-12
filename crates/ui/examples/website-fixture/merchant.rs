@@ -80,10 +80,10 @@ impl Merchant {
                     let form = match target {
                         "/login" => {
                             let username = r#"<input name="account" autocomplete="username" required>"#;
-                            let password = r#"<input type="password" name="password" autocomplete="current-password" required>"#;
+                            let password = r#"<label for="password">Password</label><input id="password" type="password" name="password" autocomplete="current-password" required>"#;
                             let login = if reopen { format!("{password}{username}") } else { format!("{username}{password}") };
                             let extra = if reopen { r#"<input name="nickname" placeholder="Nickname">"# } else { "" };
-                            format!(r#"<form method="POST" action="session"><input type=hidden name=csrf value="signed&amp;state">{login}<input name=otp autocomplete=one-time-code aria-label="Verification code" required>{extra}<button>Sign in</button></form>"#)
+                            format!(r#"<form method="POST" action="session"><p>Sign in to view your order history</p><input type=hidden name=csrf value="signed&amp;state">{login}<input name=otp autocomplete=one-time-code aria-label="Verification code" required>{extra}<button>Sign in</button></form>"#)
                         }
                         "/verify" => r#"<label for=challenge>One-time password</label>
                             <form method=post action="/session">
@@ -91,6 +91,15 @@ impl Merchant {
                             <input id=challenge type=password name=password autocomplete=current-password>
                             <label>PIN <input name=loginPin type=password autocomplete=current-password></label>
                             <button>Sign in</button></form>"#.into(),
+                        "/sms" => r#"<form method=post action="/session">
+                            <input name=account autocomplete=username required>
+                            <label for=password>Enter the code we sent by SMS</label>
+                            <input id=password type=password name=password autocomplete=current-password required>
+                            <label>From your authenticator <input name=accountPassword type=password autocomplete=current-password></label>
+                            <button>Sign in</button></form>"#.into(),
+                        "/submit" => r#"<form method=post action="/session">
+                            <input name=account autocomplete=username><input name=password type=password autocomplete=current-password>
+                            <button aria-label="Place order">Continue</button></form>"#.into(),
                         "/register" => r#"<form method=post action="/submit">
                             <span>24.95 USD</span><input type=hidden name=order_id value=order99>
                             <label>Card number <input name=creditCardNumber></label>

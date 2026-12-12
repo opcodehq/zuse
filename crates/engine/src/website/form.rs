@@ -117,11 +117,26 @@ fn words(text: &str) -> String {
     words
 }
 
+fn password_label(text: &str) -> bool {
+    let mut password = false;
+    for word in words(text).split_whitespace() {
+        match word {
+            "password" | "passphrase" | "passwd" | "pwd" | "pass" => password = true,
+            "current" | "account" | "user" | "login" | "enter" | "your" | "required" => {}
+            _ => return false,
+        }
+    }
+    password
+}
+
 fn one_use(text: &str) -> bool {
     let words = words(text);
     let joined = words.split_whitespace().collect::<String>();
+    let mut previous = "";
     words.split_whitespace().any(|word| {
-        matches!(
+        let code = word == "code" && !matches!(previous, "postal" | "zip" | "post");
+        previous = word;
+        code || matches!(
             word,
             "pin"
                 | "otp"
@@ -295,13 +310,21 @@ impl Field {
                         | "expiry"
                 )
             });
-        let transient = one_use(&autocomplete)
-            || descriptors
-                .chain(asked.map(|f| &f.label))
-                .any(|text| one_use(text));
+        let mut descriptions = descriptors.chain(asked.map(|f| &f.label));
+        let transient = one_use(&autocomplete) || descriptions.clone().any(|text| one_use(text));
         let reusable = match (kind, role, ty) {
             ("login", "username", "text" | "email" | "tel") => Some("username"),
-            ("login", "current-password", "password") => Some("current-password"),
+            ("login", "current-password", "password")
+                if input
+                    .attr_or("inputmode", "text")
+                    .eq_ignore_ascii_case("text")
+                    && !input.has_attr("pattern")
+                    && !input.has_attr("aria-describedby")
+                    && !input.has_attr("aria-description")
+                    && descriptions.all(|text| text.is_empty() || password_label(text)) =>
+            {
+                Some("current-password")
+            }
             ("checkout", "cc-number", "text" | "tel" | "number") => Some("cc-number"),
             ("checkout", "cc-name", "text") => Some("cc-name"),
             ("checkout", "cc-exp", "text" | "month" | "tel") => Some("cc-exp"),
@@ -443,7 +466,7 @@ impl Form {
         if action.origin() != url.origin() || super::Site::parse_url(action.as_str()).is_none() {
             return None;
         }
-        if kind != "checkout" && (payment(action.path()) || payment(&form.text())) {
+        if kind != "checkout" && payment(action.path()) {
             return None;
         }
         let mut fields = Vec::new();
@@ -463,7 +486,11 @@ impl Form {
             }
             if ty == "submit" {
                 if kind != "checkout"
-                    && (payment(&input.text()) || input.attr("value").is_some_and(|v| payment(&v)))
+                    && (payment(&input.text())
+                        || input.attr("value").is_some_and(|v| payment(&v))
+                        || labels(doc, &form, &input, &input.attr_or("name", ""))
+                            .iter()
+                            .any(|label| payment(label)))
                 {
                     return None;
                 }
