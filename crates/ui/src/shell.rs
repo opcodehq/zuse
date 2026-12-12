@@ -13927,11 +13927,9 @@ impl ChatSurface {
                             24.
                         }
                     },
-                if cloud_starting {
-                    zuse_viewport::composer_style::CONVERSATION_WIDTH
-                } else {
-                    ui_settings.transcript_width
-                },
+                // A starting cloud chat already sits at the width the conversation will have.
+                // A wider card here would glide down to it once the conversation opens.
+                ui_settings.transcript_width,
                 has_selection || cloud_starting,
             ),
             direct_width,
