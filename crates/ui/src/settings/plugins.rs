@@ -2436,7 +2436,7 @@ impl Render for PluginsPage {
 }
 
 /// Review fixtures: `signedout`, `empty`, or (default) three connections.
-#[cfg(feature = "browser-fixture")]
+#[cfg(any(test, feature = "browser-fixture"))]
 pub fn fixture_seed(state: Entity<AppState>, variant: &str, cx: &mut App) {
     let card = PluginsCard::shared(state, cx);
     let variant = variant.to_owned();

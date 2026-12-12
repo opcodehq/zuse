@@ -7,6 +7,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      native_test_filter:
+        description: Optional nextest filter for targeted native regression checks
+        type: string
+        default: ''
+        required: false
 
 concurrency:
   group: validate-${{ github.ref }}
@@ -177,6 +183,7 @@ jobs:
       - name: Build and test
         env:
           CI_TEST_THREADS: '4'
+          CI_NATIVE_TEST_FILTER: ${{ inputs.native_test_filter }}
         run: bash scripts/ci-rust.sh native
       - name: Record source fingerprints for the build cache
         if: always()
