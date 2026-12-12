@@ -213,6 +213,8 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
   const space = () => avatarSpace(props.chat);
   const showAvatar = () => !nested() && option("showProjectIcon") && !!space();
   const harness = () => (option("showHarness") ? harnessOf(props.chat) : null);
+  // The provider marks a nested chat on its lead and a section chat on its avatar. It does not depend on the showHarness option.
+  const leadProvider = () => harnessOf(props.chat) || null;
   const diff = () => diffFor(props.chat);
   const pullRequest = () => ownedPullRequests(id())[0] ?? workspace.changeRequests[id()]?.changeRequest;
   const avatarBadge = () => !nested() && working() && showAvatar();
@@ -275,6 +277,13 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
       {(s) => (
         <span class="sb-avatar-wrap">
           <ProjectAvatar name={spaceName(s())} remotes={projectRemotes(s())} />
+          <Show when={!nested() && !avatarBadge() && !attentionBadge() && leadProvider()}>
+            {(p) => (
+              <span class="sb-avatar-provider" role="img" aria-label={p()} style={{ color: harnessTint(p()) ?? undefined }}>
+                <Icon name={harnessIcon(p())} size={9} />
+              </span>
+            )}
+          </Show>
           <Show when={avatarBadge()}>
             <span class="sb-badge" role="img" aria-label="Working"><TerminalSpinner size={10} decorative /></span>
           </Show>
@@ -342,8 +351,8 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                   <Show
                     when={statusMark()}
                     fallback={
-                      <span class="sb-branch">
-                        <Icon name="git-state-branch" size={12} />
+                      <span class="sb-branch" style={{ color: leadProvider() ? harnessTint(leadProvider()!) ?? undefined : undefined }}>
+                        <Icon name={leadProvider() ? harnessIcon(leadProvider()!) : "git-state-branch"} size={leadProvider() ? 14 : 12} />
                       </span>
                     }
                   >
@@ -372,7 +381,7 @@ function RowBody(props: { chat: Chat; item: RowItem; search: boolean }) {
                       {locationLabel(props.chat)}
                       <Show when={branch()}>{(b) => <> · {b()}</>}</Show>
                     </span>
-                    <Show when={harness()}>{provider => <span style={{ display: "inline-flex", color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={11} /></span>}</Show>
+                    <Show when={!nested() && harness()}>{provider => <span style={{ display: "inline-flex", color: harnessTint(provider()) ?? undefined }}><Icon name={harnessIcon(provider())} size={11} /></span>}</Show>
                     <Show when={pullRequest()}>{pr => <span>#{pr().number}</span>}</Show>
                     <Show when={diff()}>{(d) => <DiffStat additions={d().additions} deletions={d().deletions} />}</Show>
                   </span>

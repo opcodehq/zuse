@@ -124,6 +124,11 @@
   display: flex; align-items: center; justify-content: center;
 }
 .sb-avatar-wrap { position: relative; flex: none; display: flex; }
+/* The chat's provider, on the project avatar of a section chat. It shares the corner with the status badge, which replaces it. A project header has no badge. */
+.sb-avatar-provider {
+  position: absolute; right: -4px; bottom: -4px; width: 13px; height: 13px; border-radius: 50%; background: var(--bg);
+  display: flex; align-items: center; justify-content: center;
+}
 
 /* ---- chat rows ---- */
 .sb-row {
