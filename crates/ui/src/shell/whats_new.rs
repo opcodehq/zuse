@@ -3777,6 +3777,74 @@ fn every_workspace_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// A follow-up delivered while the cloud agent keeps working.
+const RUNNING_TURN_WIDTH: f32 = 340.0;
+const RUNNING_TURN_HEIGHT: f32 = 144.0;
+const RUNNING_TURN_HEADER_HEIGHT: f32 = 30.0;
+const RUNNING_TURN_MESSAGE_HEIGHT: f32 = 54.0;
+const RUNNING_TURN_STATUS_HEIGHT: f32 = 38.0;
+
+fn running_turn_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let header = div()
+        .flex_none()
+        .h(k.px(RUNNING_TURN_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_size(k.px(11.0))
+        .text_color(theme.text_strong)
+        .child(icon(icons::CLOUD).size(k.px(12.0)))
+        .child("Working on your changes…");
+    let message = div()
+        .flex_none()
+        .h(k.px(RUNNING_TURN_MESSAGE_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .px(k.px(10.0))
+                .py(k.px(8.0))
+                .rounded(k.px(8.0))
+                .bg(theme.pill_bg())
+                .text_size(k.px(11.0))
+                .text_color(theme.text_strong)
+                .child("Also make the buttons easier to read."),
+        );
+    let status = div()
+        .flex_none()
+        .h(k.px(RUNNING_TURN_STATUS_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.success)
+        .child(icon(icons::CHECK).size(k.px(11.0)))
+        .child("Delivered to the running turn");
+    let panel = scene_panel(theme, k, RUNNING_TURN_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(RUNNING_TURN_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(message)
+        .child(status);
+    div()
+        .w(k.px(RUNNING_TURN_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -3845,6 +3913,10 @@ fn stage(
         ),
         "local-logins" => (
             local_logins_scene(theme, fit_scale(k, height, LOCAL_LOGINS_HEIGHT)),
+            None,
+        ),
+        "running-turn" => (
+            running_turn_scene(theme, fit_scale(k, height, RUNNING_TURN_HEIGHT)),
             None,
         ),
         "every-workspace" => (
@@ -4525,7 +4597,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 17] = [
+    const SCENES: [&str; 18] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -4543,6 +4615,7 @@ mod tests {
         "computers-like-cloud",
         "local-logins",
         "every-workspace",
+        "running-turn",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -4696,6 +4769,24 @@ mod tests {
                 + EVERY_WORKSPACE_FOOTER_HEIGHT
                 + 10.0
                 <= EVERY_WORKSPACE_HEIGHT
+        );
+    }
+
+    #[test]
+    fn running_turn_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, RUNNING_TURN_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, RUNNING_TURN_HEIGHT).0;
+        assert!((RUNNING_TURN_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT);
+        assert!(RUNNING_TURN_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            RUNNING_TURN_HEADER_HEIGHT
+                + RUNNING_TURN_MESSAGE_HEIGHT
+                + RUNNING_TURN_STATUS_HEIGHT
+                + 10.0
+                <= RUNNING_TURN_HEIGHT
         );
     }
 }
