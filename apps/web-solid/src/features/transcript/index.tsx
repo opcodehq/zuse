@@ -20,13 +20,11 @@ import { activityEvents, slotEvents } from "./events";
 import { chatReferences, ownerZapper, WaitingBar } from "./ReferenceMarkdown";
 import { ConversationTabs } from "./Tabs";
 import { Annotations } from "./Annotations";
+import { AT_BOTTOM_PX, nextPinned } from "./pin";
 import { entryForNode, selectionWindow } from "./selection";
 import "./transcript.css";
 
-/** Re-engage the bottom pin within this distance of the end (desktop STICK_THRESHOLD_PX). */
-const STICK_PX = 70;
 const JUMP_SHOW_PX = 320;
-const AT_BOTTOM_PX = 2;
 /** A scroll counts as the user's when it follows their input this closely. */
 const INTENT_MS = 400;
 const PAD_TOP = 16;
@@ -169,11 +167,17 @@ function ChatTranscript(props: { chatId: string }) {
     return d;
   };
 
+  let lastTop = 0;
+  let lastDistance = 0;
   const onScroll = () => {
     const d = distance();
+    const top = scroller.scrollTop;
     // Layout and our own writes never unpin; only the user's own scroll away does.
-    if (d <= STICK_PX) setPinned(true);
-    else if (performance.now() - intentAt < INTENT_MS) setPinned(false);
+    setPinned((was) => nextPinned(was, {
+      distance: d, top, prevDistance: lastDistance, prevTop: lastTop, intent: performance.now() - intentAt < INTENT_MS,
+    }));
+    lastTop = top;
+    lastDistance = d;
     readPosition();
   };
   const noteIntent = () => (intentAt = performance.now());
@@ -184,6 +188,8 @@ function ChatTranscript(props: { chatId: string }) {
   // Growth while pinned follows the end in the same frame it lays out.
   const stick = () => {
     if (pinned() && restored && !heldSelection() && !dragging) toBottom();
+    // Content that grows or shrinks moves the view by itself; the next scroll event must not read that as the user.
+    lastDistance = distance();
     readPosition();
   };
 
