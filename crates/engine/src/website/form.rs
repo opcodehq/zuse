@@ -257,7 +257,10 @@ fn purchase_terms(text: &str) -> bool {
                 {records}\s+history
                 | history\s+of\s+(?:(?:my|your|our|the)\s+)?{records}
                 | (?:past|prior|previous|recent|completed)\s+(?:{plural}|{record})
-                | (?:view|see|show|read|browse|list|track)\s+(?:(?:my|your|our|the|all)\s+)*{plural}
+                | (?:view|see|show|read|browse|list|track)\s+(?:
+                    (?:(?:my|your|our|the|all)\s+)*{plural}
+                    | (?:my|your|our|the)\s+{record}
+                )
                 | (?P<current>{record}s?)
             )\b"
         ))

@@ -758,6 +758,7 @@ impl Scenario {
             ("history", history_notice),
             ("records", ""),
             ("statements", ""),
+            ("continue", "<p>Sign in to track your order.</p>"),
             (
                 "continue",
                 "<p>Sign in to view your past orders and charges.</p>",
@@ -785,7 +786,7 @@ impl Scenario {
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
-        assert_eq!(posts.lock().unwrap().len(), 13);
+        assert_eq!(posts.lock().unwrap().len(), 14);
         self.assert_private();
     }
 }
