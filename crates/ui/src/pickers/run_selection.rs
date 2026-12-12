@@ -290,9 +290,7 @@ pub(super) fn select<'a>(sources: Sources<'a>, catalog: Catalog<'a>) -> Selectio
             (Mode::Titles(_), None) => None,
             (_, Some(id)) => models.iter().find(|model| model.id == id),
             // Credits are spent only on a model the user picked.
-            (_, None) => models
-                .iter()
-                .find(|model| !super::is_billed_by_zuse(&model.id)),
+            (_, None) => default_model(models),
         });
     Selection {
         sources,
@@ -302,6 +300,12 @@ pub(super) fn select<'a>(sources: Sources<'a>, catalog: Catalog<'a>) -> Selectio
         model_id,
         model,
     }
+}
+
+fn default_model(models: &[Model]) -> Option<&Model> {
+    models
+        .iter()
+        .find(|model| !super::is_billed_by_zuse(&model.id))
 }
 
 impl<'a> Sources<'a> {
@@ -318,6 +322,13 @@ impl<'a> Sources<'a> {
         self.draft.revalidate_local_model
             && matches!(self.mode, Mode::Composer(Chat::New))
             && !catalog.is_cloud()
+    }
+
+    fn draft_model(&self, harness: HarnessId) -> Option<&'a str> {
+        self.draft
+            .model
+            .as_deref()
+            .filter(|_| self.draft.harness == Some(harness))
     }
 
     fn settings(&self) -> bool {
@@ -371,11 +382,11 @@ fn resolve_harness(s: &Sources, c: &Catalog) -> Option<(HarnessId, Origin)> {
             .map(|h| (h, Origin::Explicit));
     }
     let draft = if s.revalidate_local_model(c) {
-        let list = c.fresh_harnesses()?;
-        let offered = offered_harnesses(list);
-        s.draft
-            .harness
-            .filter(|harness| offered.iter().any(|d| d.id == *harness))
+        c.fresh_harnesses().and_then(|list| {
+            s.draft
+                .harness
+                .filter(|harness| offered_harnesses(list).iter().any(|d| d.id == *harness))
+        })
     } else {
         s.draft.harness
     };
@@ -453,10 +464,7 @@ fn resolve_model_id<'a>(
         // The cloud catalogue resolves aliases and offers its own default.
         let provider = c.cloud_provider(harness?)?;
         return [
-            s.draft
-                .model
-                .as_deref()
-                .filter(|_| s.draft.harness == Some(provider.id)),
+            s.draft_model(provider.id),
             saved(provider.id),
             remembered(provider.id),
         ]
@@ -469,15 +477,11 @@ fn resolve_model_id<'a>(
     if s.revalidate_local_model(c) {
         let harness = harness?;
         let models = c.models_of(harness).filter(|_| !c.stale(harness))?;
-        let draft = s
-            .draft
-            .model
-            .as_deref()
-            .filter(|_| s.draft.harness == Some(harness));
-        return [draft, saved(harness), remembered(harness)]
+        return [s.draft_model(harness), saved(harness), remembered(harness)]
             .into_iter()
             .flatten()
-            .find(|id| models.iter().any(|model| model.id == *id));
+            .find(|id| models.iter().any(|model| model.id == *id))
+            .or_else(|| default_model(models).map(|model| model.id.as_str()));
     }
     // An explicit or remembered id is kept as-is, listed or not.
     s.draft
@@ -497,6 +501,21 @@ impl<'a> Selection<'a> {
         self.harness.is_some_and(|h| self.catalog.stale(h))
     }
 
+    fn draft_model_matches(&self) -> bool {
+        let draft = self.harness.and_then(|harness| {
+            let id = self.sources.draft_model(harness)?;
+            if self.catalog.is_cloud() {
+                self.catalog
+                    .cloud_provider(harness)?
+                    .resolve_model(id)
+                    .map(|model| model.id.as_str())
+            } else {
+                Some(id)
+            }
+        });
+        draft.is_some() && draft == self.model_id
+    }
+
     /// The reasoning level picked, configured or remembered, before any
     /// clamping to the selected model's ladder.
     pub fn explicit_reasoning(&self) -> Option<ReasoningLevel> {
@@ -511,10 +530,8 @@ impl<'a> Selection<'a> {
             Chat::Listed(None) => s.draft.reasoning,
             // The level last used with this model, else the last overall.
             Chat::New | Chat::Unlisted => {
-                let draft_matches = !s.revalidate_local_model(&self.catalog)
-                    || (self.harness == s.draft.harness
-                        && self.model_id.is_some()
-                        && self.model_id == s.draft.model.as_deref());
+                let draft_matches = self.draft_model_matches()
+                    || (!self.catalog.is_cloud() && !s.revalidate_local_model(&self.catalog));
                 s.draft.reasoning.filter(|_| draft_matches).or_else(|| {
                     self.harness
                         .and_then(|h| s.sticky.reasoning_for(h, self.model_id))
@@ -675,6 +692,13 @@ impl<'a> Selection<'a> {
             }
             Some(Origin::Explicit) | None => false,
         }
+    }
+
+    /// A remembered agent can show during discovery after returning from
+    /// Cloud. Sending waits for the local catalog to confirm what can run.
+    pub fn local_agent_unverified(&self) -> bool {
+        self.sources.revalidate_local_model(&self.catalog)
+            && self.catalog.fresh_harnesses().is_none()
     }
 
     /// The loaded catalog offers nothing runnable: every enabled agent is
@@ -1078,6 +1102,36 @@ mod tests {
             !resolved.model_options.contains_key(CONNECTION),
             "a cloud run never takes this computer's Claude connection"
         );
+    }
+
+    #[test]
+    fn a_cloud_selection_keeps_draft_effort_only_for_the_matching_model() {
+        let mut world = World::cloud(Some(cloud_catalog(&[(
+            HarnessId::ClaudeCode,
+            "claude-opus-5",
+            &["claude-opus-5", "claude-sonnet-5"],
+        )])));
+        world.draft.harness = Some(HarnessId::ClaudeCode);
+        world.draft.model = Some("local-only".into());
+        world.draft.reasoning = Some(ReasoningLevel::High);
+        world.sticky.remember_model(
+            HarnessId::ClaudeCode,
+            "claude-sonnet-5".into(),
+            "Sonnet".into(),
+        );
+        world.sticky.remember_reasoning(
+            HarnessId::ClaudeCode,
+            Some("claude-sonnet-5"),
+            ReasoningLevel::Low,
+        );
+        let resolved = world.new_chat().resolved();
+        assert_eq!(resolved.model.as_deref(), Some("claude-sonnet-5"));
+        assert_eq!(resolved.reasoning, Some(ReasoningLevel::Low));
+
+        world.draft.model = Some("sonnet".into());
+        let resolved = world.new_chat().resolved();
+        assert_eq!(resolved.model.as_deref(), Some("claude-sonnet-5"));
+        assert_eq!(resolved.reasoning, Some(ReasoningLevel::High));
     }
 
     /// #590: the server refuses a message naming an option outside the cloud

@@ -1514,6 +1514,10 @@ impl Pickers {
         run_selection::select(self.sources(cx), self.catalog(cx))
     }
 
+    pub(crate) fn local_agent_unverified(&self, cx: &App) -> bool {
+        self.selection(cx).local_agent_unverified()
+    }
+
     /// The catalog is loaded and offers nothing runnable — the no-agents
     /// state. False while the catalog is still loading or failed.
     pub fn no_agents_available(&self, cx: &App) -> bool {
@@ -2332,8 +2336,9 @@ impl Pickers {
         } else {
             // New chat: draft pick + sticky last-used memory for this harness.
             // Effort follows the model: its own remembered level, if any.
-            let harness = self.selection(cx).harness;
-            if !self.cloud_models_active(cx) {
+            let selection = self.selection(cx);
+            let harness = selection.harness;
+            if !self.cloud_models_active(cx) && !selection.local_agent_unverified() {
                 self.config.revalidate_local_model = false;
             }
             self.config.harness = harness;
@@ -7188,6 +7193,79 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn returning_from_cloud_keeps_the_remembered_agent_and_waits_to_send(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.cloud_project = Some(serde_json::json!({"projectId":"repository"}));
+            state
+        });
+        let composer = cx.new(|cx| crate::composer::Composer::new(state, cx));
+        composer.update(cx, |composer, cx| {
+            composer.pickers().update(cx, |picker, cx| {
+                picker.config.harness = Some(HarnessId::Codex);
+                picker.defaults.remember_harness(HarnessId::Zuse);
+                picker.leave_cloud_canvas(cx);
+            });
+            for catalog in [Loadable::Loading, Loadable::Error("unavailable".into())] {
+                composer.pickers().update(cx, |picker, cx| {
+                    picker.harnesses = catalog;
+                    assert_eq!(picker.resolved(cx).harness, Some(HarnessId::Zuse));
+                });
+                assert!(composer.send_blocked(cx));
+            }
+            composer.pickers().update(cx, |picker, cx| {
+                picker.harnesses = Loadable::Ready(vec![descriptor(HarnessId::Zuse, "Zuse")]);
+                picker.harnesses_stale = true;
+                assert_eq!(picker.resolved(cx).harness, Some(HarnessId::Zuse));
+            });
+            assert!(composer.send_blocked(cx));
+
+            composer.pickers().update(cx, |picker, cx| {
+                picker.harnesses_stale = false;
+                assert_eq!(picker.resolved(cx).harness, Some(HarnessId::Zuse));
+            });
+            assert!(!composer.send_blocked(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn an_effort_edit_after_returning_from_cloud_is_saved_for_the_local_fallback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.cloud_project = Some(serde_json::json!({"projectId":"repository"}));
+            state
+        });
+        let picker = cx.new(|cx| Pickers::new(state, cx));
+        picker.update(cx, |picker, cx| {
+            picker.harnesses = Loadable::Ready(vec![descriptor(HarnessId::Zuse, "Zuse")]);
+            let mut local_model = bare_model("local-model", "Local model");
+            local_model.reasoning_levels = vec![ReasoningLevel::Low, ReasoningLevel::High];
+            picker.models.insert(
+                HarnessId::Zuse,
+                Loadable::Ready(vec![bare_model("managed/fixture", "Fixture"), local_model]),
+            );
+            picker.config.harness = Some(HarnessId::Zuse);
+            picker.config.model = Some("cloud-model".into());
+            picker.defaults.remember_reasoning(
+                HarnessId::Zuse,
+                Some("local-model"),
+                ReasoningLevel::High,
+            );
+            picker.leave_cloud_canvas(cx);
+            assert_eq!(picker.resolved(cx).model.as_deref(), Some("local-model"));
+            picker.pick_reasoning(ReasoningLevel::Low, cx);
+
+            // Picking the same model explicitly clears the draft effort.
+            picker.pick_model("local-model".into(), cx);
+            assert_eq!(picker.resolved(cx).reasoning, Some(ReasoningLevel::Low));
+        });
     }
 
     /// The new-chat project picker lists projects every computer holds;
