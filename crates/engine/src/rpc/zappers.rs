@@ -26,17 +26,6 @@ impl EngineRpc {
             .as_ref()
             .and_then(|a| a.website_session())
             .ok_or_else(denied)?;
-        let current = || {
-            !turn.is_cancelled()
-                && !session.is_cancelled()
-                && self.sessions.turn_in_flight(chat)
-                && store.get(&zapper.id).is_ok_and(|z| {
-                    z.status == ZapperStatus::Active
-                        && z.coordinator_chat_id == *chat
-                        && z.config.name == zapper.config.name
-                        && z.config.home_device_id == self.engine_info.device_id
-                })
-        };
         if prompt.zapper_id != zapper.id {
             return Err(denied());
         }
@@ -56,21 +45,38 @@ impl EngineRpc {
             kind: prompt.kind,
             url,
         });
+        let current = {
+            let site = site.clone();
+            let session = session.clone();
+            let sessions = self.sessions.clone();
+            move || {
+                !turn.is_cancelled()
+                    && !session.is_cancelled()
+                    && sessions.turn_in_flight(&site.chat)
+                    && site.store.get(&site.zapper_id).is_ok_and(|z| {
+                        z.status == ZapperStatus::Active
+                            && z.coordinator_chat_id == site.chat
+                            && z.config.name == site.name
+                            && z.config.home_device_id == site.device
+                    })
+            }
+        };
         let mut changes = store.watch();
         let registration = {
-            let _admission = site.admission(current).ok_or_else(denied)?;
+            let _admission = site.admission(&current).ok_or_else(denied)?;
             site.register()
         };
-        let Some(_registration) = registration else {
+        let Some(registration) = registration else {
             return RpcReply::value(&serde_json::json!({"outcome": "busy"}));
         };
+        let _cancel = operation.drop_guard_ref();
         let request = async {
             let client = tokio::select! {
                 biased;
                 _ = operation.cancelled() => return Ok("cancelled"),
                 client = self.website_connector.connect(&site.url) => client.ok_or_else(denied)?,
             };
-            Ok::<_, RpcError>(site.request(client, current).await)
+            Ok::<_, RpcError>(site.request(client, current.clone(), registration).await)
         };
         tokio::pin!(request);
         let outcome = loop {

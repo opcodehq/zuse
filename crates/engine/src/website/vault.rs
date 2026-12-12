@@ -418,13 +418,14 @@ impl Vault {
 }
 
 #[cfg(test)]
-#[test]
-fn checkout_cancellation_orderings() {
+#[tokio::test]
+async fn checkout_cancellation_orderings() {
     use crate::zappers::{
         Zappers,
         tests::{command, create},
     };
     use std::cell::RefCell;
+    use tokio::sync::oneshot;
     use zuse_protocol::zappers::{ZapperAction, ZapperStatus};
     thread_local! {
         static READER: RefCell<Option<(Connection, CancellationToken)>> = const { RefCell::new(None) };
@@ -489,8 +490,8 @@ fn checkout_cancellation_orderings() {
                 .unwrap();
         }
     };
-    for replay in [false, true] {
-        let site = Arc::new(super::Site {
+    let new_site = || {
+        Arc::new(super::Site {
             store: store.clone(),
             cancel: CancellationToken::new(),
             profile: folder.path().display().to_string(),
@@ -503,7 +504,38 @@ fn checkout_cancellation_orderings() {
             url: "https://shop.test/checkout".parse().unwrap(),
             purpose: "Order".into(),
             kind: "checkout".into(),
-        });
+        })
+    };
+    let site = new_site();
+    let mut pending = super::watch_requests();
+    let registration = site.register().unwrap();
+    let (held, ready) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    let writer = open();
+    let cancel = site.cancel.clone();
+    {
+        let _cancel = site.cancel.drop_guard_ref();
+        tokio::select! {
+            _ = registration.send(move || {
+                let mut order = Some(Reservation::acquire(writer, [2; 32]).unwrap());
+                held.send(()).unwrap();
+                resume.blocking_recv().unwrap();
+                Reservation::authorize(&mut order, || !cancel.is_cancelled())?;
+                panic!("A cancelled order was authorized")
+            }) => panic!("The held reservation finished early"),
+            result = ready => result.unwrap(),
+        }
+    }
+    assert!(site.register().is_none());
+    release.send(()).unwrap();
+    drop(
+        pending
+            .wait_for(|p| !p.loading.iter().any(|s| Arc::ptr_eq(s, &site)))
+            .await
+            .unwrap(),
+    );
+    for replay in [false, true] {
+        let site = new_site();
         let _registration = site.register().unwrap();
         let mut reservation = Some(Reservation::acquire(open(), [2; 32]).unwrap());
         pause_and_resume("before");

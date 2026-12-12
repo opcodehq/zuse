@@ -7,9 +7,12 @@ use reqwest::{Client, ClientBuilder, Url, header};
 
 use std::{
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
-use tokio::sync::{oneshot, watch};
+use tokio::{
+    sync::{oneshot, watch},
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 pub(crate) use vault::Desktop;
 pub use vault::{Item, Vault, local_vault};
@@ -242,9 +245,22 @@ pub(crate) fn revoke(store: &crate::zappers::Zappers, zapper: &str) {
 
 pub(crate) struct Registration(Arc<Site>);
 
+type Dispatch = Result<tokio::task::JoinHandle<&'static str>, &'static str>;
+
+impl Registration {
+    async fn send(
+        self,
+        dispatch: impl FnOnce() -> Dispatch + Send + 'static,
+    ) -> Result<&'static str, &'static str> {
+        let (response, _registration) = tokio::task::spawn_blocking(move || (dispatch(), self))
+            .await
+            .map_err(|_| "blocked")?;
+        Ok(response?.await.unwrap_or("uncertain"))
+    }
+}
+
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.0.cancel.cancel();
         PENDING.send_modify(|pending| {
             pending.loading.retain(|site| !Arc::ptr_eq(site, &self.0));
             pending.ready.retain(|r| !Arc::ptr_eq(&r.site, &self.0));
@@ -258,7 +274,17 @@ impl Request {
     }
 
     fn live(&self) -> bool {
-        !self.site.cancel.is_cancelled() && Instant::now() < self.expires && self.vault.current()
+        self.stopped().is_none()
+    }
+
+    fn stopped(&self) -> Option<&'static str> {
+        if self.site.cancel.is_cancelled() || !self.vault.current() {
+            Some("cancelled")
+        } else if Instant::now() >= self.expires {
+            Some("expired")
+        } else {
+            None
+        }
     }
 
     pub fn destination(&self) -> &Url {
@@ -432,10 +458,11 @@ impl Site {
     pub(crate) async fn request(
         self: Arc<Self>,
         builder: ClientBuilder,
-        current: impl Fn() -> bool,
+        current: impl Fn() -> bool + Send + 'static,
+        registration: Registration,
     ) -> &'static str {
         if PENDING.receiver_count() == 0
-            || !form::display(&self.purpose, 160)
+            || !form::request_text(&self.purpose, 160)
             || self.name.trim().is_empty()
             || self.name.chars().any(char::is_control)
             || Self::parse_url(self.url.as_str()).is_none()
@@ -508,34 +535,38 @@ impl Site {
         }) {
             return "cancelled";
         }
-        let dispatched = tokio::select! {
+        let (answer, fresh) = tokio::select! {
             biased;
             _ = self.cancel.cancelled() => return "cancelled",
-            _ = tokio::time::sleep_until(expires.into()) => return "expired",
-            result = async {
-                let submission = rx.await.map_err(|_| "cancelled")?;
-                request.dispatch(client, submission, current).await
-            } => result,
+            _ = tokio::time::sleep_until(expires) => return "expired",
+            reviewed = request.recheck(&client, rx) => match reviewed {
+                Ok(pair) => pair,
+                Err(reason) => return reason,
+            },
         };
-        match dispatched {
-            Err(outcome) => outcome,
-            Ok(response) => response.await.unwrap_or("uncertain"),
-        }
+        let approved = request.clone();
+        registration
+            .send(move || approved.dispatch(client, answer, fresh, current))
+            .await
+            .unwrap_or_else(|reason| request.stopped().unwrap_or(reason))
     }
 }
 
 impl Request {
-    async fn dispatch(
-        self: &Arc<Self>,
-        client: Client,
-        confirmation: Confirmation,
-        current: impl Fn() -> bool,
-    ) -> Result<tokio::task::JoinHandle<&'static str>, &'static str> {
-        let url = &self.site.url;
-        let Some(fresh) = Form::fetch(&client, url, &self.site.kind, &self.site.requested).await
-        else {
-            return Err("unavailable");
-        };
+    async fn recheck(
+        &self,
+        client: &Client,
+        confirmation: oneshot::Receiver<Confirmation>,
+    ) -> Result<(Confirmation, Form), &'static str> {
+        let answer = confirmation.await.map_err(|_| "cancelled")?;
+        let fresh = Form::fetch(
+            client,
+            &self.site.url,
+            &self.site.kind,
+            &self.site.requested,
+        )
+        .await
+        .ok_or("unavailable")?;
         if fresh.fields != self.form.fields
             || fresh.text != self.form.text
             || fresh.action != self.form.action
@@ -544,6 +575,16 @@ impl Request {
         {
             return Err("changed");
         }
+        Ok((answer, fresh))
+    }
+
+    fn dispatch(
+        &self,
+        client: Client,
+        confirmation: Confirmation,
+        fresh: Form,
+        current: impl Fn() -> bool,
+    ) -> Dispatch {
         if !self.live() || !current() {
             return Err("cancelled");
         }
@@ -551,41 +592,27 @@ impl Request {
             entry: submission,
             result,
         } = confirmation;
-        let request = self.clone();
-        let Ok(Some((values, mut reservation))) = tokio::task::spawn_blocking(move || {
-            if let Some((passphrase, data)) = submission.save {
-                request.vault.save(
-                    &request.site.url.origin().ascii_serialization(),
-                    &request.site.kind,
-                    &passphrase,
-                    data,
-                    || request.live(),
-                )?;
-            }
-            let reservation = match request.order() {
-                Some(order) => Some(
-                    request
-                        .vault
-                        .reserve(&request.site.url.origin().ascii_serialization(), &order.id)?,
-                ),
-                None => None,
-            };
-            if submission.reusing {
-                let item = request.item.as_ref()?;
-                if request.vault.saved(&item.origin, &item.kind).as_ref() != Some(item) {
-                    return None;
-                }
-            }
-            Some((submission.values, reservation))
-        })
-        .await
-        else {
-            return Err("blocked");
+        let url = &self.site.url;
+        let origin = url.origin().ascii_serialization();
+        if let Some((passphrase, data)) = submission.save {
+            self.vault
+                .save(&origin, &self.site.kind, &passphrase, data, || self.live())
+                .ok_or("blocked")?;
+        }
+        let mut reservation = match self.order() {
+            Some(order) => Some(self.vault.reserve(&origin, &order.id).ok_or("blocked")?),
+            None => None,
         };
+        if submission.reusing {
+            let item = self.item.as_ref().ok_or("blocked")?;
+            if self.vault.saved(&item.origin, &item.kind).as_ref() != Some(item) {
+                return Err("blocked");
+            }
+        }
         let fields: Vec<_> = self
             .fields()
             .iter()
-            .zip(&values)
+            .zip(&submission.values)
             .filter(|(_, value)| !value.is_empty())
             .map(|(field, value)| (field.name.as_str(), value.as_str()))
             .chain(
@@ -597,7 +624,7 @@ impl Request {
             .collect();
         let mut post = client
             .post(fresh.action.clone())
-            .header(header::ORIGIN, url.origin().ascii_serialization())
+            .header(header::ORIGIN, origin)
             .form(&fields);
         if let Some(etag) = self.form.etag.as_ref().filter(|_| &fresh.action == url) {
             post = post.header(header::IF_MATCH, etag);

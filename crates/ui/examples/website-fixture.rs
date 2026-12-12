@@ -141,7 +141,20 @@ impl Scenario {
             }
             _ => serde_json::json!([{"name":"member","type":"textarea","label":"Member number"}]),
         };
-        serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order","url":url,"kind":kind,"fields":fields})
+        let mut args = serde_json::json!({
+            "zapperId":"orchard","purpose":"Prepare my order","url":url,"kind":kind,"fields":fields
+        });
+        if path == "oversize" {
+            args["purpose"] = concat!(
+                "注文した園芸用品を配達する際に、配送担当者が届け先や",
+                "受け取り時間を確認できるよう、日中に連絡の取れる",
+                "電話番号をお知らせください。"
+            )
+            .into();
+            args["fields"][0]["label"] =
+                "配達当日に配送担当者からの連絡を受け取れる電話番号".into();
+        }
+        args
     }
 
     async fn open(&self, host: &str, path: &str, cx: &mut AsyncApp) -> JoinHandle<String> {
@@ -611,6 +624,14 @@ impl Scenario {
             self.review_form(cx).await;
             self.click("website-decline", cx).await;
             assert_eq!(large.await.unwrap(), "cancelled");
+            let mut too_long = Self::args("shop.test", self.port, "oversize");
+            too_long["purpose"] = "花".repeat(161).into();
+            let result = self.call(self.coordinator.tools.clone(), too_long);
+            assert_eq!(result.await.unwrap(), "unavailable");
+            let mut too_long = Self::args("shop.test", self.port, "oversize");
+            too_long["fields"][0]["label"] = "花".repeat(65).into();
+            let result = self.call(self.coordinator.tools.clone(), too_long);
+            assert_eq!(result.await.unwrap(), "unsupported");
         }
         let login = self.open("shop.test", "login", cx).await;
         if save {
@@ -849,6 +870,13 @@ impl Scenario {
         let required = "<input type=checkbox required>";
         let checked = "<input type=checkbox checked>";
         let image = "<input type=image>";
+        let fixed = "<button type=text name=choice value=standard>Standard</button>";
+        self.merchant.set_notice(fixed);
+        let mut choice = self.request("continue", "fields");
+        choice["fields"] = serde_json::json!([{"name":"choice","type":"text","label":"Choice"}]);
+        let result = self.call(self.coordinator.tools.clone(), choice);
+        assert_eq!(result.await.unwrap(), "unsupported");
+        assert_eq!(posts.lock().unwrap().len(), 1);
         for notice in [
             required,
             checked,
@@ -884,6 +912,7 @@ impl Scenario {
             (required, "unavailable"),
             (checked, "unavailable"),
             (image, "unavailable"),
+            (fixed, "unavailable"),
             (payment_terms, "unavailable"),
             (recurring, "unavailable"),
             (withdrawal, "unavailable"),

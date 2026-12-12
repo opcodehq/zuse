@@ -45,10 +45,17 @@ pub(super) struct Form {
     pub digest: [u8; 32],
 }
 
-pub(super) fn display(s: &str, max: usize) -> bool {
+fn display(s: &str, max_bytes: usize) -> bool {
+    s.len() <= max_bytes && safe_text(s)
+}
+
+pub(super) fn request_text(s: &str, max_chars: usize) -> bool {
+    s.chars().nth(max_chars).is_none() && safe_text(s)
+}
+
+fn safe_text(s: &str) -> bool {
     !s.is_empty()
         && s.trim() == s
-        && s.len() <= max
         && !s.chars().any(|c| {
             c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
@@ -583,7 +590,7 @@ fn valid_request(kind: &str, requested: &[Requested]) -> bool {
         && requested.iter().all(|f| {
             identifier(&f.name)
                 && identifier(&f.kind)
-                && display(&f.label, 64)
+                && request_text(&f.label, 64)
                 && asked.insert(&f.name)
         })
 }
@@ -818,17 +825,18 @@ impl Form {
             if input.has_attr("disabled") {
                 continue;
             }
+            let button = input.is("button");
             let ty = if input.is("textarea") {
                 "textarea".to_owned()
             } else {
                 input
-                    .attr_or("type", if input.is("button") { "submit" } else { "text" })
+                    .attr_or("type", if button { "submit" } else { "text" })
                     .to_ascii_lowercase()
             };
             if matches!(ty.as_str(), "button" | "reset") {
                 continue;
             }
-            if ty == "image" {
+            if ty == "image" || (button && ty != "submit") {
                 return None;
             }
             if ty == "checkbox" {

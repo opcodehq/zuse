@@ -48,18 +48,17 @@ impl Merchant {
             rcgen::generate_simple_self_signed(vec!["shop.test".into(), "other.test".into()])
                 .unwrap();
         let certificate = reqwest::Certificate::from_der(material.cert.der()).unwrap();
-        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![material.cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(material.signing_key.serialize_der())
-                .into(),
-        )
-        .unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![material.cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(material.signing_key.serialize_der())
+                    .into(),
+            )
+            .unwrap();
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let listener = TcpListener::bind(("127.0.0.1", port))
             .await
@@ -78,7 +77,7 @@ impl Merchant {
         };
         let server = shop.clone();
         tokio::spawn(async move {
-            loop {
+            'connections: loop {
                 let (tcp, _) = listener.accept().await.unwrap();
                 server
                     .requests
@@ -88,7 +87,7 @@ impl Merchant {
                 };
                 let mut reader = BufReader::new(stream);
                 let mut request = String::new();
-                if !matches!(reader.read_line(&mut request).await, Ok(1..)) {
+                if reader.read_line(&mut request).await.is_err() || !request.ends_with('\n') {
                     continue;
                 }
                 let target = request.split_whitespace().nth(1).unwrap();
@@ -101,7 +100,9 @@ impl Merchant {
                 let mut key = false;
                 loop {
                     let mut line = String::new();
-                    reader.read_line(&mut line).await.unwrap();
+                    if reader.read_line(&mut line).await.is_err() || !line.ends_with('\n') {
+                        continue 'connections;
+                    }
                     if line.trim().is_empty() {
                         break;
                     }
@@ -163,7 +164,8 @@ impl Merchant {
                                 _ => ("<button>Continue</button>", ""),
                             };
                             format!(r#"<form method=post action="/session">{notice}
-                                <input name=account autocomplete=username><input name=password type=password autocomplete=current-password>
+                                <input type=text name=account autocomplete=username>
+                                <input name=password type=password autocomplete=current-password>
                                 {terms}{submit}</form>{footer}"#)
                         }
                         "/register" => r#"<form method=post action="/submit">
@@ -228,7 +230,9 @@ impl Merchant {
                 } else {
                     assert!(request.starts_with("POST "));
                     let mut body = vec![0; length];
-                    reader.read_exact(&mut body).await.unwrap();
+                    if reader.read_exact(&mut body).await.is_err() {
+                        continue;
+                    }
                     let body = String::from_utf8(body).unwrap();
                     server.posts.lock().unwrap().push(body.clone());
                     let status = match target {
@@ -275,6 +279,26 @@ impl Merchant {
                 let _ = reader.get_mut().shutdown().await;
             }
         });
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(material.cert.der().clone()).unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
+        for partial in [
+            "GET /login HTTP/1.1\r\nCont",
+            "POST /session HTTP/1.1\r\nContent-Length: 5\r\n\r\nabc",
+        ] {
+            let tcp = tokio::net::TcpStream::connect(shop.address).await.unwrap();
+            let mut stream = connector
+                .connect("shop.test".try_into().unwrap(), tcp)
+                .await
+                .unwrap();
+            stream.write_all(partial.as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
         shop
     }
 }
