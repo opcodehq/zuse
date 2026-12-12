@@ -34,19 +34,7 @@ use zuse_protocol::plugins::{
 /// `plugin-migrate` runs with DDL rights, so the tables it creates belong to
 /// that role. The deployment's restricted application role (as in 0034) needs
 /// read/write on the plugin metadata and the Executor SDK's tables.
-const APP_ROLE_GRANTS: &str = r"DO $grants$
-DECLARE schema_name text := current_schema(); app_role text; item record;
-BEGIN
- app_role := CASE schema_name WHEN 'zuse_staging' THEN 'zuse_cloud_staging' WHEN 'zuse_production' THEN 'zuse_cloud_production' END;
- IF app_role IS NOT NULL AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=app_role) THEN
-  FOR item IN SELECT tablename FROM pg_tables WHERE schemaname=schema_name AND (tablename LIKE 'executor\_%' OR tablename LIKE 'zuse\_plugin\_%' OR tablename='zuse_executor_state') LOOP
-   EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.%I TO %I',schema_name,item.tablename,app_role);
-  END LOOP;
-  FOR item IN SELECT sequencename FROM pg_sequences WHERE schemaname=schema_name AND (sequencename LIKE 'executor\_%' OR sequencename LIKE 'zuse\_plugin\_%') LOOP
-   EXECUTE format('GRANT USAGE,SELECT ON SEQUENCE %I.%I TO %I',schema_name,item.sequencename,app_role);
-  END LOOP;
- END IF;
-END $grants$;";
+const APP_ROLE_GRANTS: &str = include_str!("../migrations/0097_plugin_schema_grants.sql");
 pub const MIGRATION: &str = include_str!("../migrations/0009_plugins.sql");
 /// Change notifications that keep `serve`'s in-memory plugin views current.
 pub const WAKEUPS_MIGRATION: &str = include_str!("../migrations/0046_plugin_wakeups.sql");
@@ -494,6 +482,21 @@ impl PluginControl {
         Ok(())
     }
 
+    /// Read-only preflight: resolving these projections catches missing tables,
+    /// columns and application-role grants before any request is accepted.
+    pub async fn check_schema(pool: &PgPool) -> Result<(), ApiError> {
+        for query in [
+            "SELECT tenant_id,connection_id,subject,plugin_id,label,owner,state,enabled,auth,credential,credential_revision,created_at,updated_at,executor_ref,definition_hash,credential_tenant,shared_by,shared_by_subject,shared_by_name,sign_in,parent_id,sharer_departed FROM zuse_plugin_connections LIMIT 0",
+            "SELECT tenant_id,server_id,sealed,created_at FROM zuse_plugin_servers LIMIT 0",
+            "SELECT tenant_id,attempt_id,subject,plugin_id,state,error,authorization_url,sealed,state_digest,ticket_digest,expires_at,created_at,updated_at FROM zuse_plugin_attempts LIMIT 0",
+            "SELECT tenant_id,connection_id,credential_tenant,executor_ref,retry_at FROM zuse_plugin_revocations LIMIT 0",
+            "SELECT id,sealed FROM zuse_executor_state LIMIT 0",
+        ] {
+            sqlx::query(query).execute(pool).await?;
+        }
+        Ok(())
+    }
+
     pub fn from_pool(pool: PgPool, config: PluginConfig) -> anyhow::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             http: config.policy.client()?,
@@ -577,15 +580,9 @@ impl PluginControl {
     }
 
     pub async fn ready(&self) -> Result<(), ApiError> {
-        let ready: bool = sqlx::query_scalar("SELECT to_regclass('zuse_plugin_connections') IS NOT NULL AND to_regclass('zuse_plugin_attempts') IS NOT NULL AND to_regclass('zuse_plugin_servers') IS NOT NULL")
-            .fetch_one(&self.pool)
-            .await?;
-        if ready {
-            self.engine(json!({"operation":"ready"})).await?;
-            Ok(())
-        } else {
-            Err(ApiError::unavailable("cloud_plugin_schema_not_ready"))
-        }
+        Self::check_schema(&self.pool).await?;
+        self.engine(json!({"operation":"ready"})).await?;
+        Ok(())
     }
 
     fn callback_url(&self) -> String {
@@ -2245,13 +2242,25 @@ impl PluginControl {
                 let reference=self.reference(row,definition)?;
                 let (operation,arguments)=match &input {PluginToolRequest::Call{arguments,..}=>("call",Value::Object(arguments.clone())),_=>("schema",Value::Null)};
                 let result=self.engine(json!({"operation":operation,"owner":row.credential_tenant(),"ref":reference,"definition":definition,"tool":tool,"arguments":arguments})).await;
-                if result.as_ref().is_err_and(|error|error.code=="plugin_needs_auth") {
-                    let _changes = self.views.changes(&row.tenant);
-                    sqlx::query("UPDATE zuse_plugin_connections SET state='needs-auth',updated_at=$3 WHERE tenant_id=$1 AND connection_id=$2").bind(&row.tenant).bind(&row.id).bind(now()).execute(&self.pool).await?;
-                }
+                self.record_auth_failure(row, result.as_ref().err()).await?;
                 result
             }
         }
+    }
+
+    async fn record_auth_failure(
+        &self,
+        row: &ConnectionRow,
+        error: Option<&ApiError>,
+    ) -> Result<(), ApiError> {
+        if error.is_some_and(|error| error.code == "plugin_needs_auth") {
+            let _changes = self.views.changes(&row.tenant);
+            // A discovery result must not invalidate a concurrent reconnect.
+            sqlx::query("UPDATE zuse_plugin_connections SET state='needs-auth',updated_at=$3 WHERE tenant_id=$1 AND connection_id=$2 AND executor_ref IS NOT DISTINCT FROM $4")
+                .bind(&row.tenant).bind(&row.id).bind(now()).bind(&row.executor_ref)
+                .execute(&self.pool).await?;
+        }
+        Ok(())
     }
 
     fn target<'a>(
@@ -2309,6 +2318,7 @@ impl PluginControl {
             let list = match list {
                 Ok(Ok(list)) => list,
                 Ok(Err(error)) => {
+                    self.record_auth_failure(row, Some(&error)).await?;
                     tracing::warn!(plugin = %row.plugin_id, code = error.code, "Plugin tools unavailable");
                     failure.get_or_insert(error);
                     continue;
@@ -2420,6 +2430,13 @@ impl PluginControl {
         let request: PluginToolRequest =
             serde_json::from_value(command.clone()).map_err(|_| invalid())?;
         let result = self.tools(identity, request).await;
+        // Keep server database failures as HTTP failures, rather than turning
+        // them into an MCP tool error that asks the user to reconnect.
+        if let Err(error) = &result {
+            if error.code == "cloud_database_unavailable" {
+                return Err(error.clone());
+            }
+        }
         self.engine(json!({"operation":"mcp","message":message,"headers":headers,"result":result.as_ref().ok(),"failed":result.is_err()})).await
     }
 }
