@@ -518,57 +518,89 @@ impl RuntimeControl {
                 let run = self
                     .queued_run_tx(tx, workspace, session, message, &input)
                     .await?;
-                let result = if let wire::Action::SteerNow { based_on, .. } = &request.action {
+                let result = if let wire::Action::SteerNow {
+                    based_on, explicit, ..
+                } = &request.action
+                {
                     let current:Option<String>=sqlx::query_scalar("SELECT e.turn_id FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input','outcome-unknown'))) AND e.state IN ('running','waiting-input') AND e.turn_id IS NOT NULL ORDER BY c.workspace_sequence LIMIT 1").bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_optional(&mut **tx).await?;
-                    let turn = current.ok_or_else(|| error("cloud_task_steer_turn_required"))?;
-                    if let Some(selected) = &input.run_selection {
-                        let actual = self
-                            .active_task_run_selection_tx(tx, workspace, session)
-                            .await?;
-                        // The same choice spelled differently (a model alias,
-                        // omitted defaults, another access mode for the next
-                        // run) steers; another agent or model does not.
-                        let (policy, _) = self.task_policy_tx(tx, workspace).await?;
-                        let steers = actual.as_ref().is_some_and(|actual| {
-                            selected.steers_into(actual, policy.catalog_for(&actual.harness).ok())
-                        });
-                        if !steers {
-                            return Err(error("cloud_task_steer_selection_changed"));
+                    if current.is_none() {
+                        let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL)) AND e.state IN ('queued','starting','running','waiting-input'))")
+                            .bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_one(&mut **tx).await?;
+                        if pending {
+                            return Err(error("cloud_task_steer_turn_required"));
                         }
                     }
-                    if based_on
-                        .as_ref()
-                        .and_then(|v| v.turn_id.as_ref())
-                        .is_some_and(|v| v != &turn)
-                    {
-                        return Err(error("cloud_task_steer_turn_changed"));
+                    if let Some(turn) = current {
+                        if let Some(selected) = &input.run_selection {
+                            let (_, actual, sealed) = self
+                                .active_task_turn_evidence_tx(tx, workspace, session)
+                                .await?
+                                .ok_or_else(|| error("cloud_task_active_selection_unavailable"))?;
+                            let (policy, _) = self.task_policy_tx(tx, workspace).await?;
+                            if *explicit && selected.harness != actual.harness {
+                                return Err(error("cloud_task_steer_harness_changed"));
+                            }
+                            if !*explicit
+                                && !selected.steers_into_with_catalog(
+                                    &actual,
+                                    policy.catalog_for(&actual.harness).ok(),
+                                    sealed.as_ref(),
+                                )
+                            {
+                                return Err(error("cloud_task_steer_selection_changed"));
+                            }
+                        }
+                        if based_on
+                            .as_ref()
+                            .and_then(|v| v.turn_id.as_ref())
+                            .is_some_and(|v| v != &turn)
+                        {
+                            return Err(error("cloud_task_steer_turn_changed"));
+                        }
+                        let mut based_on = based_on.clone().unwrap_or_default();
+                        based_on.turn_id = Some(turn);
+                        let zuse_protocol::session_commands::SessionCommandPayload::Run {
+                            request: run,
+                            ..
+                        } = run
+                        else {
+                            return Err(conflict());
+                        };
+                        let payload =
+                            zuse_protocol::session_commands::SessionCommandPayload::Steer {
+                                prompt: run.prompt,
+                                message_id: Some(message.into()),
+                            };
+                        self.task_seal_submit_tx(
+                            tx,
+                            workspace,
+                            access,
+                            &request.command_id,
+                            session,
+                            message,
+                            &payload,
+                            &[],
+                            Some(based_on),
+                            now,
+                        )
+                        .await?
+                    } else {
+                        // The turn ended before the click arrived: send the row as
+                        // the next run immediately, without an interrupt dependency.
+                        self.task_seal_submit_tx(
+                            tx,
+                            workspace,
+                            access,
+                            &request.command_id,
+                            session,
+                            message,
+                            &run,
+                            &input.attachments,
+                            None,
+                            now,
+                        )
+                        .await?
                     }
-                    let mut based_on = based_on.clone().unwrap_or_default();
-                    based_on.turn_id = Some(turn);
-                    let zuse_protocol::session_commands::SessionCommandPayload::Run {
-                        request: run,
-                        ..
-                    } = run
-                    else {
-                        return Err(conflict());
-                    };
-                    let payload = zuse_protocol::session_commands::SessionCommandPayload::Steer {
-                        prompt: run.prompt,
-                        message_id: Some(message.into()),
-                    };
-                    self.task_seal_submit_tx(
-                        tx,
-                        workspace,
-                        access,
-                        &request.command_id,
-                        session,
-                        message,
-                        &payload,
-                        &[],
-                        Some(based_on),
-                        now,
-                    )
-                    .await?
                 } else {
                     let control = format!(
                         "interrupt:{}",

@@ -409,12 +409,12 @@ impl Composer {
                 limit: AttachmentLimit::new(task.attachment_limit),
                 queue_keeps_choice: task.queue_selection_version
                     == zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION,
-                steers_mid_turn: self.pickers.read(cx).steers_mid_turn(cx),
+                steers_mid_turn: !self.pickers.read(cx).cloud_task_selection_changed(),
             };
             let outgoing = Outgoing {
                 text: &text,
                 busy: queue,
-                steer,
+                steer: (steer || queue) && !self.pickers.read(cx).cloud_task_selection_changed(),
                 files: self.staged().len(),
                 file_bytes: self.staged().iter().map(|file| file.bytes().len()).sum(),
                 captures: self.staged_appshots().len(),
@@ -514,6 +514,11 @@ impl Composer {
         let sleeping = task.wake;
         let command = uuid::Uuid::new_v4().to_string();
         let message = uuid::Uuid::new_v4().to_string();
+        if kind == SendKind::Steer {
+            return Some(json!({"commandId":command,"sessionId":session,
+                "action":{"type":"submit","messageId":message,"payload":{"kind":"steer","prompt":prompt,"messageId":message}},
+                "wake":wake::intent(true, sleeping)}));
+        }
         let Some(resolved) = self.pickers.read(cx).cloud_task_choice() else {
             self.refuse(Refusal::CloudChoiceLoading, cx);
             return None;
@@ -525,11 +530,8 @@ impl Composer {
             return None;
         }
         let sandbox = resolved.sandbox;
-        let steer = kind == SendKind::Steer;
         let queue = kind == SendKind::Queue;
-        let action = if steer {
-            json!({"type":"submit","messageId":message,"payload":{"kind":"steer","prompt":prompt,"messageId":message}})
-        } else if queue {
+        let action = if queue {
             json!({"type":"queue","queueId":command,"messageId":message,"input":{"text":prompt,"runSelection":{"harness":harness,"model":model,"reasoning":resolved.reasoning,"modelOptions":resolved.model_options,"sandbox":sandbox}},"holdForTurnEnd":true})
         } else {
             json!({"type":"submit","messageId":message,"payload":{"kind":"run","messageId":message,"request":{
@@ -540,7 +542,7 @@ impl Composer {
         };
         Some(
             json!({"commandId":command,"sessionId":session,"action":action,
-            "wake":wake::intent(queue || steer, sleeping)}),
+            "wake":wake::intent(queue, sleeping)}),
         )
     }
     /// Show a new message where it belongs at once: a sent or steered one in
@@ -1475,7 +1477,7 @@ impl Composer {
         self.cloud.cached.is_some()
     }
     /// Bound to a cloud task, which sends with its own saved settings.
-    pub(super) fn native_cloud_task(&self) -> bool {
+    pub(crate) fn native_cloud_task(&self) -> bool {
         self.cloud.native.is_some()
     }
     /// A cloud message whose delivery isn't confirmed keeps its request.
@@ -2665,6 +2667,31 @@ mod cached_tests {
     }
 
     #[gpui::test]
+    fn plain_cloud_followup_steers_without_catalog_or_picker_override(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let (send, _receive) = tokio::sync::mpsc::channel(1);
+        let (_replies, replies) = tokio::sync::mpsc::channel(1);
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
+        let state = cx.new(|_| crate::state::AppState::new());
+        let composer = cx.new(|cx| Composer::new(state, cx));
+        composer.update(cx, |c, cx| {
+            let target = crate::state::CloudTarget { controller, subject: "owner".into(), organization: None, workspace: "task".into(), initial_session: "session".into() };
+            c.set_cloud_task(target.clone(), json!({"agent":"codex","model":"old-model","reasoning":"low","queueRunSelectionVersion":1}), cx);
+            c.set_cloud_task(target, json!({"agent":"codex","model":"gpt-6.1-sol","reasoning":"high","queueRunSelectionVersion":1}), cx);
+            assert_eq!(c.pickers.read(cx).cloud_task_choice().unwrap().model.as_deref(), Some("gpt-6.1-sol"));
+            assert!(c.send_cloud_task_as("keep going".into(), true, false, cx));
+            let request = c.cloud.pending_native.as_ref().unwrap();
+            assert_eq!(request["action"]["payload"]["kind"], "steer");
+            assert!(request["action"]["input"].is_null());
+            c.cloud.task = None;
+        });
+    }
+
+    #[gpui::test]
     fn cloud_queue_preserves_selected_run_config_and_old_server_draft(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2685,6 +2712,7 @@ mod cached_tests {
             composer.update(cx,|c,cx| {
                 let target=crate::state::CloudTarget{controller,subject:"queue-owner".into(),organization:None,workspace:"task".into(),initial_session:"session".into()};
                 c.set_cloud_task(target,json!({"agent":"grok","model":"selected-grok","reasoning":"high","modelOptions":{"speed":"fast"},"sandbox":"workspace-write","queueRunSelectionVersion":version}),cx);
+                c.pickers.update(cx, |p, cx| { p.set_cloud_task_sandbox(SandboxLevel::WorkspaceWrite, cx); });
                 c.input.update(cx,|input,cx|input.set_text("Keep this queued draft",cx));
                 c.drafts.insert_files(&c.current_key,vec![StagedAttachment::from_file("notes.txt",b"retained bytes".to_vec())]);
                 assert!(c.send_cloud_task("Keep this queued draft".into(),true,cx));
@@ -2782,6 +2810,53 @@ mod cached_tests {
         (state, composer, Box::new(receive))
     }
     #[gpui::test]
+    fn cloud_model_pick_reverted_to_running_model_steers(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let (_state, composer, _receive) = cloud_composer(cx);
+        composer.update(cx, |c, cx| {
+            c.pickers.update(cx, |p, cx| {
+                p.change_cloud_task_model_for_test("another-model", cx);
+                assert!(p.cloud_task_selection_changed());
+                p.change_cloud_task_model_for_test("gpt-6.1-sol", cx);
+                assert!(!p.cloud_task_selection_changed());
+            });
+            assert!(c.send_cloud_task("Follow up".into(), true, cx));
+            let request = c.cloud.pending_native.as_ref().unwrap();
+            assert_eq!(request["action"]["payload"]["kind"], "steer");
+            c.cloud.task = None;
+        });
+    }
+
+    #[gpui::test]
+    fn cloud_model_pick_survives_reopening_and_queues(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let (state, composer, _receive) = cloud_composer(cx);
+        let target = composer.update(cx, |c, cx| {
+            c.pickers.update(cx, |p, cx| {
+                p.change_cloud_task_model_for_test("another-model", cx);
+            });
+            c.cloud.native.as_ref().unwrap().target.clone()
+        });
+        drop(composer);
+        let reopened = cx.new(|cx| Composer::new(state.clone(), cx));
+        reopened.update(cx, |c, cx| {
+            let config = json!({"agent":"codex","model":"gpt-6.1-sol","runtimeMode":"full-access","queueRunSelectionVersion":1});
+            c.set_cloud_task(target.clone(), config.clone(), cx);
+            // Repeated history refreshes must also preserve the unsent pick.
+            c.set_cloud_task(target, config, cx);
+            assert_eq!(c.pickers.read(cx).cloud_task_choice().unwrap().model.as_deref(), Some("another-model"));
+            assert!(c.pickers.read(cx).cloud_task_selection_changed());
+            assert!(c.send_cloud_task("Follow up".into(), true, cx));
+            let request = c.cloud.pending_native.as_ref().unwrap();
+            assert_eq!(request["action"]["type"], "queue");
+            assert_eq!(request["action"]["input"]["runSelection"]["model"], "another-model");
+            c.cloud.task = None;
+        });
+    }
+
+    #[gpui::test]
     fn cloud_annotations_travel_with_messages(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
@@ -2797,7 +2872,8 @@ mod cached_tests {
                 assert!(c.send_cloud_task("Please fix it".into(), queue, cx));
                 let request = c.cloud.pending_native.as_ref().unwrap();
                 let prompt = if queue {
-                    &request["action"]["input"]["text"]
+                    assert_eq!(request["action"]["payload"]["kind"], "steer");
+                    &request["action"]["payload"]["prompt"]
                 } else {
                     &request["action"]["payload"]["request"]["prompt"]
                 };
@@ -2891,6 +2967,9 @@ mod cached_tests {
         composer.update(cx, |c, cx| {
             c.input
                 .update(cx, |input, cx| input.set_text("and also this", cx));
+            c.pickers.update(cx, |p, cx| {
+                p.change_cloud_task_model_for_test("another-model", cx)
+            });
             assert!(c.send_cloud_task("and also this".into(), true, cx));
             let id = c.cloud.pending_native.as_ref().unwrap()["commandId"]
                 .as_str()
