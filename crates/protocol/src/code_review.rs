@@ -61,6 +61,9 @@ pub struct ReviewRun {
     pub summary: Option<String>,
     /// Findings posted to GitHub, the count the `Zuse Review` check reports.
     pub findings: usize,
+    /// Hypotheses with inconclusive or invalid evidence, never posted inline.
+    #[serde(default)]
+    pub unresolved: usize,
     pub error: Option<String>,
     /// Latest progress lines from the reviewer, oldest first. Bounded and cleared on finish.
     #[serde(default)]
