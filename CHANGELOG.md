@@ -7,7 +7,6 @@
 ### Added
 
 - Export a whole chat from the web app as Markdown, JSON, HTML, PDF or a zip.
-- New cloud models appear as they become available, and cloud computers can use Zuse credit models.
 - Connect chats and Zappers to Slack channels in Cloud settings. Replies stay in threads and messages from Slack return to the chat.
 - Turn off the composer's runner game in Settings → General → Composer.
 
@@ -29,7 +28,8 @@
 
 - Selecting an offline computer no longer freezes the app.
 - Changing a new chat's destination resets its draft agent and model to a valid choice.
-- Cloud plugins work again.
+- Cloud send errors no longer repeat "Couldn't send".
+- Plugin requests from cloud chats no longer fail with a database error.
 - Zapper files and worker reports survive retries.
 - Scrolling up a little no longer snaps the conversation back down, and the composer scrollbar stays hidden when the browser sets a minimum font size.
 - On iOS, pull requests can still be read when the computer is offline.
