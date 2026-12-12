@@ -42,6 +42,7 @@ pub(crate) struct Prompt {
 }
 
 pub struct Site {
+    pub(crate) cancel: CancellationToken,
     pub(crate) profile: String,
     pub(crate) device: String,
     pub(crate) requested: Vec<form::Requested>,
@@ -56,13 +57,12 @@ pub struct Site {
 
 pub struct Request {
     pub id: uuid::Uuid,
-    pub site: Site,
+    pub site: Arc<Site>,
     item: Option<Item>,
     form: Form,
     vault: Vault,
     approval: Mutex<Approval>,
     expires: Instant,
-    cancel: CancellationToken,
 }
 
 struct Approval {
@@ -188,33 +188,65 @@ fn contains_card_number(values: &[Secret]) -> bool {
     false
 }
 
-static PENDING: LazyLock<watch::Sender<Vec<Arc<Request>>>> =
-    LazyLock::new(|| watch::channel(Vec::new()).0);
+#[derive(Default)]
+pub struct Requests {
+    loading: Vec<Arc<Site>>,
+    ready: Vec<Arc<Request>>,
+}
 
-pub fn watch_requests() -> watch::Receiver<Vec<Arc<Request>>> {
+impl std::ops::Deref for Requests {
+    type Target = [Arc<Request>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.ready
+    }
+}
+
+impl Requests {
+    pub fn decline(
+        &self,
+        profile: &str,
+        chat: &str,
+        owner: Option<&str>,
+        device: &str,
+        zapper: &str,
+    ) {
+        let matches =
+            |site: &Site| site.zapper_id == zapper && site.matches(profile, chat, owner, device);
+        if let Some(site) = self.loading.iter().find(|site| matches(site)) {
+            site.cancel.cancel();
+        } else if let Some(request) = self.ready.iter().find(|r| matches(&r.site) && r.live()) {
+            request.decline();
+        }
+    }
+}
+
+static PENDING: LazyLock<watch::Sender<Requests>> =
+    LazyLock::new(|| watch::channel(Requests::default()).0);
+
+pub fn watch_requests() -> watch::Receiver<Requests> {
     PENDING.subscribe()
 }
 
-struct Registration(Arc<Request>);
+pub(crate) struct Registration(Arc<Site>);
 
 impl Drop for Registration {
     fn drop(&mut self) {
         self.0.cancel.cancel();
-        PENDING.send_modify(|pending| pending.retain(|p| p.id != self.0.id));
+        PENDING.send_modify(|pending| {
+            pending.loading.retain(|site| !Arc::ptr_eq(site, &self.0));
+            pending.ready.retain(|r| !Arc::ptr_eq(&r.site, &self.0));
+        });
     }
 }
 
 impl Request {
     pub fn matches(&self, profile: &str, chat: &str, owner: Option<&str>, device: &str) -> bool {
-        self.site.profile == profile
-            && self.site.chat == chat
-            && self.site.owner.as_deref() == owner
-            && self.site.device == device
-            && self.live()
+        self.site.matches(profile, chat, owner, device) && self.live()
     }
 
     fn live(&self) -> bool {
-        !self.cancel.is_cancelled() && Instant::now() < self.expires && self.vault.current()
+        !self.site.cancel.is_cancelled() && Instant::now() < self.expires && self.vault.current()
     }
 
     pub fn destination(&self) -> &Url {
@@ -235,7 +267,7 @@ impl Request {
     pub fn decline(&self) {
         let approval = self.approval.lock().unwrap_or_else(|e| e.into_inner());
         if !approval.dispatched {
-            self.cancel.cancel();
+            self.site.cancel.cancel();
         }
     }
 
@@ -336,6 +368,28 @@ impl Request {
 }
 
 impl Site {
+    fn matches(&self, profile: &str, chat: &str, owner: Option<&str>, device: &str) -> bool {
+        self.profile == profile
+            && self.chat == chat
+            && self.owner.as_deref() == owner
+            && self.device == device
+    }
+
+    pub(crate) fn register(self: &Arc<Self>) -> Option<Registration> {
+        PENDING
+            .send_if_modified(|pending| {
+                let busy = |site: &Site| site.profile == self.profile && site.chat == self.chat;
+                if pending.loading.iter().any(|site| busy(site))
+                    || pending.ready.iter().any(|r| busy(&r.site))
+                {
+                    return false;
+                }
+                pending.loading.push(self.clone());
+                true
+            })
+            .then(|| Registration(self.clone()))
+    }
+
     pub fn parse_url(input: &str) -> Option<Url> {
         let url = Url::parse(input).ok()?;
         (url.scheme() == "https"
@@ -356,9 +410,8 @@ impl Site {
     }
 
     pub(crate) async fn request(
-        self,
+        self: Arc<Self>,
         builder: ClientBuilder,
-        cancel: CancellationToken,
         current: impl Fn() -> bool,
     ) -> &'static str {
         if PENDING.receiver_count() == 0
@@ -390,7 +443,7 @@ impl Site {
         };
         let Some(form) = (tokio::select! {
             biased;
-            _ = cancel.cancelled() => return "cancelled",
+            _ = self.cancel.cancelled() => return "cancelled",
             page = Form::fetch(&client, &self.url, &self.kind, &self.requested) => page,
         }) else {
             return "unsupported";
@@ -401,18 +454,21 @@ impl Site {
         let store = vault.clone();
         let origin = self.url.origin().ascii_serialization();
         let kind = self.kind.clone();
-        let Ok(item) = tokio::task::spawn_blocking(move || store.saved(&origin, &kind)).await
-        else {
+        let Ok(item) = (tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => return "cancelled",
+            item = tokio::task::spawn_blocking(move || store.saved(&origin, &kind)) => item,
+        }) else {
             return "unavailable";
         };
-        if cancel.is_cancelled() || !current() {
+        if self.cancel.is_cancelled() || !current() {
             return "cancelled";
         }
         let (tx, rx) = oneshot::channel();
         let expires = Instant::now() + Duration::from_secs(600);
         let request = Arc::new(Request {
             id: uuid::Uuid::new_v4(),
-            site: self,
+            site: self.clone(),
             item,
             form,
             vault,
@@ -421,24 +477,20 @@ impl Site {
                 dispatched: false,
             }),
             expires,
-            cancel: cancel.clone(),
         });
         if !PENDING.send_if_modified(|pending| {
-            if pending
-                .iter()
-                .any(|p| p.site.profile == request.site.profile && p.site.chat == request.site.chat)
-            {
+            if self.cancel.is_cancelled() {
                 return false;
             }
-            pending.push(request.clone());
+            pending.loading.retain(|site| !Arc::ptr_eq(site, &self));
+            pending.ready.push(request.clone());
             true
         }) {
-            return "busy";
+            return "cancelled";
         }
-        let _registration = Registration(request.clone());
         let dispatched = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return "cancelled",
+            _ = self.cancel.cancelled() => return "cancelled",
             _ = tokio::time::sleep_until(expires.into()) => return "expired",
             result = async {
                 let submission = rx.await.map_err(|_| "cancelled")?;

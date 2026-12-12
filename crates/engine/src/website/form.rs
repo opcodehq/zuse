@@ -745,6 +745,9 @@ impl Form {
             if matches!(ty.as_str(), "button" | "reset") {
                 continue;
             }
+            if ty == "image" {
+                return None;
+            }
             if ty == "checkbox" {
                 if input.has_attr("checked") || input.has_attr("required") {
                     return None;

@@ -41,12 +41,9 @@ impl EngineRpc {
             return Err(denied());
         }
         let url = Site::parse_url(&prompt.url).ok_or_else(denied)?;
-        let client = self
-            .website_connector
-            .connect(&url)
-            .await
-            .ok_or_else(denied)?;
-        let site = Site {
+        let operation = turn.child_token();
+        let site = std::sync::Arc::new(Site {
+            cancel: operation.clone(),
             profile: self.engine_info.profile_id.clone().ok_or_else(denied)?,
             device: self.engine_info.device_id.clone(),
             requested: prompt.fields,
@@ -57,10 +54,19 @@ impl EngineRpc {
             purpose: prompt.purpose,
             kind: prompt.kind,
             url,
+        });
+        let Some(_registration) = site.register() else {
+            return RpcReply::value(&serde_json::json!({"outcome": "busy"}));
         };
         let mut changes = store.watch();
-        let operation = turn.child_token();
-        let request = site.request(client, operation.clone(), current);
+        let request = async {
+            let client = tokio::select! {
+                biased;
+                _ = operation.cancelled() => return Ok("cancelled"),
+                client = self.website_connector.connect(&site.url) => client.ok_or_else(denied)?,
+            };
+            Ok::<_, RpcError>(site.request(client, current).await)
+        };
         tokio::pin!(request);
         let outcome = loop {
             tokio::select! {
@@ -78,7 +84,7 @@ impl EngineRpc {
                 result = &mut request => break result,
             }
         };
-        RpcReply::value(&serde_json::json!({"outcome": outcome}))
+        RpcReply::value(&serde_json::json!({"outcome": outcome?}))
     }
 
     pub(super) async fn zapper_command(

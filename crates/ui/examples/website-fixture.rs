@@ -258,29 +258,40 @@ impl Scenario {
     #[cfg(not(windows))]
     async fn snapshot(&self, name: &str, cx: &mut AsyncApp) {
         let path = self.output.join(name);
-        self.window
+        let captured = self
+            .window
             .update(cx, |_, w, cx| {
                 w.draw(cx).clear();
                 w.present_if_needed();
                 if let Ok(image) = w.render_to_image() {
                     image.save(&path).unwrap();
+                    true
                 } else {
-                    assert!(cfg!(target_os = "linux"));
-                    assert!(
-                        std::process::Command::new("python3")
-                            .arg(concat!(
-                                env!("CARGO_MANIFEST_DIR"),
-                                "/examples/private-secrets-fixture/capture.py"
-                            ))
-                            .arg(std::process::id().to_string())
-                            .arg(path)
-                            .status()
-                            .unwrap()
-                            .success()
-                    );
+                    false
                 }
             })
             .unwrap();
+        if captured {
+            return;
+        }
+        assert!(cfg!(target_os = "linux"));
+        let mut helper = tokio::process::Command::new("python3")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/examples/private-secrets-fixture/capture.py"
+            ))
+            .arg(std::process::id().to_string())
+            .arg(path)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        match tokio::time::timeout(Duration::from_secs(12), helper.wait()).await {
+            Ok(status) => assert!(status.unwrap().success(), "Could not capture {name}"),
+            Err(_) => {
+                helper.kill().await.unwrap();
+                panic!("Timed out capturing {name}");
+            }
+        }
     }
 
     async fn review(&self, path: &str, cx: &mut AsyncApp) -> JoinHandle<String> {
@@ -766,6 +777,31 @@ impl Scenario {
                 assert_eq!(posts.lock().unwrap().len(), 1);
             }
         }
+        let (received, release) = Merchant::hold_response(&self.merchant.before_send);
+        let loading = self.call(
+            self.coordinator.tools.clone(),
+            self.request("checkout", "checkout"),
+        );
+        tokio::time::timeout(Duration::from_secs(12), received)
+            .await
+            .unwrap()
+            .unwrap();
+        let shell = cx.new(|cx| shell::Shell::new(self.state.clone(), boot.clone(), cx));
+        shell.update(cx, |shell, cx| shell.fixture_appshots_settings(true, cx));
+        release.send(()).unwrap();
+        tokio::select! {
+            result = loading => assert_eq!(result.unwrap(), "cancelled"),
+            () = self.wait_for_request(true) => panic!("A review appeared after leaving during the first GET"),
+        }
+        shell.update(cx, |shell, cx| shell.fixture_appshots_settings(false, cx));
+        drop(shell);
+        self.frame(cx).await;
+        assert!(composer::website_target("website-decline").is_none());
+        assert_eq!(posts.lock().unwrap().len(), 1);
+        let fresh = self.open("shop.test", "checkout", cx).await;
+        self.click("website-decline", cx).await;
+        assert_eq!(fresh.await.unwrap(), "cancelled");
+        assert_eq!(posts.lock().unwrap().len(), 1);
         let payment_terms = "<p>By continuing, you authorize a one-time payment of NZD 24.95 on your saved card.</p>";
         let recurring = "<p>By continuing, you authorize Acme Inc. to take monthly payments from your saved card.</p>";
         let withdrawal = "<p>View past orders and charges and authorize recurring withdrawals.</p>";
@@ -774,9 +810,12 @@ impl Scenario {
         let split_terms = "<footer>By continuing, you consent to<br><a href='/terms'>monthly payments</a>.</footer>";
         let required = "<input type=checkbox required>";
         let checked = "<input type=checkbox checked>";
+        let image = "<input type=image>";
         for notice in [
             required,
             checked,
+            image,
+            "<input type=image name=send>",
             "<p>NZD 24</p>",
             "<p>24.95 eur</p>",
             payment_terms,
@@ -805,6 +844,7 @@ impl Scenario {
         for (notice, outcome) in [
             (required, "unavailable"),
             (checked, "unavailable"),
+            (image, "unavailable"),
             (payment_terms, "unavailable"),
             (recurring, "unavailable"),
             (withdrawal, "unavailable"),
@@ -858,35 +898,42 @@ impl Scenario {
         });
         assert_eq!(unpainted.await.unwrap(), "cancelled");
         self.frame(cx).await;
-        let mut waiting = self.call(
-            self.coordinator.tools.clone(),
-            self.request("checkout", "checkout"),
-        );
-        self.wait_for_prompt(&mut waiting).await;
-        cx.update(|cx| {
-            assert!(self.state.read(cx).selected_chat.is_none());
-            let shell = cx.new(|cx| shell::Shell::new(self.state.clone(), boot, cx));
-            self.state.update(cx, |state, cx| {
-                state.select_chat(Some(self.chat.clone()), cx);
+        for new_thread in [true, false] {
+            let mut waiting = self.call(
+                self.coordinator.tools.clone(),
+                self.request("checkout", "checkout"),
+            );
+            self.wait_for_prompt(&mut waiting).await;
+            cx.update(|cx| {
+                assert!(self.state.read(cx).selected_chat.is_none());
+                let shell = cx.new(|cx| shell::Shell::new(self.state.clone(), boot.clone(), cx));
+                self.state.update(cx, |state, cx| {
+                    state.select_chat(Some(self.chat.clone()), cx);
+                });
+                let request = watch_requests().borrow()[0].clone();
+                let active = |cx: &gpui::App| {
+                    let engine = self.state.read(cx).engine().unwrap();
+                    request.matches(
+                        engine.profile_id().unwrap(),
+                        &self.chat,
+                        request.site.owner.as_deref(),
+                        &self.core.device_id,
+                    )
+                };
+                assert!(active(cx));
+                assert!(composer::website_target("website-decline").is_none());
+                if new_thread {
+                    shell.update(cx, |shell, cx| shell.fixture_review_route("new-thread", cx));
+                    assert!(self.state.read(cx).selected_chat.is_none());
+                } else {
+                    shell.update(cx, |shell, cx| shell.fixture_appshots_settings(true, cx));
+                }
+                assert!(!active(cx));
             });
-            let request = watch_requests().borrow()[0].clone();
-            let active = |cx: &gpui::App| {
-                let engine = self.state.read(cx).engine().unwrap();
-                request.matches(
-                    engine.profile_id().unwrap(),
-                    &self.chat,
-                    request.site.owner.as_deref(),
-                    &self.core.device_id,
-                )
-            };
-            assert!(active(cx));
-            assert!(composer::website_target("website-decline").is_none());
-            shell.update(cx, |shell, cx| shell.fixture_appshots_settings(true, cx));
-            assert!(!active(cx));
-        });
-        assert_eq!(waiting.await.unwrap(), "cancelled");
-        assert_eq!(posts.lock().unwrap().len(), 1);
-        self.frame(cx).await;
+            assert_eq!(waiting.await.unwrap(), "cancelled");
+            assert_eq!(posts.lock().unwrap().len(), 1);
+            self.frame(cx).await;
+        }
         let declined = self.review("checkout", cx).await;
         let client = Arc::new(coordinator::client(
             &self.core,
@@ -996,7 +1043,10 @@ impl Scenario {
         self.check_storage();
         assert!(
             posts.lock().unwrap()[1]
-                == "card_number=4242424242424242&cvv=777&merchant=Orchard+Supply&order_id=order42&item_name=One+garden+apron&amount=35.95&currency=USD"
+                == concat!(
+                    "card_number=4242424242424242&cvv=777&merchant=Orchard+Supply&order_id=Order42",
+                    "&item_name=One+garden+apron&amount=35.95&currency=USD"
+                )
         );
         let repeat = self.review("checkout", cx).await;
         self.click("website-confirm", cx).await;
@@ -1213,6 +1263,7 @@ fn main() -> anyhow::Result<()> {
                     .env("ZUSE_DATA_DIR", root)
                     .env("ZUSE_CLOUD_HISTORY_CACHE_ROOT", root.join("history"))
                     .env_remove("ZUSE_EDGE_TOKEN")
+                    .env_remove("ZUSE_OPEN_ROUTE")
                     .arg(output.join(mode))
                     .arg(root)
                     .arg(stage)

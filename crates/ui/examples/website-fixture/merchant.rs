@@ -91,7 +91,7 @@ impl Merchant {
                 let order = if matches!(target, "/unclear" | "/lost") {
                     "order43"
                 } else {
-                    "order42"
+                    "Order42"
                 };
                 let mut length = 0;
                 let mut key = false;
@@ -101,11 +101,13 @@ impl Merchant {
                     if line.trim().is_empty() {
                         break;
                     }
-                    let header = line.to_ascii_lowercase();
-                    if let Some(n) = header.strip_prefix("content-length:") {
-                        length = n.trim().parse().unwrap();
+                    let (name, value) = line.split_once(':').unwrap();
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    } else if name.eq_ignore_ascii_case("idempotency-key") {
+                        assert_eq!(value.trim(), order);
+                        key = true;
                     }
-                    key |= header.trim() == format!("idempotency-key: {order}");
                 }
                 let (status, body) = if request.starts_with("GET ") {
                     let total = server.total.lock().unwrap().clone();
@@ -232,7 +234,7 @@ impl Merchant {
                         }
                         "/pay" => {
                             assert!(key);
-                            "201 Created\r\nZuse-Completed-Order: order42"
+                            "201 Created\r\nZuse-Completed-Order: Order42"
                         }
                         "/membership" => "422 Unprocessable Content",
                         "/session" | "/contact" => "204 No Content",
@@ -258,15 +260,14 @@ impl Merchant {
                 if let Some((accepted, resume)) = pause {
                     accepted.send(()).unwrap();
                     resume.await.unwrap();
-                    if request.starts_with("GET ") {
-                        continue;
-                    }
                 }
                 let reply = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                if reader.get_mut().write_all(reply.as_bytes()).await.is_err() {
+                    continue;
+                }
                 let _ = reader.get_mut().shutdown().await;
             }
         });

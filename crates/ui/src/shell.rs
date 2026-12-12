@@ -3210,13 +3210,7 @@ impl Shell {
             &desktop_import,
             |this: &mut Self, _, event: &crate::desktop_import::Applied, cx| {
                 if let Some(id) = &event.open_chat {
-                    this.state.update(cx, |state, cx| {
-                        if let Some(chat) = state.chats.iter().find(|chat| &chat.id == id).cloned()
-                        {
-                            state.select_space(chat.space_id.clone(), cx);
-                            state.select_chat(Some(chat.id), cx);
-                        }
-                    });
+                    this.select_imported_chat(id, cx);
                 }
                 this.pull_settings(cx);
                 if event.show_chats {
@@ -3799,9 +3793,15 @@ impl Shell {
 
     /// Open the chat onboarding asked for once the chat watch delivers it.
     fn open_pending_chat(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.pending_open_chat.clone() else {
-            return;
-        };
+        if let Some(id) = self.pending_open_chat.as_deref()
+            && self.select_imported_chat(id, cx)
+        {
+            self.pending_open_chat = None;
+            self.set_route(Route::Chat, cx);
+        }
+    }
+
+    fn select_imported_chat(&self, id: &str, cx: &mut Context<Self>) -> bool {
         let Some(chat) = self
             .state
             .read(cx)
@@ -3810,14 +3810,29 @@ impl Shell {
             .find(|chat| chat.id == id)
             .cloned()
         else {
-            return;
+            return false;
         };
-        self.pending_open_chat = None;
+        self.leave_website_before_selection(&self.state, Some(id), cx);
         self.state.update(cx, |state, cx| {
-            state.select_space(chat.space_id.clone(), cx);
+            state.select_space(chat.space_id, cx);
             state.select_chat(Some(chat.id), cx);
         });
-        self.set_route(Route::Chat, cx);
+        true
+    }
+
+    fn leave_website_before_selection(
+        &self,
+        state: &Entity<AppState>,
+        next: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.route == Route::Chat
+            && self.conversation_state(cx) == *state
+            && state.read(cx).selected_chat.as_deref() != next
+        {
+            self.conversation_composer(cx)
+                .update(cx, |composer, cx| composer.leave_website_chat(cx));
+        }
     }
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
@@ -4244,6 +4259,7 @@ impl Shell {
         self.last_appshot_chat = None;
         self.settings.space_filter = None;
         self.settings.last_space_id = None;
+        self.leave_website_before_selection(&self.state, None, cx);
         self.route = Route::Chat;
         self.nav = NavHistory::new(NavEntry::Chat(String::new()));
         self.profile_navigation.clear();
@@ -6877,9 +6893,7 @@ impl Shell {
             route
         };
         if self.route == Route::Chat && route != self.route {
-            self.chat(cx)
-                .composer()
-                .clone()
+            self.conversation_composer(cx)
                 .update(cx, |composer, cx| composer.leave_website_chat(cx));
         }
         self.record_route(route, cx);
@@ -8702,6 +8716,7 @@ impl Shell {
             }
         }
         if state.read(cx).selected_chat.as_deref() == Some(chat_id.as_str()) {
+            self.leave_website_before_selection(state, None, cx);
             state.update(cx, |s, cx| s.select_chat(None, cx));
         }
         let composers = self.chat_surface.read(cx).computer_composers();

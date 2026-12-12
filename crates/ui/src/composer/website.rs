@@ -152,8 +152,14 @@ impl Composer {
     }
 
     pub(super) fn cancel_website(&mut self, cx: &mut Context<Self>) {
-        if let Some(request) = self.website_scope.take().and_then(|scope| scope.pending()) {
-            request.decline();
+        if let Some(scope) = self.website_scope.take().filter(|scope| scope.current) {
+            watch_requests().borrow().decline(
+                &scope.profile,
+                &scope.chat,
+                scope.owner.as_deref(),
+                &scope.device,
+                &scope.zapper,
+            );
         }
         self.close_website_panel(cx);
     }
