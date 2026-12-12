@@ -8,6 +8,7 @@ import { state, setState } from "@/core/store";
 import { uuid, errorText } from "@/core/util";
 import { openChat, view } from "@/core/view";
 import { zapperForChat } from "@/core/zappers";
+import { zappersEnabled } from "@/core/experiments";
 import { eventsFromWire, wireMethod, wireParams } from "@/core/zapper-legacy";
 import type {
   Zapper,
@@ -18,6 +19,7 @@ import type {
 } from "@/core/zapper-types";
 
 export const selectedZapper = () => {
+  if (!zappersEnabled()) return undefined;
   const route = view.route;
   return route.kind === "zappers"
     ? state.zappers.find((z) => z.id === route.zapperId)
@@ -46,6 +48,7 @@ function accept(zapper: Zapper | null, id: string) {
   });
 }
 async function execute(request: NonNullable<typeof retry>) {
+  if (!zappersEnabled()) throw new Error("Enable Zappers in Settings → Experimental first.");
   if (pending) throw new Error("Wait for the current Zapper action to finish.");
   pending = true;
   setCommandState((draft) => {

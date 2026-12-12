@@ -8,6 +8,7 @@ import type { Subscription } from "./rpc";
 import { setState, state } from "./store";
 import { applyTranscriptFrame, TranscriptDesync } from "./transcript";
 import { restoredChatId, setView, view } from "./view";
+import { hiddenZapperChat } from "./zappers";
 
 /** Chat-scoped requests name the chat's host so remote devices route correctly. */
 export function chatRequest(chatId: string, params: Record<string, unknown> = {}) {
@@ -69,7 +70,7 @@ function watchTranscript(chatId: string): Subscription {
 
 createRoot(() => {
   createEffect(() => {
-    const chatId=view.selectedChatId;
+    const chatId = hiddenZapperChat(view.selectedChatId) ? null : view.selectedChatId;
     const worker=chatId ? state.zappers.flatMap(zapper=>zapper.workers).find(worker=>worker.chatId===chatId) : undefined;
     const waiting=!!worker && (worker.queuePosition !== undefined || !state.chats[worker.chatId]);
     return [chatId,state.epoch,state.connection.kind === "connected",waiting] as const;

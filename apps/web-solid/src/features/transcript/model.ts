@@ -1,6 +1,8 @@
 // Pure transcript logic ported from crates/ui/src/transcript.rs and zuse_protocol::view.
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
+import { activityOf, ACTIVITY_RUNNING, isSubagentSpawn, type ToolActivity } from "./turn-activity";
+export { activityOf, isSubagentSpawn, type ToolActivity } from "./turn-activity";
 
 export interface TodoItem {
   text: string;
@@ -116,11 +118,6 @@ export function protocolGroupSummary(tools: { call: ToolCall; isError: boolean }
   return summary.charAt(0).toUpperCase() + summary.slice(1);
 }
 
-export function isSubagentSpawn(call: ToolCall) {
-  const name = call.kind === "unknown" ? call.name : call.kind === "mcp" ? call.tool : null;
-  return name !== null && (name === "Agent" || name.startsWith("Agent: "));
-}
-
 export const isWorkflowRun = (call: ToolCall) => call.kind === "unknown" && call.name === "Workflow";
 
 export const isAgentItem = (item: ToolItem) => item.kind === "call" && isSubagentSpawn(callOf(item.part as ToolPart));
@@ -137,21 +134,6 @@ export function groupCollapses(tools: ToolItem[]) {
   return tools.some((t) => !isAgentItem(t) && t.kind !== "thought") || tools.filter(isAgentItem).length > 1;
 }
 
-export type ToolActivity = "command" | "read" | "search" | "edit" | "write" | "webSearch" | "fetch" | "other";
-
-export function activityOf(call: ToolCall): ToolActivity {
-  switch (call.kind) {
-    case "exec": return "command";
-    case "readFile": return "read";
-    case "search": case "glob": return "search";
-    case "editFile": case "applyPatch": return "edit";
-    case "writeFile": return "write";
-    case "webSearch": return "webSearch";
-    case "webFetch": return "fetch";
-    default: return "other";
-  }
-}
-
 const ACTIVITY_SUMMARY: Record<ToolActivity, (n: number) => string> = {
   command: (n) => `ran ${plural(n, "command", "commands")}`,
   read: (n) => `read ${plural(n, "file", "files")}`,
@@ -161,16 +143,6 @@ const ACTIVITY_SUMMARY: Record<ToolActivity, (n: number) => string> = {
   webSearch: (n) => `ran ${plural(n, "web search", "web searches")}`,
   fetch: (n) => `fetched ${plural(n, "page", "pages")}`,
   other: (n) => `used ${plural(n, "tool", "tools")}`,
-};
-
-const ACTIVITY_RUNNING: Record<Exclude<ToolActivity, "other">, string> = {
-  command: "Running command…",
-  read: "Reading files…",
-  search: "Searching files…",
-  edit: "Editing files…",
-  write: "Writing files…",
-  webSearch: "Searching the web…",
-  fetch: "Fetching page…",
 };
 
 function toolDisplayName(call: ToolCall) {
@@ -219,6 +191,18 @@ export function toolGroupSummary(tools: ToolItem[], live: boolean): GroupSummary
   const failed = calls.filter((c) => c.isError).length;
   if (failed) text += ` · ${failed} failed`;
   return { text, running: false };
+}
+
+export function zapperResults(tools: ToolItem[]): string {
+  const calls = tools.filter(t => t.kind === "call");
+  const completed = calls.filter(t => (t.part as ToolPart).resolved && !(t.part as ToolPart).isError && !isAgentItem(t));
+  const failed = calls.filter(t => agentStatus(t.part as ToolPart) === "failed").length;
+  const agents = calls.filter(t => isAgentItem(t) && agentStatus(t.part as ToolPart) !== "failed").length;
+  return [
+    completed.length && toolGroupSummary(completed, false).text,
+    agents && plural(agents, "agent", "agents"),
+    failed && `${failed} failed`,
+  ].filter(Boolean).join(" · ") || "Work details";
 }
 
 /** `turn_summary`: a settled turn's fold header. */

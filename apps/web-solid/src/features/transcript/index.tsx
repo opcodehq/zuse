@@ -12,7 +12,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show
 import { conversationTabs } from "./actions";
 import { Entry, type EntryContext } from "./Entry";
 import { FindBar, type FindHost } from "./Find";
-import { InputDock } from "./Input";
+import { InputDock, pendingInput } from "./Input";
 import { TurnStatus, WorkingTrailer } from "./parts";
 import { Rail, RAIL_MIN_WIDTH, railTicks } from "./Rail";
 import { ActivityGroup } from "./Activity";
@@ -152,8 +152,8 @@ function ChatTranscript(props: { chatId: string }) {
       return (range: Parameters<typeof defaultRangeExtractor>[0]) => selectionWindow(defaultRangeExtractor(range), staticHeld, range.count);
     },
     overscan: 4,
-    paddingStart: PAD_TOP,
-    paddingEnd: PAD_BOTTOM,
+    paddingStart: view.route.kind === "zappers" ? 60 : PAD_TOP,
+    paddingEnd: view.route.kind === "zappers" ? 12 : PAD_BOTTOM,
   });
 
   const distance = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
@@ -325,6 +325,8 @@ function ChatTranscript(props: { chatId: string }) {
     return railTicks(snapshotStore(list));
   });
   const empty = () => state.transcript?.ready && messages().length === 0;
+  const zapper = () => view.route.kind === "zappers";
+  const awaiting = createMemo(() => zapper() && pendingInput());
   const width_ = () => {
     const pref = Number(view.preferences.transcriptWidth);
     return Number.isFinite(pref) && pref >= 560 && pref <= 1200 ? pref : 736;
@@ -357,7 +359,7 @@ function ChatTranscript(props: { chatId: string }) {
           }}
           onKeyDown={onKey}
         >
-          <div ref={inner} class="t-list" style={{ height: `${virtualizer.getTotalSize()}px` }}>
+          <div ref={inner} class="t-list" style={{ "padding-top": `${virtualizer.getTotalSize()}px` }}>
             <div class="t-window" style={{ transform: `translateY(${offsetTop()}px)` }}>
               <For each={keys()}>
                 {(key) => {
@@ -373,7 +375,7 @@ function ChatTranscript(props: { chatId: string }) {
                         <Show when={entry() && activity().get(entry()!.id)}>{(events) => <ActivityGroup events={events()} chatId={props.chatId} references={references()} />}</Show>
                         <Show when={index() === messages().length - 1}>
                           <WorkingTrailer chatId={props.chatId} />
-                          <Show when={entry()?.role === "assistant" && entry()?.status !== "streaming" && state.sessions[props.chatId]?.status !== "working"}>
+                          <Show when={!zapper() && entry()?.role === "assistant" && entry()?.status !== "streaming" && state.sessions[props.chatId]?.status !== "working"}>
                             <WaitingBar chatId={props.chatId} references={references()} />
                           </Show>
                         </Show>
@@ -383,6 +385,16 @@ function ChatTranscript(props: { chatId: string }) {
                 }}
               </For>
             </div>
+            <Show when={zapper()}>
+              <div class="t-row zp-requests">
+                <div class="t-column">
+                  <InputDock chatId={props.chatId} />
+                  <Show when={!awaiting() && state.transcript?.ready && state.sessions[props.chatId]?.status !== "working" && messages().at(-1)?.status !== "streaming"}>
+                    <WaitingBar chatId={props.chatId} references={references()} />
+                  </Show>
+                </div>
+              </div>
+            </Show>
           </div>
           <Show when={empty()}>
             <div class="t-empty">
@@ -413,7 +425,7 @@ function ChatTranscript(props: { chatId: string }) {
         </Show>
       </div>
       <Annotations mounted={keys} chatId={props.chatId} scroller={() => scroller} onSelection={holdSelection} onEditing={setAnnotating} />
-      <InputDock chatId={props.chatId} />
+      <Show when={!zapper()}><InputDock chatId={props.chatId} /></Show>
     </div>
   );
 }
