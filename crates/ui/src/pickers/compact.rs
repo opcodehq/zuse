@@ -628,7 +628,7 @@ impl Pickers {
                 let Some(level) = levels.get(index).copied() else {
                     return;
                 };
-                if !self.is_automation() || self.explicit_reasoning(cx) != Some(level) {
+                if !self.is_automation() || self.selection(cx).explicit_reasoning() != Some(level) {
                     self.pick_reasoning(level, cx);
                 } else {
                     return;

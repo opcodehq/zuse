@@ -52,7 +52,11 @@ impl Shell {
             target: project
                 .map(|s| s.device_id.clone())
                 .or_else(|| state.effective_device_id()),
-            zappers: state.zappers.iter().map(Into::into).collect(),
+            zappers: if state.zappers_enabled(cx) {
+                state.zappers.iter().map(Into::into).collect()
+            } else {
+                Vec::new()
+            },
             project: project.map(|s| Project {
                 id: s.id.clone(),
                 label: s.display_name().to_owned(),

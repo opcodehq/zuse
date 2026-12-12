@@ -1,9 +1,6 @@
 //! Profile pictures for Zappers and the people working with them.
 //!
-//! A Zapper is either the user's own picture or one of the soft pixel
-//! mascots in [`zapper_mascots`], drawn on a transparent ground as runs of flat
-//! quads snapped to device pixels. Mascots turn their heads toward the
-//! pointer, blink, glance around and show their mood in whole pixels; a
+//! The stepped outline and eye cutouts share a single filled path. A
 //! change of mood blends over a few hundred milliseconds. A shared sampler
 //! re-poses every live mascot thirty times a second and re-renders a view
 //! only when one of its mascots' pixels actually changed, so a still screen
@@ -17,8 +14,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use zuse_protocol::presentation::zapper_mascots::{self, Animator, Cell, Mascot, Mood, Pose};
+use zuse_protocol::presentation::zapper_mascots::{self, Animator, Mascot, Mood, Pose};
 use zuse_protocol::zappers::{AVATAR_IMAGE_MAX_LEN, Zapper, ZapperAvatar, avatar_image_ok};
+
+mod surface;
+use surface::Frame;
+pub use surface::ZapperActivity;
 
 /// Everything needed to draw one Zapper: its mascot, which is also the
 /// fallback, and the user's picture when it has one.
@@ -64,8 +65,18 @@ pub fn zapper_avatar(avatar: &ZapperAvatar, size: f32) -> Div {
 /// A Zapper's picture, `size` logical pixels across: its own image when it
 /// has a readable one, otherwise its mascot.
 pub fn zapper_face(face: &ZapperFace, size: f32) -> Div {
+    render_face(face, size, None)
+}
+
+pub fn active_zapper_face(face: &ZapperFace, size: f32, activity: ZapperActivity) -> Div {
+    render_face(face, size, Some(activity))
+}
+
+fn render_face(face: &ZapperFace, size: f32, activity: Option<ZapperActivity>) -> Div {
     let radius = px(size * 0.2);
-    if let Some(image) = face.image.as_deref().and_then(decoded) {
+    if activity.is_none()
+        && let Some(image) = face.image.as_deref().and_then(decoded)
+    {
         return div().size(px(size)).flex_none().child(
             img(image)
                 .size(px(size))
@@ -80,16 +91,21 @@ pub fn zapper_face(face: &ZapperFace, size: f32) -> Div {
         canvas(
             |_, _, _| {},
             move |bounds, _, window, cx| {
-                let pose = if cx.reduce_motion() {
-                    zapper_mascots::still_pose(mood)
+                let frame = if cx.reduce_motion() {
+                    match activity {
+                        Some(activity) => Frame::activity(activity, None),
+                        None => Frame::mood(mascot, mood, zapper_mascots::still_pose(mood)),
+                    }
                 } else {
-                    live_pose(mascot, mood, size, bounds, window, cx)
+                    live_pose(mascot, mood, activity, size, bounds, window, cx)
                 };
-                let grid = zapper_mascots::grid_for(size);
-                let cells = zapper_mascots::raster(mascot, grid, pose);
-                // Offline Zappers fade, so a stale face never reads as present.
-                let alpha = if mood == Mood::Offline { 0.5 } else { 1. };
-                paint_cells(&cells, grid, body, alpha, bounds, window);
+                frame.paint(
+                    mascot,
+                    body,
+                    if mood == Mood::Offline { 0.5 } else { 1. },
+                    bounds,
+                    window,
+                );
             },
         )
         .size(px(size)),
@@ -256,14 +272,16 @@ struct Live {
     centre: Point<Pixels>,
     mascot: &'static Mascot,
     animator: Animator,
-    grid: usize,
+    activity: Option<ZapperActivity>,
+    began: u64,
+    previous: Option<Frame>,
     /// Smoothed look targets: the eyes lead, the head follows.
     eyes: (f32, f32),
     head: (f32, f32),
     sampled: Instant,
     /// When it was last painted.
     painted: Instant,
-    drawn: u64,
+    drawn: Option<Frame>,
     asked: Option<Instant>,
 }
 
@@ -302,28 +320,34 @@ fn digest(value: impl std::hash::Hash) -> u64 {
     BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(value)
 }
 
-fn pose_of(live: &Live, ms: u64) -> Pose {
-    live.animator.pose(live.mascot, ms, live.eyes, live.head)
-}
-
-/// What a mascot would draw: equal keys paint identical frames.
-fn drawn(live: &Live, ms: u64) -> u64 {
-    digest(zapper_mascots::raster(
-        live.mascot,
-        live.grid,
-        pose_of(live, ms),
-    ))
+fn pose_of(live: &Live, ms: u64) -> Frame {
+    match live.activity {
+        Some(activity) => {
+            let seconds = ms.saturating_sub(live.began) as f32 / 1000.;
+            let target = Frame::activity(activity, Some(seconds));
+            match live.previous {
+                Some(from) if seconds < 0.24 => from.transition(target, seconds / 0.24),
+                _ => target,
+            }
+        }
+        None => Frame::mood(
+            live.mascot,
+            live.animator.mood(),
+            live.animator.pose(live.mascot, ms, live.eyes, live.head),
+        ),
+    }
 }
 
 /// Pose a mascot being painted, registering it with the sampler.
 fn live_pose(
     mascot: &'static Mascot,
     mood: Mood,
+    activity: Option<ZapperActivity>,
     size: f32,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
-) -> Pose {
+) -> Frame {
     let view = window.current_view();
     let centre = bounds.center();
     let slot = digest((
@@ -341,14 +365,22 @@ fn live_pose(
         centre,
         mascot,
         animator: Animator::new(mood),
-        grid: zapper_mascots::grid_for(size),
+        activity,
+        began: ms,
+        previous: None,
         eyes: (0., 0.),
         head: (0., 0.),
         sampled: Instant::now(),
         painted: Instant::now(),
-        drawn: 0,
+        drawn: None,
         asked: None,
     });
+    if live.activity != activity {
+        live.previous = live.drawn;
+        live.activity = activity;
+        live.began = ms;
+    }
+
     live.asked = None;
     live.painted = Instant::now();
     let painted = live.painted;
@@ -356,7 +388,7 @@ fn live_pose(
     // a no-op, so re-renders never restart anything.
     live.animator.set(mascot, mood, ms, live.eyes, live.head);
     let pose = pose_of(live, ms);
-    live.drawn = drawn(live, ms);
+    live.drawn = Some(pose);
     motion.views.insert(view, painted);
     if !motion.running {
         motion.running = true;
@@ -449,7 +481,7 @@ fn sample(cx: &mut App) -> bool {
         };
         live.eyes = ease(live.eyes, zapper_mascots::EYES_FOLLOW_MS);
         live.head = ease(live.head, zapper_mascots::HEAD_FOLLOW_MS);
-        if drawn(live, ms) != live.drawn && live.asked.is_none() {
+        if live.asked.is_none() && Some(pose_of(live, ms)) != live.drawn {
             live.asked = Some(now);
             repaint.push(live.view);
         }
@@ -465,49 +497,6 @@ fn sample(cx: &mut App) -> bool {
         cx.notify(view);
     }
     keep
-}
-
-fn paint_cells(
-    cells: &[Option<Cell>],
-    grid: usize,
-    body: u32,
-    alpha: f32,
-    bounds: Bounds<Pixels>,
-    window: &mut Window,
-) {
-    let side = f32::from(bounds.size.width.min(bounds.size.height));
-    let scale = window.scale_factor();
-    let origin = bounds.origin;
-    // Cell edges land on whole device pixels, so every pixel stays sharp.
-    let edge = |base: Pixels, i: usize| -> f32 {
-        ((f32::from(base) + side * i as f32 / grid as f32) * scale).round() / scale
-    };
-    for y in 0..grid {
-        let (top, bottom) = (edge(origin.y, y), edge(origin.y, y + 1));
-        let mut x = 0;
-        while x < grid {
-            let Some(cell) = cells[y * grid + x] else {
-                x += 1;
-                continue;
-            };
-            let start = x;
-            while x < grid && cells[y * grid + x] == Some(cell) {
-                x += 1;
-            }
-            let (left, right) = (edge(origin.x, start), edge(origin.x, x));
-            let color = match cell {
-                Cell::Body => body,
-                Cell::Eye => zapper_mascots::EYE,
-            };
-            window.paint_quad(fill(
-                Bounds::new(
-                    point(px(left), px(top)),
-                    size(px(right - left), px(bottom - top)),
-                ),
-                rgba(color << 8 | (alpha * 255.).round() as u32),
-            ));
-        }
-    }
 }
 
 /// A person: their first initial on a neutral disc.

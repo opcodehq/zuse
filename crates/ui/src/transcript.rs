@@ -44,6 +44,7 @@ use gpui::{
 
 use zuse_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry, SubagentStatus};
 use zuse_protocol::ToolCall;
+use zuse_viewport::zapper_avatar::{ZapperActivity, ZapperFace, active_zapper_face};
 
 use crate::markdown::mermaid_cache::{self, MermaidCache};
 use crate::markdown::parser::{
@@ -137,6 +138,7 @@ const TOOL_TEXT_SIZE: f32 = 12.0;
 const TOOL_LABEL_SIZE: f32 = TOOL_TEXT_SIZE;
 const TOOL_LABEL_LINE_HEIGHT: f32 = 18.0;
 const TOOL_GROUP_HEADER_HEIGHT: f32 = 26.0;
+pub(crate) const ZAPPER_CONVERSATION_WIDTH: f32 = 720.;
 /// Compact rows retain the analytic heights used by row and group folds.
 const TOOL_TREE_ROW_HEIGHT: f32 = 32.0;
 const TOOL_FOLD: motion::MotionSpec = motion::MotionSpec::new(140, motion::EASE_OUT);
@@ -2831,6 +2833,40 @@ pub fn tool_group_summary(tools: &[ToolItem], live: bool) -> ToolGroupSummary {
     ToolGroupSummary::Activity {
         counts,
         failed: calls().filter(|t| t.is_error).count(),
+    }
+}
+
+fn zapper_activity(tool: &ToolItem) -> ZapperActivity {
+    if tool.kind == ToolItemKind::Thought {
+        return ZapperActivity::Thinking;
+    }
+    if tool.kind == ToolItemKind::Note {
+        return ZapperActivity::Stream;
+    }
+    if is_agent_tool(tool) || zuse_protocol::view::is_zapper_call(&tool.call) {
+        return ZapperActivity::Delegate;
+    }
+    match ToolActivity::of(&tool.call) {
+        ToolActivity::Command => {
+            if let ToolCall::Exec { command } = &tool.call
+                && command.split_whitespace().any(|word| {
+                    matches!(
+                        word,
+                        "test" | "build" | "check" | "lint" | "pytest" | "make"
+                    )
+                })
+            {
+                return ZapperActivity::Build;
+            }
+            ZapperActivity::Command
+        }
+        ToolActivity::Read => ZapperActivity::Read,
+        ToolActivity::Search => ZapperActivity::Search,
+        ToolActivity::WebSearch => ZapperActivity::WebSearch,
+        ToolActivity::Edit => ZapperActivity::Edit,
+        ToolActivity::Write => ZapperActivity::Write,
+        ToolActivity::Fetch => ZapperActivity::Fetch,
+        ToolActivity::Other => ZapperActivity::Other,
     }
 }
 
@@ -9333,6 +9369,18 @@ impl Transcript {
             .into_any_element()
     }
 
+    fn coordinator_face(&self, cx: &gpui::App) -> Option<ZapperFace> {
+        if self.doc_override.is_some() {
+            return None;
+        }
+        let id = self.chat_id.as_deref()?;
+        let state = self.state.read(cx);
+        if state.zappers.is_empty() || !state.zappers_enabled(cx) {
+            return None;
+        }
+        state.coordinator_for_chat(id).map(ZapperFace::of)
+    }
+
     fn render_working_trailer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = chrono::Utc::now();
         let elapsed = |since: Option<chrono::DateTime<chrono::Utc>>| {
@@ -9402,6 +9450,44 @@ impl Transcript {
         // A transient status the agent reported (its model connection dropped
         // and it is reconnecting) replaces the word until it streams again;
         // the engine clears it on the next event or when the turn settles.
+        if let Some(face) = self.coordinator_face(cx) {
+            let last = self.row_model.rows().last().map(|row| &row.kind);
+            let (activity, label) = if sending
+                || waiting > 0
+                || notice.as_deref().is_some_and(|n| !n.trim().is_empty())
+            {
+                (
+                    if waiting > 0 {
+                        ZapperActivity::Delegate
+                    } else {
+                        ZapperActivity::Wait
+                    },
+                    working_word(queued, sending, waiting, notice, elapsed_secs),
+                )
+            } else {
+                match last {
+                    Some(RowKind::ToolGroup {
+                        tools, live: true, ..
+                    }) if tools.iter().any(|t| !t.resolved) => return None,
+                    Some(RowKind::LiveMarkdown { .. }) => {
+                        (ZapperActivity::Stream, "Writing a reply".into())
+                    }
+                    _ => (ZapperActivity::Thinking, "Thinking".into()),
+                }
+            };
+            return Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pt(px(Theme::SPACE_LG))
+                    .text_size(crate::typography::text_sm())
+                    .text_color(Theme::of(cx).text_muted)
+                    .child(active_zapper_face(&face, 22., activity))
+                    .child(label)
+                    .into_any_element(),
+            );
+        }
         let word = working_word(queued, sending, waiting, notice, elapsed_secs);
         Some(self.render_activity_line(
             SharedString::from(word),
@@ -9631,7 +9717,7 @@ impl Transcript {
                                         // A speech-bubble corner toward the sender.
                                         .rounded(px(12.0))
                                         .when(sender.is_some(), |d| d.w_full())
-                                        .when(sender.is_none(), |d| d.rounded_tr(px(4.0)))
+                                        .when(sender.is_none() && self.coordinator_face(cx).is_none(), |d| d.rounded_tr(px(4.0)))
                                         .px(px(14.0))
                                         .py(px(8.0))
                                         .text_size(crate::typography::text_md())
@@ -9841,6 +9927,9 @@ impl Transcript {
                 });
                 compaction_divider(*state, shimmer, &theme, cx)
             }
+            RowKind::InputChip {
+                resolved: false, ..
+            } if self.coordinator_face(cx).is_some() => gpui::Empty.into_any_element(),
             RowKind::InputChip { header, resolved } => {
                 input_chip(header.clone(), *resolved, &theme)
             }
@@ -9907,7 +9996,10 @@ impl Transcript {
             .fork_menu
             .get()
             .is_some_and(|menu| menu.entry_id == row.entry_id);
-        let worked_secs = self.row_model.worked_secs(&row.entry_id);
+        let worked_secs = self
+            .row_model
+            .worked_secs(&row.entry_id)
+            .filter(|_| self.coordinator_face(cx).is_none());
         // A subagent tab's opening prompt was not sent from here: it keeps
         // no hover lane, so the reply sits at the ordinary turn gap below it.
         let strip = row
@@ -10326,7 +10418,15 @@ impl Transcript {
         // no "Called N tools" header — a running subagent stays visible.
         // Compact mode is the exception: EVERYTHING sits under the one work
         // accordion, spawn chips included.
-        let collapses = compact_shell || tool_group_collapses(tools);
+        let face = self.coordinator_face(cx);
+        let collapses = compact_shell || face.is_some() || tool_group_collapses(tools);
+        let activity = face.as_ref().and_then(|face| {
+            if !live {
+                return None;
+            }
+            let pending = tools.iter().rev().find(|t| !t.resolved)?;
+            Some(active_zapper_face(face, 22., zapper_activity(pending)))
+        });
         // Several subagents get the delegation header: their provider marks
         // stacked beside how they stand.
         let agent_group = !compact_shell && tools.len() > 1 && tools.iter().all(is_agent_tool);
@@ -10719,6 +10819,19 @@ impl Transcript {
                 this.toggle_fold(toggle_id.clone(), viewport_height, effective_auto_open, cx);
                 cx.notify();
             }))
+            .children(activity)
+            .when(face.is_some(), |header| {
+                header.child(
+                    crate::icons::icon(if open {
+                        crate::icons::ALT_ARROW_DOWN
+                    } else {
+                        crate::icons::ALT_ARROW_RIGHT
+                    })
+                    .size(px(12.))
+                    .flex_none()
+                    .text_color(theme.text_muted),
+                )
+            })
             .when(agent_group, |header| {
                 header.child(agent_avatar_stack(agent_count, agent_brand, theme))
             })
@@ -13468,7 +13581,10 @@ impl Render for Transcript {
                 self.own_turn_kick = true;
             }
         }
-        let content_width = crate::settings::transcript_width(cx);
+        let mut content_width = crate::settings::transcript_width(cx);
+        if self.coordinator_face(cx).is_some() {
+            content_width = content_width.min(ZAPPER_CONVERSATION_WIDTH);
+        }
         let split_diffs = crate::settings::split_diffs(cx);
         if self.content_width != content_width || self.split_diffs != split_diffs {
             self.content_width = content_width;
@@ -14003,6 +14119,24 @@ mod tests {
             subagent_status: None,
             subagent_tail: None,
         }
+    }
+
+    #[test]
+    fn zapper_motion_tracks_the_active_tool() {
+        let entry = assistant(
+            "run",
+            MessageStatus::Streaming,
+            vec![
+                tool_part("read", "git status"),
+                tool_part("build", "cargo test --workspace"),
+            ],
+        );
+        let rows = rows_for_entry(&entry, false, false, &mut |_, _| unreachable!());
+        let RowKind::ToolGroup { tools, .. } = &rows[0].kind else {
+            panic!("expected a tool receipt")
+        };
+        assert_eq!(zapper_activity(&tools[0]), ZapperActivity::Command);
+        assert_eq!(zapper_activity(&tools[1]), ZapperActivity::Build);
     }
 
     fn compaction_part(id: &str, resolved: bool, output: Option<&str>) -> MessagePart {

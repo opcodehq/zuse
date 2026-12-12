@@ -579,6 +579,7 @@ pub enum SettingsSection {
     #[default]
     General,
     Appshots,
+    Experimental,
     Archived,
 }
 
@@ -586,7 +587,7 @@ impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
     /// App settings first, followed by the workspace, plan, local agents and
     /// cloud computer. See [`Self::heading`].
-    pub const ALL: [SettingsSection; 23] = [
+    pub const ALL: [SettingsSection; 24] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
@@ -596,6 +597,7 @@ impl SettingsSection {
         SettingsSection::Shortcuts,
         SettingsSection::Files,
         SettingsSection::Appshots,
+        SettingsSection::Experimental,
         SettingsSection::Archived,
         SettingsSection::Workspace,
         SettingsSection::Plugins,
@@ -749,6 +751,7 @@ impl SettingsSection {
             SettingsSection::General => "general",
             SettingsSection::Workspace => "workspace",
             SettingsSection::Appshots => "appshots",
+            SettingsSection::Experimental => "experimental",
             SettingsSection::Archived => "archived",
         }
     }
@@ -779,6 +782,7 @@ impl SettingsSection {
             "general" | "conversations" => SettingsSection::General,
             "workspace" => SettingsSection::Workspace,
             "appshots" => SettingsSection::Appshots,
+            "experimental" => SettingsSection::Experimental,
             "archived" => SettingsSection::Archived,
             _ => return None,
         })
@@ -811,6 +815,7 @@ impl SettingsSection {
             SettingsSection::General => "General",
             SettingsSection::Workspace => "General & members",
             SettingsSection::Appshots => "Appshots",
+            SettingsSection::Experimental => "Experimental",
             SettingsSection::Archived => "Archived chats",
         }
     }
@@ -2924,6 +2929,13 @@ impl ConversationViews {
                 this.open_computer_canvas(event.0.clone(), project, from, cx);
             },
         );
+        cx.subscribe(
+            &composer,
+            |this: &mut ChatSurface, _, event: &crate::composer::ZapperDecisionAnswer, cx| {
+                this.answer_zapper_decision(event, cx)
+            },
+        )
+        .detach();
         // Every send glides the prompt to the viewport top and reserves the
         // reply's space below it (notes-app parity).
         let composer_events = cx.subscribe(&composer, {
@@ -3286,6 +3298,10 @@ impl Shell {
             });
         let pr_watch_defaults =
             cx.observe_global::<crate::settings::SettingsStore>(|this: &mut Shell, cx| {
+                if this.state.read(cx).zappers_enabled(cx) != this.zapper_ui.enabled_scope.is_some()
+                {
+                    cx.notify();
+                }
                 this.refresh_pr_watches(cx)
             });
         let data_dir = boot.data_dir.clone();
@@ -3304,7 +3320,7 @@ impl Shell {
         let route = match open_route.as_deref() {
             Some("pull-requests") => Route::PullRequests,
             Some("plugins" | "skills") => Route::Plugins,
-            Some("zappers/new") => Route::Zapper,
+            Some("zappers/new") if state.read(cx).zappers_enabled(cx) => Route::Zapper,
             Some("automations") => Route::Automations,
             Some(route) if route == "settings" || route.starts_with("settings/") => {
                 match settings_open_route(
@@ -6750,6 +6766,7 @@ impl Shell {
                     SettingsSection::Shortcuts => SettingsPage::Shortcuts,
                     SettingsSection::General => SettingsPage::General,
                     SettingsSection::Appshots => SettingsPage::Appshots,
+                    SettingsSection::Experimental => SettingsPage::General,
                     SettingsSection::Archived => SettingsPage::Archived,
                 }),
             ),
@@ -6759,6 +6776,11 @@ impl Shell {
     }
 
     fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
+        let route = if route == Route::Zapper && !self.state.read(cx).zappers_enabled(cx) {
+            Route::Chat
+        } else {
+            route
+        };
         self.record_route(route, cx);
         if route == Route::Settings(SettingsSection::Workspace)
             && self.route != route
@@ -7325,14 +7347,22 @@ impl Shell {
     // ---- back/forward (route history) ----
 
     fn navigate_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(entry) = self.nav.back() {
+        while let Some(entry) = self.nav.back() {
+            if self.hidden_zapper_entry(&entry, cx) {
+                continue;
+            }
             self.apply_nav(entry, cx);
+            break;
         }
     }
 
     fn navigate_forward(&mut self, cx: &mut Context<Self>) {
-        if let Some(entry) = self.nav.forward() {
+        while let Some(entry) = self.nav.forward() {
+            if self.hidden_zapper_entry(&entry, cx) {
+                continue;
+            }
             self.apply_nav(entry, cx);
+            break;
         }
     }
 
@@ -7768,6 +7798,7 @@ impl Shell {
                     None => Empty.into_any_element(),
                 }
             }
+            SettingsSection::Experimental => self.experimental_settings(window, cx),
             SettingsSection::Archived => self.computer_archived_page(cx),
         }
     }
@@ -8266,6 +8297,9 @@ impl Shell {
         archived: bool,
         cx: &mut Context<Self>,
     ) {
+        if !self.state.read(cx).zappers_enabled(cx) && on.source.read(cx).is_zapper_chat(&chat_id) {
+            return;
+        }
         // Cloud task rows archive through the account control plane; they
         // are restored from Settings → Archived, never from the sidebar.
         if RowId::parse(&chat_id).is_cloud() {
@@ -8446,7 +8480,9 @@ impl Shell {
     /// Delete chat `chat_id` on the computer whose state is `state`; its
     /// own failures come back as notices.
     fn delete_chat_on(&mut self, state: Entity<AppState>, chat_id: String, cx: &mut Context<Self>) {
-        if self.deleting_chat {
+        if self.deleting_chat
+            || (!self.state.read(cx).zappers_enabled(cx) && state.read(cx).is_zapper_chat(&chat_id))
+        {
             return;
         }
         let Some(engine) = state.read(cx).engine().cloned() else {
@@ -9688,6 +9724,7 @@ impl Shell {
             SettingsSection::General => icons::DITHER_GEAR,
             SettingsSection::Workspace => icons::DITHER_GEAR,
             SettingsSection::Appshots => icons::DITHER_DOCUMENT,
+            SettingsSection::Experimental => icons::DITHER_FLAG,
             SettingsSection::Archived => icons::DITHER_ARCHIVE,
             SettingsSection::CloudRepositories => icons::GIT_BRANCH,
             SettingsSection::CloudEnvironments => icons::DITHER_TERMINAL,
@@ -13807,7 +13844,8 @@ impl ChatSurface {
             !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
         let has_appshots = !self.chat.composer().read(cx).staged_appshots().is_empty();
         let no_project = self.source().read(cx).no_project;
-        let show_composer = has_spaces || no_project || has_appshots;
+        let zapper_coordinator = self.source().read(cx).selected_chat_is_zapper_coordinator();
+        let show_composer = has_spaces || no_project || has_appshots || zapper_coordinator;
         let sleeping_without_composer = (!show_composer)
             .then(|| crate::composer::tray::sleeping_computer_row(&self.source().client(cx), cx))
             .flatten();
@@ -13911,7 +13949,6 @@ impl ChatSurface {
         // Panel open/close glides the composer width; a window resize or a
         // seam drag is direct manipulation, so the width tracks the pointer.
         // The Zapper panel leaves a narrow column; keep the composer off its edges.
-        let zapper_coordinator = self.source().read(cx).selected_chat_is_zapper_coordinator();
         let direct_width = self.chrome.reduced_motion
             || self.chrome.viewport_resized
             || self.chrome.pane_resize_dragging.is_some();
@@ -13929,7 +13966,13 @@ impl ChatSurface {
                     },
                 // A starting cloud chat already sits at the width the conversation will have.
                 // A wider card here would glide down to it once the conversation opens.
-                ui_settings.transcript_width,
+                if zapper_coordinator && !cloud_starting {
+                    ui_settings
+                        .transcript_width
+                        .min(transcript::ZAPPER_CONVERSATION_WIDTH)
+                } else {
+                    ui_settings.transcript_width
+                },
                 has_selection || cloud_starting,
             ),
             direct_width,
@@ -16214,6 +16257,7 @@ impl Render for Shell {
         self.sync_computer_choices(cx);
         self.persist_computers(cx);
         self.computers.note_health(cx);
+        self.reconcile_zapper_experiment(cx);
         // The chat area lays out against this frame's chrome.
         self.sync_chat_chrome(cx);
         #[cfg(debug_assertions)]

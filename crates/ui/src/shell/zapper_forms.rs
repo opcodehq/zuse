@@ -379,6 +379,9 @@ impl Shell {
     }
 
     pub(super) fn open_zapper_editor(&mut self, zapper: Zapper, cx: &mut Context<Self>) {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return;
+        }
         self.zapper_ui.page = Some(self.build_zapper_form(Some(zapper), Kind::Config, false, cx));
         cx.notify();
     }
@@ -540,12 +543,18 @@ impl Shell {
     }
 
     pub(super) fn open_new_zapper(&mut self, cx: &mut Context<Self>) {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return;
+        }
         self.nav.push(NavEntry::NewZapper);
         self.show_new_zapper(cx);
     }
 
     /// Land on New Zapper, keeping a draft the user walked away from.
     pub(super) fn show_new_zapper(&mut self, cx: &mut Context<Self>) {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return;
+        }
         match self.zapper_ui.page.as_mut() {
             Some(page) if page.target().is_none() => page.focus_pending = true,
             _ => self.zapper_ui.page = Some(self.build_zapper_form(None, Kind::Config, false, cx)),
@@ -575,6 +584,9 @@ impl Shell {
         kind: Kind,
         cx: &mut Context<Self>,
     ) {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return;
+        }
         self.zapper_ui.dialog = Some(self.build_zapper_form(Some(zapper), kind, true, cx));
         cx.notify();
     }
@@ -857,6 +869,14 @@ impl Shell {
         after: ZapperAfter,
         cx: &mut Context<Self>,
     ) {
+        let Some(scope) = self
+            .state
+            .read(cx)
+            .experiment_scope()
+            .filter(|scope| settings::zappers_enabled(scope, cx))
+        else {
+            return;
+        };
         let from_issue_panel = std::mem::take(&mut self.zapper_ui.issue_command);
         if self.zapper_ui.pending {
             return;
@@ -907,6 +927,7 @@ impl Shell {
             }
         }
         self.zapper_ui.retry = Some(command.clone());
+        let command_id = command.command_id.clone();
         let mut params = serde_json::to_value(command).unwrap();
         if let Some(home) = home {
             params["targetDeviceId"] = serde_json::json!(home);
@@ -918,6 +939,12 @@ impl Shell {
                 .call(zuse_protocol::control::ZAPPER_COMMAND, params)
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if this.zapper_ui.retry.as_ref().is_none_or(|command| command.command_id != command_id)
+                    || this.state.read(cx).experiment_scope().as_ref() != Some(&scope)
+                    || !settings::zappers_enabled(&scope, cx)
+                {
+                    return;
+                }
                 this.zapper_ui.pending = false;
                 match result {
                     Ok(value) => {
