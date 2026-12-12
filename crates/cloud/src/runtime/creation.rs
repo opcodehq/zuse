@@ -249,6 +249,16 @@ impl RuntimeControl {
             return Err(ApiError::forbidden("cloud_workspace_creation_disabled"));
         }
         validate(&body)?;
+        let credits = zuse_protocol::cloud_catalog::is_managed_inference(&body.agent, &body.model);
+        if body.agent == "zuse"
+            && (!credits
+                || body.agent_connection_id.is_some()
+                || self.authority.is_none()
+                || body.initial_message_delivery.as_deref()
+                    != Some(zuse_protocol::cloud_task_commands::MODE))
+        {
+            return Err(ApiError::conflict("managed_inference_launch_unavailable"));
+        }
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
         let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
         let staged_checkpoint =
@@ -357,7 +367,7 @@ impl RuntimeControl {
             }
         }
         let owner = &access.owner_id;
-        if self.authority.is_some() && body.agent_connection_id.is_none() {
+        if self.authority.is_some() && body.agent_connection_id.is_none() && !credits {
             return Err(ApiError::conflict("agent_connection_required"));
         }
         let digest = self.master.digest_api(
@@ -441,6 +451,13 @@ impl RuntimeControl {
                 return Err(ApiError::conflict("cloud_workspace_idempotency_conflict"));
             }
             return Ok((create_response(row), false));
+        }
+        if credits {
+            self.inference
+                .get()
+                .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?
+                .authorize(owner)?;
+            crate::inference::require_paid_subscription(&mut tx, owner, now).await?;
         }
         let repository_authorization = repository_authorization.transpose()?;
         // Rollback may disable new version-two creation without stranding
@@ -588,7 +605,7 @@ impl RuntimeControl {
         let build = match build.filter(|_| project["state"] == "ready" && self.authority.is_none())
         {
             Some(build) => build,
-            None if self.authority.is_some() && body.agent_connection_id.is_some() => {
+            None if self.authority.is_some() && (body.agent_connection_id.is_some() || credits) => {
                 if project["visibility"] != "public" && !github_enabled {
                     return Err(ApiError::conflict("github_runtime_credentials_required"));
                 }
@@ -689,6 +706,23 @@ impl RuntimeControl {
             return Err(ApiError::conflict(
                 "cloud_task_command_admission_unavailable",
             ));
+        }
+        let inference_catalog =
+            if server_admitted && build["settings"]["rustManagedInferenceVersion"] == 1 {
+                match self.inference.get() {
+                    Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
+                    None => None,
+                }
+            } else {
+                None
+            };
+        if credits
+            && inference_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.resolve_model(&body.model))
+                .is_none()
+        {
+            return Err(ApiError::forbidden("managed_inference_not_enabled"));
         }
         if access.membership.is_some() && build["settings"]["rustOrganizationExecutionVersion"] != 1
         {
@@ -883,7 +917,8 @@ impl RuntimeControl {
         if brokered && body.agent == "codex" && codex_subscription && !codex_brokered {
             return Err(ApiError::conflict("runtime_provider_auth_adapter_required"));
         }
-        if (brokered || codex_brokered)
+        if !credits
+            && (brokered || codex_brokered)
             && body.agent_connection_id.is_none()
             && (self.grant_issuer.is_none()
                 || !matches!(body.agent.as_str(), "claude" | "claude-code" | "codex"))
@@ -1107,7 +1142,7 @@ impl RuntimeControl {
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
-        if managed && brokered && self.fast_start_accounts.contains(owner) {
+        if managed && brokered && !credits && self.fast_start_accounts.contains(owner) {
             config["rustFastStartVersion"] = json!(1);
         }
         if managed
@@ -1133,6 +1168,10 @@ impl RuntimeControl {
         if git_brokered {
             config["gitAuthMode"] = json!("broker-v1");
             config["rustGithubUserId"] = json!(github_user_id);
+        }
+        if let Some(catalog) = inference_catalog {
+            config["rustManagedInferenceVersion"] = json!(1);
+            config["managedInferenceCatalog"] = json!(catalog);
         }
         if let Some(owner) = connection_owner {
             config["agentConnectionOwnerId"] = json!(owner);

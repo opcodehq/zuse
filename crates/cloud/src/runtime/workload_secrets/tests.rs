@@ -148,6 +148,7 @@ async fn workload_vault_is_encrypted_scoped_versioned_and_recipient_fenced() {
     .await
     .unwrap();
     let request = |generation, bindings: Vec<String>| WorkloadGrantRequest {
+        managed_inference: false,
         protocol_version: 1,
         request_id: uuid::Uuid::new_v4().to_string(),
         runtime_generation: generation,
@@ -241,6 +242,7 @@ async fn workload_vault_is_encrypted_scoped_versioned_and_recipient_fenced() {
             .code,
         "workload_secret_revoked"
     );
+    exercise_inference_grant(control, &pool, &key, &jwk).await;
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)
@@ -248,6 +250,180 @@ async fn workload_vault_is_encrypted_scoped_versioned_and_recipient_fenced() {
         .unwrap();
     admin.close().await;
 }
+// Use the real sealing path, live runtime fence and durable inference ledger.
+async fn exercise_inference_grant(
+    control: RuntimeControl,
+    pool: &PgPool,
+    key: &RsaPrivateKey,
+    jwk: &str,
+) {
+    use crate::inference::{self, Inference};
+    use axum::{
+        Json,
+        extract::{Path, State},
+        http::{HeaderMap, StatusCode},
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    for migration in [
+        inference::MIGRATION,
+        include_str!("../../../migrations/0096_cloud_inference_attribution.sql"),
+    ] {
+        sqlx::raw_sql(migration).execute(pool).await.unwrap();
+    }
+    sqlx::query("ALTER TABLE api_cloud_workspaces ADD COLUMN provider_sandbox_id text DEFAULT 'fixture-machine'")
+        .execute(pool).await.unwrap();
+    inference::tests::subscription_fixture(pool).await;
+    inference::tests::fixture_subscription(pool, "owner", "cloud", now).await;
+    let model = inference::Model {
+        id: "fixture/model".into(),
+        label: "Fixture".into(),
+        context_window_tokens: 1000,
+        max_output_tokens: 100,
+        input_micros_per_million: 1_000_000,
+        output_micros_per_million: 1_000_000,
+        price_version: "v1".into(),
+        reasoning: vec![],
+    };
+    let store = crate::store::Store::from_pool(pool.clone()).with_inference(
+        Inference::new("fixture-key".into(), vec![model], None).unwrap(),
+        pool.clone(),
+    );
+    control.configure_managed_inference(&store).unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=request_config || $1 WHERE workspace_id='computer'")
+        .bind(json!({"rustManagedInferenceVersion":1, "runtimeCredentialExpiresAtMs":now+3_600_000}))
+        .execute(pool).await.unwrap();
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$1),'{runtimeBootstrapReceipt,inferenceOwnerId}',to_jsonb(account_id)) WHERE workspace_id='computer'")
+        .bind(json!([zuse_protocol::cloud_catalog::MANAGED_INFERENCE_CAPABILITY])).execute(pool).await.unwrap();
+    let request = || WorkloadGrantRequest {
+        managed_inference: true,
+        protocol_version: 1,
+        request_id: uuid::Uuid::new_v4().to_string(),
+        runtime_generation: 1,
+        credential_public_jwk: jwk.into(),
+        bindings: vec![],
+    };
+    let issue = |at| control.workload_grant("computer", "runtime-token", request(), at);
+    let grant = issue(now).await.unwrap();
+    assert!(grant.get("managedInferenceToken").is_none());
+    let plain = open_grant(key, &grant);
+    assert_eq!(plain["environment"], json!({}));
+    assert_eq!(plain["ownerId"], "owner");
+    let token = plain["managedInferenceToken"].as_str().unwrap();
+    assert!(control.signer.verify_model_proxy(token, now).is_err());
+    let expired = open_grant(key, &issue(now - 301_000).await.unwrap());
+    assert!(
+        control
+            .inference_grant_access(expired["managedInferenceToken"].as_str().unwrap())
+            .await
+            .is_err()
+    );
+
+    struct FixtureIdentity;
+    #[async_trait::async_trait]
+    impl crate::auth::Identity for FixtureIdentity {
+        async fn verify(&self, _: &str) -> Result<Principal, ApiError> {
+            panic!("workload grants must never reach the account identity provider")
+        }
+        async fn membership(&self, _: &str, _: &str) -> Result<crate::auth::Membership, ApiError> {
+            panic!("this fixture has no organization membership")
+        }
+    }
+    let state = crate::routes::AppState {
+        store,
+        runtime: Some(Arc::new(control)),
+        identity: Arc::new(FixtureIdentity),
+        organizations_enabled: true,
+        organization_ids: Arc::new(vec!["other".into()]),
+        gateway: Arc::new(crate::gateway::Hub::default()),
+    };
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        "Bearer local-account-session".parse().unwrap(),
+    );
+    assert_eq!(
+        inference::models(State(state.clone()), headers.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "managed_inference_cloud_computer_required"
+    );
+    headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    assert_eq!(
+        state
+            .access(&headers, crate::access::AccessKind::Content)
+            .await
+            .err()
+            .unwrap()
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        inference::workspace_models(State(state.clone()), Path("other".into()), headers.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "inference_workload_scope_mismatch"
+    );
+    let data = inference::models(State(state.clone()), headers.clone())
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(data["data"][0]["id"], "fixture/model");
+    headers.insert("x-zuse-request-id", "attributed".parse().unwrap());
+    let body =
+        json!({"model":"fixture/model","stream":true,"input":"fixture","max_output_tokens":10});
+    let send = || inference::responses(State(state.clone()), headers.clone(), Json(body.clone()));
+    // Billing writes are disabled in this fixture. Admission still durably
+    // records where the request came from, then refuses upstream dispatch.
+    assert_eq!(
+        send().await.unwrap_err().code,
+        "cloud_billing_writes_disabled"
+    );
+    let ledger: (String, String) = sqlx::query_as(
+        "SELECT account_id, computer_id FROM zuse_inference_requests WHERE request_id='attributed'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(ledger, ("owner".into(), "computer".into()));
+    sqlx::query("UPDATE api_entitlements SET status='grace'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send().await.unwrap_err().code,
+        "managed_inference_subscription_required"
+    );
+    sqlx::query("UPDATE api_entitlements SET status='active'")
+        .execute(pool)
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE api_cloud_workspaces SET account_id='other' WHERE workspace_id='computer'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(send().await.unwrap_err().status, StatusCode::UNAUTHORIZED);
+    sqlx::query("UPDATE api_cloud_workspaces SET account_id='owner',state='paused',desired_state='paused' WHERE workspace_id='computer'").execute(pool).await.unwrap();
+    assert_eq!(send().await.unwrap_err().status, StatusCode::UNAUTHORIZED);
+    sqlx::query("UPDATE api_cloud_workspaces SET state='ready',desired_state='ready',request_config=jsonb_set(request_config,'{rustLifecycleOperation}',$1) WHERE workspace_id='computer'").bind(json!({"id":"wake-2"})).execute(pool).await.unwrap();
+    assert_eq!(send().await.unwrap_err().status, StatusCode::UNAUTHORIZED);
+    let runtime = state.runtime.as_ref().unwrap();
+    let renewed = runtime
+        .workload_grant("computer", "runtime-token", request(), now)
+        .await
+        .unwrap();
+    let renewed = open_grant(key, &renewed);
+    let fresh = renewed["managedInferenceToken"].as_str().unwrap();
+    assert!(runtime.inference_grant_access(fresh).await.is_ok());
+    sqlx::query("DELETE FROM api_cloud_workspaces WHERE workspace_id='computer'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(runtime.inference_grant_access(fresh).await.is_err());
+}
+
 #[test]
 fn every_cloud_provider_key_is_a_reserved_workload_secret_name() {
     use zuse_protocol::cloud_computers::ProviderId;
@@ -476,6 +652,7 @@ async fn personal_secrets_reach_only_their_creators_chats_and_win_over_shared_on
         .unwrap();
     }
     let request = |bindings: Vec<String>| WorkloadGrantRequest {
+        managed_inference: false,
         protocol_version: 1,
         request_id: uuid::Uuid::new_v4().to_string(),
         runtime_generation: 1,

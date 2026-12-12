@@ -1997,7 +1997,10 @@ impl Pickers {
                         // Display hygiene for catalogs from older engines
                         // (`default` alias rows, orphan `[1m]` variants,
                         // version-less alias labels).
-                        Ok(models) => Loadable::Ready(normalize_model_rows(harness, models)),
+                        Ok(mut models) => {
+                            models.retain(|model| !is_billed_by_zuse(&model.id));
+                            Loadable::Ready(normalize_model_rows(harness, models))
+                        }
                         Err(err) => Loadable::Error(err.to_string()),
                     },
                     Err(err) => Loadable::Error(err.to_string()),

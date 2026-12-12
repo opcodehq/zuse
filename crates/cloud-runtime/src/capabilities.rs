@@ -21,6 +21,8 @@ pub struct CommandAdmissionReceipt {
     pub execution_progress_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_agent_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_inference_version: Option<u32>,
 }
 pub(crate) fn binary_sha256(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
@@ -49,6 +51,9 @@ impl CommandAdmissionReceipt {
             && self
                 .managed_agent_version
                 .is_none_or(|version| version == 1)
+            && self
+                .managed_inference_version
+                .is_none_or(|version| version == 1)
             && self.runtime_sha256.len() == 64
             && self.runtime_sha256.bytes().all(|b| b.is_ascii_hexdigit())
     }
@@ -69,6 +74,7 @@ pub fn current() -> Result<CommandAdmissionReceipt> {
         session_command_version: 1,
         execution_progress_version: 1,
         managed_agent_version: Some(1),
+        managed_inference_version: Some(1),
     })
 }
 /// Tests/non-guest executables cannot attest capability merely by linking this

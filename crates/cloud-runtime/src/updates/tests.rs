@@ -66,6 +66,7 @@ fn runtime_script(marker: &str) -> Vec<u8> {
         session_command_version: 1,
         execution_progress_version: 1,
         managed_agent_version: Some(1),
+        managed_inference_version: None,
     })
     .unwrap();
     let (before, after) = receipt.split_once("SHA").unwrap();

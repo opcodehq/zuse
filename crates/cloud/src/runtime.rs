@@ -150,6 +150,7 @@ pub struct RuntimeControl {
     preview_cache: std::sync::Mutex<std::collections::HashMap<String, previews::Cached>>,
     pub(crate) staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
     scope_authority: std::sync::OnceLock<Arc<scope::ScopeAuthority>>,
+    inference: std::sync::OnceLock<Arc<crate::inference::Inference>>,
     pool: PgPool,
     admission_batch_schema: tokio::sync::OnceCell<bool>,
     /// Set once the attachment release schema is seen; never cached as absent.
@@ -212,6 +213,8 @@ struct Receipt {
     signing_public_jwk: String,
     runtime_credential_hash: String,
     runtime_credential_expires_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inference_owner_id: Option<String>,
     generation: i64,
     gateway_epoch: i64,
     sealed_transcript_key: String,
@@ -354,6 +357,7 @@ impl RuntimeControl {
                     pool.clone(),
                 ),
             scope_authority: std::sync::OnceLock::new(),
+            inference: std::sync::OnceLock::new(),
             recreation_schema_ready: tokio::sync::OnceCell::new(),
             admission_batch_schema: tokio::sync::OnceCell::new(),
             asset_release_schema: std::sync::atomic::AtomicBool::new(false),
@@ -778,6 +782,8 @@ impl RuntimeControl {
                 signing_public_jwk: request.signing_public_jwk.clone(),
                 runtime_credential_hash: runtime_hash,
                 runtime_credential_expires_at_ms: now + RUNTIME_TTL_MS,
+                inference_owner_id: (config["rustManagedInferenceVersion"] == 1)
+                    .then(|| owner.to_owned()),
                 generation,
                 gateway_epoch: epoch,
                 sealed_transcript_key: sealed,
@@ -907,6 +913,14 @@ impl RuntimeControl {
             catalogs.entry(initial.into()).or_insert(policy.catalog);
             response["managedAgentCatalogs"] = serde_json::to_value(catalogs)
                 .map_err(|_| ApiError::unavailable("cloud_task_model_catalog_missing"))?;
+        }
+        if config["rustManagedInferenceVersion"] == 1
+            && receipt.capabilities.as_ref().is_some_and(|caps| {
+                caps.iter()
+                    .any(|cap| cap == zuse_protocol::cloud_catalog::MANAGED_INFERENCE_CAPABILITY)
+            })
+        {
+            response["rustManagedInferenceVersion"] = json!(1);
         }
         if let Some(intent) = intent {
             response["launchIntent"] = intent;

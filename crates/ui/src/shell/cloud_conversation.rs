@@ -1434,6 +1434,7 @@ impl CloudConversation {
             self.learn_harness(cx);
         }
         self.config["queueRunSelectionVersion"] = value["queueRunSelectionVersion"].clone();
+        self.config["managedInferenceModelIds"] = value["managedInferenceModelIds"].clone();
         self.config[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
             value[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD].clone();
         if let Some(registered) = registered {

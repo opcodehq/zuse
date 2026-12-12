@@ -97,7 +97,7 @@ async fn fixture(
     let mut inference = Inference::new(
         "fixture-key".into(),
         vec![model()],
-        ["account".into()].into(),
+        Some(["account".into()].into()),
     )
     .unwrap();
     inference.endpoint = format!("http://{address}/responses");
@@ -117,6 +117,7 @@ async fn full_tool_surface_stream_and_billing() {
             "request-1".into(),
             "chat".into(),
             request.clone(),
+            None,
         )
         .await
         .unwrap();
@@ -141,6 +142,7 @@ async fn duplicate_execution_never_dispatches_twice() {
             "same".into(),
             "chat".into(),
             body(),
+            None,
         )
         .await
         .unwrap();
@@ -154,6 +156,7 @@ async fn duplicate_execution_never_dispatches_twice() {
             "same".into(),
             "chat".into(),
             body(),
+            None,
         )
         .await
         .err()
@@ -177,7 +180,8 @@ async fn unauthorized_or_unfunded_requests_do_not_dispatch() {
                 "other".into(),
                 "one".into(),
                 "chat".into(),
-                body()
+                body(),
+                None,
             )
             .await
             .is_err()
@@ -189,7 +193,8 @@ async fn unauthorized_or_unfunded_requests_do_not_dispatch() {
                 "account".into(),
                 "two".into(),
                 "chat".into(),
-                body()
+                body(),
+                None,
             )
             .await
             .is_err()
@@ -212,6 +217,7 @@ async fn interrupted_stream_retains_hold_for_reconciliation() {
             "one".into(),
             "chat".into(),
             body(),
+            None,
         )
         .await
         .unwrap();
@@ -244,6 +250,7 @@ async fn finished_response_without_usage_reconciles_silently() {
             "one".into(),
             "chat".into(),
             body(),
+            None,
         )
         .await
         .unwrap();
@@ -274,6 +281,7 @@ async fn upstream_rejection_releases_hold_without_leaking_body() {
             "one".into(),
             "chat".into(),
             body(),
+            None,
         )
         .await
         .unwrap();
@@ -295,6 +303,7 @@ async fn disconnect_still_accounts_for_completed_generation() {
             "one".into(),
             "chat".into(),
             body(),
+            None,
         )
         .await
         .unwrap();
@@ -374,29 +383,35 @@ fn duplicate_models_and_invalid_prices_fail_closed() {
     assert!(header(&headers, "x-zuse-request-id").is_err());
 }
 
-struct PolicyMember;
-#[async_trait::async_trait]
-impl crate::auth::Identity for PolicyMember {
-    async fn verify(&self, _: &str) -> Result<crate::auth::Principal, ApiError> {
-        Ok(crate::auth::Principal {
-            account_id: "account".into(),
-        })
-    }
-    async fn membership(
-        &self,
-        actor: &str,
-        org: &str,
-    ) -> Result<crate::auth::Membership, ApiError> {
-        Ok(crate::auth::Membership {
-            id: "member".into(),
-            user_id: actor.into(),
-            organization_id: org.into(),
-            status: "active".into(),
-            role: crate::auth::MembershipRole {
-                slug: "member".into(),
-            },
-        })
-    }
+pub(crate) async fn subscription_fixture(pool: &sqlx::PgPool) {
+    sqlx::raw_sql("CREATE TABLE api_entitlements(account_id text, kind text, offer_id text, provider text, provider_subscription_id text, status text, period_start bigint, paid_through bigint); CREATE TABLE api_cloud_billing_periods(account_id text, provider_subscription_id text, billing_provider text, plan_id text, period_start bigint, period_end bigint)")
+        .execute(pool).await.unwrap();
+}
+
+pub(crate) async fn fixture_subscription(pool: &sqlx::PgPool, owner: &str, plan: &str, now: i64) {
+    let offer = if plan == "cloud-max" {
+        zuse_protocol::cloud_billing::plans::CLOUD_MAX_OFFER
+    } else {
+        zuse_protocol::cloud_billing::plans::CLOUD_OFFER
+    };
+    sqlx::query(
+        "INSERT INTO api_entitlements VALUES($1,'cloud-workspace',$2,'stripe',$1,'active',$3,$4)",
+    )
+    .bind(owner)
+    .bind(offer)
+    .bind(now - 1_000)
+    .bind(now + 3_600_000)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO api_cloud_billing_periods VALUES($1,$1,'stripe',$2,$3,$4)")
+        .bind(owner)
+        .bind(plan)
+        .bind(now - 1_000)
+        .bind(now + 3_600_000)
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -437,71 +452,9 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
         .await
         .unwrap();
     let store = Store::from_pool(read_only).with_inference(
-        Inference::new(
-            "fixture-key".into(),
-            vec![model()],
-            ["account".into(), "organization:team".into()].into(),
-        )
-        .unwrap(),
+        Inference::new("fixture-key".into(), vec![model()], None).unwrap(),
         pool.clone(),
     );
-    // Enforce workspace policy on both discovery and dispatch, before a hold exists.
-    sqlx::raw_sql("CREATE TABLE zuse_workspace_model_policy(organization_id text PRIMARY KEY, revision bigint, allow_personal_keys boolean, allowed_models jsonb); INSERT INTO zuse_workspace_model_policy VALUES('team',1,true,'[\"other/model\"]')").execute(&pool).await.unwrap();
-    let state = AppState {
-        store: store.clone(),
-        identity: Arc::new(PolicyMember),
-        organizations_enabled: true,
-        organization_ids: Arc::new(vec!["team".into()]),
-        runtime: None,
-        gateway: Arc::new(crate::gateway::Hub::default()),
-    };
-    let mut headers = HeaderMap::new();
-    headers.insert("authorization", "Bearer fixture".parse().unwrap());
-    let catalog = workspace_models(State(state.clone()), Path("team".into()), headers.clone())
-        .await
-        .unwrap();
-    assert!(catalog.0["data"].as_array().unwrap().is_empty());
-    let denied = workspace_responses(
-        State(state.clone()),
-        Path("team".into()),
-        headers.clone(),
-        Json(body()),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(denied.code, "workspace_model_not_allowed");
-    let reservations: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_inference_requests")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(reservations, 0);
-    assert_eq!(
-        models(State(state.clone()), headers.clone())
-            .await
-            .unwrap()
-            .0["data"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    for allowed in [json!(["fixture/model"]), json!([])] {
-        sqlx::query("UPDATE zuse_workspace_model_policy SET allowed_models=$1")
-            .bind(allowed)
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            workspace_models(State(state.clone()), Path("team".into()), headers.clone())
-                .await
-                .unwrap()
-                .0["data"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-    }
     let ledger = ledger::Database(store.clone());
     // Billing is disabled: admission must leave a recoverable execution fence,
     // and a duplicate must never start a second reservation attempt.
@@ -512,7 +465,8 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 id: "one",
                 chat: "chat",
                 model: &model(),
-                estimate: 100
+                estimate: 100,
+                workload: None,
             })
             .await
             .unwrap_err()
@@ -526,7 +480,8 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 id: "one",
                 chat: "chat",
                 model: &model(),
-                estimate: 100
+                estimate: 100,
+                workload: None,
             })
             .await
             .unwrap_err()
@@ -601,7 +556,11 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
     );
 
     assert_eq!(
-        ledger.dispatch("account", "one").await.unwrap_err().code,
+        ledger
+            .dispatch("account", "one", None)
+            .await
+            .unwrap_err()
+            .code,
         "inference_admission_retired"
     );
     for n in 0..4 {
@@ -614,7 +573,8 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 id: "new",
                 chat: "chat",
                 model: &model(),
-                estimate: 100
+                estimate: 100,
+                workload: None,
             })
             .await
             .unwrap_err()
@@ -628,7 +588,8 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 id: "active-0",
                 chat: "chat",
                 model: &model(),
-                estimate: 100
+                estimate: 100,
+                workload: None,
             })
             .await
             .unwrap_err()
@@ -645,7 +606,8 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
     .await
     .unwrap();
     let waiting = ledger.clone();
-    let dispatch = tokio::spawn(async move { waiting.dispatch("account", "expiry-lock").await });
+    let dispatch =
+        tokio::spawn(async move { waiting.dispatch("account", "expiry-lock", None).await });
     tokio::time::sleep(Duration::from_millis(200)).await;
     hold.commit().await.unwrap();
     assert_eq!(
@@ -690,7 +652,8 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
                 id: "after-stall",
                 chat: "chat",
                 model: &model(),
-                estimate: 100
+                estimate: 100,
+                workload: None,
             })
             .await
             .unwrap_err()
@@ -795,6 +758,7 @@ async fn client_streams_close_before_slow_settlement_or_reconciliation() {
                 "slow".into(),
                 "chat".into(),
                 body(),
+                None,
             )
             .await
             .unwrap();
@@ -838,7 +802,7 @@ async fn forwarding_backpressure_fails_the_body_but_preserves_verified_billing()
     let mut inference = Inference::new(
         "fixture-key".into(),
         vec![model()],
-        ["account".into()].into(),
+        Some(["account".into()].into()),
     )
     .unwrap();
     inference.endpoint = format!("http://{address}/responses");
@@ -850,6 +814,7 @@ async fn forwarding_backpressure_fails_the_body_but_preserves_verified_billing()
             "backpressure".into(),
             "chat".into(),
             body(),
+            None,
         )
         .await
         .unwrap();

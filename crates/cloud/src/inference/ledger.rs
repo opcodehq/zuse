@@ -16,6 +16,7 @@ pub(super) struct Admission<'a> {
     pub chat: &'a str,
     pub model: &'a Model,
     pub estimate: i64,
+    pub workload: Option<&'a InferenceGrant>,
 }
 
 pub(super) struct VerifiedUsage {
@@ -47,6 +48,7 @@ impl Ledger for Database {
             chat,
             model,
             estimate,
+            workload,
         } = admission;
         // The unique insert is the execution fence; billing idempotency alone is insufficient.
         let mut tx = self.0.inference_pool().begin().await?;
@@ -54,6 +56,12 @@ impl Ledger for Database {
             .bind(owner)
             .execute(&mut *tx)
             .await?;
+        if let Some(grant) = workload {
+            if grant.owner != owner {
+                return Err(ApiError::forbidden("inference_workload_scope_mismatch"));
+            }
+            grant.validate_tx(&mut tx).await?;
+        }
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_inference_requests WHERE account_id=$1 AND request_id=$2)")
             .bind(owner).bind(id).fetch_one(&mut *tx).await?;
         if exists {
@@ -72,6 +80,10 @@ impl Ledger for Database {
         if result.rows_affected() != 1 {
             return Err(ApiError::conflict("inference_request_already_exists"));
         }
+        if let Some(grant) = workload {
+            sqlx::query("UPDATE zuse_inference_requests SET computer_id=$3 WHERE account_id=$1 AND request_id=$2")
+                .bind(owner).bind(id).bind(&grant.computer).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         let reservation = ModelReservation {
             request_id: billing_id(id),
@@ -88,7 +100,7 @@ impl Ledger for Database {
             let _ = self.record(owner, id, State::ReservationUnknown).await;
             return Err(error);
         }
-        if let Err(error) = self.dispatch(owner, id).await {
+        if let Err(error) = self.dispatch(owner, id, workload).await {
             if self
                 .0
                 .release_hosted_model(owner, &billing_id(id))
@@ -185,8 +197,16 @@ impl Database {
     }
     /// Maintenance may retire an abandoned admission while billing is still
     /// returning. Only the winner of this transition may dispatch upstream.
-    pub(super) async fn dispatch(&self, owner: &str, id: &str) -> Result<(), ApiError> {
+    pub(super) async fn dispatch(
+        &self,
+        owner: &str,
+        id: &str,
+        workload: Option<&InferenceGrant>,
+    ) -> Result<(), ApiError> {
         let mut tx = self.0.inference_pool().begin().await?;
+        if let Some(grant) = workload {
+            grant.validate_tx(&mut tx).await?;
+        }
         // Acquire the row before sampling wall-clock expiry, including lock waits.
         sqlx::query("SELECT request_id FROM zuse_inference_requests WHERE account_id=$1 AND request_id=$2 FOR UPDATE")
             .bind(owner).bind(id).fetch_optional(&mut *tx).await?;

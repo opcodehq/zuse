@@ -21,6 +21,9 @@ trait Models: Send + Sync {
     ) -> Result<Vec<HarnessModel>, Error>;
     async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error>;
     fn remove_root(&self, root: &str);
+    fn supports_managed_inference(&self) -> bool {
+        false
+    }
 }
 #[async_trait]
 impl Models for HarnessModels {
@@ -36,6 +39,9 @@ impl Models for HarnessModels {
     }
     fn remove_root(&self, root: &str) {
         self.remove_root(root);
+    }
+    fn supports_managed_inference(&self) -> bool {
+        self.supports_managed_inference()
     }
 }
 #[derive(Clone)]
@@ -80,6 +86,14 @@ impl NativeHarness {
         request: &RunRequest,
         cancel: &CancellationToken,
     ) -> Result<Options, HarnessError> {
+        if request
+            .model
+            .as_deref()
+            .is_some_and(|model| model.starts_with("managed/"))
+            && !self.models.supports_managed_inference()
+        {
+            return Err(failure(crate::harness_models::CLOUD_INFERENCE_REQUIRED));
+        }
         let inventory = self
             .models
             .inventory(false, cancel)
@@ -96,7 +110,7 @@ impl NativeHarness {
             if request.model.is_none() && !inventory.is_empty() {
                 failure("Choose a model. Models billed to your Zuse cloud credits are never picked automatically.")
             } else {
-                failure("Sign in to your Zuse account for managed models, or configure a model connection in Settings, then refresh the model list.")
+                failure("This model is unavailable. Choose a model from the current catalog.")
             }
         })?;
         let mut options = Options::new(&selected.id);
