@@ -1703,6 +1703,97 @@ mod tests {
     }
 
     #[gpui::test]
+    fn standalone_cloud_window_shows_wake_before_loading_a_project(cx: &mut TestAppContext) {
+        use futures::StreamExt as _;
+        use serde_json::{Value, json};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use zuse_protocol::methods;
+        use zuse_rpc::{RpcError, RpcReply, RpcService};
+
+        #[derive(Default)]
+        struct PausedComputer {
+            wakes: AtomicUsize,
+        }
+
+        #[async_trait::async_trait]
+        impl RpcService for PausedComputer {
+            async fn handle(&self, method: &str, params: Value) -> Result<RpcReply, RpcError> {
+                let initial = match method {
+                    methods::CLOUD_ACCOUNT_STATUS => json!({"user":{"id":"owner"}}),
+                    methods::CLOUD_ENVIRONMENT if params["interactiveResume"] == true => {
+                        self.wakes.fetch_add(1, Ordering::SeqCst);
+                        json!({"state":"starting"})
+                    }
+                    methods::CLOUD_ENVIRONMENT => json!({
+                        "state":"paused",
+                        "message": zuse_engine::cloud::environment::PAUSED_MESSAGE
+                    }),
+                    _ => return Err(RpcError::UnknownMethod(method.to_owned())),
+                };
+                Ok(RpcReply::Stream(Box::pin(
+                    futures::stream::once(async move { initial }).chain(futures::stream::pending()),
+                )))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        init_app(dir.path(), cx);
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
+        let controller = Arc::new(PausedComputer::default());
+        let mut boot = test_boot(dir.path());
+        boot.target = Some(crate::state::RemoteTarget::Cloud(
+            crate::state::CloudTarget {
+                controller: crate::state::EngineHandle::from_test_client(zuse_rpc::memory_client(
+                    controller.clone(),
+                )),
+                subject: "owner".into(),
+                organization: None,
+                workspace: "run-workspace".into(),
+                initial_session: "run-chat".into(),
+            },
+        ));
+        let state = cx.new(|_| AppState::new());
+        cx.update(|cx| AppState::bootstrap(state.clone(), boot.clone(), cx));
+        let (root, cx) = cx.add_window_view(|_, cx| Shell::new(state.clone(), boot, cx));
+        let pump = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..8 {
+                cx.run_until_parked();
+                runtime.block_on(tokio::task::yield_now());
+            }
+            settings_redraw(cx);
+        };
+        pump(cx);
+        root.read_with(cx, |shell, cx| {
+            let state = shell.state.read(cx);
+            assert!(state.computer_asleep());
+            assert!(state.selected_chat.is_none());
+            assert!(state.spaces.is_empty());
+            assert!(state.cloud_sidebar_projects(cx).is_empty());
+            assert!(!state.no_project);
+        });
+        assert!(
+            cx.debug_bounds("tray-computer-asleep-title Sleeping")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("composer-tray").is_none());
+        let wake = cx
+            .debug_bounds("tray-computer-asleep-wake")
+            .expect("standalone Wake button");
+        cx.simulate_click(wake.center(), gpui::Modifiers::default());
+        pump(cx);
+        assert_eq!(controller.wakes.load(Ordering::SeqCst), 1);
+        assert!(state.read_with(cx, |state, _| state.connecting_now()));
+    }
+
+    #[gpui::test]
     fn computer_connections_reuse_one_window_and_retain_workspace_drafts(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(gpui_tokio::init);
