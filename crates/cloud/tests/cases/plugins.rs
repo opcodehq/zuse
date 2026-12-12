@@ -579,6 +579,27 @@ async fn credentials_execute_and_isolate(listen: bool) {
     p.fail_calls.store(false, Ordering::SeqCst);
 
     p.reject_refresh.store(true, Ordering::SeqCst);
+    // Discovery must publish the same reconnect state as a direct call.
+    send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"search","query":"echo"}),
+    )
+    .await;
+    let discovered_state: String = sqlx::query_scalar(
+        "SELECT state FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
+    )
+    .bind(tenant)
+    .bind(oauth_connection)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(discovered_state, "needs-auth");
+    sqlx::query("UPDATE zuse_plugin_connections SET state='connected' WHERE tenant_id=$1 AND connection_id=$2")
+        .bind(tenant).bind(oauth_connection).execute(&pool).await.unwrap();
+
     assert_ne!(
         send(
             &app,
@@ -1220,6 +1241,33 @@ async fn native_plugins_share_with_workspace_and_keep_personal_plugins_out_of_te
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin_pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn plugin_schema_preflight_rejects_missing_sharing_columns() {
+    let (admin, pool, schema) = fixture().await;
+    sqlx::raw_sql(zuse_cloud::plugins::MIGRATION)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0081_plugin_revocations.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(PluginControl::check_schema(&pool).await.is_err());
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0084_workspace_plugin_sharing.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    PluginControl::check_schema(&pool).await.unwrap();
+    pool.close().await;
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
         .await
         .unwrap();
 }
