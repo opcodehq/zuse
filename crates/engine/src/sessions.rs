@@ -8144,6 +8144,12 @@ for line in sys.stdin:
         fn steering_mode(&self) -> zuse_protocol::SteeringMode {
             zuse_protocol::SteeringMode::StepBoundary
         }
+        fn parked_idle_window(&self) -> Option<std::time::Duration> {
+            // This fixture tests tool reloads across two warm chats. Keep both
+            // parked so the engine's default one-runtime LRU cannot evict one
+            // for reasons unrelated to the computer-use setting under test.
+            Some(std::time::Duration::from_secs(60))
+        }
         fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
             &[]
         }

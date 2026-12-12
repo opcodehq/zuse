@@ -457,6 +457,9 @@ pub(super) async fn purge_metadata(
     // Unknown physical object writes deliberately survive this inventory: a
     // remote PUT can finish after these FK-backed ciphertext rows disappear.
     for table in [
+        "zuse_rust_zapper_snapshots",
+        "zuse_rust_zapper_drive_roots",
+        "zuse_rust_zapper_drive_writes",
         "zuse_rust_task_command_execution",
         "zuse_rust_task_command_queue",
         "zuse_rust_task_command_actions",
@@ -497,6 +500,19 @@ pub(super) async fn purge_metadata(
                 .execute(&mut **tx)
                 .await?;
         }
+    }
+    if crate::db::schema::present_in(
+        &mut **tx,
+        "SELECT to_regclass('zuse_rust_zapper_threads') IS NOT NULL",
+    )
+    .await?
+    {
+        sqlx::query(
+            "DELETE FROM zuse_rust_zapper_threads WHERE child_workspace=$1 OR parent_workspace=$1",
+        )
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
     }
     // Preserve unknown remote-write receipts and bring their next cleanup
     // forward after the final tombstone. Never delete them with FK metadata.

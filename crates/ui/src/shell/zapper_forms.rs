@@ -5,6 +5,7 @@ use super::zappers::{zapper_avatar, zapper_mascot};
 use super::*;
 use crate::settings::plugins::catalog_ui;
 use crate::settings::widgets::{self, ActionTone};
+use zuse_protocol::presentation::zapper_files::folder_confirmation;
 use zuse_protocol::presentation::zapper_mascots;
 use zuse_protocol::zappers::*;
 
@@ -669,6 +670,7 @@ impl Shell {
             return;
         }
         let revision = latest.as_ref().map(|z| z.revision);
+        let folder_ids = form.zapper.as_ref().and_then(|z| z.folder_ids.as_ref());
         let mut after = if dialog {
             ZapperAfter::CloseDialog
         } else {
@@ -765,7 +767,7 @@ impl Shell {
                     ZapperAction::MoveFolder {
                         path: path.clone(),
                         to,
-                        files: files.clone(),
+                        files: folder_confirmation(files, path, &[], folder_ids),
                     }
                 } else {
                     ZapperAction::MoveFile {
@@ -780,12 +782,12 @@ impl Shell {
                 folder,
                 version,
                 files,
-                ..
+                folders,
             } => {
                 if *folder {
                     ZapperAction::DeleteFolder {
                         path: path.clone(),
-                        files: files.clone(),
+                        files: folder_confirmation(files, path, folders, folder_ids),
                     }
                 } else {
                     ZapperAction::DeleteFile {

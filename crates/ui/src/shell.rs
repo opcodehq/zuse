@@ -2746,6 +2746,8 @@ pub struct Shell {
     /// banner during this viewport lifetime.
     harness_update_seen: std::collections::HashSet<String>,
     harness_update_dismissed: std::collections::HashSet<String>,
+    /// The failed update row whose guidance is expanded inline for keyboard users.
+    harness_update_details: Option<(String, zuse_protocol::HarnessId)>,
     /// Short debounce that aggregates providers finishing the same check at
     /// slightly different times into one banner.
     harness_update_banner_task: Option<Task<()>>,
@@ -2753,9 +2755,7 @@ pub struct Shell {
     harness_update_devices: std::collections::BTreeMap<String, harness_updates::DeviceUpdates>,
     pr_watch_devices: std::collections::HashMap<String, pr_watch::DeviceWatch>,
     pull_request_links: pull_request_links::PullRequestLinks,
-    harness_update_expanded: bool,
-    harness_update_transition: Option<WidthTween>,
-    harness_update_geometry: [Option<WidthTween>; 2],
+    harness_update_menu: popover::Popup<()>,
     harness_update_scroll: settings::widgets::PageScroll,
     user_menu: popover::Popup<()>,
     /// Inline sidebar error strip (mutation failures); click dismisses.
@@ -3565,13 +3565,12 @@ impl Shell {
             attention_sound_gate: Default::default(),
             harness_update_seen: std::collections::HashSet::new(),
             harness_update_dismissed: std::collections::HashSet::new(),
+            harness_update_details: None,
             harness_update_banner_task: None,
             harness_update_devices: Default::default(),
             pr_watch_devices: Default::default(),
             pull_request_links: Default::default(),
-            harness_update_expanded: false,
-            harness_update_transition: None,
-            harness_update_geometry: [None; 2],
+            harness_update_menu: popover::Popup::default(),
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
             sidebar_notice: None,
@@ -11713,6 +11712,16 @@ impl Shell {
             let mut custom_items = pinned_items.split_off(pinned_count);
             let regular_items = custom_items.split_off(custom_count);
             let regular_empty = regular_items.is_empty();
+            // The single list spreads its leftover height between its rows
+            // (fixed gaps while dragging, which measures rows by them).
+            let spread_gaps = if !dragging
+                && self.settings.sidebar_organization == SidebarOrganization::InOneList
+            {
+                regular_items.len().saturating_sub(1)
+            } else {
+                0
+            };
+            let regular_spread = self.sidebar_fit.row_spread(spread_gaps);
             let pinned_group = show_pinned_section.then(|| {
                 self.render_pinned_section(on, pinned_items, pinned_body_height, theme, cx)
             });
@@ -11721,7 +11730,12 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(px(SIDEBAR_LIST_GAP))
-                .pb(px(Theme::SPACE_SM))
+                // The single list is fit to end on the footer line, so trailing
+                // padding would only cost it a row.
+                .when(
+                    self.settings.sidebar_organization != SidebarOrganization::InOneList,
+                    |el| el.pb(px(Theme::SPACE_SM)),
+                )
                 .when_some(pinned_group, |el, group| el.child(group))
                 .children(custom_items)
                 .when(
@@ -11787,7 +11801,7 @@ impl Shell {
                                 })
                                 .flex()
                                 .flex_col()
-                                .gap(px(SIDEBAR_LIST_GAP))
+                                .gap(px(SIDEBAR_LIST_GAP + regular_spread))
                                 .when(regular_items.is_empty(), |el| {
                                     el.h(px(48.0 + self.sidebar_transfer_extra_gap("regular")))
                                         .justify_center()
@@ -11872,6 +11886,9 @@ impl Shell {
             .w_full()
             .h_0()
         });
+        // The collapsed list fits its column exactly: nothing to scroll, so no
+        // rubber band either (it read as the list scrolling). Expanded, it scrolls.
+        let fitted = fit_probe.is_some() && self.sidebar_fit.collapsed();
 
         // The (filtered) Sessions list scrolls inside an EdgeFade scope —
         // a true per-glyph gradient at active overflow edges. Glass-safe
@@ -11886,11 +11903,8 @@ impl Shell {
             SIDEBAR_GLASS_FADE_BAND,
             true,
             true,
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(crate::overscroll::overscroll(
+            div().relative().flex_1().min_h_0().child(
+                crate::overscroll::overscroll(
                     "sidebar-overscroll",
                     crate::overscroll::OverscrollSource::Handle(self.sidebar_scroll.clone()),
                     div()
@@ -11938,7 +11952,9 @@ impl Shell {
                         .child(active_list)
                         .children(fit_probe)
                         .children(moving_row),
-                )),
+                )
+                .disabled(fitted),
+            ),
         )
         .fade_overflow_y(&self.sidebar_scroll);
 
@@ -11967,15 +11983,7 @@ impl Shell {
             .when_some(github_star_banner, |el, banner| el.child(banner))
             // The running release's notes, until dismissed (persisted per version).
             .when_some(whats_new_card, |el, card| el.child(card))
-            .child(
-                div()
-                    .px(px(8.))
-                    .min_h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
-            )
+            .child(self.render_computer_sidebar_footer(theme, cx))
             .into_any_element()
     }
 
@@ -12079,7 +12087,7 @@ impl Shell {
             .child(
                 row(
                     "sidebar-automations-row",
-                    icons::AUTOMATION_SIDEBAR,
+                    icons::DITHER_BOLT,
                     "Automations",
                     automations_open,
                 )
@@ -12741,6 +12749,34 @@ impl Shell {
         Some(popover::modal("update-prompt-dialog", viewport, card))
     }
 
+    fn render_computer_sidebar_footer(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let width =
+            self.sidebar_content_width(cx) - self.workspace_gutter() - 2.0 * Theme::SPACE_SM;
+        // The window owns the update inventory across devices, independently
+        // of the chat or project currently selected.
+        let update_card = (self.sidebar_target(cx) > 0.0)
+            .then(|| self.render_harness_update_card(theme, width, false, cx))
+            .flatten();
+        div()
+            .px(px(Theme::SPACE_SM))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .children(update_card)
+            .child(
+                div()
+                    .min_h(px(36.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(self.render_sidebar_footer_row(theme, cx)),
+            )
+    }
+
     /// The sidebar's bottom row: account menu on the left, settings toggle on
     /// the right. Shared by the chat sidebar and the settings page so both
     /// sit in one position. Local runtimes advertise their storage boundary
@@ -13065,7 +13101,7 @@ impl Shell {
         if self.dismiss_zapper_overlay(cx) {
             return true;
         }
-        if self.harness_update_expanded {
+        if self.harness_update_menu.is_open() {
             self.set_harness_updates_expanded(false, cx);
             return true;
         }
@@ -13841,7 +13877,7 @@ impl Shell {
                 });
         }
         if matches!(self.route, Route::Automations) {
-            return self.render_automations_page(cx);
+            return self.render_automations_page(window, cx);
         }
         if matches!(self.route, Route::Plugins) {
             let page = if self.nav.current() == &NavEntry::Skills {
@@ -17160,6 +17196,7 @@ impl Render for Shell {
                 // The chat area lays out against this frame's chrome.
                 self.sync_chat_chrome(cx);
 
+                self.refresh_harness_update_watch(cx);
                 let sidebar = self.render_sidebar(cx);
                 // A collapsed or fit-hidden sidebar has no seam: the window's
                 // own left edge sits there, and a press must resize the window
@@ -17251,11 +17288,14 @@ impl Render for Shell {
                 // under the header and fade out at its edge. Columns that
                 // must NOT underlap (sidebar content, the changes panel,
                 // settings) pad themselves down by the titlebar height.
-                let update_card = self.render_harness_update_card(
-                    window,
-                    f32::from(window.viewport_size().width),
-                    cx,
-                );
+                let update_card = (self.sidebar_target(cx) <= 0.0)
+                    .then(|| {
+                        let theme = Theme::of(cx).clone();
+                        let width = (viewport - 2.0 * Theme::SPACE_SM)
+                            .clamp(0.0, SIDEBAR_DEFAULT - 2.0 * Theme::SPACE_SM);
+                        self.render_harness_update_card(&theme, width, true, cx)
+                    })
+                    .flatten();
                 let page = div()
                     .size_full()
                     .relative()
@@ -17284,14 +17324,13 @@ impl Render for Shell {
                             .opacity(under_stage)
                             .children(title_bar),
                     )
-                    // Above the transcript and its scroll rail, beneath the
-                    // voice stage, menus and modals.
+                    // Keep update actions available when the sidebar is hidden.
                     .when_some(update_card, |view, card| {
                         view.child(
                             div()
                                 .absolute()
-                                .top(px(Theme::TITLEBAR_HEIGHT + 12.0))
-                                .right(px(16.0))
+                                .top(px(Theme::TITLEBAR_HEIGHT + 8.0))
+                                .left(px(Theme::SPACE_SM))
                                 .child(card),
                         )
                     })

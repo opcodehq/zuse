@@ -1574,6 +1574,7 @@ async fn main() -> Result<()> {
                 Work::ArchiveRetention,
             ];
             let mut asset_cleanup_at = 0;
+            let mut zapper_reports_at = 0;
             let mut idle_sleep_at = 0;
             // Condition-based retirement sweeps have no due time; they run as
             // hourly maintenance (and after a missed-notification wake).
@@ -1819,6 +1820,22 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
+                // Reports wake coordinators promptly, independently of hourly maintenance.
+                if now_ms() >= zapper_reports_at {
+                    // Zapper worker threads report finished turns to their
+                    // coordinator chats.
+                    for _ in 0..20 {
+                        match runtime.deliver_zapper_reports_once(now_ms()).await {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                tracing::warn!(code = error.code, "Zapper thread reports deferred");
+                                break;
+                            }
+                        }
+                    }
+                    zapper_reports_at = now_ms() + 1000;
+                }
                 // Expired uploads are already unauthorized. Their physical
                 // purge is bounded maintenance, not part of every task wake.
                 if now_ms() >= asset_cleanup_at {
@@ -1847,18 +1864,6 @@ async fn main() -> Result<()> {
                                     code = error.code,
                                     "Attachment release sweep deferred"
                                 );
-                                break;
-                            }
-                        }
-                    }
-                    // Zapper worker threads report finished turns to their
-                    // coordinator chats.
-                    for _ in 0..20 {
-                        match runtime.deliver_zapper_reports_once(now_ms()).await {
-                            Ok(true) => {}
-                            Ok(false) => break,
-                            Err(error) => {
-                                tracing::warn!(code = error.code, "Zapper thread reports deferred");
                                 break;
                             }
                         }
@@ -1924,6 +1929,7 @@ async fn main() -> Result<()> {
                         Some(stale_lifecycle_at),
                         Some(idle_sleep_at),
                         Some(asset_cleanup_at),
+                        Some(zapper_reports_at),
                     ]);
                     zuse_cloud::db::wake::next_wait(now_ms(), next, cadence)
                 };
@@ -2107,11 +2113,11 @@ async fn main() -> Result<()> {
                 });
             }
             let identity = WorkosIdentity::new(&config)?;
-            store.account_deletions =
+            if let Some(deletions) =
                 zuse_cloud::account_deletion::AccountDeletions::open(db.pool.clone())
                     .await
-                    .map_err(|error| anyhow::anyhow!("{}", error.code))?;
-            if let Some(deletions) = &store.account_deletions {
+                    .map_err(|error| anyhow::anyhow!("{}", error.code))?
+            {
                 use zuse_cloud::auth::Identity as _;
                 for account in deletions
                     .refused(now_ms())
@@ -2119,6 +2125,10 @@ async fn main() -> Result<()> {
                     .map_err(|error| anyhow::anyhow!("{}", error.code))?
                 {
                     identity.refuse(&account);
+                }
+                if runtime_enabled {
+                    deletions.require_drive_cleanup(runtime.as_deref()).await.map_err(|error| anyhow::anyhow!("{}: account deletion with Drive requires purge-capable transcript R2 storage", error.code))?;
+                    store.account_deletions = Some(deletions);
                 }
             }
             if let Some(runtime) = &runtime {

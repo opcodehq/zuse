@@ -1329,6 +1329,7 @@ pub fn select<V: 'static>(
         font: None,
         heading: None,
         compact: false,
+        dense: false,
         quiet: false,
         trigger_icon: None,
         align: popover::MenuAlign::End,
@@ -1348,6 +1349,7 @@ pub struct Select<V: 'static> {
     font: Option<SharedString>,
     heading: Option<&'static str>,
     compact: bool,
+    dense: bool,
     quiet: bool,
     trigger_icon: Option<&'static str>,
     align: popover::MenuAlign,
@@ -1380,6 +1382,13 @@ fn commit_select<V: 'static>(
 impl<V: 'static> Select<V> {
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// 28px rows in 12px text, matching the floating action menus (the
+    /// automation editor's Add trigger menu) for selects in dense forms.
+    pub fn dense(mut self) -> Self {
+        self.dense = true;
         self
     }
 
@@ -1457,6 +1466,7 @@ impl<V: 'static> Select<V> {
             font,
             heading,
             compact,
+            dense,
             quiet,
             trigger_icon,
             align,
@@ -1571,6 +1581,12 @@ impl<V: 'static> Select<V> {
                         row.py(px(4.0))
                             .gap(px(7.0))
                             .rounded(px(5.0))
+                            .text_size(crate::typography::text_xs())
+                    })
+                    .when(dense, |row| {
+                        row.h(px(28.0))
+                            .py(px(0.0))
+                            .gap(px(8.0))
                             .text_size(crate::typography::text_xs())
                     })
                     .id(row_id.clone())

@@ -60,6 +60,7 @@ pub(super) fn file(path: &str) -> Option<ZapperFile> {
         .into_iter()
         .find(|g| g.path == path)
         .map(|g| ZapperFile {
+            item_id: None,
             path: g.path.to_owned(),
             version: 0,
             content: g.body,

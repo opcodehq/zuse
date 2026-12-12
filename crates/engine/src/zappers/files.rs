@@ -102,6 +102,11 @@ impl Zappers {
             .db
             .lock()
             .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+        // A backend switch can finish while this reader waits for SQLite.
+        if let Some(remote) = self.remote_files() {
+            drop(db);
+            return Self::remote_turn_files(remote.as_ref(), id);
+        }
         let mut stmt = db.prepare_cached(
             "SELECT f.path,f.version,CASE WHEN f.path IN (?2,?3,?4,?5,?6) THEN f.content END
              FROM zapper_files f WHERE f.zapper=?1
@@ -130,6 +135,7 @@ impl Zappers {
         for row in rows {
             match row? {
                 (path, version, Some(content)) => reserved.push(ZapperFile {
+                    item_id: None,
                     path,
                     version,
                     content,
@@ -442,6 +448,7 @@ mod tests {
             .into_iter()
             .filter(|f| f.path.starts_with(&format!("{folder}/")))
             .map(|f| ZapperFileVersion {
+                item_id: None,
                 path: f.path,
                 version: f.version,
             })
@@ -654,6 +661,7 @@ mod tests {
         let before = live_paths(&store);
 
         let partial = vec![ZapperFileVersion {
+            item_id: None,
             path: "handoffs/a.md".into(),
             version: 1,
         }];

@@ -558,7 +558,7 @@ impl Shell {
                 .into_any_element(),
             );
         }
-        while cells.len() % 3 != 0 {
+        while !cells.len().is_multiple_of(3) {
             cells.push(div().into_any_element());
         }
         let mut grid = div().flex().flex_col().gap(px(10.0));

@@ -64,6 +64,27 @@ artifact and installed using `infra/cloud/Dockerfile.prebuilt`. Each image tag n
 its exact binary digest. Existing release directories/images are retained for
 rollback. Build an optimized tested image before broad production rollout.
 
+### Account deletion after migration 0099
+
+Before applying 0099, retain the tested image digest for a writable `Serve`
+build that records `drive` in `zuse_rust_account_deletions.done` after purging
+the personal prefix and fences each staged Drive part. Drain older writable
+Serve processes before the upgrade. The pre-0099 worker cannot complete a
+deletion even if it lists an empty prefix. Read-only Serve loads token refusals
+but neither accepts deletion requests nor runs their worker.
+
+When rolling back other services, keep one compatible writable Serve instance
+running against the same environment database, master key and purge-capable
+transcript R2 bucket. Keep older writers stopped. If the API itself must roll
+back, restore the retained compatible Serve digest on an isolated loopback port
+for background processing before routing traffic to a build that explicitly
+disables deletion admission and processing in read-only mode. Do not assume
+that unsetting runtime writes disables the pre-0099 worker. If no
+compatible instance is available, deletion remains pending until you restore
+one. Never remove the completion trigger or mark receipts by hand. Check
+`waiting_on`, `last_error_code` and `next_attempt_at` for incomplete requests;
+confirm retries advance and `completed_at` is set after cleanup.
+
 ## Operate
 
 ```sh

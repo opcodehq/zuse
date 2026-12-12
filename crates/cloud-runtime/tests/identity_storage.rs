@@ -33,6 +33,12 @@ fn lifetime_lock_and_storage_binding_preserve_existing_bytes_and_reject_empty_re
     let db = rusqlite::Connection::open(&database).unwrap();
     db.execute_batch("CREATE TABLE retained_content (body TEXT); INSERT INTO retained_content VALUES ('original transcript bytes');").unwrap();
     storage.commit().unwrap();
+    // Startup must reopen the exact path recorded by an older guest.
+    #[cfg(feature = "engine")]
+    let database =
+        zuse_engine::EngineProfile::hosted(&directory, &boot.workspace_id, &boot.zuse_account_id)
+            .store_root()
+            .join("docs.sqlite3");
     let reopened = Storage::prepare(
         &directory,
         &database,

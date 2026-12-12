@@ -384,6 +384,7 @@ fn sample_zapper(device: &str) -> Zapper {
                 issue(7, "Zapper panel: closable tabs", ZapperIssueStatus::Todo),
             ]
         },
+        folder_ids: None,
         folders: vec![
             "handoffs".into(),
             "handoffs/design-references".into(),
@@ -394,6 +395,7 @@ fn sample_zapper(device: &str) -> Zapper {
 
 fn files() -> Vec<ZapperFile> {
     let file = |path: &str, version, content: &str| ZapperFile {
+        item_id: None,
         path: path.into(),
         version,
         content: content.into(),
