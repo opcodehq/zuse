@@ -396,7 +396,7 @@ mod steer_selection_tests {
     fn running_model_uses_its_sealed_defaults_after_catalog_refresh() {
         let sealed: CloudAgentModels = serde_json::from_value(json!({"id":"codex","name":"Codex","defaultModel":"gpt-6.1-sol","models":[
             {"id":"gpt-6.1-sol","label":"GPT-6.1-Sol","reasoningLevels":["low","medium","high"],"options":[
-                {"id":"serviceTier","label":"Tier","defaultChoice":"auto","choices":[{"id":"auto","label":"Auto"},{"id":"fast","label":"Fast"}]}]}]})).unwrap();
+                {"id":"serviceTier","label":"Tier","defaultChoice":"default","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}]}]}]})).unwrap();
         let mut current = sealed.clone();
         current.models.clear();
         let active = RunSelection {
@@ -410,7 +410,7 @@ mod steer_selection_tests {
         followup.reasoning = Some(ReasoningLevel::High);
         followup
             .model_options
-            .insert("serviceTier".into(), json!("auto"));
+            .insert("serviceTier".into(), json!("default"));
         assert!(!followup.steers_into(&active, Some(&current)));
         assert!(followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
         followup

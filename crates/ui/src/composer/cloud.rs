@@ -2825,7 +2825,8 @@ mod cached_tests {
                 assert!(c.send_cloud_task("Please fix it".into(), queue, cx));
                 let request = c.cloud.pending_native.as_ref().unwrap();
                 let prompt = if queue {
-                    &request["action"]["input"]["text"]
+                    assert_eq!(request["action"]["payload"]["kind"], "steer");
+                    &request["action"]["payload"]["prompt"]
                 } else {
                     &request["action"]["payload"]["request"]["prompt"]
                 };
