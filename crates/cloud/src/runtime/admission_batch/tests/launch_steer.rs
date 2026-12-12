@@ -26,9 +26,9 @@ pub(super) async fn exercise(
     config["rustActorId"] = json!(access.actor.account_id);
     let row = json!({"workspace_id":id,"account_id":access.owner_id,"chat_id":"chat:launch-steer","initial_session_id":sid,"wrapped_transcript_key":wrapped,"state":"provisioning","desired_state":"ready","request_config":config});
     let release = json!({"manifest":{"commandAdmission":{"managedAgentVersion":1}},"harnesses":[{"agent":"claude","catalog":crate::model_catalog::claude_code()}]});
-    // The create body as the desktop sends it for Opus 5.5 at Medium with no
+    // The create body as the desktop sends it for Opus 5.5 with omitted effort and no
     // option changed: creation keeps only what was sent (no modelOptions).
-    let intent = json!({"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"runtimeMode":"approval-required","model":"claude-opus-5-5","reasoning":"medium","firstMessage":"Build the feature","title":"Launch steer fixture","attachments":[]});
+    let intent = json!({"commandId":format!("launch:{id}"),"turnId":format!("turn:{id}"),"runtimeMode":"approval-required","model":"claude-opus-5-5","reasoning":null,"firstMessage":"Build the feature","title":"Launch steer fixture","attachments":[]});
     actual["commandId"] = json!(format!("launch:{id}"));
     actual["turnId"] = json!(format!("turn:{id}"));
     actual["initialTaskCommand"] = serde_json::to_value(
@@ -58,16 +58,17 @@ pub(super) async fn exercise(
         let mut selection = w::RunSelection {
             harness: zuse_protocol::HarnessId::ClaudeCode,
             model: "claude-opus-5-5".into(),
-            reasoning: Some(zuse_protocol::ReasoningLevel::Medium),
+            reasoning: Some(zuse_protocol::ReasoningLevel::High),
             model_options: Default::default(),
             sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
         };
         edit(&mut selection);
         selection
     };
-    assert_eq!(launch, unchanged(&|_| {}), "the launch run's own selection");
+    assert_eq!(launch.reasoning, None, "launch omitted reasoning");
+    assert_eq!(launch.model, "claude-opus-5-5");
     let mut index = 0;
-    let mut steer = |selection: w::RunSelection| {
+    let mut steer = |selection: Option<w::RunSelection>| {
         index += 1;
         let q = format!("launch-steer-{index}");
         let req = |cid: String, action: w::Action| w::Request {
@@ -83,7 +84,7 @@ pub(super) async fn exercise(
                 message_id: format!("mid-{q}"),
                 input: w::Input {
                     text: "keep going".into(),
-                    run_selection: Some(selection),
+                    run_selection: selection,
                     attachments: vec![],
                     computer_files: vec![],
                     file_refs: vec![],
@@ -152,14 +153,14 @@ pub(super) async fn exercise(
             unchanged(&|s| s.sandbox = SandboxLevel::DangerFullAccess),
         ),
     ] {
-        assert_eq!(steer(selection).await, Ok(()), "{case} must steer");
+        assert_eq!(steer(Some(selection)).await, Ok(()), "{case} must steer");
     }
     // A genuinely different model, reasoning, option or agent stays queued.
     for (case, selection) in [
         ("model", unchanged(&|s| s.model = "claude-sonnet-5".into())),
         (
             "reasoning",
-            unchanged(&|s| s.reasoning = Some(ReasoningLevel::High)),
+            unchanged(&|s| s.reasoning = Some(ReasoningLevel::Low)),
         ),
         (
             "option",
@@ -176,9 +177,87 @@ pub(super) async fn exercise(
         ),
     ] {
         assert_eq!(
-            steer(selection).await,
+            steer(Some(selection)).await,
             Err("cloud_task_steer_selection_changed"),
             "{case} change must not steer"
         );
     }
+    // Simulate catalog drift after admission. The launch's own sealed
+    // catalog must still resolve aliases and omitted High/option defaults.
+    let cipher: String = sqlx::query_scalar(
+        "SELECT ciphertext FROM zuse_rust_task_command_policies WHERE workspace_id=$1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let context = format!("task-command-v2:{}:{id}::policy:1", access.owner_id);
+    let mut policy: Value =
+        serde_json::from_slice(&master.open_api(&context, &cipher).unwrap()).unwrap();
+    policy["catalog"]["models"] = json!([]);
+    let cipher = master.seal_api(&context, &policy.to_string()).unwrap();
+    sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$2 WHERE workspace_id=$1")
+        .bind(id)
+        .bind(cipher)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        steer(Some(unchanged(&|s| s.model = "opus".into()))).await,
+        Ok(())
+    );
+
+    // A message-bearing steer may become the next live execution. Legacy
+    // presentation metadata may be unreadable; that is not a settings change.
+    sqlx::query(
+        "UPDATE zuse_rust_task_command_execution SET state='completed' WHERE workspace_id=$1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+    let legacy_context = format!(
+        "task-command-v2:{}:{id}:{sid}:presentation:steer-launch-steer-1",
+        access.owner_id
+    );
+    let legacy = master.seal_api(&legacy_context, "{}").unwrap();
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='steer-turn',presentation_ciphertext=$2 WHERE workspace_id=$1 AND command_id='steer-launch-steer-1'")
+        .bind(id).bind(legacy).execute(pool).await.unwrap();
+    assert_eq!(
+        control
+            .active_task_run_selection_for_test(id, access, sid)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        steer(Some(unchanged(&|_| {}))).await,
+        Err("cloud_task_active_selection_unavailable")
+    );
+    assert_eq!(
+        steer(None).await,
+        Ok(()),
+        "legacy steer without saved selection accepts plain text"
+    );
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running',turn_id='steer-turn',presentation_ciphertext='unreadable legacy presentation' WHERE workspace_id=$1 AND command_id='steer-launch-steer-1'")
+        .bind(id).execute(pool).await.unwrap();
+    assert_eq!(
+        steer(Some(unchanged(&|_| {}))).await,
+        Err("cloud_task_active_selection_unavailable")
+    );
+    assert_eq!(
+        steer(None).await,
+        Ok(()),
+        "plain followup needs no selection evidence"
+    );
+    // An unknown outcome is terminal, not proof a turn is still running.
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='outcome-unknown' WHERE workspace_id=$1 AND state='running'")
+        .bind(id).execute(pool).await.unwrap();
+    assert_eq!(
+        control
+            .active_task_run_selection_for_test(id, access, sid)
+            .await
+            .unwrap(),
+        None
+    );
 }

@@ -1218,7 +1218,6 @@ pub struct AppState {
     /// agent was busy, in the order it will be sent. Device-agnostic: the
     /// chat's doc holds them (every device sees the same queue).
     pub queue: Vec<zuse_doc::QueuedMessage>,
-    pub(crate) queue_turn: Option<crate::queue::QueueTurn>,
     pub(crate) cloud_queue_revisions: HashMap<(String, String), i64>,
     /// Why a cloud chat's queue isn't sending (its first row waits), as the
     /// server reports it: `(chat id, code)`. A runtime update or Update
@@ -1441,7 +1440,6 @@ impl AppState {
             chat_moves: HashMap::new(),
             transcript: Vec::new(),
             queue: Vec::new(),
-            queue_turn: None,
             cloud_queue_revisions: HashMap::new(),
             cloud_queue_error: None,
             host_queue: Vec::new(),
@@ -6364,7 +6362,6 @@ fn spawn_queue_watch(
                             .collect::<HashMap<_, _>>()
                     })
                     .unwrap_or_default();
-                let turn = crate::queue::QueueTurn::from_page(&value);
                 let frame: QueueFrame = match serde_json::from_value(value) {
                     Ok(frame) => frame,
                     Err(err) => {
@@ -6380,7 +6377,6 @@ fn spawn_queue_watch(
                             .engine()
                             .is_some_and(|engine| engine.same_connection(&handle))
                     {
-                        state.queue_turn = turn;
                         state
                             .cloud_queue_revisions
                             .retain(|(chat, _), _| chat != &chat_id);

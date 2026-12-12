@@ -509,9 +509,6 @@ async fn queued_selection(
         )
         .await
         .unwrap();
-    let page = control.task_command_queue(id, access, sid).await.unwrap();
-    assert_eq!(page["activeTurn"]["id"], "selected-active-turn");
-    assert_eq!(page["activeTurn"]["selection"], json!(selected));
     let denied = control
         .task_command_submit(
             id,

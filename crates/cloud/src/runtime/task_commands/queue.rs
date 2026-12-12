@@ -522,17 +522,16 @@ impl RuntimeControl {
                     let current:Option<String>=sqlx::query_scalar("SELECT e.turn_id FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input','outcome-unknown'))) AND e.state IN ('running','waiting-input') AND e.turn_id IS NOT NULL ORDER BY c.workspace_sequence LIMIT 1").bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_optional(&mut **tx).await?;
                     let turn = current.ok_or_else(|| error("cloud_task_steer_turn_required"))?;
                     if let Some(selected) = &input.run_selection {
-                        let actual = self
-                            .active_task_run_selection_tx(tx, workspace, session)
-                            .await?;
-                        // The same choice spelled differently (a model alias,
-                        // omitted defaults, another access mode for the next
-                        // run) steers; another agent or model does not.
+                        let (_, actual, sealed) = self
+                            .active_task_turn_evidence_tx(tx, workspace, session)
+                            .await?
+                            .ok_or_else(|| error("cloud_task_active_selection_unavailable"))?;
                         let (policy, _) = self.task_policy_tx(tx, workspace).await?;
-                        let steers = actual.as_ref().is_some_and(|actual| {
-                            selected.steers_into(actual, policy.catalog_for(&actual.harness).ok())
-                        });
-                        if !steers {
+                        if !selected.steers_into_with_catalog(
+                            &actual,
+                            policy.catalog_for(&actual.harness).ok(),
+                            sealed.as_ref(),
+                        ) {
                             return Err(error("cloud_task_steer_selection_changed"));
                         }
                     }

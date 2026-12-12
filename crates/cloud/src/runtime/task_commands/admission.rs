@@ -988,10 +988,24 @@ impl RuntimeControl {
         }
         let presentation = match payload {
             SessionCommandPayload::Run { request, .. } => {
-                json!({"messageId":message,"text":request.prompt,"attachments":assets})
+                json!({"messageId":message,"text":request.prompt,"attachments":assets,"runCatalog":request.harness.as_ref().and_then(|h| policy.catalog_for(h).ok())})
             }
             SessionCommandPayload::Steer { prompt, .. } => {
-                let selected = self.active_task_run_selection_tx(tx, row, session).await?;
+                let evidence = match self.active_task_turn_evidence_tx(tx, row, session).await {
+                    Ok(evidence) => evidence,
+                    Err(e)
+                        if e.code == "cloud_task_active_selection_unavailable" && !shared_edit =>
+                    {
+                        None
+                    }
+                    Err(e) => return Err(e),
+                };
+                let catalog = evidence.as_ref().and_then(|(_, selection, catalog)| {
+                    catalog
+                        .as_ref()
+                        .or_else(|| policy.catalog_for(&selection.harness).ok())
+                });
+                let selected = evidence.as_ref().map(|(_, selection, _)| selection);
                 if shared_edit {
                     let missing = || {
                         ApiError::forbidden("workspace_model_connection_required_for_shared_edit")
@@ -1008,7 +1022,7 @@ impl RuntimeControl {
                     .ok_or_else(missing)?;
                     self.require_shared_model_tx(tx, row, &binding).await?;
                 }
-                json!({"messageId":message,"text":prompt,"runSelection":selected})
+                json!({"messageId":message,"text":prompt,"runSelection":selected,"runCatalog":catalog})
             }
             _ => json!({}),
         };

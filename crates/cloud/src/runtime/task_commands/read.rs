@@ -66,22 +66,8 @@ impl RuntimeControl {
             queue.push(json!({"id":key,"messageId":row["message_id"],"revision":row["revision"],"position":row["position"],"input":input,"text":input.text,"attachments":input.attachments,"computerFiles":input.computer_files,"fileRefs":input.file_refs,"skillRefs":input.skill_refs,"annotations":input.annotations,"asGoal":input.as_goal,"holdForTurnEnd":row["hold_for_turn_end"],"createdAt":row["created_at"],"editing":if row["edit_lease_hash"].is_string(){json!({"actorId":row["edit_actor_id"],"expiresAt":row["edit_expires_at"],"reviewRequired":true})}else{Value::Null}}));
         }
         let queue_error:Option<String>=sqlx::query_scalar("SELECT last_error FROM zuse_rust_task_command_drains WHERE workspace_id=$1 AND session_id=$2").bind(id).bind(session).fetch_optional(&mut *tx).await?.flatten();
-        let turn = if queue
-            .iter()
-            .any(|row| !row["input"]["runSelection"].is_null())
-        {
-            match self.active_task_turn_tx(&mut tx, &workspace, session).await {
-                Ok(turn) => turn.map(|(id, selection)| json!({"id":id,"selection":selection})),
-                Err(e) if e.code == "cloud_task_active_selection_unavailable" => None,
-                Err(e) => return Err(e),
-            }
-        } else {
-            None
-        };
         tx.commit().await?;
-        Ok(
-            json!({"sessionId":session,"activeTurn":turn,"items":queue,"paused":paused,"queueError":queue_error}),
-        )
+        Ok(json!({"sessionId":session,"items":queue,"paused":paused,"queueError":queue_error}))
     }
     pub async fn task_command_status(
         &self,

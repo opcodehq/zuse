@@ -14,10 +14,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, prelude::*, px,
 };
 
-use serde::Deserialize;
 use zuse_doc::QueuedMessage;
 use zuse_protocol::chat_queue::QueueDeliveryGate;
-use zuse_protocol::cloud_task_commands::RunSelection;
 use zuse_rpc::methods;
 
 use crate::composer::Composer;
@@ -61,211 +59,48 @@ fn steer_kept_queued(error: &str) -> bool {
     error.contains("This queued message uses different agent settings")
 }
 
-/// Optional cloud queue evidence, read in the same snapshot as the rows.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct QueueTurn {
-    session_id: String,
-    active_turn: ActiveTurn,
-    items: Vec<QueueChoice>,
-}
-
-#[derive(Deserialize)]
-struct ActiveTurn {
-    id: String,
-    selection: RunSelection,
-}
-
-#[derive(Deserialize)]
-struct QueueChoice {
-    id: String,
-    revision: i64,
-    input: QueueInput,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct QueueInput {
-    text: String,
-    run_selection: Option<RunSelection>,
-}
-
-impl QueueTurn {
-    pub(crate) fn from_page(page: &serde_json::Value) -> Option<Self> {
-        Self::deserialize(page).ok()
-    }
-}
-
-fn queued_settings_label(
-    queued: &RunSelection,
-    live: &RunSelection,
-    catalog: Option<&zuse_protocol::cloud_catalog::CloudAgentCatalog>,
-) -> Option<String> {
-    use crate::pickers::{harness_display_name, known_model_label, reasoning_label};
-    let provider =
-        |choice: &RunSelection| catalog?.providers.iter().find(|p| p.id == choice.harness);
-    if queued.steers_into(live, provider(live)) {
-        return None;
-    }
-    let describe = |choice: &RunSelection| {
-        let provider = provider(choice);
-        let model = provider.and_then(|p| p.resolve_model(&choice.model));
-        let agent = provider
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| match choice.harness {
-                zuse_protocol::HarnessId::CustomAcp(id) => id.as_str().to_owned(),
-                harness => harness_display_name(harness).to_owned(),
-            });
-        let label = model
-            .map(|m| m.label.clone())
-            .or_else(|| known_model_label(&choice.model))
-            .unwrap_or_else(|| choice.model.clone());
-        let effort = choice
-            .reasoning
-            .or_else(|| model.and_then(zuse_protocol::Model::default_reasoning));
-        (agent, label, effort)
-    };
-    let q = describe(queued);
-    let t = describe(live);
-    let format =
-        |(agent, model, reasoning): &(String, String, Option<zuse_protocol::ReasoningLevel>)| {
-            let mut parts = Vec::new();
-            if queued.harness != live.harness {
-                parts.push(agent.clone());
-            }
-            if q.1 != t.1 {
-                parts.push(model.clone());
-            }
-            if q.2 != t.2 {
-                parts.push(format!(
-                    "{} reasoning",
-                    reasoning.map(reasoning_label).unwrap_or("Default")
-                ));
-            }
-            parts.join(" ")
-        };
-    let chosen = format(&q);
-    Some(if chosen.is_empty() {
-        "Different model settings".into()
-    } else {
-        format!("Queued: {chosen} · Turn: {}", format(&t))
+/// Whether the "sends after this turn" note still describes `hint`: its chat
+/// is in front, its turn is still running and the message is still queued.
+fn queued_after_turn_visible<'a>(
+    hint: Option<&(String, String)>,
+    selected_chat: Option<&str>,
+    live: bool,
+    mut queued: impl Iterator<Item = &'a str>,
+) -> bool {
+    hint.is_some_and(|(chat, id)| {
+        live && selected_chat == Some(chat.as_str()) && queued.any(|row| row == id)
     })
 }
 
-#[derive(Clone)]
-struct Retarget {
-    turn_id: String,
-    revision: i64,
-    text: String,
-    selection: RunSelection,
-}
-
-impl Retarget {
-    /// Edit exactly the displayed revision, then steer exactly the saved edit.
-    /// If the turn changed meanwhile, the message keeps its place in the queue.
-    async fn steer(
-        self,
-        client: &zuse_rpc::RpcClient,
-        mut params: serde_json::Value,
-    ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
-        let mut edit = params.clone();
-        edit["revision"] = self.revision.into();
-        edit["text"] = self.text.into();
-        edit["runSelection"] = serde_json::json!(self.selection);
-        let saved = client.call(methods::UPDATE_QUEUED_MESSAGE, edit).await?;
-        let Some(revision) = saved["revision"]
-            .as_i64()
-            .filter(|_| saved["changed"] == true)
-        else {
-            return Err(zuse_rpc::RpcError::Failed(
-                "The queued message changed.".into(),
-            ));
-        };
-        params["revision"] = revision.into();
-        params["basedOn"] = serde_json::json!({"turnId":self.turn_id});
-        client.call(methods::STEER_QUEUED_MESSAGE_NOW, params).await
-    }
-}
-
 impl Composer {
+    /// A quiet tray note for a message the running turn could not take: it
+    /// stays queued and sends after this turn.
     pub(crate) fn queued_after_turn_row(
         &self,
         cx: &mut Context<Self>,
     ) -> Option<crate::composer::tray::TrayPill> {
-        use crate::composer::tray::{TrayPill, tray_text_action};
         let state = self.state.read(cx);
-        let (chat, id) = self.queued_after_turn.as_ref()?;
-        if !self.run_live(cx)
-            || state.selected_chat.as_ref() != Some(chat)
-            || self.editing_queued.as_ref() == Some(id)
-        {
+        if !queued_after_turn_visible(
+            self.queued_after_turn.as_ref(),
+            state.selected_chat.as_deref(),
+            self.run_live(cx),
+            // A row being edited or reviewed does not send by itself.
+            state
+                .queue
+                .iter()
+                .filter(|row| {
+                    row.delivery_gate.is_none()
+                        && self.editing_queued.as_deref() != Some(row.id.as_str())
+                })
+                .map(|row| row.id.as_str()),
+        ) {
             return None;
         }
-        let row = state
-            .queue
-            .iter()
-            .find(|row| &row.id == id && row.delivery_gate.is_none())?;
-        let choices = state
-            .queue_turn
-            .as_ref()
-            .filter(|page| &page.session_id == chat)
-            .and_then(|page| {
-                let item = page.items.iter().find(|item| &item.id == id)?;
-                Some((item, item.input.run_selection.as_ref()?, &page.active_turn))
-            });
-        let mut label = "Turn settings could not be verified".to_owned();
-        let theme = Theme::of(cx);
-        let mut pill = TrayPill::new("queued-after-turn", "Sends when this turn ends")
-            .glyph(icons::CLOCK_CIRCLE)
-            .detail("A running turn can’t change its agent, model, or reasoning.");
-        if let Some((item, queued, live)) = choices {
-            label = queued_settings_label(
-                queued,
-                &live.selection,
-                self.pickers().read(cx).cloud_model_catalog(cx),
-            )?;
-            if row.attachments.is_empty() {
-                let retarget = Retarget {
-                    turn_id: live.id.clone(),
-                    revision: item.revision,
-                    text: item.input.text.clone(),
-                    selection: RunSelection {
-                        sandbox: queued.sandbox,
-                        ..live.selection.clone()
-                    },
-                };
-                let (chat, id) = (chat.clone(), id.clone());
-                pill = pill.action(
-                    tray_text_action(
-                        "queue-use-turn-settings",
-                        "Use turn's settings",
-                        None,
-                        theme,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.state.read(cx).selected_chat.as_ref() == Some(&chat) {
-                            this.queue_rpc_with_retarget(
-                                methods::STEER_QUEUED_MESSAGE_NOW,
-                                serde_json::json!({"id":id}),
-                                "Couldn't send that message",
-                                Some(retarget.clone()),
-                                cx,
-                            );
-                        }
-                    })),
-                );
-            }
-        }
-        let (chat, id) = (chat.clone(), id.clone());
-        Some(pill.subtitle(label).action(
-            tray_text_action("queue-stop-and-send", "Stop turn & send", None, theme).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if this.state.read(cx).selected_chat.as_ref() == Some(&chat) {
-                        this.send_queued_now(id.clone(), cx);
-                    }
-                }),
-            ),
-        ))
+        Some(
+            crate::composer::tray::TrayPill::new("queued-after-turn", "Sends after this turn")
+                .subtitle("It uses other agent settings than the running turn.")
+                .glyph(icons::CLOCK_CIRCLE),
+        )
     }
 }
 
@@ -2445,17 +2280,6 @@ impl Composer {
         failure: &'static str,
         cx: &mut Context<Self>,
     ) {
-        self.queue_rpc_with_retarget(method, params, failure, None, cx);
-    }
-
-    fn queue_rpc_with_retarget(
-        &mut self,
-        method: &'static str,
-        params: serde_json::Value,
-        failure: &'static str,
-        retarget: Option<Retarget>,
-        cx: &mut Context<Self>,
-    ) {
         if matches!(
             method,
             methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW
@@ -2529,12 +2353,8 @@ impl Composer {
         // parking them in a single slot meant the next arrow tap dropped — and
         // so cancelled — the move still in flight, leaving the optimistic list
         // showing an order the doc never got.
-        cx.spawn(async move |this, cx| {
-            let result = match retarget {
-                Some(retarget) => retarget.steer(engine.client(), params).await,
-                None => engine.client().call(method, params).await,
-            };
-            match result {
+        cx.spawn(
+            async move |this, cx| match engine.client().call(method, params).await {
                 Ok(reply) if queue_mutation_acknowledged(method, &reply) => {
                     // The host has adopted this message. Clear even if the
                     // user switched chats and its transcript is no longer watched.
@@ -2604,8 +2424,8 @@ impl Composer {
                     })
                     .ok();
                 }
-            }
-        })
+            },
+        )
         .detach();
     }
 }
@@ -2615,55 +2435,6 @@ mod tests {
     use zuse_rpc::methods;
 
     use super::{queue_action_needs_host, queue_mutation_acknowledged};
-
-    fn selection() -> super::RunSelection {
-        super::RunSelection {
-            harness: zuse_protocol::HarnessId::Pi,
-            model: "Atlas".into(),
-            reasoning: Some(zuse_protocol::ReasoningLevel::High),
-            model_options: Default::default(),
-            sandbox: Default::default(),
-        }
-    }
-
-    #[test]
-    fn queued_settings_label_model() {
-        let live = selection();
-        let queued = super::RunSelection {
-            model: "Nova".into(),
-            ..live.clone()
-        };
-        assert_eq!(
-            super::queued_settings_label(&queued, &live, None).unwrap(),
-            "Queued: Nova · Turn: Atlas"
-        );
-    }
-
-    #[test]
-    fn queued_settings_label_reasoning_only() {
-        let live = selection();
-        let queued = super::RunSelection {
-            reasoning: Some(zuse_protocol::ReasoningLevel::Low),
-            ..live.clone()
-        };
-        assert_eq!(
-            super::queued_settings_label(&queued, &live, None).unwrap(),
-            "Queued: Low reasoning · Turn: High reasoning"
-        );
-    }
-
-    #[test]
-    fn queued_settings_label_agent() {
-        let live = selection();
-        let queued = super::RunSelection {
-            harness: zuse_protocol::HarnessId::Zuse,
-            ..live.clone()
-        };
-        assert_eq!(
-            super::queued_settings_label(&queued, &live, None).unwrap(),
-            "Queued: Zuse · Turn: Pi"
-        );
-    }
 
     #[test]
     fn host_authoritative_queue_actions_route_to_the_host() {
