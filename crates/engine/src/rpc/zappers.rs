@@ -21,7 +21,7 @@ impl EngineRpc {
         let store = self.zappers.as_ref().ok_or_else(denied)?;
         let chat = &zapper.coordinator_chat_id;
         let turn = self.sessions.website_turn(chat).ok_or_else(denied)?;
-        let (owner, session) = self
+        let (owner, session, _) = self
             .account
             .as_ref()
             .and_then(|a| a.website_session())

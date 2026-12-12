@@ -60,9 +60,14 @@ pub struct Request {
     item: Option<Item>,
     form: Form,
     vault: Vault,
-    answer: Mutex<Option<oneshot::Sender<Confirmation>>>,
+    approval: Mutex<Approval>,
     expires: Instant,
     cancel: CancellationToken,
+}
+
+struct Approval {
+    answer: Option<oneshot::Sender<Confirmation>>,
+    dispatched: bool,
 }
 
 struct Confirmation {
@@ -78,6 +83,10 @@ pub struct Receipt {
 }
 
 impl Receipt {
+    pub fn current(&self) -> bool {
+        self.vault.identity_current()
+    }
+
     pub fn matches(&self, vault: &Vault, chat: &str) -> bool {
         self.chat == chat && self.vault.same_scope(vault)
     }
@@ -103,7 +112,7 @@ pub struct Submission {
     request: uuid::Uuid,
     reusing: bool,
     values: Vec<Secret>,
-    save: Option<Secret>,
+    save: Option<(Secret, zeroize::Zeroizing<Vec<u8>>)>,
 }
 
 fn valid_passphrase(value: &str) -> bool {
@@ -224,7 +233,16 @@ impl Request {
     }
 
     pub fn decline(&self) {
-        self.cancel.cancel();
+        let approval = self.approval.lock().unwrap_or_else(|e| e.into_inner());
+        if !approval.dispatched {
+            self.cancel.cancel();
+        }
+    }
+
+    pub fn waiting_for_input(&self) -> bool {
+        self.approval
+            .lock()
+            .is_ok_and(|approval| approval.answer.is_some())
     }
 
     pub fn has_saved(&self) -> bool {
@@ -285,19 +303,14 @@ impl Request {
         if self.order().is_none() && contains_card_number(&values) {
             return Err("This looks like a card number. Card details need a verified checkout.");
         }
-        if let Some(passphrase) = &save {
-            if !self
-                .fields()
-                .iter()
-                .zip(&values)
-                .any(|(field, value)| field.reusable.is_some() && !value.is_empty())
-            {
-                return Err("Fill a reusable field or choose Use once instead.");
-            }
-            if !valid_passphrase(passphrase) {
+        let save = if let Some(passphrase) = save {
+            if !valid_passphrase(&passphrase) {
                 return Err("Choose a local passphrase of 12 to 1,024 characters.");
             }
-        }
+            Some((passphrase, Vault::encode(self.fields(), &values)?))
+        } else {
+            None
+        };
         Ok(Submission {
             request: self.id,
             reusing: saved.is_some(),
@@ -312,9 +325,11 @@ impl Request {
             && entry.request == self.id
             && confirmed
             && (!entry.reusing || self.has_saved())
-            && let Some(tx) = self.answer.lock().ok().and_then(|mut answer| answer.take())
         {
-            let _ = tx.send(Confirmation { entry, result });
+            let mut approval = self.approval.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(tx) = approval.answer.take() {
+                let _ = tx.send(Confirmation { entry, result });
+            }
         } else {
             self.decline();
         }
@@ -399,7 +414,10 @@ impl Site {
             item,
             form,
             vault,
-            answer: Mutex::new(Some(tx)),
+            approval: Mutex::new(Approval {
+                answer: Some(tx),
+                dispatched: false,
+            }),
             expires,
             cancel: cancel.clone(),
         });
@@ -461,14 +479,13 @@ impl Request {
         } = confirmation;
         let reusing = submission.reusing;
         let request = self.clone();
-        let Ok(Some((values, reservation))) = tokio::task::spawn_blocking(move || {
-            if let Some(passphrase) = submission.save {
+        let Ok(Some((values, mut reservation))) = tokio::task::spawn_blocking(move || {
+            if let Some((passphrase, data)) = submission.save {
                 request.vault.save(
                     &request.site.url.origin().ascii_serialization(),
                     &request.site.kind,
                     &passphrase,
-                    request.fields(),
-                    &submission.values,
+                    data,
                     || request.live(),
                 )?;
             }
@@ -511,12 +528,13 @@ impl Request {
         }
         let post = post.build().map_err(|_| "blocked")?;
         let order_id = self.order().map(|order| order.id.clone());
-        if (reusing && !self.has_saved()) || !current() || !self.live() {
+        if (reusing && !self.has_saved()) || !current() {
             return Err("cancelled");
         }
-        if let Some(reservation) = reservation {
-            reservation.commit()?;
-        }
+        let mut approval = self.approval.lock().map_err(|_| "cancelled")?;
+        vault::Reservation::authorize(&mut reservation, || self.live())?;
+        approval.dispatched = true;
+        drop(approval);
         result.send_replace("uncertain");
         Ok(tokio::spawn(async move {
             let status = match client.execute(post).await {

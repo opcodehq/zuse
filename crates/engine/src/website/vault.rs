@@ -15,6 +15,9 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
+const MAX_SEALED_BYTES: usize = 300_000;
+const SEAL_OVERHEAD: usize = 16 + 12 + 16;
+
 pub(crate) struct Desktop {
     path: Option<PathBuf>,
     device: String,
@@ -55,14 +58,49 @@ impl Desktop {
 pub struct Vault {
     desktop: Weak<Desktop>,
     session: CancellationToken,
+    identity: CancellationToken,
     scope: [u8; 32],
 }
 
-pub(super) struct Reservation(Connection);
+pub(super) struct Reservation {
+    db: Connection,
+    pending: Option<[u8; 32]>,
+}
 
 impl Reservation {
-    pub(super) fn commit(self) -> Result<(), &'static str> {
-        self.0.execute_batch("COMMIT").map_err(|_| "blocked")
+    fn acquire(db: Connection, id: [u8; 32]) -> Option<Self> {
+        db.execute("INSERT INTO orders VALUES (?1)", [id.as_slice()])
+            .ok()?;
+        Some(Self {
+            db,
+            pending: Some(id),
+        })
+    }
+
+    pub(super) fn authorize(
+        order: &mut Option<Self>,
+        current: impl FnOnce() -> bool,
+    ) -> Result<(), &'static str> {
+        if !current() {
+            return Err("cancelled");
+        }
+        if let Some(order) = order {
+            order.pending = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if let Some(id) = self.pending
+            && self
+                .db
+                .execute("DELETE FROM orders WHERE id=?1", [id.as_slice()])
+                .is_err()
+        {
+            tracing::warn!("Could not release an unsent website order");
+        }
     }
 }
 
@@ -80,7 +118,7 @@ pub fn local_vault(
     zapper: &str,
 ) -> Option<Vault> {
     let desktop = DESKTOPS.lock().ok()?.get(profile)?.upgrade()?;
-    let (actor, session) = desktop.account.website_session()?;
+    let (actor, session, identity) = desktop.account.website_session()?;
     if actor.as_deref() != owner
         || desktop.device != device
         || desktop.zappers.get(zapper).ok()?.config.home_device_id != device
@@ -90,6 +128,7 @@ pub fn local_vault(
     let vault = Vault {
         desktop: Arc::downgrade(&desktop),
         session,
+        identity,
         scope: Sha256::digest(serde_json::to_vec(&(profile, device, owner, zapper)).ok()?).into(),
     };
     vault.current().then_some(vault)
@@ -171,12 +210,19 @@ fn protect(path: &Path, create: bool) -> std::io::Result<()> {
 }
 
 impl Vault {
-    pub(super) fn same_scope(&self, other: &Self) -> bool {
-        self.scope == other.scope && self.desktop.ptr_eq(&other.desktop) && self.current()
+    pub fn same_scope(&self, other: &Self) -> bool {
+        self.scope == other.scope
+            && self.desktop.ptr_eq(&other.desktop)
+            && self.identity_current()
+            && other.current()
     }
 
-    pub(super) fn current(&self) -> bool {
-        self.desktop.upgrade().is_some() && !self.session.is_cancelled()
+    pub(super) fn identity_current(&self) -> bool {
+        self.desktop.upgrade().is_some() && !self.identity.is_cancelled()
+    }
+
+    pub fn current(&self) -> bool {
+        self.identity_current() && !self.session.is_cancelled()
     }
 
     fn open(&self, create: bool) -> Option<Connection> {
@@ -262,15 +308,10 @@ impl Vault {
         ))
     }
 
-    pub(super) fn save(
-        &self,
-        origin: &str,
-        kind: &str,
-        passphrase: &str,
+    pub(super) fn encode(
         fields: &[Field],
         values: &[Secret],
-        live: impl Fn() -> bool,
-    ) -> Option<()> {
+    ) -> Result<Zeroizing<Vec<u8>>, &'static str> {
         let reusable: BTreeMap<_, _> = fields
             .iter()
             .zip(values)
@@ -282,8 +323,25 @@ impl Vault {
             })
             .collect();
         if reusable.is_empty() {
-            return None;
+            return Err("Fill a reusable field or choose Use once instead.");
         }
+        let data = Zeroizing::new(
+            serde_json::to_vec(&reusable).map_err(|_| "Couldn’t prepare this item.")?,
+        );
+        if data.len() + SEAL_OVERHEAD > MAX_SEALED_BYTES {
+            return Err("This item is too large to save. Choose Use once instead.");
+        }
+        Ok(data)
+    }
+
+    pub(super) fn save(
+        &self,
+        origin: &str,
+        kind: &str,
+        passphrase: &str,
+        mut data: Zeroizing<Vec<u8>>,
+        live: impl Fn() -> bool,
+    ) -> Option<()> {
         let item = Item {
             origin: origin.into(),
             kind: kind.into(),
@@ -294,7 +352,6 @@ impl Vault {
         SystemRandom::new().fill(&mut salt).ok()?;
         SystemRandom::new().fill(&mut nonce).ok()?;
         let key = key(passphrase, &salt)?;
-        let mut data = Zeroizing::new(serde_json::to_vec(&reusable).ok()?);
         key.seal_in_place_append_tag(
             aead::Nonce::assume_unique_for_key(nonce),
             self.aad(&item)?,
@@ -321,8 +378,8 @@ impl Vault {
         fields: &[Field],
     ) -> Option<Vec<Option<Secret>>> {
         let sealed: Vec<u8> = self.open(false)?.query_row(
-            "SELECT sealed FROM saved WHERE scope=?1 AND origin=?2 AND kind=?3 AND version=?4 AND length(sealed) BETWEEN 44 AND 300000",
-            params![self.scope.as_slice(), item.origin, item.kind, item.version], |r| r.get(0),
+            "SELECT sealed FROM saved WHERE scope=?1 AND origin=?2 AND kind=?3 AND version=?4 AND length(sealed) BETWEEN ?5 AND ?6",
+            params![self.scope.as_slice(), item.origin, item.kind, item.version, SEAL_OVERHEAD, MAX_SEALED_BYTES], |r| r.get(0),
         ).ok()?;
         let key = key(passphrase, sealed.get(..16)?)?;
         let nonce = aead::Nonce::try_assume_unique_for_key(sealed.get(16..28)?).ok()?;
@@ -344,10 +401,60 @@ impl Vault {
 
     pub(super) fn reserve(&self, origin: &str, order: &str) -> Option<Reservation> {
         let id = Sha256::digest(format!("{origin}/{order}"));
-        let db = self.open(true)?;
-        db.execute_batch("BEGIN IMMEDIATE").ok()?;
-        db.execute("INSERT INTO orders VALUES (?1)", [id.as_slice()])
-            .ok()?;
-        Some(Reservation(db))
+        Reservation::acquire(self.open(true)?, id.into())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn checkout_cancellation_orderings() {
+    use std::cell::RefCell;
+    thread_local! {
+        static READER: RefCell<Option<(Connection, CancellationToken)>> = const { RefCell::new(None) };
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let open = || Connection::open(folder.path().join("orders.sqlite")).unwrap();
+    let db = open();
+    db.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))
+        .unwrap();
+    db.execute_batch("CREATE TABLE orders(id BLOB PRIMARY KEY);")
+        .unwrap();
+    for stop in ["before", "committing", "committed", "dropped", "dispatched"] {
+        let cancel = CancellationToken::new();
+        let writer = open();
+        if stop == "before" {
+            cancel.cancel();
+        }
+        if stop == "committing" {
+            let reader = open();
+            reader.execute_batch("BEGIN").unwrap();
+            reader
+                .query_row("SELECT COUNT(*) FROM orders", [], |_| Ok(()))
+                .unwrap();
+            READER.set(Some((reader, cancel.clone())));
+            writer
+                .busy_handler(Some(|_| {
+                    let (reader, cancel) = READER.take().unwrap();
+                    cancel.cancel();
+                    reader.execute_batch("COMMIT").unwrap();
+                    true
+                }))
+                .unwrap();
+        }
+        let mut reservation = Some(Reservation::acquire(writer, [1; 32]).unwrap());
+        assert!(Reservation::acquire(open(), [1; 32]).is_none());
+        if stop == "committed" {
+            cancel.cancel();
+        }
+        if stop != "dropped" {
+            let sent = Reservation::authorize(&mut reservation, || !cancel.is_cancelled());
+            assert_eq!(sent.is_ok(), stop == "dispatched");
+            cancel.cancel();
+        }
+        drop(reservation);
+        assert_eq!(
+            Reservation::acquire(open(), [1; 32]).is_none(),
+            stop == "dispatched"
+        );
     }
 }

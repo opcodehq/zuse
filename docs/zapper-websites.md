@@ -10,11 +10,13 @@ The website receives what you send. Use a site you trust. The Zapper receives on
 
 Look above the message box in the same chat for the result. **Not sent** means this attempt stopped before sending. **Submitted** means the website accepted the form. That alone doesn’t establish a successful login or purchase. **Completed** means the merchant confirmed the order. If you don’t see confirmation of a payment, check with the merchant before paying again.
 
-Once sending starts, Zuse waits for the response even if you leave the chat or stop the Zapper. It never resubmits automatically. The result stays on that desktop until you dismiss it or another request opens. It doesn’t survive signing out or closing Zuse. Closing Zuse can’t recall a submission that has already left your device.
+Once sending starts, Zuse waits for the response even if you leave the chat or stop the Zapper. It never resubmits automatically. Closing Zuse can’t recall a submission that has already left your device.
+
+Each result shows the local time you clicked **CONFIRM**. Return to the original chat to see it. Choose **Dismiss** to reveal any earlier results. Zuse hides results during sign-in and restores them if you stay with the same account. Signing out, switching accounts or closing Zuse clears them.
 
 ## Saved items
 
-Choose **Saved items** above the composer in the Zapper’s chat to see logins, cards and contact items by site. You can do this without a pending request or a connection to the merchant. Choose **Forget**, then **Forget permanently** to remove an item. To replace an item, forget it and save a new one the next time you submit a form.
+Choose **Saved items** above the composer in the Zapper’s chat to see logins, cards and contact items by site. You can do this without a pending request or a connection to the merchant. Choose **Forget**, then **Forget permanently** to remove an item. Use Tab or Shift+Tab to move between controls and press Enter or Space to activate one. Choose **Done** to return to the chat. To replace an item, forget it and save a new one the next time you submit a form.
 
 There’s one item per category, HTTPS origin (including the port), Zapper, account, profile and device. The signed-out local profile has its own saved items. The vault waits for your General account status and closes access during a sign-in or account switch. Use the desktop with its local embedded engine.
 

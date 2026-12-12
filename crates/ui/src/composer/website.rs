@@ -51,6 +51,8 @@ pub(super) struct Panel {
     available: bool,
     remember: bool,
     unlocking: bool,
+    confirm_forget: bool,
+    forgetting: bool,
     review: Option<Submission>,
     submitted: bool,
     error: Option<&'static str>,
@@ -74,26 +76,82 @@ fn owner(state: &AppState) -> Option<Option<&str>> {
     }
 }
 
-fn visible(state: &AppState, request: &Request) -> bool {
-    let Some(engine) = state.engine().filter(|engine| engine.on_this_machine()) else {
-        return false;
-    };
-    !state.workspace_content_revoked
-        && !state.workspace_switch_requested
-        && state.connection == crate::state::ConnectionStatus::Ready
-        && state.selected_chat_row().is_some_and(|chat| {
-            !chat.archived
-                && state.local_device_id.as_deref() == Some(chat.device_id.as_str())
-                && engine.profile_id().is_some_and(|profile| {
-                    owner(state).is_some_and(|owner| {
-                        request.matches(profile, &chat.id, owner, &chat.device_id)
-                    })
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Scope {
+    profile: String,
+    chat: String,
+    owner: Option<String>,
+    device: String,
+    zapper: Option<String>,
+}
+
+impl Scope {
+    fn selected(state: &AppState) -> Option<Self> {
+        let chat = state.selected_chat_row()?;
+        if state.workspace_content_revoked
+            || state.workspace_switch_requested
+            || state.connection != crate::state::ConnectionStatus::Ready
+            || !state.engine()?.on_this_machine()
+            || chat.archived
+            || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
+        {
+            return None;
+        }
+        Some(Self {
+            profile: state.engine()?.profile_id()?.to_owned(),
+            chat: chat.id.clone(),
+            device: chat.device_id.clone(),
+            owner: owner(state)?.map(str::to_owned),
+            zapper: state
+                .zappers
+                .iter()
+                .find(|z| {
+                    z.coordinator_chat_id == chat.id && z.config.home_device_id == chat.device_id
                 })
+                .map(|z| z.id.clone()),
         })
+    }
+
+    fn open(&self) -> Option<Vault> {
+        local_vault(
+            &self.profile,
+            &self.device,
+            self.owner.as_deref(),
+            self.zapper.as_deref()?,
+        )
+    }
+
+    fn matches(&self, request: &Request) -> bool {
+        request.matches(
+            &self.profile,
+            &self.chat,
+            self.owner.as_deref(),
+            &self.device,
+        )
+    }
+
+    fn pending(&self) -> Option<Arc<Request>> {
+        watch_requests()
+            .borrow()
+            .iter()
+            .find(|r| self.matches(r))
+            .cloned()
+    }
+}
+
+fn visible(state: &AppState, request: &Request) -> bool {
+    Scope::selected(state).is_some_and(|scope| scope.matches(request))
 }
 
 impl Composer {
     pub(crate) fn cancel_website(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.website_scope.take().and_then(|scope| scope.pending()) {
+            request.decline();
+        }
+        self.close_website_panel(cx);
+    }
+
+    fn close_website_panel(&mut self, cx: &mut Context<Self>) {
         self.vault = None;
         if let Some(panel) = self.website.take() {
             panel.read(cx).request.decline();
@@ -108,23 +166,20 @@ impl Composer {
     ) -> Option<Entity<Panel>> {
         #[cfg(feature = "appshots-fixture")]
         TARGETS.with(|targets| targets.borrow_mut().clear());
-        let request = watch_requests()
-            .borrow()
-            .iter()
-            .find(|request| visible(self.state.read(cx), request))
-            .cloned();
+        self.website_results
+            .retain(|delivery| delivery.receipt.current());
+        self.website_scope = Scope::selected(self.state.read(cx));
+        let request = self.website_scope.as_ref().and_then(Scope::pending);
         if self
             .website
             .as_ref()
             .is_some_and(|panel| Some(panel.read(cx).request.id) != request.as_ref().map(|r| r.id))
         {
-            self.cancel_website(cx);
+            self.close_website_panel(cx);
         }
         let request = request?;
         if self.website.is_none() {
             self.input.update(cx, |input, _| input.cancel_dictation());
-            self.website_delivery = None;
-            self.website_result = None;
             let composer = cx.weak_entity();
             self.website =
                 Some(cx.new(|cx| Panel::new(composer, request, self.state.clone(), window, cx)));
@@ -133,36 +188,28 @@ impl Composer {
     }
 }
 
+pub(super) struct Delivery {
+    receipt: zuse_engine::website::Receipt,
+    status: &'static str,
+    confirmed: chrono::DateTime<chrono::Local>,
+    id: uuid::Uuid,
+}
+
 pub(super) struct Manager {
+    id: uuid::Uuid,
+    vault: Vault,
+    selection: Scope,
+    focus: FocusHandle,
+    items: Option<Vec<Item>>,
+    busy: bool,
     confirm: Option<Item>,
     failed: bool,
 }
 
-fn selected(state: &AppState) -> Option<&str> {
-    let chat = state.selected_chat_row()?;
-    if state.workspace_content_revoked
-        || state.workspace_switch_requested
-        || state.connection != crate::state::ConnectionStatus::Ready
-        || !state.engine()?.on_this_machine()
-        || chat.archived
-        || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
-    {
-        return None;
+impl Manager {
+    fn active(&self, state: &AppState) -> bool {
+        self.vault.current() && Scope::selected(state).as_ref() == Some(&self.selection)
     }
-    state
-        .zappers
-        .iter()
-        .find(|z| z.coordinator_chat_id == chat.id && z.config.home_device_id == chat.device_id)
-        .map(|z| z.id.as_str())
-}
-
-fn vault(state: &AppState) -> Option<Vault> {
-    local_vault(
-        state.engine()?.profile_id()?,
-        state.local_device_id.as_deref()?,
-        owner(state)?,
-        selected(state)?,
-    )
 }
 
 fn result_message(status: &str, checkout: bool) -> (&'static str, &'static str) {
@@ -198,24 +245,113 @@ fn result_message(status: &str, checkout: bool) -> (&'static str, &'static str) 
     }
 }
 
+fn vault_action(
+    theme: &Theme,
+    label: &str,
+    id: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let id = id.into();
+    crate::popover::btn_ghost(theme, label, id.clone())
+        .id(id)
+        .role(Role::Button)
+        .aria_label(SharedString::from(label.to_owned()))
+        .tab_index(0)
+        .focus_visible(|style| style.border_1().border_color(theme.accent))
+        .capture_key_down(|event, window, cx| {
+            if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        })
+}
+
+fn navigate(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let stroke = &event.keystroke;
+    if stroke.key == "tab"
+        && !stroke.modifiers.control
+        && !stroke.modifiers.alt
+        && !stroke.modifiers.platform
+    {
+        if stroke.modifiers.shift {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        cx.stop_propagation();
+    }
+}
+
 impl Composer {
+    fn refresh_items(&mut self, forget: Option<Item>, cx: &mut Context<Self>) {
+        let Some(manager) = self.vault.as_mut() else {
+            return;
+        };
+        let id = manager.id;
+        let store = manager.vault.clone();
+        if manager.busy || !manager.active(self.state.read(cx)) {
+            return;
+        }
+        manager.busy = true;
+        manager.confirm = None;
+        manager.failed = false;
+        let selection = manager.selection.clone();
+        cx.notify();
+        let refresh = cx.background_executor().spawn(async move {
+            if !selection.open().is_some_and(|v| store.same_scope(&v)) {
+                return (None, forget.is_some());
+            }
+            let failed = forget.is_some_and(|item| !store.forget(&item));
+            (store.items(), failed)
+        });
+        cx.spawn(async move |this, cx| {
+            let (items, failed) = refresh.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(manager) = this.vault.as_mut().filter(|m| m.id == id) else {
+                    return;
+                };
+                if manager.active(this.state.read(cx)) {
+                    manager.items = items;
+                    manager.failed = failed;
+                    manager.busy = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn vault_button(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let state = self.state.read(cx);
-        let vault = vault(state)?;
-        let chat = &state.selected_chat_row()?.id;
-        let result = self
-            .website_result
-            .as_ref()
-            .filter(|(receipt, _)| receipt.matches(&vault, chat));
+        let selection = self.website_scope.clone()?;
+        let store = selection.open()?;
+        let mut results = self
+            .website_results
+            .iter()
+            .rev()
+            .filter(|d| d.receipt.matches(&store, &selection.chat));
+        let result = results.next();
+        let earlier = results.count();
         let theme = Theme::of(cx).clone();
-        let button = crate::popover::btn_ghost(&theme, "Saved items", "website-vault")
-            .id("website-vault")
-            .on_click(cx.listener(|this, _, _, cx| {
+        let button = vault_action(&theme, "Saved items", "website-vault")
+            .track_focus(&self.vault_focus)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !store.current()
+                    || Scope::selected(this.state.read(cx)).as_ref() != Some(&selection)
+                {
+                    return;
+                }
+                let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                window.focus(&focus, cx);
                 this.vault = Some(Manager {
+                    id: uuid::Uuid::new_v4(),
+                    vault: store.clone(),
+                    selection: selection.clone(),
+                    focus,
+                    busy: false,
+                    items: None,
                     confirm: None,
                     failed: false,
                 });
-                cx.notify();
+                this.refresh_items(None, cx);
             }));
         Some(
             div()
@@ -223,8 +359,10 @@ impl Composer {
                 .items_center()
                 .gap(px(6.))
                 .justify_end()
-                .when_some(result, |row, (receipt, status)| {
-                    let (id, message) = result_message(status, receipt.checkout);
+                .when_some(result, |row, delivery| {
+                    let (id, message) = result_message(delivery.status, delivery.receipt.checkout);
+                    let confirmed = delivery.confirmed.format("%H:%M:%S");
+                    let key = delivery.id;
                     row.child(
                         div()
                             .flex_1()
@@ -233,24 +371,34 @@ impl Composer {
                             .line_height(px(18.))
                             .text_color(theme.text_strong)
                             .whitespace_normal()
-                            .child(target(id, message)),
+                            .child(target(id, format!("{confirmed} · {message}")))
+                            .when(earlier > 0, |el| el.child(format!(" {earlier} earlier."))),
                     )
                     .child(target(
                         "website-dismiss",
-                        crate::popover::btn_ghost(&theme, "Dismiss", "website-dismiss")
-                            .id("website-dismiss")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.website_result = None;
+                        vault_action(&theme, "Dismiss", "website-dismiss").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.website_results.retain(|d| d.id != key);
                                 cx.notify();
-                            })),
+                            },
+                        )),
                     ))
                 })
                 .child(target("website-vault", button)),
         )
     }
 
-    pub(super) fn vault_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn vault_panel(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         let manager = self.vault.as_ref()?;
+        if !manager.active(self.state.read(cx)) {
+            self.vault = None;
+            return None;
+        }
+        let instance = manager.id;
         let theme = Theme::of(cx).clone();
         let mut body = div()
             .id("website-items")
@@ -259,19 +407,24 @@ impl Composer {
             .flex()
             .flex_col()
             .gap(px(10.));
-        match vault(self.state.read(cx)).and_then(|vault| vault.items()) {
+        match &manager.items {
+            _ if manager.busy => body = body.child("Updating saved items…"),
             None => body = body.child("Saved items are unavailable on this device."),
-            Some(items) if items.is_empty() => body = body.child("No saved items for this Zapper."),
+            Some(items) if items.is_empty() => {
+                body = body.child(target("website-empty", "No saved items for this Zapper."))
+            }
             Some(items) => {
-                for item in items {
+                for item in items.iter().cloned() {
                     let kind = match item.kind.as_str() {
                         "checkout" => "Card",
                         "login" => "Login",
                         _ => "Contact",
                     };
                     let confirm = manager.confirm.as_ref() == Some(&item);
-                    let id = format!("website-forget-{}", item.kind);
-                    let key = SharedString::from(format!("{id}-{}", item.origin));
+                    let key =
+                        SharedString::from(format!("website-forget-{}-{}", item.kind, item.origin));
+                    let action = if confirm { "permanent" } else { "forget" };
+                    let id = format!("website-{action}-{}", item.kind);
                     let label = if confirm {
                         "Forget permanently"
                     } else {
@@ -294,26 +447,27 @@ impl Composer {
                             )
                             .child(target(
                                 id,
-                                crate::popover::btn_ghost(&theme, label, key.clone())
-                                    .id(key)
-                                    .on_click(cx.listener(
-                                        move |this, event: &gpui::ClickEvent, _, cx| {
-                                            if event.click_count() != 1 {
-                                                return;
-                                            }
-                                            let Some(manager) = this.vault.as_mut() else {
-                                                return;
-                                            };
-                                            if confirm && manager.confirm.as_ref() == Some(&item) {
-                                                manager.failed = !vault(this.state.read(cx))
-                                                    .is_some_and(|vault| vault.forget(&item));
-                                                manager.confirm = None;
-                                            } else {
-                                                manager.confirm = Some(item.clone());
-                                            }
-                                            cx.notify();
-                                        },
-                                    )),
+                                vault_action(&theme, label, key).on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, window, cx| {
+                                        if event.click_count() != 1 {
+                                            return;
+                                        }
+                                        let Some(manager) = this
+                                            .vault
+                                            .as_mut()
+                                            .filter(|m| m.id == instance && !m.busy)
+                                        else {
+                                            return;
+                                        };
+                                        if confirm && manager.confirm.as_ref() == Some(&item) {
+                                            window.focus(&manager.focus, cx);
+                                            this.refresh_items(Some(item.clone()), cx);
+                                        } else {
+                                            manager.confirm = Some(item.clone());
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
                             )),
                     );
                 }
@@ -321,6 +475,8 @@ impl Composer {
         }
         Some(
             div()
+                .tab_group()
+                .capture_key_down(navigate)
                 .w_full()
                 .flex()
                 .flex_col()
@@ -343,10 +499,11 @@ impl Composer {
                         )
                         .child(target(
                             "website-close",
-                            crate::popover::btn_ghost(&theme, "Done", "website-close")
-                                .id("website-close")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            vault_action(&theme, "Done", "website-close")
+                                .track_focus(&manager.focus)
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.vault = None;
+                                    window.focus(&this.vault_focus, cx);
                                     cx.notify();
                                 })),
                         )),
@@ -371,8 +528,11 @@ impl Panel {
             .map(|_| cx.new(|cx| TextInput::password("Enter privately", window, cx)))
             .collect();
         let password = cx.new(|cx| TextInput::password("Local passphrase", window, cx));
-        let available = request.has_saved();
-        window.focus(&inputs[0].focus_handle(cx), cx);
+        let submitted = !request.waiting_for_input();
+        let available = !submitted && request.has_saved();
+        if !submitted {
+            window.focus(&inputs[0].focus_handle(cx), cx);
+        }
         Self {
             composer,
             request,
@@ -383,17 +543,64 @@ impl Panel {
             available,
             remember: false,
             unlocking: false,
+            confirm_forget: false,
+            forgetting: false,
             review: None,
-            submitted: false,
+            submitted,
             error: None,
             focus: cx.focus_handle(),
         }
     }
 
-    fn unlock(&mut self, cx: &mut Context<Self>) {
-        if self.unlocking || self.submitted || !visible(self.state.read(cx), &self.request) {
+    fn forget(&mut self, event: &gpui::ClickEvent, confirm: bool, cx: &mut Context<Self>) {
+        if event.click_count() != 1
+            || self.unlocking
+            || self.forgetting
+            || self.submitted
+            || !visible(self.state.read(cx), &self.request)
+        {
             return;
         }
+        if !confirm || !self.confirm_forget {
+            self.confirm_forget = true;
+            cx.notify();
+            return;
+        }
+        self.confirm_forget = false;
+        self.forgetting = true;
+        let request = self.request.clone();
+        let forgotten = cx
+            .background_executor()
+            .spawn(async move { request.forget() });
+        cx.spawn(async move |this, cx| {
+            let removed = forgotten.await;
+            let _ = this.update(cx, |this, cx| {
+                this.forgetting = false;
+                if removed {
+                    this.saved = None;
+                    this.available = false;
+                    this.error = None;
+                    this.password
+                        .update(cx, |input, cx| input.set_value(String::new(), cx));
+                } else {
+                    this.error = Some("Couldn’t forget this item.");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn unlock(&mut self, cx: &mut Context<Self>) {
+        if self.unlocking
+            || self.forgetting
+            || self.submitted
+            || !visible(self.state.read(cx), &self.request)
+        {
+            return;
+        }
+        self.confirm_forget = false;
         self.unlocking = true;
         let request = self.request.clone();
         let passphrase = Secret::new(self.password.read(cx).value(cx));
@@ -428,12 +635,14 @@ impl Panel {
             || event.click_count() != 1
             || self.review.is_some() != review
             || self.unlocking
+            || self.forgetting
             || self.submitted
             || !visible(self.state.read(cx), &self.request)
         {
             return;
         }
         self.error = None;
+        self.confirm_forget = false;
         let Some(entry) = self.review.take() else {
             let values = self
                 .inputs
@@ -457,15 +666,25 @@ impl Panel {
                 }
             }
         };
+        let id = self.request.id;
+        let confirmed = chrono::Local::now();
         let mut receipt = self.request.submit(entry, review);
-        let _ = self.composer.update(cx, |composer, cx| {
-            composer.website_delivery = Some(cx.spawn(async move |this, cx| {
+        let _ = self.composer.update(cx, |_, cx| {
+            cx.spawn(async move |this, cx| {
                 let status = receipt.outcome().await;
                 let _ = this.update(cx, |composer, cx| {
-                    composer.website_result = Some((receipt, status));
-                    cx.notify();
+                    if receipt.current() {
+                        composer.website_results.push(Delivery {
+                            receipt,
+                            status,
+                            confirmed,
+                            id,
+                        });
+                        cx.notify();
+                    }
                 });
-            }));
+            })
+            .detach();
         });
         self.saved = None;
         self.submitted = true;
@@ -643,28 +862,20 @@ impl Render for Panel {
                         .on_click(cx.listener(|this, _, _, cx| this.unlock(cx))),
                     ));
                 }
-                body = body.child(
-                    tools.child(target(
-                        "website-forget",
-                        crate::popover::btn_ghost(&theme, "Forget", "website-forget")
-                            .id("website-forget")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if this.unlocking || !visible(this.state.read(cx), &this.request) {
-                                    return;
-                                }
-                                if this.request.forget() {
-                                    this.saved = None;
-                                    this.available = false;
-                                    this.error = None;
-                                    this.password
-                                        .update(cx, |input, cx| input.set_value(String::new(), cx));
-                                } else {
-                                    this.error = Some("Couldn’t forget this item.");
-                                }
-                                cx.notify();
-                            })),
-                    )),
-                );
+                let confirm = self.confirm_forget;
+                let (id, label) = if self.forgetting {
+                    ("website-forgetting", "Forgetting…")
+                } else if confirm {
+                    ("website-permanent", "Forget permanently")
+                } else {
+                    ("website-forget", "Forget")
+                };
+                body = body.child(tools.child(target(
+                    id,
+                    vault_action(&theme, label, "website-forget").on_click(
+                        cx.listener(move |this, event, _, cx| this.forget(event, confirm, cx)),
+                    ),
+                )));
             }
             for (index, (field, input)) in
                 self.request.fields().iter().zip(&self.inputs).enumerate()
@@ -736,7 +947,7 @@ impl Render for Panel {
         };
         footer = footer.child(target(
             key,
-            dither_key(key, label, self.unlocking, &theme)
+            dither_key(key, label, self.unlocking || self.forgetting, &theme)
                 .when(!review, |button| {
                     button
                         .tab_index(0)
@@ -749,21 +960,7 @@ impl Render for Panel {
         let panel = div()
             .track_focus(&self.focus)
             .tab_group()
-            .capture_key_down(|event, window, cx| {
-                let stroke = &event.keystroke;
-                if stroke.key == "tab"
-                    && !stroke.modifiers.control
-                    && !stroke.modifiers.alt
-                    && !stroke.modifiers.platform
-                {
-                    if stroke.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                    cx.stop_propagation();
-                }
-            })
+            .capture_key_down(navigate)
             .capture_action(|_: &gpui_base::input::Copy, _, cx| cx.stop_propagation())
             .capture_action(|_: &gpui_base::input::Cut, _, cx| cx.stop_propagation())
             .w_full()

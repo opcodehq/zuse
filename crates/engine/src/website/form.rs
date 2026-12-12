@@ -1,8 +1,11 @@
 use super::Secret;
-use dom_query::{Document, Selection};
+use dom_query::{Document, Matcher, NodeId, NodeRef, Selection};
 use reqwest::{Client, StatusCode, Url, header};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, sync::LazyLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -294,44 +297,116 @@ fn purchase_terms(text: &str) -> bool {
     payment(&text[start..])
 }
 
-fn labels(doc: &Document, form: &Selection<'_>, input: &Selection<'_>, name: &str) -> Vec<String> {
-    let mut labels = Vec::new();
-    if let Some(label) = attr(input, "aria-label") {
-        labels.push(label);
+fn normalize_text(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn index_wrapping<'a>(form: &Selection<'a>) -> HashMap<String, Vec<NodeRef<'a>>> {
+    let mut by_name: HashMap<String, Vec<NodeRef<'a>>> = HashMap::new();
+    let wrapping = form.select("label:not([for])");
+    if wrapping.is_empty() {
+        return by_name;
     }
-    if let Some(ids) = input.attr("aria-labelledby") {
-        for node in doc.select("[id]").iter() {
-            if node
-                .attr("id")
-                .is_some_and(|id| ids.split_whitespace().any(|part| part == &*id))
+    let controls = Matcher::new("input, textarea").unwrap();
+    for &label in wrapping.nodes() {
+        for control in Selection::from(label).select_matcher(&controls).nodes() {
+            if let Some(name) = control.attr("name") {
+                let entry = by_name.entry(name.to_string()).or_default();
+                if entry.last().is_none_or(|node| node.id != label.id) {
+                    entry.push(label);
+                }
+            }
+        }
+    }
+    by_name
+}
+
+struct LabelIndex<'a> {
+    by_id: HashMap<String, Vec<(usize, NodeRef<'a>)>>,
+    labels_for: HashMap<String, Vec<NodeRef<'a>>>,
+    texts: HashMap<NodeId, String>,
+}
+
+impl<'a> LabelIndex<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let mut by_id: HashMap<String, Vec<_>> = HashMap::new();
+        let mut labels_for: HashMap<String, Vec<_>> = HashMap::new();
+        for (order, &node) in doc.select("[id], label[for]").nodes().iter().enumerate() {
+            if let Some(id) = node.attr("id") {
+                by_id.entry(id.to_string()).or_default().push((order, node));
+            }
+            if node.has_name("label")
+                && let Some(target) = node.attr("for")
             {
-                labels.push(node.text().to_string());
+                labels_for.entry(target.to_string()).or_default().push(node);
             }
         }
-    }
-    if let Some(id) = input.attr("id") {
-        for label in doc.select("label[for]").iter() {
-            if label.attr("for").as_ref() == Some(&id) {
-                labels.push(label.text().to_string());
-            }
+        Self {
+            by_id,
+            labels_for,
+            texts: HashMap::new(),
         }
     }
-    for label in form.select("label:not([for])").iter() {
-        if label
-            .select("input, textarea")
-            .iter()
-            .any(|control| control.attr("name").as_deref() == Some(name))
+}
+
+struct FormLabels<'a, 'b> {
+    index: &'b mut LabelIndex<'a>,
+    wrapping: HashMap<String, Vec<NodeRef<'a>>>,
+}
+
+impl FormLabels<'_, '_> {
+    fn for_control(&mut self, input: &Selection<'_>, name: &str) -> Vec<String> {
+        let mut labels = Vec::new();
+        let mut push = |node: NodeRef<'_>| {
+            let text = self
+                .index
+                .texts
+                .entry(node.id)
+                .or_insert_with(|| normalize_text(&node.text()));
+            if !text.is_empty() {
+                labels.push(text.clone());
+            }
+        };
+        if let Some(ids) = input.attr("aria-labelledby") {
+            let mut seen = HashSet::new();
+            let mut matched = Vec::new();
+            for token in ids.split_whitespace() {
+                if seen.insert(token)
+                    && let Some(nodes) = self.index.by_id.get(token)
+                {
+                    matched.extend_from_slice(nodes);
+                }
+            }
+            matched.sort_unstable_by_key(|&(order, _)| order);
+            for (_, node) in matched {
+                push(node);
+            }
+        }
+        if let Some(id) = input.attr("id")
+            && let Some(nodes) = self.index.labels_for.get(&*id)
         {
-            labels.push(label.text().to_string());
+            for &node in nodes {
+                push(node);
+            }
         }
+        if let Some(nodes) = self.wrapping.get(name) {
+            for &node in nodes {
+                push(node);
+            }
+        }
+        let attribute = |name| {
+            input
+                .attr(name)
+                .map(|s| normalize_text(&s))
+                .filter(|s| !s.is_empty())
+        };
+        attribute("aria-label")
+            .into_iter()
+            .chain(labels)
+            .chain(attribute("placeholder"))
+            .chain(attribute("title"))
+            .collect()
     }
-    labels.extend(attr(input, "placeholder"));
-    labels.extend(attr(input, "title"));
-    labels
-        .into_iter()
-        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|s| !s.is_empty())
-        .collect()
 }
 
 impl Field {
@@ -341,9 +416,8 @@ impl Field {
     }
 
     fn parse(
-        doc: &Document,
+        index: &mut FormLabels<'_, '_>,
         input: &Selection<'_>,
-        form: &Selection<'_>,
         kind: &str,
         name: String,
         ty: &str,
@@ -362,7 +436,7 @@ impl Field {
         if asked.is_some_and(|f| f.kind != ty && f.kind != role) {
             return None;
         }
-        let labels = labels(doc, form, input, &name);
+        let labels = index.for_control(input, &name);
         let id = attr(input, "id").unwrap_or_default();
         let identifiers = [&name, &id];
         let descriptors = identifiers.iter().copied().chain(&labels);
@@ -515,14 +589,18 @@ impl Form {
         if doc.select("base[href], [form]").exists() {
             return None;
         }
-        let forms = doc.select("form");
-        let mut matches = forms
-            .iter()
-            .filter_map(|form| Self::candidate(&doc, form, url, kind, requested, etag.as_deref()));
-        let mut form = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
+        let mut form = {
+            let mut index = LabelIndex::new(&doc);
+            let forms = doc.select("form");
+            let mut matches = forms.iter().filter_map(|form| {
+                Self::candidate(&mut index, form, url, kind, requested, etag.as_deref())
+            });
+            let form = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            form
+        };
         doc.select("script, style, template, textarea").remove();
         let body = doc.select("body");
         form.text = body
@@ -563,9 +641,9 @@ impl Form {
         Some(form)
     }
 
-    fn candidate(
-        doc: &Document,
-        form: Selection<'_>,
+    fn candidate<'a>(
+        index: &mut LabelIndex<'a>,
+        form: Selection<'a>,
         url: &Url,
         kind: &str,
         requested: &[Requested],
@@ -588,6 +666,10 @@ impl Form {
         if kind != "checkout" && payment(action.path()) {
             return None;
         }
+        let mut form_labels = FormLabels {
+            index,
+            wrapping: index_wrapping(&form),
+        };
         let mut fields = Vec::new();
         let mut state = Vec::new();
         let mut names = HashSet::new();
@@ -617,7 +699,7 @@ impl Form {
                 if submit.is_some() {
                     return None;
                 }
-                let labels = labels(doc, &form, &input, &input.attr_or("name", ""));
+                let labels = form_labels.for_control(&input, &input.attr_or("name", ""));
                 let value = attr(&input, "value").unwrap_or_default();
                 if kind != "checkout"
                     && (purchase_terms(&input.text())
@@ -686,7 +768,7 @@ impl Form {
                 return None;
             }
             let request = requested.iter().find(|r| r.name == name);
-            let field = Field::parse(doc, &input, &form, kind, name, &ty, request)?;
+            let field = Field::parse(&mut form_labels, &input, kind, name, &ty, request)?;
             password |= ty == "password";
             fields.push(field);
         }

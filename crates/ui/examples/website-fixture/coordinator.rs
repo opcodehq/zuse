@@ -42,12 +42,13 @@ impl Harness for GardenShop {
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let started = self.0.clone();
+        let session_id = uuid::Uuid::new_v4().to_string();
         let session = AgentEvent::SessionStarted {
             harness: HarnessId::Mock,
             model: "garden".into(),
             tools: vec![],
             cwd: request.cwd,
-            session_id: "orchard".into(),
+            session_id: session_id.clone(),
             assistant_message_id: uuid::Uuid::new_v4().to_string(),
         };
         Ok(stream::iter([Ok(session)])
@@ -58,7 +59,7 @@ impl Harness for GardenShop {
                     status: DoneStatus::Interrupted,
                     result: None,
                     error: None,
-                    session_id: Some("orchard".into()),
+                    session_id: Some(session_id),
                 })
             }))
             .boxed())
@@ -67,7 +68,8 @@ impl Harness for GardenShop {
 
 pub struct Coordinator {
     pub tools: Arc<Tools>,
-    port: u16,
+    zapper_id: String,
+    merchant: Merchant,
     started: Arc<Notify>,
     cwd: String,
 }
@@ -85,46 +87,12 @@ pub async fn start(
         HarnessId::Mock,
         None,
     )?);
-    let zapper = core
-        .zappers
-        .command(ZapperCommand {
-            command_id: "create-orchard".into(),
-            zapper_id: "orchard".into(),
-            expected_revision: None,
-            action: ZapperAction::Create {
-                config: ZapperConfig {
-                    name: "Garden shop".into(),
-                    purpose: "Prepare my garden supply order".into(),
-                    home_device_id: core.device_id.clone(),
-                    repositories: vec![],
-                    coordinator_model: ZapperModel {
-                        harness: "mock".into(),
-                        model: None,
-                        model_options: None,
-                    },
-                    worker_device_id: core.device_id.clone(),
-                    max_concurrent_workers: 1,
-                    max_followups: 0,
-                    avatar: None,
-                    avatar_image: None,
-                },
-            },
-        })?
-        .unwrap();
+    let zapper = create_shop(&core, "orchard")?;
     let chat = &zapper.coordinator_chat_id;
-    if !core
-        .workspace
-        .read_chats()?
-        .iter()
-        .any(|row| row.id == *chat)
-    {
-        core.workspace
-            .create_chat(chat, None, Some(&core.device_id), None, None)?;
-    }
-    let _document = core.doc_host.open(chat)?;
     let coordinator = Arc::new(Coordinator {
+        zapper_id: zapper.id.clone(),
         tools: Arc::new(client(&core, chat, &merchant, true)),
-        port: merchant.port(),
+        merchant: merchant.clone(),
         started,
         cwd: data.to_string_lossy().into_owned(),
     });
@@ -133,6 +101,7 @@ pub async fn start(
     assert!(!worker.has("zapper_website"));
     coordinator.dispatch(&core, chat).await?;
     let args = super::Scenario::args("shop.test", merchant.port(), "checkout");
+    let requests = merchant.request_count();
     assert_eq!(
         worker
             .call("zapper_website", args.clone())
@@ -140,6 +109,7 @@ pub async fn start(
             .unwrap_err(),
         "Private forms require a Zapper coordinator"
     );
+    assert_eq!(merchant.request_count(), requests);
     let mut swapped = args;
     swapped["zapperId"] = "another".into();
     coordinator.assert_denied(swapped).await;
@@ -147,9 +117,25 @@ pub async fn start(
 }
 
 impl Coordinator {
+    pub async fn other_shop(&self, core: &EngineCore) -> anyhow::Result<(Zapper, Arc<Tools>)> {
+        let zapper = create_shop(core, "nursery")?;
+        let chat = &zapper.coordinator_chat_id;
+        let other = Self {
+            tools: Arc::new(client(core, chat, &self.merchant, true)),
+            zapper_id: zapper.id.clone(),
+            merchant: self.merchant.clone(),
+            started: self.started.clone(),
+            cwd: self.cwd.clone(),
+        };
+        other.dispatch(core, chat).await?;
+        Ok((zapper, other.tools))
+    }
+
     async fn assert_denied(&self, args: serde_json::Value) {
+        let requests = self.merchant.request_count();
         let error = self.tools.call("zapper_website", args).await.unwrap_err();
         assert_eq!(error, "ControlCall: capability error: control.unauthorized");
+        assert_eq!(self.merchant.request_count(), requests);
     }
 
     pub async fn dispatch(&self, core: &EngineCore, chat: &str) -> anyhow::Result<()> {
@@ -166,8 +152,9 @@ impl Coordinator {
             .await??,
         );
         assert!(!core.sessions.has_run(chat));
-        self.assert_denied(super::Scenario::args("shop.test", self.port, "checkout"))
-            .await;
+        let mut args = super::Scenario::args("shop.test", self.merchant.port(), "checkout");
+        args["zapperId"] = self.zapper_id.clone().into();
+        self.assert_denied(args).await;
         let message = uuid::Uuid::new_v4().to_string();
         core.sessions
             .dispatch(
@@ -211,4 +198,45 @@ pub fn client(core: &EngineCore, chat: &str, merchant: &Merchant, coordinator: b
             .with_control_context(Some(core.zappers.grant(chat)), coordinator)
             .with_worker_context(!coordinator),
     ))
+}
+
+fn create_shop(core: &EngineCore, id: &str) -> anyhow::Result<Zapper> {
+    let zapper = core
+        .zappers
+        .command(ZapperCommand {
+            command_id: format!("create-{id}"),
+            zapper_id: id.into(),
+            expected_revision: None,
+            action: ZapperAction::Create {
+                config: ZapperConfig {
+                    name: "Garden shop".into(),
+                    purpose: "Prepare my garden supply order".into(),
+                    home_device_id: core.device_id.clone(),
+                    repositories: vec![],
+                    coordinator_model: ZapperModel {
+                        harness: "mock".into(),
+                        model: None,
+                        model_options: None,
+                    },
+                    worker_device_id: core.device_id.clone(),
+                    max_concurrent_workers: 1,
+                    max_followups: 0,
+                    avatar: None,
+                    avatar_image: None,
+                },
+            },
+        })?
+        .unwrap();
+    let chat = &zapper.coordinator_chat_id;
+    if !core
+        .workspace
+        .read_chats()?
+        .iter()
+        .any(|row| row.id == *chat)
+    {
+        core.workspace
+            .create_chat(chat, None, Some(&core.device_id), None, None)?;
+    }
+    let _document = core.doc_host.open(chat)?;
+    Ok(zapper)
 }

@@ -131,6 +131,7 @@ struct State {
     preflight: Option<u64>,
     session_cancel: CancellationToken,
     website_cancel: CancellationToken,
+    receipt_cancel: CancellationToken,
     retry_after: i64,
 }
 /// How long a verified content membership is reused. Matches the five-second
@@ -453,6 +454,7 @@ impl Account {
                     preflight: None,
                     session_cancel: CancellationToken::new(),
                     website_cancel: CancellationToken::new(),
+                    receipt_cancel: CancellationToken::new(),
                     retry_after: 0,
                 }),
                 refresh: AsyncMutex::new(()),
@@ -675,7 +677,9 @@ impl Account {
     pub fn watch(&self) -> watch::Receiver<AccountStatus> {
         self.0.status.subscribe()
     }
-    pub(crate) fn website_session(&self) -> Option<(Option<String>, CancellationToken)> {
+    pub(crate) fn website_session(
+        &self,
+    ) -> Option<(Option<String>, CancellationToken, CancellationToken)> {
         let state = lock(&self.0.state);
         if state.retired
             || state.preflight.is_some()
@@ -687,6 +691,7 @@ impl Account {
         Some((
             state.saved.as_ref().map(|s| s.user.id.clone()),
             state.website_cancel.clone(),
+            state.receipt_cancel.clone(),
         ))
     }
     pub fn status(&self) -> AccountStatus {
@@ -700,12 +705,12 @@ impl Account {
         if state.preflight != Some(state.generation) {
             state.preflight = None;
         }
-        if state.retired
-            || state.preflight.is_some()
-            || state.login.is_some()
-            || self.0.status.borrow().user.as_ref().map(|u| &u.id)
-                != state.saved.as_ref().map(|s| &s.user.id)
-        {
+        let changed = self.0.status.borrow().user.as_ref().map(|u| &u.id)
+            != state.saved.as_ref().map(|s| &s.user.id);
+        if state.retired || changed {
+            std::mem::take(&mut state.receipt_cancel).cancel();
+        }
+        if state.retired || state.preflight.is_some() || state.login.is_some() || changed {
             std::mem::take(&mut state.website_cancel).cancel();
         }
         self.0.status.send_replace(AccountStatus {
@@ -1359,6 +1364,7 @@ impl Account {
         state.generation = state.generation.wrapping_add(1);
         state.login_cancel.cancel();
         state.session_cancel.cancel();
+        std::mem::take(&mut state.receipt_cancel).cancel();
         state.saved = None;
         state.access = None;
         state.login = None;

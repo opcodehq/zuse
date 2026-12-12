@@ -16,7 +16,7 @@ pub struct Merchant {
     address: SocketAddr,
     certificate: reqwest::Certificate,
     pub posts: Arc<Mutex<Vec<String>>>,
-    pub requests: Arc<std::sync::atomic::AtomicUsize>,
+    requests: Arc<std::sync::atomic::AtomicUsize>,
     pub total: Arc<Mutex<String>>,
     pub notice: Arc<Mutex<&'static str>>,
     pub before_send: Pause,
@@ -24,6 +24,10 @@ pub struct Merchant {
 }
 
 impl Merchant {
+    pub fn request_count(&self) -> usize {
+        self.requests.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn port(&self) -> u16 {
         self.address.port()
     }
@@ -75,10 +79,14 @@ impl Merchant {
                 server
                     .requests
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let stream = acceptor.accept(tcp).await.unwrap();
+                let Ok(stream) = acceptor.accept(tcp).await else {
+                    continue;
+                };
                 let mut reader = BufReader::new(stream);
                 let mut request = String::new();
-                reader.read_line(&mut request).await.unwrap();
+                if !matches!(reader.read_line(&mut request).await, Ok(1..)) {
+                    continue;
+                }
                 let target = request.split_whitespace().nth(1).unwrap();
                 let order = if matches!(target, "/unclear" | "/lost") {
                     "order43"
@@ -109,18 +117,22 @@ impl Merchant {
                             let extra = if reopen { r#"<input name="nickname" placeholder="Nickname">"# } else { "" };
                             format!(r#"<form method="POST" action="session"><p>Sign in to view your order history</p><input type=hidden name=csrf value="signed&amp;state">{login}<input name=otp autocomplete=one-time-code aria-label="Verification code" required>{extra}<button>Sign in</button></form>"#)
                         }
-                        "/verify" => r#"<label for=challenge>One-time password</label>
+                        "/verify" => r#"<span id=first>Password</span> <span id=second>Current</span> <span id=first>One-time password</span>
                             <form method=post action="/session">
                             <input name=account autocomplete=username required>
-                            <input id=challenge type=password name=password autocomplete=current-password>
+                            <input aria-labelledby="second first second" type=password name=password autocomplete=current-password>
                             <label>PIN <input name=loginPin type=password autocomplete=current-password></label>
-                            <button>Sign in</button></form>"#.into(),
+                            <button aria-labelledby="second first second">Sign in</button></form>"#.into(),
                         "/sms" => r#"<form method=post action="/session">
                             <input name=account autocomplete=username required>
                             <label for=password>Enter the code we sent by SMS</label>
                             <input id=password type=password name=password autocomplete=current-password required>
                             <label>From your authenticator <input name=accountPassword type=password autocomplete=current-password></label>
                             <button>Sign in</button></form>"#.into(),
+                        "/referenced" => r#"<span id=action>Continue</span><script type=text/plain id=action>Place order</script>
+                            <form method=post action="/session">
+                            <input name=account autocomplete=username><input name=password type=password autocomplete=current-password>
+                            <button aria-labelledby="action action">Continue</button></form>"#.into(),
                         "/submit" => r#"<form method=post action="/session">
                             <input name=account autocomplete=username><input name=password type=password autocomplete=current-password>
                             <button aria-label="Place order">Continue</button></form>"#.into(),
@@ -167,6 +179,9 @@ impl Merchant {
                             <textarea name=member aria-label="Member number" required></textarea>
                             <input name=region><input name=district><input name=branch>
                             <button>Continue</button></form>"#.into(),
+                        "/oversize" => format!(r#"<form method=post action="/contact">
+                            <input type=tel name=phone autocomplete="section-{} tel" required>
+                            <button>Continue</button></form>"#, "x".repeat(300_000)),
                         "/contact" => {
                             let shipping = r#"<input name=ship_zip autocomplete="shipping postal-code" required>"#;
                             let phone = r#"<input type=tel name=phone autocomplete=tel required>"#;
