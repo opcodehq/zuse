@@ -309,7 +309,7 @@ impl crate::store::Store {
             });
             let mut discovered = std::collections::HashSet::new();
             for connection in selected {
-                if !discovered.insert(connection.agent) {
+                if !discovered.insert(connection.agent.as_str()) {
                     continue;
                 }
                 let agent = connection.agent.as_str();
