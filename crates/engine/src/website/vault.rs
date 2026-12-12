@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 pub(crate) struct Desktop {
-    path: PathBuf,
+    path: Option<PathBuf>,
     device: String,
     account: Account,
     zappers: crate::zappers::Zappers,
@@ -31,8 +31,12 @@ impl Desktop {
         account: Account,
         zappers: crate::zappers::Zappers,
     ) -> Arc<Self> {
+        #[cfg(unix)]
+        let root = path.canonicalize().ok();
+        #[cfg(not(unix))]
+        let root = Some(path);
         let desktop = Arc::new(Self {
-            path: path.join("website-vault").join("items.sqlite"),
+            path: root.map(|root| root.join("website-vault").join("items.sqlite")),
             device: device.into(),
             account,
             zappers,
@@ -165,20 +169,21 @@ impl Vault {
 
     fn open(&self, create: bool) -> Option<Connection> {
         let desktop = self.desktop.upgrade()?;
+        let path = desktop.path.as_ref()?;
         if !self.current() {
             return None;
         }
         #[cfg(unix)]
-        protect(&desktop.path, create).ok()?;
+        protect(path, create).ok()?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         #[cfg(not(unix))]
         let flags = if create {
-            std::fs::create_dir_all(desktop.path.parent()?).ok()?;
+            std::fs::create_dir_all(path.parent()?).ok()?;
             flags | OpenFlags::SQLITE_OPEN_CREATE
         } else {
             flags
         };
-        let db = Connection::open_with_flags(&desktop.path, flags).ok()?;
+        let db = Connection::open_with_flags(path, flags).ok()?;
         if create {
             db.execute_batch(
                 "CREATE TABLE IF NOT EXISTS saved(scope BLOB, origin TEXT, kind TEXT, version TEXT NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(scope,origin,kind));
@@ -189,7 +194,7 @@ impl Vault {
     }
 
     pub fn items(&self) -> Option<Vec<Item>> {
-        if self.current() && !self.desktop.upgrade()?.path.try_exists().ok()? {
+        if self.current() && !self.desktop.upgrade()?.path.as_ref()?.try_exists().ok()? {
             return Some(Vec::new());
         }
         let db = self.open(false)?;

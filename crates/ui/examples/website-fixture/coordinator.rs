@@ -3,7 +3,7 @@ use futures::{
     StreamExt,
     stream::{self, BoxStream},
 };
-use std::{path::Path, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::Notify;
 use zuse_engine::{EngineCore, HarnessRegistry};
 use zuse_mcp::{Origin, Tools, Zuse};
@@ -14,10 +14,10 @@ use zuse_protocol::{
 };
 use zuse_providers::{Harness, HarnessError, RunControls};
 
-struct Coordinator(Arc<Notify>);
+struct GardenShop(Arc<Notify>);
 
 #[async_trait::async_trait]
-impl Harness for Coordinator {
+impl Harness for GardenShop {
     fn id(&self) -> HarnessId {
         HarnessId::Mock
     }
@@ -48,7 +48,7 @@ impl Harness for Coordinator {
             tools: vec![],
             cwd: request.cwd,
             session_id: "orchard".into(),
-            assistant_message_id: "garden-reply".into(),
+            assistant_message_id: uuid::Uuid::new_v4().to_string(),
         };
         Ok(stream::iter([Ok(session)])
             .chain(stream::once(async move {
@@ -65,15 +65,21 @@ impl Harness for Coordinator {
     }
 }
 
+pub struct Coordinator {
+    pub tools: Arc<Tools>,
+    started: Arc<Notify>,
+    cwd: String,
+}
+
 pub async fn start(
-    data: &Path,
-    merchant: &Merchant,
-) -> anyhow::Result<(Arc<EngineCore>, Zapper, Arc<Tools>)> {
+    data: PathBuf,
+    merchant: Merchant,
+) -> anyhow::Result<(Arc<EngineCore>, Zapper, Arc<Coordinator>)> {
     let registry = HarnessRegistry::new();
     let started = Arc::new(Notify::new());
-    registry.register(Arc::new(Coordinator(started.clone())));
+    registry.register(Arc::new(GardenShop(started.clone())));
     let core = Arc::new(EngineCore::assemble(
-        data,
+        &data,
         Arc::new(registry),
         HarnessId::Mock,
         None,
@@ -115,48 +121,77 @@ pub async fn start(
             .create_chat(chat, None, Some(&core.device_id), None, None)?;
     }
     let _document = core.doc_host.open(chat)?;
-    let coordinator = Arc::new(client(&core, chat, merchant, true));
-    let worker = client(&core, chat, merchant, false);
-    assert!(coordinator.has("zapper_website"));
+    let coordinator = Arc::new(Coordinator {
+        tools: Arc::new(client(&core, chat, &merchant, true)),
+        started,
+        cwd: data.to_string_lossy().into_owned(),
+    });
+    let worker = client(&core, chat, &merchant, false);
+    assert!(coordinator.tools.has("zapper_website"));
     assert!(!worker.has("zapper_website"));
-    let args = serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order",
-        "url":"https://shop.test/checkout","kind":"checkout"});
-    assert!(
-        coordinator
-            .call("zapper_website", args.clone())
-            .await
-            .is_err()
-    );
-    let message = uuid::Uuid::new_v4().to_string();
-    core.sessions
-        .dispatch(
-            chat,
-            HarnessId::Mock,
-            RunRequest {
-                plan: false,
-                mcp: None,
-                prompt: "Prepare garden supplies".into(),
-                harness: None,
-                model: None,
-                reasoning: None,
-                model_options: Default::default(),
-                cwd: data.to_string_lossy().into_owned(),
-                sandbox: SandboxLevel::WorkspaceWrite,
-                auto_approve: false,
-                attachments: Vec::new(),
-                worktree: None,
-                resume: None,
-            },
-            Some(message),
-        )
-        .await?;
-    tokio::time::timeout(std::time::Duration::from_secs(20), started.notified()).await?;
-    assert!(core.chat_runtime.turn_in_flight(chat));
+    coordinator.dispatch(&core, chat).await?;
+    let args = checkout();
     assert!(worker.call("zapper_website", args.clone()).await.is_err());
     let mut swapped = args;
     swapped["zapperId"] = "another".into();
-    assert!(coordinator.call("zapper_website", swapped).await.is_err());
+    assert!(
+        coordinator
+            .tools
+            .call("zapper_website", swapped)
+            .await
+            .is_err()
+    );
     Ok((core, zapper, coordinator))
+}
+
+fn checkout() -> serde_json::Value {
+    serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order",
+        "url":"https://shop.test/checkout","kind":"checkout"})
+}
+
+impl Coordinator {
+    pub async fn dispatch(&self, core: &EngineCore, chat: &str) -> anyhow::Result<()> {
+        let mut sessions = core.sessions.watch_sessions();
+        drop(
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                sessions.wait_for(|rows| {
+                    rows.iter().all(|row| {
+                        row.chat_id != chat || row.status == zuse_protocol::SessionStatus::Idle
+                    })
+                }),
+            )
+            .await??,
+        );
+        assert!(!core.sessions.has_run(chat));
+        assert!(self.tools.call("zapper_website", checkout()).await.is_err());
+        let message = uuid::Uuid::new_v4().to_string();
+        core.sessions
+            .dispatch(
+                chat,
+                HarnessId::Mock,
+                RunRequest {
+                    plan: false,
+                    mcp: None,
+                    prompt: "Prepare garden supplies".into(),
+                    harness: None,
+                    model: None,
+                    reasoning: None,
+                    model_options: Default::default(),
+                    cwd: self.cwd.clone(),
+                    sandbox: SandboxLevel::WorkspaceWrite,
+                    auto_approve: false,
+                    attachments: Vec::new(),
+                    worktree: None,
+                    resume: None,
+                },
+                Some(message),
+            )
+            .await?;
+        tokio::time::timeout(Duration::from_secs(20), self.started.notified()).await?;
+        assert!(core.chat_runtime.turn_in_flight(chat));
+        Ok(())
+    }
 }
 
 pub fn client(core: &EngineCore, chat: &str, merchant: &Merchant, coordinator: bool) -> Tools {

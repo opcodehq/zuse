@@ -33,7 +33,7 @@ impl Render for Fixture {
 
 struct Scenario {
     core: Arc<EngineCore>,
-    tools: Arc<zuse_mcp::Tools>,
+    coordinator: Arc<coordinator::Coordinator>,
     chat: String,
     merchant: Merchant,
     profile: PathBuf,
@@ -73,21 +73,26 @@ impl Scenario {
     }
 
     async fn wait_for_request(&self, present: bool) {
-        self.runtime
-            .spawn(async move {
-                let mut changes = watch_requests();
-                drop(
-                    tokio::time::timeout(
-                        Duration::from_secs(12),
-                        changes.wait_for(|requests| requests.is_empty() != present),
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                );
-            })
+        let mut changes = watch_requests();
+        drop(
+            tokio::time::timeout(
+                Duration::from_secs(12),
+                changes.wait_for(|requests| requests.is_empty() != present),
+            )
             .await
-            .unwrap();
+            .unwrap()
+            .unwrap(),
+        );
+    }
+
+    async fn wait_for_prompt<T>(&self, task: &mut JoinHandle<T>) {
+        tokio::select! {
+            result = task => {
+                result.unwrap();
+                panic!("Website call ended before the prompt appeared");
+            }
+            () = self.wait_for_request(true) => {}
+        }
     }
 
     async fn open(&self, host: &str, path: &str, cx: &mut AsyncApp) -> JoinHandle<String> {
@@ -116,9 +121,9 @@ impl Scenario {
             _ => serde_json::json!([{"name":"member","type":"textarea","label":"Member number"}]),
         };
         let args = serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order","url":url,"kind":kind,"fields":fields});
-        let task = self.call(self.tools.clone(), args);
+        let mut task = self.call(self.coordinator.tools.clone(), args);
         if path != "missing" {
-            self.wait_for_request(true).await;
+            self.wait_for_prompt(&mut task).await;
             self.frame(cx).await;
             self.ready("website-decline", cx).await;
         }
@@ -313,13 +318,24 @@ impl Scenario {
         self.frame(cx).await;
     }
 
+    async fn next_turn(&self) {
+        let core = self.core.clone();
+        let chat = self.chat.clone();
+        let coordinator = self.coordinator.clone();
+        self.runtime
+            .spawn(async move { coordinator.dispatch(&core, &chat).await })
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     async fn expiry(&self, cx: &mut AsyncApp) {
         let core = self.core.clone();
         let merchant = self.merchant.clone();
         let chat = self.chat.clone();
         let args = self.request("checkout", "checkout");
         let (expire, ready) = tokio::sync::oneshot::channel();
-        let task = self.runtime.spawn_blocking(move || {
+        let mut task = self.runtime.spawn_blocking(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -336,7 +352,7 @@ impl Scenario {
                     result.await.unwrap()
                 })
         });
-        self.wait_for_request(true).await;
+        self.wait_for_prompt(&mut task).await;
         self.frame(cx).await;
         self.review_card(cx).await;
         expire.send(()).unwrap();
@@ -512,7 +528,7 @@ impl Scenario {
         ] {
             for kind in ["fields", "login"] {
                 let result = self
-                    .call(self.tools.clone(), self.request(path, kind))
+                    .call(self.coordinator.tools.clone(), self.request(path, kind))
                     .await
                     .unwrap();
                 assert_eq!(result, "unsupported");
@@ -542,7 +558,10 @@ impl Scenario {
             "<p>We will bill your stored card when you sign in.</p>",
         ] {
             *self.merchant.notice.lock().unwrap() = notice;
-            let result = self.call(self.tools.clone(), self.request("continue", "login"));
+            let result = self.call(
+                self.coordinator.tools.clone(),
+                self.request("continue", "login"),
+            );
             assert_eq!(result.await.unwrap(), "unsupported");
             assert_eq!(posts.lock().unwrap().len(), 1);
         }
@@ -642,6 +661,7 @@ impl Scenario {
         assert_eq!(signing_in.await.unwrap(), "cancelled");
         assert!(composer::website_target("website-vault").is_none());
         self.core.account.fixture_install("other-gardener");
+        self.next_turn().await;
         self.account_frame(cx).await;
         self.click("website-vault", cx).await;
         self.ready("website-close", cx).await;
@@ -651,6 +671,7 @@ impl Scenario {
         assert!(composer::website_target("website-unlock").is_none());
         self.core.account.sign_out().unwrap();
         assert_eq!(isolated.await.unwrap(), "cancelled");
+        self.next_turn().await;
         self.account_frame(cx).await;
         self.click("website-vault", cx).await;
         self.ready("website-forget-checkout", cx).await;
@@ -821,12 +842,23 @@ fn main() -> anyhow::Result<()> {
     let Some(root) = args.next() else {
         for (mode, width) in [("narrow", "440"), ("desktop", "920")] {
             let temp = tempfile::tempdir()?;
+            let root = temp.path();
+            #[cfg(unix)]
+            let alias = root.join("profile");
+            #[cfg(unix)]
+            let root = if mode == "desktop" {
+                std::fs::create_dir(root.join("data"))?;
+                std::os::unix::fs::symlink("data", &alias)?;
+                alias.as_path()
+            } else {
+                root
+            };
             let port = port().to_string();
             for stage in ["save", "reopen"] {
                 #[cfg(unix)]
                 if stage == "reopen" {
                     use std::os::unix::fs::PermissionsExt;
-                    let vault = EngineProfile::local(temp.path())?
+                    let vault = EngineProfile::local(root)?
                         .store_root()
                         .join("website-vault");
                     std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o750))?;
@@ -836,11 +868,11 @@ fn main() -> anyhow::Result<()> {
                     )?;
                 }
                 let result = std::process::Command::new(std::env::current_exe()?)
-                    .env("ZUSE_DATA_DIR", temp.path())
-                    .env("ZUSE_CLOUD_HISTORY_CACHE_ROOT", temp.path().join("history"))
+                    .env("ZUSE_DATA_DIR", root)
+                    .env("ZUSE_CLOUD_HISTORY_CACHE_ROOT", root.join("history"))
                     .env_remove("ZUSE_EDGE_TOKEN")
                     .arg(output.join(mode))
-                    .arg(temp.path())
+                    .arg(root)
                     .arg(&port)
                     .arg(stage)
                     .arg(width)
@@ -863,7 +895,8 @@ fn main() -> anyhow::Result<()> {
     let runtime = zuse_engine::runtime()?;
     let merchant = runtime.block_on(Merchant::start(site_port, !save));
     let store = EngineProfile::local(&data)?.store_root().to_owned();
-    let (core, zapper, tools) = runtime.block_on(coordinator::start(&data, &merchant))?;
+    let (core, zapper, coordinator) =
+        runtime.block_on(runtime.spawn(coordinator::start(data.clone(), merchant.clone())))??;
     let chat = zapper.coordinator_chat_id.clone();
     let chats = core.workspace.read_chats()?;
     let ipc_port = port();
@@ -940,7 +973,7 @@ fn main() -> anyhow::Result<()> {
             let scenario = Scenario {
                 core,
                 chat,
-                tools,
+                coordinator,
                 merchant,
                 profile: store,
                 output,
@@ -954,6 +987,13 @@ fn main() -> anyhow::Result<()> {
             cx.spawn(async move |cx| {
                 scenario.frame(cx).await;
                 scenario.run(save, cx).await;
+                let core = scenario.core.clone();
+                scenario
+                    .runtime
+                    .spawn(async move { core.shutdown().await })
+                    .await
+                    .unwrap();
+                assert!(!scenario.core.sessions.has_run(&scenario.chat));
                 success.store(true, std::sync::atomic::Ordering::Release);
                 cx.update(|cx| cx.quit());
             })
