@@ -153,6 +153,10 @@ struct InteractionView: View {
     Task {
       defer { submitting = false }
       do {
+        // Declining a plan or question sends nothing you wrote unless there's feedback.
+        if approve || !feedback.isEmpty || savedResponse != nil {
+          try await AIConsent.shared.require()
+        }
         if let savedResponse {
           try await workspace.retryInteractionResponse(savedResponse)
         } else if kind == "Plan" {

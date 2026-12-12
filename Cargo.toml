@@ -2,6 +2,7 @@
 resolver = "2"
 exclude = ["vendor/zkit"]
 members = [
+    "crates/revyl",
     "crates/handoff",
     "crates/analytics",
     "crates/i18n",
@@ -58,7 +59,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.27.16"
+version = "0.28.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
@@ -67,6 +68,7 @@ publish = false
 zuse-analytics = { path = "crates/analytics" }
 zuse-i18n = { path = "crates/i18n" }
 zuse-simulator = { path = "crates/simulator" }
+zuse-revyl = { path = "crates/revyl" }
 zuse-automations = { path = "crates/automations" }
 zuse-usage = { path = "crates/usage" }
 zuse-cloud-projection = { path = "crates/cloud-projection" }
@@ -168,6 +170,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+url = "2"
 zip = { version = "7.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 notify = "8.2"
 portable-pty = "0.8"

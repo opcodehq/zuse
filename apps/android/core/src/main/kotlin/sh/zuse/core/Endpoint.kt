@@ -82,7 +82,10 @@ object Endpoint {
     data class Pairing(val http: String, val websocket: String, val code: String)
 
     fun pairing(value: String): Pairing {
-        val outer = URI(value.trim())
+        // URISyntaxException echoes its input, which here contains the pairing secret.
+        val outer =
+            runCatching { URI(value.trim()) }
+                .getOrElse { throw IllegalArgumentException("That isn't a valid pairing link.") }
         require(outer.rawUserInfo == null) { "Pairing links cannot contain embedded credentials." }
         val fragment = query(outer.rawFragment)
         val ws: URI

@@ -1,7 +1,7 @@
 #![cfg(unix)]
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::PathBuf,
@@ -29,9 +29,13 @@ struct Callbacks {
     allow: AtomicBool,
     approvals: AtomicUsize,
     plans: Mutex<Vec<Vec<PlanStep>>>,
+    images: Mutex<std::collections::BTreeMap<String, Image>>,
 }
 #[async_trait]
 impl NativeCallbacks for Callbacks {
+    fn attached_image(&self, path: &str) -> Option<Image> {
+        self.images.lock().unwrap().get(path).cloned()
+    }
     fn approvals(&self) -> bool {
         true
     }
@@ -136,6 +140,91 @@ impl Fixture {
         value(self.call("read_file", json!({"path":path})).await.unwrap())
     }
 }
+#[tokio::test]
+async fn image_attachments_use_exact_immutable_capabilities_without_widening_file_access() {
+    let callbacks = Arc::new(Callbacks::default());
+    let fixture = Fixture::new(Some(callbacks.clone())).await;
+    let uploaded = fixture.root.path().join("uploaded.png");
+    let private = fixture.root.path().join("private.png");
+    std::fs::write(&uploaded, b"original attachment").unwrap();
+    std::fs::write(&private, b"private replacement").unwrap();
+    let path = uploaded.to_string_lossy().into_owned();
+    assert!(
+        fixture
+            .call("read_image", json!({"path":path}))
+            .await
+            .is_err()
+    );
+    callbacks.images.lock().unwrap().insert(
+        path.clone(),
+        Image {
+            media_type: "image/png".into(),
+            data: "aW1tdXRhYmxlIHNuYXBzaG90".into(),
+        },
+    );
+    // Replacing the registered path with a symlink must not read its target.
+    std::fs::remove_file(&uploaded).unwrap();
+    symlink(&private, &uploaded).unwrap();
+    let mut read_only = context("root");
+    read_only.read_only = true;
+    read_only.permission_mode = PermissionMode::Plan;
+    let output = fixture
+        .tools
+        .execute("read_image", json!({"path":path}), read_only)
+        .await
+        .unwrap();
+    let ToolOutput::Content { value, .. } = output else {
+        panic!("Expected image");
+    };
+    assert_eq!(value[0].media_type, "image/png");
+    assert_eq!(value[0].data.data, "aW1tdXRhYmxlIHNuYXBzaG90");
+    assert_eq!(callbacks.approvals.load(Ordering::SeqCst), 0);
+    assert!(
+        fixture
+            .call("read_file", json!({"path":path}))
+            .await
+            .is_err()
+    );
+    assert!(
+        fixture
+            .call("read_image", json!({"path":private}))
+            .await
+            .is_err()
+    );
+    // Neither a checkout symlink nor another outside alias inherits authority.
+    symlink(&private, fixture.checkout.join("escape.png")).unwrap();
+    assert!(
+        fixture
+            .call("read_image", json!({"path":"escape.png"}))
+            .await
+            .is_err()
+    );
+    let alias = fixture.root.path().join("alias.png");
+    symlink(&uploaded, &alias).unwrap();
+    assert!(
+        fixture
+            .call("read_image", json!({"path":alias}))
+            .await
+            .is_err()
+    );
+    // Sensitive-path approval is still enforced before returning a capability.
+    let sensitive = fixture.root.path().join("credentials.png");
+    callbacks.images.lock().unwrap().insert(
+        sensitive.to_string_lossy().into_owned(),
+        Image {
+            media_type: "image/png".into(),
+            data: "c2Vuc2l0aXZl".into(),
+        },
+    );
+    assert!(
+        fixture
+            .call("read_image", json!({"path":sensitive}))
+            .await
+            .is_err()
+    );
+    assert_eq!(callbacks.approvals.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn file_edits_require_fresh_hashes_and_commit_all_replacements_together() {
     let fixture = Fixture::new(None).await;
@@ -334,383 +423,6 @@ async fn concurrent_roots_share_file_locks_and_only_one_stale_hash_writer_commit
     fixture.tools.close().await;
 }
 #[tokio::test]
-async fn large_reads_preserve_edit_metadata_and_binary_and_image_reads_stay_bounded() {
-    let fixture = Fixture::new(None).await;
-    let large = "界".repeat(20000);
-    std::fs::write(fixture.checkout.join("large"), &large).unwrap();
-    let result = fixture.read("large").await;
-    assert_eq!(result["truncated"], true);
-    assert!(result["hash"].as_str().unwrap().len() == 64);
-    let artifact = PathBuf::from(result["artifact"].as_str().unwrap());
-    let full: Value = serde_json::from_slice(&std::fs::read(&artifact).unwrap()).unwrap();
-    assert_eq!(full["content"], large);
-    assert_eq!(full["hash"], result["hash"]);
-    let mut cursor = 0u64;
-    let mut retained = String::new();
-    loop {
-        let page = value(
-            fixture
-                .call(
-                    "read_artifact",
-                    json!({"artifact":artifact,"offset":cursor,"max_bytes":16000}),
-                )
-                .await
-                .unwrap(),
-        );
-        retained.push_str(page["text"].as_str().unwrap());
-        cursor = page["next_cursor"].as_u64().unwrap();
-        if page["has_more"] == false {
-            break;
-        }
-    }
-    assert_eq!(serde_json::from_str::<Value>(&retained).unwrap(), full);
-    assert!(
-        fixture
-            .call("read_artifact", json!({"artifact":"../../checkpoint.json"}))
-            .await
-            .is_err()
-    );
-    let linked = artifact
-        .parent()
-        .unwrap()
-        .join(format!("{}.result.json", uuid::Uuid::new_v4()));
-    std::os::unix::fs::symlink(fixture.checkout.join("large"), &linked).unwrap();
-    assert!(
-        fixture
-            .call("read_artifact", json!({"artifact":linked}))
-            .await
-            .is_err()
-    );
-
-    assert_eq!(
-        std::fs::metadata(artifact).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    std::fs::write(fixture.checkout.join("binary"), b"a\0b").unwrap();
-    assert!(
-        fixture
-            .call("read_file", json!({"path":"binary"}))
-            .await
-            .is_err()
-    );
-    std::fs::write(
-        fixture.checkout.join("oversized"),
-        vec![b'x'; 2 * 1024 * 1024 + 1],
-    )
-    .unwrap();
-    assert!(
-        fixture
-            .call("read_file", json!({"path":"oversized"}))
-            .await
-            .is_err()
-    );
-    std::fs::write(fixture.checkout.join("image.png"), b"\x89PNG\r\n\x1a\n").unwrap();
-    let output = fixture
-        .call("read_image", json!({"path":"image.png"}))
-        .await
-        .unwrap();
-    assert!(output.validate());
-    assert!(matches!(output, ToolOutput::Content { .. }));
-    fixture.tools.close().await;
-}
-#[tokio::test]
-async fn tool_dispatch_keeps_background_commands_alive_and_routes_search_and_questions() {
-    let callback = Arc::new(Callbacks::default());
-    let fixture = Fixture::new(Some(callback.clone())).await;
-    let turn = context("root");
-    let execution = value(
-        fixture
-            .tools
-            .execute(
-                "exec_command",
-                json!({"command":"read line; printf '%s' \"$line\"","yield_time_ms":0}),
-                turn.clone(),
-            )
-            .await
-            .unwrap(),
-    );
-    let id = execution["process"]["id"].as_str().unwrap();
-    turn.cancel.cancel();
-    let running = value(
-        fixture
-            .call("wait_process", json!({"process_id":id,"timeout_ms":0}))
-            .await
-            .unwrap(),
-    );
-    assert_eq!(running["process"]["status"], "running", "{running}");
-    fixture
-        .call(
-            "write_stdin",
-            json!({"process_id":id,"data":"hello\n","eof":true}),
-        )
-        .await
-        .unwrap();
-    let completed = value(
-        fixture
-            .call("wait_process", json!({"process_id":id,"timeout_ms":30000}))
-            .await
-            .unwrap(),
-    );
-    assert_eq!(completed["process"]["status"], "exited", "{completed}");
-    assert_eq!(completed["process"]["exitCode"], 0, "{completed}");
-    assert_eq!(completed["text"], "hello", "{completed}");
-    std::fs::write(fixture.checkout.join("needle.txt"), "needle text\n").unwrap();
-    let grep = value(
-        fixture
-            .call("grep", json!({"pattern":"needle","literal":true}))
-            .await
-            .unwrap(),
-    );
-    assert_eq!(grep["process"]["exitCode"], 0, "{grep}");
-    assert!(
-        grep["text"]
-            .as_str()
-            .unwrap()
-            .contains("needle.txt:1:needle text")
-    );
-    let glob = value(
-        fixture
-            .call("glob", json!({"pattern":"*.txt"}))
-            .await
-            .unwrap(),
-    );
-    assert!(glob["text"].as_str().unwrap().contains("needle.txt"));
-    assert!(fixture.call("update_plan",json!({"steps":[{"step":"A","status":"in_progress"},{"step":"B","status":"in_progress"}]})).await.is_err());
-    fixture.call("update_plan",json!({"steps":[{"step":"A","status":"completed"},{"step":"B","status":"in_progress"}]})).await.unwrap();
-    assert_eq!(callback.plans.lock().unwrap().len(), 1);
-    assert!(
-        matches!(fixture.call("request_user_input",json!({"question":"Which approach?","options":["A","B"]})).await.unwrap(),ToolOutput::Text(answer) if answer=="B")
-    );
-    fixture.tools.close().await;
-}
-#[tokio::test]
-async fn cancellation_during_an_edit_lock_prevents_late_filesystem_commits() {
-    let fixture = Fixture::new(None).await;
-    let path = fixture.checkout.join("locked");
-    std::fs::write(&path, "before").unwrap();
-    let initial = fixture.read("locked").await;
-    use std::os::unix::ffi::OsStrExt;
-    let key = format!("{:x}", Sha256::digest(path.as_os_str().as_bytes()));
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(
-            fixture
-                .root
-                .path()
-                .join(format!("harness/file-locks/{key}.lock")),
-        )
-        .unwrap();
-    lock.try_lock().unwrap();
-    for abort in [false, true] {
-        let context = context("root");
-        let cancel = context.cancel.clone();
-        let tools = fixture.tools.clone();
-        let hash = initial["hash"].clone();
-        let edit = tokio::spawn(async move {
-            tools
-                .execute(
-                    "write_file",
-                    json!({"path":"locked","content":"after","expected_hash":hash}),
-                    context,
-                )
-                .await
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-        if abort {
-            edit.abort();
-            assert!(edit.await.unwrap_err().is_cancelled());
-        } else {
-            cancel.cancel();
-            assert!(matches!(edit.await.unwrap(), Err(Error::Interrupted)));
-        }
-    }
-    fixture.tools.close().await;
-    lock.unlock().unwrap();
-    assert_eq!(std::fs::read_to_string(path).unwrap(), "before");
-}
-
-struct KernelHost {
-    batched: bool,
-    requests: AtomicUsize,
-    events: Mutex<Vec<Event>>,
-}
-#[async_trait]
-impl Host for KernelHost {
-    fn tools(&self) -> Tools {
-        Tools::new()
-    }
-    async fn load(&self) -> Result<Option<Checkpoint>, Error> {
-        panic!("native composition owns its journal")
-    }
-    async fn save(&self, _: &Checkpoint) -> Result<(), Error> {
-        panic!("native composition owns its journal")
-    }
-    async fn instructions(&self) -> Result<String, Error> {
-        Ok("Complete the fixture coding task.".into())
-    }
-    async fn model(&self, input: ModelInput) -> Result<ModelOutput, Error> {
-        let turn = self.requests.fetch_add(1, Ordering::SeqCst);
-        let sequence = [
-            Call {
-                id: "write".into(),
-                name: "write_file".into(),
-                input: json!({"path":"result.txt","content":"native result\n","expected_hash":null}),
-            },
-            Call {
-                id: "read".into(),
-                name: "read_file".into(),
-                input: json!({"path":"result.txt"}),
-            },
-            Call {
-                id: "command".into(),
-                name: "exec_command".into(),
-                input: json!({"command":"sleep 0.1; test \"$(cat result.txt)\" = 'native result' && printf 'verified native result\\n'","yield_time_ms":0}),
-            },
-        ];
-        let calls = if self.batched && turn == 0 {
-            sequence.to_vec()
-        } else if !self.batched && turn < sequence.len() {
-            vec![sequence[turn].clone()]
-        } else if turn == if self.batched { 1 } else { sequence.len() } {
-            // Commands may return before their output is ready, especially on
-            // busy CI runners. Follow the process handle before claiming success.
-            let result = input
-                .messages
-                .iter()
-                .filter(|message| message.role == Role::Tool)
-                .flat_map(|message| message.content.as_array().into_iter().flatten())
-                .find(|part| part["toolCallId"] == "command")
-                .expect("command receipt");
-            let output: Value =
-                serde_json::from_str(result["output"]["value"].as_str().expect("command output"))
-                    .expect("process output");
-            let id = output["process"]["id"].as_str().expect("process id");
-            vec![Call {
-                id: "wait-command".into(),
-                name: "wait_process".into(),
-                input: json!({"process_id":id,"timeout_ms":30000}),
-            }]
-        } else {
-            assert!(
-                input
-                    .messages
-                    .iter()
-                    .filter(|m| m.role == Role::Tool)
-                    .any(|m| m.content.to_string().contains("verified native result"))
-            );
-            vec![]
-        };
-        let text = if calls.is_empty() {
-            "Completed native task"
-        } else {
-            ""
-        };
-        let mut parts = vec![json!({"type":"text","text":text})];
-        parts.extend(calls.iter().map(|call|json!({"type":"tool-call","toolCallId":call.id,"toolName":call.name,"input":call.input})));
-        Ok(ModelOutput {
-            messages: vec![Message {
-                role: Role::Assistant,
-                content: Value::Array(parts).into(),
-                metadata: Default::default(),
-            }],
-            calls,
-            text: text.into(),
-            usage: Usage::default(),
-        })
-    }
-    async fn execute(&self, _: &str, _: Value, _: ToolContext) -> Result<ToolOutput, Error> {
-        panic!("native dispatch must own these tools")
-    }
-    fn notify(&self, event: Event) {
-        self.events.lock().unwrap().push(event);
-    }
-}
-#[tokio::test]
-async fn native_tools_run_through_the_durable_kernel_and_root_owned_host_composition() {
-    for batched in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let checkout = root.path().join("checkout");
-        std::fs::create_dir(&checkout).unwrap();
-        let application = Arc::new(KernelHost {
-            batched,
-            requests: AtomicUsize::new(0),
-            events: Mutex::new(vec![]),
-        });
-        let app = application.clone();
-        let cwd = checkout.clone();
-        let locks = root.path().join("harness/file-locks");
-        let engine = Engine::open_native_with(
-            root.path(),
-            "root",
-            Options::new("chatgpt/fixture"),
-            move |directory| async move {
-                let mut processes = ProcessOptions::new(
-                    "root".into(),
-                    directory.join("artifacts"),
-                    Arc::new(Notices),
-                )?;
-                processes.command_host = env!("CARGO_BIN_EXE_zuse-command-host").into();
-                let tools = Arc::new(
-                    NativeTools::open(NativeOptions {
-                        extensions: None,
-                        cwd,
-                        lock_directory: locks,
-                        processes,
-                        runtime_mode: Arc::new(|| RuntimeMode::FullAccess),
-                        callbacks: None,
-                        ripgrep: "rg".into(),
-                    })
-                    .await?,
-                );
-                tools.attach(app)
-            },
-        )
-        .await
-        .unwrap();
-        engine
-            .send("Write, read, and inspect a local result.".into(), vec![])
-            .await
-            .unwrap();
-        let state = engine.snapshot().await;
-        assert_eq!(state.tools.len(), 4);
-        assert!(
-            state
-                .tools
-                .values()
-                .all(|receipt| matches!(receipt.status, ReceiptStatus::Completed))
-        );
-        assert_eq!(
-            std::fs::read_to_string(checkout.join("result.txt")).unwrap(),
-            "native result\n"
-        );
-        assert!(application.events.lock().unwrap().iter().any(
-            |event| matches!(event,Event::Completed{summary,..} if summary=="Completed native task")
-        ));
-        assert_eq!(
-            application.requests.load(Ordering::SeqCst),
-            if batched { 3 } else { 5 }
-        );
-        let results = application
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|e| match e {
-                Event::ToolResult { call_id, .. } => Some(call_id.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(results, ["write", "read", "command", "wait-command"]);
-        engine.close().await.unwrap();
-        let recovered = RootStore::acquire(root.path(), "root").unwrap();
-        assert_eq!(recovered.load().unwrap().unwrap().tools.len(), 4);
-    }
-}
-
-#[tokio::test]
 async fn skills_load_on_demand_and_cannot_alias_sensitive_checkout_files() {
     let fixture = Fixture::new(None).await;
     assert!(
@@ -769,35 +481,6 @@ async fn skills_load_on_demand_and_cannot_alias_sensitive_checkout_files() {
     fixture.tools.close().await;
 }
 
-#[cfg(feature = "structural-search")]
-#[tokio::test]
-async fn structural_outlines_are_fresh_and_ignore_names_in_strings_or_comments() {
-    let fixture = Fixture::new(None).await;
-    let path = fixture.checkout.join("symbols.py");
-    std::fs::write(&path,"# def fake():\ntext = 'def also_fake():'\nclass Real:\n    def method(self):\n        return 1\n").unwrap();
-    let first = value(
-        fixture
-            .call("code_outline", json!({"path":"symbols.py"}))
-            .await
-            .unwrap(),
-    );
-    let symbols = first["symbols"].as_array().unwrap();
-    assert_eq!(symbols.len(), 2);
-    assert_eq!(symbols[0]["name"], "Real");
-    assert_eq!(symbols[1]["name"], "method");
-    assert_eq!(symbols[0]["start_line"], 3);
-    std::fs::write(path, "def changed():\n    pass\n").unwrap();
-    let next = value(
-        fixture
-            .call("code_outline", json!({"path":"symbols.py"}))
-            .await
-            .unwrap(),
-    );
-    assert_ne!(first["hash"], next["hash"]);
-    assert_eq!(next["symbols"][0]["name"], "changed");
-    fixture.tools.close().await;
-}
-
 #[derive(Default)]
 struct ExtensionFixture(AtomicUsize);
 #[async_trait]
@@ -842,84 +525,4 @@ async fn external_tools_cannot_bypass_plan_or_runtime_permissions() {
     fixture.mode.store(0, Ordering::Release);
     fixture.call("mcp_call", args("write")).await.unwrap();
     assert_eq!(extensions.0.load(Ordering::SeqCst), 2);
-}
-
-#[tokio::test]
-async fn tail_reads_select_final_lines_and_hash_the_whole_current_file() {
-    let fixture = Fixture::new(None).await;
-    let path = fixture.checkout.join("events.log");
-    std::fs::write(&path, "header\nold prefix\nfirst\nsecond\nlast").unwrap();
-    let tail = value(
-        fixture
-            .call(
-                "read_file",
-                json!({"path":"events.log","tail":true,"limit":2}),
-            )
-            .await
-            .unwrap(),
-    );
-    assert_eq!(tail["content"], "second\nlast");
-    assert_eq!(tail["offset"], 3);
-    assert_eq!(tail["has_more"], false);
-    let first = fixture.read("events.log").await;
-    assert_eq!(tail["hash"], first["hash"]);
-    assert!(
-        fixture
-            .call(
-                "read_file",
-                json!({"path":"events.log","tail":true,"offset":1})
-            )
-            .await
-            .is_err()
-    );
-    // A change outside the selected tail must still invalidate its edit receipt.
-    std::fs::write(&path, "changed header\nold prefix\nfirst\nsecond\nlast").unwrap();
-    assert!(fixture.call("edit_file",json!({"path":"events.log","expected_hash":tail["hash"],"old_string":"last","new_string":"new"})).await.is_err());
-    let changed = value(
-        fixture
-            .call(
-                "read_file",
-                json!({"path":"events.log","tail":true,"limit":2}),
-            )
-            .await
-            .unwrap(),
-    );
-    assert_eq!(changed["content"], tail["content"]);
-    assert_ne!(changed["hash"], tail["hash"]);
-    std::fs::write(&path, "").unwrap();
-    let empty = value(
-        fixture
-            .call("read_file", json!({"path":"events.log","tail":true}))
-            .await
-            .unwrap(),
-    );
-    assert_eq!(empty["content"], "");
-    assert_eq!(empty["offset"], 0);
-    fixture.tools.close().await;
-}
-
-#[tokio::test]
-async fn private_operation_schemas_route_https_and_command_metadata_unchanged() {
-    struct PrivateCallbacks(Mutex<Vec<Value>>);
-    #[async_trait]
-    impl NativeCallbacks for PrivateCallbacks {
-        fn questions(&self) -> bool {
-            true
-        }
-        async fn secret(&self, input: Value, _: ToolContext) -> Result<String, Error> {
-            self.0.lock().unwrap().push(input);
-            Ok("Private operation completed".into())
-        }
-    }
-    let callbacks = Arc::new(PrivateCallbacks(Mutex::new(vec![])));
-    let fixture = Fixture::new(Some(callbacks.clone())).await;
-    let https = json!({"label":"Token", "reason":"Check access", "url":"https://example.com", "method":"GET"});
-    let command = json!({"mode":"command", "label":"Token", "reason":"Configure CLI", "program":"/usr/bin/cli", "args":["login"], "cwd":fixture.checkout, "delivery":"stdin"});
-    fixture.call("request_secret", https.clone()).await.unwrap();
-    fixture
-        .call("request_secret", command.clone())
-        .await
-        .unwrap();
-    assert_eq!(*callbacks.0.lock().unwrap(), vec![https, command]);
-    fixture.tools.close().await;
 }

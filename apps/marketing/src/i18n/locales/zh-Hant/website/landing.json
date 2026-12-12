@@ -1,0 +1,9 @@
+{
+	"meta_title": "Zuse：開源雲端程式開發代理",
+	"meta_description": "Zuse 是開源的程式開發代理工作區，支援本機與雲端執行。沿用你現有的模型訂閱，隔離每個任務，審查每一處變更。",
+	"schema_parallel": "在同一工作區中執行多個程式開發代理",
+	"schema_environments": "本機和雲端執行環境",
+	"schema_subscriptions": "繼續使用你現有的模型訂閱",
+	"schema_worktrees": "用獨立的 Git worktree 隔離並行任務",
+	"schema_tools": "內建程式碼變更審查、終端、瀏覽器和拉取要求審查"
+}

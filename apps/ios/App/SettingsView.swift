@@ -2,7 +2,7 @@ import SwiftUI
 import ZuseCore
 
 /// Where Contact support writes to.
-let supportAddress = URL(string: "mailto:hi@zuse.sh")!
+let supportAddress = URL(string: "mailto:support@zuse.sh")!
 
 /// The Zuse account: what signing in gives you, or the cloud settings and sign out.
 struct AccountSettingsView: View {
@@ -10,6 +10,9 @@ struct AccountSettingsView: View {
   @State private var signingIn = false
   @State private var refreshing = false
   @State private var confirmSignOut = false
+  @State private var deletingAccount = false
+  @State private var deletionAccepted = false
+  @State private var accountDeleted = false
   var body: some View {
     let account = workspace.account
     List {
@@ -49,6 +52,11 @@ struct AccountSettingsView: View {
           }
           .brandProminentButton()
           .controlSize(.large).buttonBorderShape(.capsule).disabled(signingIn)
+        } footer: {
+          Text(
+            "By signing in you agree to the [terms](\(ZusePages.terms.absoluteString)) and [privacy policy](\(ZusePages.privacy.absoluteString))."
+          )
+          .tint(.primary).frame(maxWidth: .infinity).multilineTextAlignment(.center)
         }
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
@@ -81,6 +89,14 @@ struct AccountSettingsView: View {
               title: "Sign out", icon: "rectangle.portrait.and.arrow.right", destructive: true)
           }
         }
+        Section {
+          Button {
+            deletingAccount = true
+          } label: {
+            SettingsRow(title: "Delete account", icon: "trash", destructive: true)
+          }
+          .accessibilityIdentifier("account-delete")
+        }
       }
     }
     .settingsList()
@@ -93,6 +109,16 @@ struct AccountSettingsView: View {
       Text(
         "Cloud chats and linked computers disappear from this device until you sign in again. Paired computers stay."
       )
+    }
+    .sheet(
+      isPresented: $deletingAccount, onDismiss: { if deletionAccepted { accountDeleted = true } }
+    ) {
+      DeleteAccountView(workspace: workspace) { deletionAccepted = true }
+    }
+    .alert("Your account is being deleted", isPresented: $accountDeleted) {
+      Button("OK") { deletionAccepted = false }
+    } message: {
+      Text("You’re signed out. Clearing your cloud computers can take a little while.")
     }
   }
   private func signIn() {

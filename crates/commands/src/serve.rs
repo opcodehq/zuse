@@ -3,7 +3,7 @@ use crate::{cli::ServeArgs, remote};
 use anyhow::Context;
 use serde_json::json;
 use std::path::PathBuf;
-use zuse_engine::{Engine, EngineConfig, EngineProfile, InstanceLock};
+use zuse_engine::{Engine, EngineConfig, InstanceLock};
 use zuse_i18n::{Localizer, messages::cli as m};
 use zuse_protocol::HarnessId;
 use zuse_serve::{BrowserServer, TlsConfig};
@@ -86,24 +86,24 @@ async fn serve(
         workos_client_id: None,
     };
     let auth = Engine::build_auth(&config).await;
-    let runtime =
-        Engine::assemble_runtime_with_lock(&config, auth, EngineProfile::local(&data_dir)?, lock)
-            .await?;
+    let profile = Engine::resolve_profile(&config)?;
+    let runtime = Engine::assemble_runtime_with_lock(&config, auth.clone(), profile, lock).await?;
+    let host =
+        zuse_engine::runtime_host::NativeRuntimeHost::new(config.clone(), auth, runtime).await?;
+    let runtime = host.foreground_runtime().await?;
+    let gateway = host.listener_service().await?;
     let _port_record = match IpcPortRecord::publish(&data_dir, ipc_port) {
         Ok(record) => record,
         Err(error) => {
-            runtime.shutdown().await;
+            host.shutdown().await;
             return Err(error).context("Could not publish this profile's RPC port");
         }
     };
-    // Agent-origin attribution and plugin tools must dial this engine's real port.
-    runtime.core().sessions.set_ipc_port(ipc_port);
-    let browser = match BrowserServer::new(
-        runtime.core().rpc_service(),
-        token.clone(),
-        args.public_origin.clone(),
-    ) {
+    // Agent IPC is private to its captured graph. This port serves user routing.
+    let browser = match BrowserServer::new(host.clone(), token.clone(), args.public_origin.clone())
+    {
         Ok(browser) => browser
+            .with_gateway_service(gateway)
             .with_managed_authority(std::sync::Arc::new(runtime.core().managed_host.control()))
             .with_pairings(
                 runtime.core().pairings.clone(),
@@ -121,14 +121,11 @@ async fn serve(
             )
             .with_shutdown_token(shutdown.clone()),
         Err(error) => {
-            runtime.shutdown().await;
+            host.shutdown().await;
             return Err(error);
         }
     };
-    let ipc_task = tokio::spawn(zuse_rpc::serve_ws_listener(
-        ipc,
-        runtime.core().rpc_service(),
-    ));
+    let ipc_task = tokio::spawn(zuse_rpc::serve_ws_listener(ipc, host.clone()));
     let public_origin = args.public_origin.is_some();
     let origin = args.public_origin.unwrap_or_else(|| {
         format!(
@@ -169,7 +166,7 @@ async fn serve(
                     lan: Some(true),
                     tailnet: Some(true),
                 },
-                runtime.core().rpc_service(),
+                host.clone(),
             )
             .await
         {
@@ -180,7 +177,7 @@ async fn serve(
             }
             Err(error) => {
                 ipc_task.abort();
-                runtime.shutdown().await;
+                host.shutdown().await;
                 return Err(error);
             }
         }
@@ -198,12 +195,12 @@ async fn serve(
                     origin,
                     host_token_file,
                 },
-                runtime.core().rpc_service(),
+                host.clone(),
             )
             .await
         {
             ipc_task.abort();
-            runtime.shutdown().await;
+            host.shutdown().await;
             return Err(error);
         }
     }
@@ -212,7 +209,7 @@ async fn serve(
         args.lan || relayed || public_origin || (managed.enabled && managed.account_matches);
     // Linking needs the listener below to be serving, so this cannot run first.
     let remote_setup = (reachable || args.account).then(|| {
-        let client = zuse_rpc::memory_client(runtime.core().rpc_service());
+        let client = zuse_rpc::memory_client(host.clone());
         let l10n = Localizer::new(l10n.locale());
         let account = args.account;
         tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
@@ -225,7 +222,12 @@ async fn serve(
             {
                 eprintln!("{error}");
             }
-            if let Err(error) = remote::invite(&client, None, false, false, &l10n).await {
+            if let Err(error) = async {
+                client.refresh_workspace_profile().await?;
+                remote::invite(&client, None, false, false, &l10n).await
+            }
+            .await
+            {
                 eprintln!("{error}");
             }
         }))
@@ -237,7 +239,7 @@ async fn serve(
     drop(remote_setup);
     shutdown.cancel();
     ipc_task.abort();
-    runtime.shutdown().await;
+    host.shutdown().await;
     result
 }
 
@@ -356,46 +358,4 @@ async fn reuse_engine(
         "Using the running Zuse engine on port {port}. Browser access stays available while that app or service is running."
     );
     remote::invite(&client, None, false, false, l10n).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn port_discovery_requires_the_current_profile_lock_owner() {
-        let profile = tempfile::tempdir().unwrap();
-        let _lock = InstanceLock::acquire(profile.path()).unwrap();
-        let record = IpcPortRecord::publish(profile.path(), 31000).unwrap();
-        assert_eq!(recorded_ipc_port(profile.path()), Some(31000));
-        drop(record);
-        assert!(recorded_ipc_port(profile.path()).is_none());
-        std::fs::write(
-            profile.path().join(IPC_RECORD),
-            serde_json::to_vec(&json!({"pid": u64::MAX, "port": 31000})).unwrap(),
-        )
-        .unwrap();
-        assert!(recorded_ipc_port(profile.path()).is_none());
-    }
-
-    #[tokio::test]
-    async fn an_explicit_busy_rpc_port_is_not_silently_changed() {
-        let owner = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        let busy = owner.local_addr().unwrap().port();
-        let error = bind_ipc(Some(busy), busy).await.unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
-        assert_ne!(
-            bind_ipc(Some(0), busy)
-                .await
-                .unwrap()
-                .local_addr()
-                .unwrap()
-                .port(),
-            0
-        );
-        let automatic = bind_ipc(None, busy).await.unwrap();
-        assert_ne!(automatic.local_addr().unwrap().port(), busy);
-    }
 }

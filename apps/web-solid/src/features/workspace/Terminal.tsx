@@ -22,6 +22,26 @@ import { decodeBase64Bytes } from "./util";
 
 const COALESCE_MS = 12;
 const RESIZE_DEBOUNCE_MS = 80;
+const TERMINAL_FONT = '"Geist Mono", ui-monospace, monospace';
+const TERMINAL_FONT_SIZE = 13;
+
+/** Size Chrome really draws `px` text at; its "Minimum font size" setting can raise it above `px`. */
+function renderedFontSize(px: number): number {
+  const probe = document.createElement("span");
+  probe.textContent = "W".repeat(32);
+  probe.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font-kerning:none;font-family:${TERMINAL_FONT}`;
+  document.body.appendChild(probe);
+  const width = (size: number) => {
+    probe.style.fontSize = `${size}px`;
+    return probe.getBoundingClientRect().width;
+  };
+  // A size far above any minimum gives the unclamped width per pixel of font size.
+  const perPx = width(100) / 100;
+  const rendered = perPx > 0 ? width(px) / perPx : px;
+  probe.remove();
+  return rendered >= px ? Math.round(rendered * 10) / 10 : px;
+}
+
 const backoff = (attempt: number) => Math.min(8000, 500 * 2 ** Math.min(attempt, 4));
 
 interface TermTab {
@@ -290,6 +310,34 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
     if (!flushTimer) flushTimer = setTimeout(flush, COALESCE_MS);
   };
 
+  // Output coalescing: a replay arrives as many small frames; one write per animation frame keeps xterm's parser busy less often.
+  // A background tab pauses animation frames while messages still arrive, so a byte limit drains the queue too.
+  const OUTPUT_FLUSH_BYTES = 256 * 1024;
+  let output: Uint8Array[] = [];
+  let outputBytes = 0;
+  let outputFrame: number | undefined;
+  const flushOutput = () => {
+    if (outputFrame !== undefined) cancelAnimationFrame(outputFrame);
+    outputFrame = undefined;
+    if (!output.length) return;
+    const size = output.reduce((n, b) => n + b.length, 0);
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of output) {
+      bytes.set(chunk, at);
+      at += chunk.length;
+    }
+    output = [];
+    outputBytes = 0;
+    term?.write(bytes);
+  };
+  const queueOutput = (bytes: Uint8Array) => {
+    output.push(bytes);
+    outputBytes += bytes.length;
+    if (outputBytes >= OUTPUT_FLUSH_BYTES) flushOutput();
+    else outputFrame ??= requestAnimationFrame(flushOutput);
+  };
+
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
   const sendResize = () => {
     clearTimeout(resizeTimer);
@@ -312,8 +360,8 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
   onSettled(() => {
     const cleanups: (() => void)[] = [];
     term = new XTerm({
-      fontFamily: '"Geist Mono", ui-monospace, monospace',
-      fontSize: 13,
+      fontFamily: TERMINAL_FONT,
+      fontSize: TERMINAL_FONT_SIZE,
       lineHeight: 1.25,
       cursorBlink: true,
       scrollback: 5000,
@@ -324,6 +372,16 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
     fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
+    // xterm measures cells once on open; the web font loads lazily, so measure again when it is ready.
+    void Promise.all([document.fonts.load('13px "Geist Mono"'), document.fonts.load('bold 13px "Geist Mono"')])
+      .then(() => {
+        if (!term) return;
+        // Cells must match the size the browser draws, or glyphs overlap.
+        term.options.fontSize = renderedFontSize(TERMINAL_FONT_SIZE);
+        term.options.fontFamily = `${TERMINAL_FONT} `;
+        refit();
+      })
+      .catch(() => { });
     term.textarea?.setAttribute("aria-label", `Terminal, ${props.tab.title}`);
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
@@ -350,6 +408,7 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
       clearTimeout(flushTimer);
       clearTimeout(resizeTimer);
       flush();
+      flushOutput();
       term?.dispose();
       term = undefined;
     });
@@ -379,6 +438,11 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
     openSession(props.target, key, term?.cols ?? 80, term?.rows ?? 24);
   });
 
+  // The PTY keeps the size from its open request; send the current grid once its id is known.
+  createEffect(() => props.tab.terminalId, (id) => {
+    if (id && term) sendResize();
+  });
+
   createEffect(() => props.tab.error, () => {
     const error = props.tab.error;
     if (error && term) term.write(`\x1b[31m${error}\x1b[0m\r\n`);
@@ -401,9 +465,11 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
             attempt = 0;
             if (event.seq <= lastSeq) return;
             lastSeq = event.seq;
-            if (event.type === "data") term?.write(decodeBase64Bytes(event.data));
-            else {
+            if (event.type === "data") {
+              queueOutput(decodeBase64Bytes(event.data));
+            } else {
               exited = true;
+              flushOutput();
               term?.write(`\r\n\x1b[90m[process exited ${event.exitCode}]\x1b[0m\r\n`);
               updateTab(chatId, key, { exited: event.exitCode });
             }

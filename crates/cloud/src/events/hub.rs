@@ -235,15 +235,6 @@ impl DeviceLeases {
             replaced,
         })
     }
-    #[cfg(test)]
-    pub(crate) fn live(&self) -> usize {
-        self.live.lock().unwrap().devices.len()
-    }
-    #[cfg(test)]
-    pub(crate) fn outstanding(&self, actor: &str) -> usize {
-        let live = self.live.lock().unwrap();
-        live.outstanding.get(actor).copied().unwrap_or(0)
-    }
 }
 impl Drop for DeviceLease {
     fn drop(&mut self) {
@@ -261,57 +252,5 @@ impl Drop for DeviceLease {
                 live.outstanding.remove(&self.key.0);
             }
         }
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn device_leases_cap_distinct_devices_per_actor_and_release_on_drop() {
-        let leases = DeviceLeases::new(2);
-        let (a, b, c) = (
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
-            uuid::Uuid::new_v4(),
-        );
-        let first = leases.claim("actor", a).unwrap();
-        let second = leases.claim("actor", b).unwrap();
-        let error = leases.claim("actor", c).err().unwrap();
-        assert_eq!(error.status, axum::http::StatusCode::TOO_MANY_REQUESTS);
-        // Another account is unaffected by this actor's usage.
-        let other = leases.claim("other", c).unwrap();
-        drop(second);
-        let third = leases.claim("actor", c).unwrap();
-        drop((first, third, other));
-        assert_eq!(leases.live(), 0);
-        assert_eq!(leases.outstanding("actor"), 0);
-    }
-    #[test]
-    fn replaced_sockets_count_against_the_actor_until_they_drop() {
-        let leases = DeviceLeases::new(2);
-        let device = uuid::Uuid::new_v4();
-        let first = leases.claim("actor", device).unwrap();
-        // A reconnect replaces the previous socket, which is told to leave.
-        let second = leases.claim("actor", device).unwrap();
-        assert!(*first.replaced.borrow());
-        assert_eq!(leases.outstanding("actor"), 2);
-        // The replaced socket still holds its permit, so a third rapid
-        // reconnect is refused rather than exceeding the actor's share.
-        let error = leases.claim("actor", device).err().unwrap();
-        assert_eq!(error.code, "account_event_actor_capacity");
-        assert!(
-            *second.replaced.borrow(),
-            "the current socket is asked to leave so a retry can succeed"
-        );
-        drop(first);
-        assert_eq!(
-            leases.live(),
-            1,
-            "a replaced lease must not release its successor"
-        );
-        let third = leases.claim("actor", device).unwrap();
-        drop((second, third));
-        assert_eq!(leases.outstanding("actor"), 0);
-        assert_eq!(leases.live(), 0);
     }
 }

@@ -35,6 +35,9 @@ pub struct TextInput {
     editor: Editor,
     window: AnyWindowHandle,
     light_style: bool,
+    /// Text and placeholder colors that ignore the app theme, for surfaces
+    /// that keep their own palette (the bedtime lock screen is always dark).
+    fixed_colors: Option<(Hsla, Hsla)>,
     single_line_metrics: (f32, f32),
     /// Shell scripts: monospace, and Enter inserts a newline.
     mono: bool,
@@ -74,6 +77,7 @@ impl TextInput {
             window: window.window_handle(),
             light_style: crate::palette::is_light(),
             single_line_metrics: (12., 16.),
+            fixed_colors: None,
             mono: false,
             clipboard_error: None,
             menu: None,
@@ -105,6 +109,7 @@ impl TextInput {
             window: window.window_handle(),
             light_style: crate::palette::is_light(),
             single_line_metrics: (12., 16.),
+            fixed_colors: None,
             mono: false,
             clipboard_error: None,
             menu: None,
@@ -138,6 +143,7 @@ impl TextInput {
             window: window.window_handle(),
             light_style: crate::palette::is_light(),
             single_line_metrics: (12., 16.),
+            fixed_colors: None,
             mono: true,
             clipboard_error: None,
             menu: None,
@@ -163,6 +169,7 @@ impl TextInput {
             window: window.window_handle(),
             light_style: crate::palette::is_light(),
             single_line_metrics: (12., 16.),
+            fixed_colors: None,
             mono: false,
             clipboard_error: None,
             menu: None,
@@ -174,6 +181,32 @@ impl TextInput {
     pub fn proportional(mut self) -> Self {
         self.mono = false;
         self
+    }
+
+    /// Keep these text and placeholder colors whatever the app theme.
+    pub fn with_fixed_colors(mut self, text: Hsla, muted: Hsla, cx: &mut Context<Self>) -> Self {
+        self.fixed_colors = Some((text, muted));
+        self.apply_style(cx);
+        self
+    }
+
+    fn style(&self) -> InputEditorStyle {
+        let mut style = editor_style();
+        if let Some((text, muted)) = self.fixed_colors {
+            style.foreground = text;
+            style.caret = text;
+            style.muted_foreground = muted;
+        }
+        style
+    }
+
+    fn apply_style(&self, cx: &mut Context<Self>) {
+        let style = self.style();
+        match &self.editor {
+            Editor::Single(state) => state.update(cx, |state, _| state.set_editor_style(style)),
+            Editor::Multi(state) => state.update(cx, |state, _| state.set_editor_style(style)),
+            Editor::Code(state) => state.update(cx, |state, _| state.set_editor_style(style)),
+        }
     }
 
     pub fn with_single_line_metrics(mut self, size: f32, line_height: f32) -> Self {
@@ -324,17 +357,7 @@ impl Render for TextInput {
         let light = crate::palette::is_light();
         if self.light_style != light {
             self.light_style = light;
-            match &self.editor {
-                Editor::Single(state) => state.update(cx, |state, _| {
-                    state.set_editor_style(editor_style());
-                }),
-                Editor::Multi(state) => state.update(cx, |state, _| {
-                    state.set_editor_style(editor_style());
-                }),
-                Editor::Code(state) => state.update(cx, |state, _| {
-                    state.set_editor_style(editor_style());
-                }),
-            }
+            self.apply_style(cx);
         }
         div()
             .w_full()
@@ -356,7 +379,10 @@ impl Render for TextInput {
                 Editor::Multi(_) => crate::composer_style::LINE_HEIGHT,
                 Editor::Code(_) => 22.,
             }))
-            .text_color(rgb(crate::shell::TEXT))
+            .text_color(
+                self.fixed_colors
+                    .map_or_else(|| rgb(crate::shell::TEXT).into(), |(text, _)| text),
+            )
             .child(match &self.editor {
                 Editor::Single(state) => state.clone().into_any_element(),
                 Editor::Multi(state) => state.clone().into_any_element(),

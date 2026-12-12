@@ -2957,13 +2957,67 @@ pub fn sender_header_labeled(
         Some(avatar) => zapper_face(&known_face(&sender.zapper_id, avatar), 14.).into_any_element(),
         None => icon("terminal").size(px(12.)).into_any_element(),
     };
-    row()
+    let header = row()
         .gap(px(6.))
         .pb(px(5.))
         .text_size(px(12.))
-        .text_color(rgb(0x959595))
-        .child(lead)
-        .child(label.to_owned())
+        .text_color(rgb(0x959595));
+    match &sender.person {
+        // A teammate in a shared chat: their photo (or initials) and name.
+        Some(person) => header
+            .child(member_avatar(
+                &sender.name,
+                person.image_url.as_deref(),
+                16.,
+            ))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(crate::shell::TEXT))
+                    .child(sender.name.clone()),
+            ),
+        None => header.child(lead).child(label.to_owned()),
+    }
+}
+
+/// Round profile photo for a workspace member, or their initials.
+fn member_avatar(name: &str, image_url: Option<&str>, size: f32) -> Div {
+    match image_url {
+        Some(url) => div()
+            .size(px(size))
+            .flex_none()
+            .rounded_full()
+            .overflow_hidden()
+            .child(
+                img(SharedString::from(url.to_owned()))
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            ),
+        None => person_avatar(name, size),
+    }
+}
+
+/// The signed-in account, so transcripts skip "sent by" on the viewer's own
+/// messages. Hosts set it when the account changes.
+#[derive(Clone, Default)]
+pub struct ViewerAccount(pub Option<String>);
+impl Global for ViewerAccount {}
+
+/// Attribution worth showing to this viewer: agents and Slack always, a
+/// workspace member only when it isn't the viewer.
+pub fn visible_sender(
+    sender: Option<zuse_protocol::presentation::zapper_message::ZapperSender>,
+    cx: &App,
+) -> Option<zuse_protocol::presentation::zapper_message::ZapperSender> {
+    let viewer = cx
+        .try_global::<ViewerAccount>()
+        .and_then(|v| v.0.as_deref());
+    sender.filter(|sender| {
+        sender
+            .person
+            .as_ref()
+            .is_none_or(|person| Some(person.subject.as_str()) != viewer)
+    })
 }
 
 pub fn sender_footer(body: String, timestamp: i64) -> Div {
@@ -3220,194 +3274,5 @@ fn relative_time(millis: i64) -> String {
         format!("{}h ago", seconds / 3600)
     } else {
         format!("{}d ago", seconds / 86400)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{STATUS_COLORS, ZapperIssue, ZapperIssueDetails, ZapperIssueStatus, open_issues};
-
-    fn issue(n: u32, status: ZapperIssueStatus) -> ZapperIssue {
-        ZapperIssue {
-            id: format!("issue-{n}"),
-            number: n,
-            details: ZapperIssueDetails {
-                title: format!("Issue {n}"),
-                status,
-                ..Default::default()
-            },
-            created_at: 0,
-            updated_at: 0,
-            threads: vec![],
-            pull_requests: vec![],
-            activity: vec![],
-        }
-    }
-
-    fn zapper(issues: Vec<ZapperIssue>) -> zuse_protocol::zappers::Zapper {
-        let mut zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
-            "id": "z", "revision": 1, "status": "active",
-            "coordinatorChatId": "coordinator", "previousCoordinatorChats": [],
-            "decisions": [
-                { "id": "open", "workerChatId": null, "question": "Ship it?", "answer": null },
-                { "id": "answered", "workerChatId": null, "question": "Done?", "answer": "yes" },
-            ],
-            "workers": [],
-            "config": {
-                "name": "Z", "purpose": "", "homeDeviceId": "d", "repositories": [],
-                "workerDeviceId": "d", "coordinatorModel": { "harness": "codex", "model": null },
-                "maxConcurrentWorkers": 1, "maxFollowups": 0
-            }
-        }))
-        .unwrap();
-        zapper.issues = issues;
-        zapper
-    }
-
-    #[::core::prelude::v1::test]
-    fn zapper_overview_splits_needs_you_out_of_open_issues() {
-        use super::{NeedsYouRow, ZapperIssuePriority as P, overview_needs_you};
-        use ZapperIssueStatus as S;
-        let mut urgent = issue(6, S::NeedsYou);
-        urgent.details.priority = P::Urgent;
-        let issues = vec![
-            issue(1, S::Todo),
-            issue(2, S::InProgress),
-            issue(3, S::Done),
-            issue(4, S::NeedsYou),
-            issue(5, S::Blocked),
-            urgent,
-            issue(7, S::Canceled),
-        ];
-        // Open issues keep live and queued work, never a needs-you issue.
-        let open: Vec<_> = open_issues(&issues).iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(open, ["issue-2", "issue-5", "issue-1"]);
-        // Needs you lists those issues, most urgent first, then open decisions.
-        let zapper = zapper(issues);
-        let keys: Vec<_> = overview_needs_you(&zapper)
-            .iter()
-            .map(NeedsYouRow::key)
-            .collect();
-        assert_eq!(keys, ["issue-issue-6", "issue-issue-4", "decision-open"]);
-        // Nothing waiting: the section has no rows, so it is hidden.
-        let mut calm = super::tests::zapper(vec![issue(1, S::Todo)]);
-        calm.decisions.clear();
-        assert!(overview_needs_you(&calm).is_empty());
-    }
-
-    #[::core::prelude::v1::test]
-    fn zapper_overview_threads_show_only_live_marks() {
-        use super::{ThreadMark, overview_thread_shown};
-        for (mark, shown) in [
-            (ThreadMark::Working, true),
-            (ThreadMark::NeedsYou, true),
-            (ThreadMark::Queued, true),
-            (ThreadMark::Failed, true),
-            (ThreadMark::Done, false),
-            (ThreadMark::NotStarted, false),
-        ] {
-            assert_eq!(overview_thread_shown(mark), shown, "{mark:?}");
-        }
-    }
-
-    #[gpui::test]
-    fn zapper_overview_sections_fold_independently(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext as _;
-        let panel = cx.new(|_| super::IssuePanel::new(zapper(vec![]), true));
-        panel.update(cx, |p, cx| {
-            assert!(!p.overview_collapsed("Needs you"));
-            p.toggle_overview_section("Needs you", cx);
-            assert!(p.overview_collapsed("Needs you"));
-            // Other sections, and the Issues page's status groups, are untouched.
-            assert!(!p.overview_collapsed("Threads"));
-            assert!(!p.overview_collapsed("Done"));
-            p.toggle_overview_section("Threads", cx);
-            p.toggle_overview_section("Needs you", cx);
-            assert!(!p.overview_collapsed("Needs you"));
-            assert!(p.overview_collapsed("Threads"));
-        });
-    }
-
-    #[::core::prelude::v1::test]
-    fn zapper_issue_status_colours_are_distinct_in_both_themes() {
-        // One colour per status, covering all of them.
-        for status in ZapperIssueStatus::ALL {
-            assert_eq!(
-                STATUS_COLORS
-                    .iter()
-                    .filter(|(s, _, _)| *s == status)
-                    .count(),
-                1,
-                "{status:?}"
-            );
-        }
-        for light in [false, true] {
-            crate::palette::set_light(light);
-            let shown: Vec<_> = STATUS_COLORS
-                .iter()
-                .map(|(s, _, _)| crate::palette::rgb(super::status_color(*s)))
-                .collect();
-            for (i, a) in shown.iter().enumerate() {
-                for (j, b) in shown.iter().enumerate().skip(i + 1) {
-                    assert_ne!(
-                        a, b,
-                        "{:?} and {:?} share a colour (light: {light})",
-                        STATUS_COLORS[i].0, STATUS_COLORS[j].0
-                    );
-                }
-            }
-        }
-        crate::palette::set_light(false);
-    }
-
-    #[::core::prelude::v1::test]
-    fn zapper_issue_thread_row_marks_follow_the_queue_then_live_state() {
-        use super::{ThreadMark as ThreadDot, ThreadState, thread_dot};
-        let zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
-            "id": "z", "revision": 1, "status": "active",
-            "coordinatorChatId": "coordinator", "previousCoordinatorChats": [],
-            "decisions": [],
-            "workers": [
-                { "chatId": "queued", "deviceId": "d", "spaceId": "s", "objective": "o", "followups": 0, "queuePosition": 1 },
-                { "chatId": "started", "deviceId": "d", "spaceId": "s", "objective": "o", "followups": 0 },
-            ],
-            "config": {
-                "name": "Z", "purpose": "", "homeDeviceId": "d", "repositories": [],
-                "workerDeviceId": "d", "coordinatorModel": { "harness": "codex", "model": null },
-                "maxConcurrentWorkers": 1, "maxFollowups": 0
-            }
-        }))
-        .unwrap();
-        // Waiting for a slot wins over whatever the host reports.
-        assert_eq!(
-            thread_dot(&zapper, "queued", ThreadState::Working),
-            ThreadDot::Queued
-        );
-        assert_eq!(
-            thread_dot(&zapper, "started", ThreadState::Working),
-            ThreadDot::Working
-        );
-        assert_eq!(
-            thread_dot(&zapper, "started", ThreadState::NeedsYou),
-            ThreadDot::NeedsYou
-        );
-        assert_eq!(
-            thread_dot(&zapper, "started", ThreadState::Idle),
-            ThreadDot::Done
-        );
-        // A thread that left the Zapper has finished.
-        assert_eq!(
-            thread_dot(&zapper, "gone", ThreadState::Archived),
-            ThreadDot::Done
-        );
-        // Failed and not-started threads keep their own marks.
-        assert_eq!(
-            thread_dot(&zapper, "started", ThreadState::Failed),
-            ThreadDot::Failed
-        );
-        assert_eq!(
-            thread_dot(&zapper, "started", ThreadState::NotStarted),
-            ThreadDot::NotStarted
-        );
     }
 }

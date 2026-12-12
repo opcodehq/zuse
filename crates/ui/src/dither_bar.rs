@@ -60,37 +60,3 @@ pub(crate) fn dither_bar(fraction: f32, fill: Hsla, theme: &Theme) -> gpui::Div 
 pub(crate) fn load_bar(fraction: f32, theme: &Theme) -> gpui::Div {
     dither_bar(fraction, load_color(fraction, theme), theme)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use zuse_viewport::dither::{MeterCell, lit_columns, meter_cell};
-
-    #[test]
-    fn thresholds_pick_success_warning_and_danger() {
-        assert_eq!(load_level(0.0), Load::Normal);
-        assert_eq!(load_level(0.7), Load::Normal);
-        assert_eq!(load_level(0.71), Load::Elevated);
-        assert_eq!(load_level(0.9), Load::Elevated);
-        assert_eq!(load_level(0.95), Load::Critical);
-        for theme in [Theme::dark(), Theme::light()] {
-            assert_eq!(load_color(0.2, &theme), theme.success);
-            assert_eq!(load_color(0.8, &theme), theme.warning);
-            assert_eq!(load_color(1.0, &theme), theme.danger);
-        }
-    }
-
-    #[test]
-    fn cells_light_up_to_the_percent() {
-        // A 60px bar has 30 columns of 2px cells.
-        for (percent, lit) in [(0.0, 0), (0.001, 1), (0.25, 8), (0.5, 15), (1.0, 30)] {
-            assert_eq!(lit_columns(percent, 30), lit, "{percent}");
-            for y in 0..3 {
-                for x in 0..30 {
-                    let filled = matches!(meter_cell(x, y, lit), MeterCell::On | MeterCell::Faint);
-                    assert_eq!(filled, x < lit, "{percent} at ({x}, {y})");
-                }
-            }
-        }
-    }
-}

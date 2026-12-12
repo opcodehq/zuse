@@ -100,6 +100,7 @@ impl GitHubCli {
                         .await?;
                     comments = value["data"]["node"]["comments"].clone();
                 }
+                thread.zuse_finding = zuse_finding(&thread.comments);
                 threads.push(thread);
             }
             cursor = next_cursor(connection, &mut seen)?;
@@ -109,6 +110,15 @@ impl GitHubCli {
         }
         Ok(threads)
     }
+}
+
+/// The Zuse Review finding a thread was posted for: the marker in its first comment, the one
+/// the review wrote. Replies that quote it don't move the thread to another finding.
+fn zuse_finding(comments: &[ChangeRequestComment]) -> Option<String> {
+    comments
+        .first()
+        .and_then(|c| zuse_protocol::code_review::finding_marker(&c.body))
+        .map(str::to_owned)
 }
 
 fn next_cursor(

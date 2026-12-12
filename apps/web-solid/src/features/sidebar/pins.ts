@@ -43,6 +43,14 @@ export type PinChange =
   | { action: "section"; change: SectionChange };
 
 const [store, setStore] = createStore<{ confirmed: PreferencesState | null; queue: PinChange[] }>({ confirmed: null, queue: [] });
+// The queue is also a plain array: a store write is visible to readers only on the next flush, so `pump`
+// reading `store.queue` right after `changePins` wrote it saw an empty queue and sent nothing until the
+// next change. `store.queue` stays for display (`pinnedIds`, `sections`).
+let queue: PinChange[] = [];
+function setQueue(next: PinChange[]) {
+  queue = next;
+  setStore(draft => { draft["queue"] = next; });
+}
 // Whether this connection delivered its preferences yet (the alert gate stays silent until then).
 const [received, setReceived] = createSignal(false);
 let sending = false;
@@ -118,7 +126,8 @@ function forget() {
   sending = false;
   // Nothing confirmed carries over, and writes wait for the new binding's snapshot so they never
   // build on stale or empty state.
-  setStore(draft => { draft["queue"] = []; draft.confirmed = null; });
+  setQueue([]);
+  setStore(draft => { draft.confirmed = null; });
   setReceived(false);
 }
 
@@ -213,7 +222,7 @@ export const preferencesLoaded = () => store.confirmed !== null;
 
 function pump() {
   if (sending) return;
-  const next = store.queue[0];
+  const next = queue[0];
   if (!next) return;
   sending = true;
   const started = gate.token;
@@ -224,17 +233,17 @@ function pump() {
         if (started !== gate.token) return;
         (() => {
           acceptPreferences(reply?.sidebarPreferences, started);
-          setStore(draft => { draft["queue"] = ((queue) => queue.slice(1))(draft["queue"]); });
+          setQueue(queue.slice(1));
         })();
       },
       (error: unknown) => {
         if (started !== gate.token) return;
         if (error instanceof RpcError && error.outcomeUnknown) {
           // Its order relative to later intents is unknown; drop them rather than guess.
-          setStore(draft => { draft["queue"] = []; });
+          setQueue([]);
           toast("Couldn't confirm sidebar changes. Queued edits were cancelled.", "danger");
         } else {
-          setStore(draft => { draft["queue"] = ((queue) => queue.slice(1))(draft["queue"]); });
+          setQueue(queue.slice(1));
           toast(`Couldn't save sidebar changes: ${error instanceof Error ? error.message : String(error)}`, "danger");
         }
       },
@@ -255,7 +264,7 @@ export function changePins(change: PinChange) {
     toast("Still loading your sidebar. Try again in a moment.");
     return;
   }
-  setStore(draft => { draft["queue"] = ((queue) => [...queue, change])(draft["queue"]); });
+  setQueue([...queue, change]);
   pump();
 }
 

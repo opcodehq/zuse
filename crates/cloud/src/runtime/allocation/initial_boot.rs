@@ -55,7 +55,7 @@ pub(super) fn verified_create_source(
     source: &str,
     name: &str,
 ) -> Option<crate::providers::contract::VerifiedCreateSource> {
-    (request.provider == zuse_protocol::cloud_computers::ProviderId::Boat
+    (crate::providers::manifest::manifest(request.provider).guest_start()
         && request.valid()
         && row["request_config"]["rustPositiveCreateReceipt"]
             == positive_create_source(request, source, name))

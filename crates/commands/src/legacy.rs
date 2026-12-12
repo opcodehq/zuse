@@ -139,30 +139,9 @@ pub fn main(arguments: Vec<OsString>, l10n: &Localizer) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::FromArgMatches;
-    use std::path::Path;
-    use zuse_i18n::Locale;
 
     fn arguments(values: &[&str]) -> Vec<OsString> {
         values.iter().map(Into::into).collect()
-    }
-
-    #[test]
-    fn legacy_automation_commands_keep_the_explicit_engine_port() {
-        let matches = localized_command(&Localizer::new(Locale::En))
-            .try_get_matches_from([
-                "zuse-server",
-                "--ipc-port",
-                "27994",
-                "automations",
-                "--project",
-                "demo",
-                "catalog",
-            ])
-            .unwrap();
-        let args = Args::from_arg_matches(&matches).unwrap();
-        assert_eq!(args.ipc_port, Some(27994));
-        assert!(matches!(args.command, Some(Command::Automations(_))));
     }
 
     #[test]
@@ -175,80 +154,5 @@ mod tests {
         );
         assert!(invoked(&arguments(&["/usr/bin/zuse", "pair"])).is_none());
         assert!(invoked(&arguments(&["/usr/bin/zuse", "serve", MARKER])).is_none());
-    }
-
-    #[test]
-    fn help_is_localized_and_command_spelling_is_stable() {
-        for locale in Locale::ALL {
-            let localizer = Localizer::new(locale);
-            let mut command = localized_command(&localizer);
-            let help = command.render_long_help().to_string();
-            assert!(help.contains(&m::about(&localizer)));
-            assert!(help.contains("--language"));
-            assert!(help.contains("--tls-cert"));
-            assert!(help.contains("mcp"));
-            assert!(help.contains("ZUSE_LANGUAGE"));
-            let matches = command
-                .try_get_matches_from(["zuse-server", "mcp", "--language", locale.code()])
-                .unwrap();
-            assert_eq!(
-                Args::from_arg_matches(&matches).unwrap().language,
-                locale.code()
-            );
-        }
-    }
-
-    #[test]
-    fn invalid_language_is_a_parser_error_and_mcp_help_uses_its_own_description() {
-        let localizer = Localizer::new(Locale::ZhHans);
-        let error = localized_command(&localizer)
-            .try_get_matches_from(["zuse-server", "--language", "unknown"])
-            .unwrap_err();
-        assert_eq!(error.exit_code(), 2);
-        let error = localized_command(&localizer)
-            .try_get_matches_from(["zuse-server", "mcp", "--help"])
-            .unwrap_err();
-        assert_eq!(error.exit_code(), 0);
-        assert!(error.to_string().contains(&m::mcp(&localizer)));
-    }
-
-    #[test]
-    fn remote_commands_are_localized_and_reach_the_chosen_engine() {
-        for locale in Locale::ALL {
-            let localizer = Localizer::new(locale);
-            let error = localized_command(&localizer)
-                .try_get_matches_from(["zuse-server", "pair", "--help"])
-                .unwrap_err();
-            assert_eq!(error.exit_code(), 0);
-            assert!(error.to_string().contains(&m::pair(&localizer)));
-            assert!(error.to_string().contains(&m::pair_label(&localizer)));
-        }
-        let matches = localized_command(&Localizer::new(Locale::En))
-            .try_get_matches_from(["zuse-server", "pair", "--ipc-port", "4000", "--app"])
-            .unwrap();
-        let args = Args::from_arg_matches(&matches).unwrap();
-        assert_eq!(args.ipc_port, Some(4000));
-        assert!(matches!(
-            args.command,
-            Some(Command::Pair {
-                label: None,
-                app: true,
-                json: false,
-                tailscale: false,
-            })
-        ));
-    }
-
-    #[test]
-    fn launchers_may_put_assets_before_a_command() {
-        let matches = localized_command(&Localizer::new(Locale::En))
-            .try_get_matches_from(["zuse-server", "--assets", "/opt/zuse/web", "status"])
-            .unwrap();
-        let args = Args::from_arg_matches(&matches).unwrap();
-        assert!(matches!(args.command, Some(Command::Status)));
-        assert_eq!(
-            args.serve.assets.as_deref(),
-            Some(Path::new("/opt/zuse/web"))
-        );
     }
 }

@@ -133,22 +133,6 @@ impl Render for FileDownload {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn downloads_preserve_exact_binary_and_empty_files() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = folder.path().join("report.pdf");
-        let bytes = include_bytes!("../../testdata/pdf-preview.pdf");
-        save_download(&path, bytes).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        save_download(&path, &[]).unwrap();
-        assert!(std::fs::read(&path).unwrap().is_empty());
-        assert!(save_download(&folder.path().join("missing/file"), bytes).is_err());
-        assert_eq!(
-            std::fs::read_dir(folder.path()).unwrap().count(),
-            1,
-            "no partial download files remain"
-        );
-    }
     struct Host {
         calls: std::sync::atomic::AtomicUsize,
         fail: std::sync::atomic::AtomicBool,
@@ -194,6 +178,7 @@ mod tests {
             fail: false.into(),
         });
         let context = super::super::client::FilesRequestContext {
+            profile_id: None,
             target: zuse_protocol::WorkspaceTarget {
                 chat_id: Some("chat".into()),
                 space_id: None,

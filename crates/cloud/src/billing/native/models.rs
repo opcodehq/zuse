@@ -12,6 +12,9 @@ pub struct ModelReservation {
     pub model: String,
     pub estimate_micros: i64,
 }
+/// Unverified model usage expires without a customer debit.
+pub const MODEL_HOLD_MS: i64 = 3_600_000;
+
 fn amount(micros: i64) -> Result<String, ApiError> {
     if !(0..=9_007_199_254_740_991).contains(&micros) {
         return Err(ApiError::bad_request("invalid_model_cost"));
@@ -30,11 +33,6 @@ impl BillingControl {
         total_micros: i64,
     ) -> Result<(), ApiError> {
         amount(total_micros)?;
-        self.settle_compute_credits(owner).await?;
-        let pending: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_compute_charges WHERE account_id=$1 AND state IN ('pending','reconciliation'))").bind(owner).fetch_one(&self.pool).await?;
-        if pending {
-            return Err(ApiError::forbidden("shared_credit_exhausted"));
-        }
         self.drive_model_request(owner, request).await?;
         let mut tx = self.owned_transaction(owner).await?;
         let row: Value = sqlx::query_scalar("SELECT to_jsonb(r) FROM zuse_brokeboy_model_requests r WHERE account_id=$1 AND request_id=$2 FOR UPDATE").bind(owner).bind(request).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("model_request_not_found"))?;
@@ -68,17 +66,14 @@ impl BillingControl {
         {
             return Err(ApiError::bad_request("invalid_model_reservation"));
         }
+        self.require_workspace_capability(owner, "hosted-models", now)
+            .await?;
         amount(request.estimate_micros)?;
         self.native_for(owner)
             .await?
             .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
-        self.settle_compute_credits(owner).await?;
-        let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_compute_charges WHERE account_id=$1 AND state IN ('pending','reconciliation'))").bind(owner).fetch_one(&self.pool).await?;
-        if pending {
-            return Err(ApiError::forbidden("shared_credit_exhausted"));
-        }
         let mut tx = self.owned_transaction(owner).await?;
-        sqlx::query("INSERT INTO zuse_brokeboy_model_requests(account_id,request_id,chat_id,model,estimate_micros,held_micros,state,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$5,'reserving',$6,$7) ON CONFLICT DO NOTHING").bind(owner).bind(&request.request_id).bind(&request.chat_id).bind(&request.model).bind(request.estimate_micros).bind(now).bind(now.checked_add(3_600_000).ok_or_else(||ApiError::bad_request("invalid_model_reservation"))?).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO zuse_brokeboy_model_requests(account_id,request_id,chat_id,model,estimate_micros,held_micros,state,created_at,expires_at) VALUES($1,$2,$3,$4,$5,$5,'reserving',$6,$7) ON CONFLICT DO NOTHING").bind(owner).bind(&request.request_id).bind(&request.chat_id).bind(&request.model).bind(request.estimate_micros).bind(now).bind(now.checked_add(MODEL_HOLD_MS).ok_or_else(||ApiError::bad_request("invalid_model_reservation"))?).execute(&mut *tx).await?;
         let row: Value = sqlx::query_scalar("SELECT to_jsonb(r) FROM zuse_brokeboy_model_requests r WHERE account_id=$1 AND request_id=$2 FOR UPDATE").bind(owner).bind(&request.request_id).fetch_one(&mut *tx).await?;
         if row["chat_id"] != request.chat_id
             || row["model"] != request.model
@@ -107,7 +102,7 @@ impl BillingControl {
         self.finish_model_request(owner, request, Some(actual_micros))
             .await
     }
-    /// Release only when the provider did no billable work; partial work must settle actuals.
+    /// Release unused funding or waive unverified work when its billing window closes.
     pub async fn release_hosted_model(&self, owner: &str, request: &str) -> Result<(), ApiError> {
         self.finish_model_request(owner, request, None).await
     }
@@ -123,6 +118,24 @@ impl BillingControl {
         self.drive_model_request(owner, request).await?;
         let mut tx = self.owned_transaction(owner).await?;
         let row: Value = sqlx::query_scalar("SELECT to_jsonb(r) FROM zuse_brokeboy_model_requests r WHERE account_id=$1 AND request_id=$2 FOR UPDATE").bind(owner).bind(request).fetch_optional(&mut *tx).await?.ok_or_else(||ApiError::not_found("model_request_not_found"))?;
+        let state = text(&row, "state")?;
+        if actual.is_some() && matches!(state, "released" | "failed" | "estimated") {
+            return Err(ApiError::conflict("model_billing_window_closed"));
+        }
+        if (matches!(state, "held" | "reconciliation")
+            && row["expires_at"].as_i64().unwrap_or(0) <= chrono::Utc::now().timestamp_millis())
+            || (actual.is_none() && state == "failed" && row["reservation_id"].is_null())
+        {
+            sqlx::query("UPDATE zuse_brokeboy_model_requests SET state=$3,actual_micros=NULL WHERE account_id=$1 AND request_id=$2")
+                .bind(owner).bind(request).bind(if state=="failed" {"released"} else {"releasing"}).execute(&mut *tx).await?;
+            tx.commit().await?;
+            self.drive_model_request(owner, request).await?;
+            return if actual.is_some() {
+                Err(ApiError::conflict("model_billing_window_closed"))
+            } else {
+                Ok(())
+            };
+        }
         let desired = if actual.is_some() {
             "settling"
         } else {
@@ -136,7 +149,7 @@ impl BillingControl {
         if row["state"] == "reconciliation" {
             return Err(ApiError::conflict("model_cost_reconciliation_required"));
         }
-        if row["state"] != "held" && !(row["state"] == "estimated" && actual.is_some()) {
+        if row["state"] != "held" {
             if (row["state"] != desired && row["state"] != finished)
                 || row["actual_micros"] != json!(actual)
             {
@@ -178,6 +191,7 @@ impl BillingControl {
         {
             let status = reservation["status"].as_str().unwrap_or_default();
             let state = match status {
+                "expired" | "released" => "released",
                 "settled" => "estimated",
                 "reconciliation" => "reconciliation",
                 _ => continue,
@@ -203,7 +217,7 @@ impl BillingControl {
                 tx.commit().await?;
                 return Err(ApiError::conflict("model_reservation_expired"));
             }
-            let result = match native.engine.call("reservations.create", json!({"customerId":owner,"feature":CREDIT_WALLET,"amount":amount(row["estimate_micros"].as_i64().unwrap_or(-1))?,"expiresAt":row["expires_at"],"onExpiry":"settle_estimate","idempotencyKey":key(request,"reserve")})).await {
+            let result = match native.engine.call("reservations.create", json!({"customerId":owner,"feature":CREDIT_WALLET,"amount":amount(row["estimate_micros"].as_i64().unwrap_or(-1))?,"expiresAt":row["expires_at"],"onExpiry":"release","idempotencyKey":key(request,"reserve")})).await {
                 Ok(result)=>result,
                 Err(error) if error.code=="insufficient_balance" => {
                     sqlx::query("UPDATE zuse_brokeboy_model_requests SET state='failed' WHERE account_id=$1 AND request_id=$2").bind(owner).bind(request).execute(&mut *tx).await?;
@@ -229,6 +243,30 @@ impl BillingControl {
             }
             sqlx::query("UPDATE zuse_brokeboy_model_requests SET state='held',held_micros=$3,increase_target_micros=NULL WHERE account_id=$1 AND request_id=$2").bind(owner).bind(request).bind(target).execute(&mut *tx).await?;
         } else if matches!(state, "settling" | "releasing") {
+            // Expiry is an independent wallet fence, including across worker outages.
+            // Only replay an already committed debit after the settlement deadline.
+            if state == "settling"
+                && row["expires_at"].as_i64().unwrap_or(0) <= chrono::Utc::now().timestamp_millis()
+            {
+                let reservations = native
+                    .engine
+                    .call("reservations.list", json!({"customerId":owner}))
+                    .await
+                    .map_err(failure)?;
+                let reservation = reservations
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|r| r["id"] == row["reservation_id"]))
+                    .ok_or_else(|| ApiError::unavailable("model_reservation_not_found"))?;
+                if reservation["status"] != "settled" {
+                    let released = native.engine.call("reservations.release",json!({"customerId":owner,"reservationId":row["reservation_id"],"idempotencyKey":key(request,"release")})).await.map_err(failure)?;
+                    if !matches!(released["status"].as_str(), Some("expired" | "released")) {
+                        return Err(ApiError::conflict("model_cost_reconciliation_required"));
+                    }
+                    sqlx::query("UPDATE zuse_brokeboy_model_requests SET state='released',actual_micros=NULL WHERE account_id=$1 AND request_id=$2").bind(owner).bind(request).execute(&mut *tx).await?;
+                    tx.commit().await?;
+                    return Err(ApiError::conflict("model_billing_window_closed"));
+                }
+            }
             let mut input = json!({"customerId":owner,"reservationId":row["reservation_id"],"idempotencyKey":key(request,if state=="settling" {"settle"} else {"release"})});
             if state == "settling" {
                 input["amount"] = json!(amount(row["actual_micros"].as_i64().unwrap_or(-1))?);
@@ -245,6 +283,9 @@ impl BillingControl {
                 )
                 .await
                 .map_err(failure)?;
+            if state == "releasing" && result["status"] == "settled" {
+                return Err(ApiError::conflict("model_already_charged"));
+            }
             // Late/uncovered actuals remain visible for reconciliation; never call them settled.
             if result["status"] == "reconciliation" {
                 sqlx::query("UPDATE zuse_brokeboy_model_requests SET state='reconciliation' WHERE account_id=$1 AND request_id=$2").bind(owner).bind(request).execute(&mut *tx).await?;
@@ -254,11 +295,23 @@ impl BillingControl {
             sqlx::query("UPDATE zuse_brokeboy_model_requests SET state=$3 WHERE account_id=$1 AND request_id=$2").bind(owner).bind(request).bind(if state=="settling" {"settled"} else {"released"}).execute(&mut *tx).await?;
         }
         tx.commit().await?;
-        self.sync_credit_capacity(owner).await?;
         Ok(())
     }
 }
 impl Store {
+    /// False means a delayed admission has not created a reservation yet.
+    pub(crate) async fn try_release_hosted_model(
+        &self,
+        owner: &str,
+        request: &str,
+    ) -> Result<bool, ApiError> {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_model_requests WHERE account_id=$1 AND request_id=$2)").bind(owner).bind(request).fetch_one(&self.pool).await?;
+        if !exists {
+            return Ok(false);
+        }
+        self.release_hosted_model(owner, request).await?;
+        Ok(true)
+    }
     pub async fn hosted_model_usage(
         &self,
         owner: &str,
@@ -277,7 +330,7 @@ impl Store {
             .await?
             .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
         let limit = limit.clamp(1, 100);
-        let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('requestId',request_id,'chatId',chat_id,'model',model,'estimateMicros',estimate_micros,'actualMicros',actual_micros,'state',state,'createdAt',created_at,'expiresAt',expires_at) FROM zuse_brokeboy_model_requests WHERE account_id=$1 AND ($2::text IS NULL OR request_id>$2) ORDER BY request_id LIMIT $3").bind(owner).bind(cursor).bind((limit+1) as i64).fetch_all(&control.pool).await?;
+        let rows:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('requestId',m.request_id,'chatId',m.chat_id,'workspaceId',CASE WHEN m.account_id LIKE 'organization:%' THEN substr(m.account_id,14) ELSE NULL END,'creatorUserId',w.request_config#>>'{sharingPolicy,creatorSubject}','creatorMembershipId',w.request_config#>>'{sharingPolicy,creatorMembershipId}','model',m.model,'estimateMicros',m.estimate_micros,'actualMicros',m.actual_micros,'state',m.state,'createdAt',m.created_at,'expiresAt',m.expires_at) FROM zuse_brokeboy_model_requests m LEFT JOIN api_cloud_workspaces w ON w.account_id=m.account_id AND w.workspace_id=m.chat_id WHERE m.account_id=$1 AND ($2::text IS NULL OR m.request_id>$2) ORDER BY m.request_id LIMIT $3").bind(owner).bind(cursor).bind((limit+1) as i64).fetch_all(&control.pool).await?;
         let next = if rows.len() > limit {
             rows[limit - 1]["requestId"].clone()
         } else {

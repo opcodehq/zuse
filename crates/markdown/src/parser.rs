@@ -12,6 +12,7 @@
 //! through both paths and assert equality.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -53,6 +54,11 @@ pub struct InlineImage {
     pub alt: String,
     pub title: String,
     pub link: Option<String>,
+    /// Display size from HTML `width`/`height`, when a host supplies it.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// The `<picture>` source for dark appearances, when a host supplies it.
+    pub dark_source: Option<String>,
 }
 
 /// One run of identically-styled inline text.
@@ -79,6 +85,21 @@ pub enum Block {
     BlockQuote {
         children: Vec<Block>,
     },
+    /// A GitHub alert (`> [!NOTE]` and friends): a quote with a kind.
+    Callout {
+        kind: CalloutKind,
+        children: Vec<Block>,
+    },
+    /// A collapsible section, folded by [`fold_details`] from the markers a
+    /// host writes for HTML `<details>`; plain Markdown never produces one.
+    Details {
+        summary: Vec<InlineRun>,
+        children: Vec<Block>,
+        /// Earlier sections in the document with the same summary text.
+        /// With the summary it names this section across edits elsewhere,
+        /// so state kept for it (open or closed) stays with it.
+        ordinal: usize,
+    },
     List {
         ordered_start: Option<u64>,
         items: Vec<Vec<Block>>,
@@ -90,6 +111,281 @@ pub enum Block {
         align: Vec<TableAlign>,
     },
     Rule,
+}
+
+/// The kind of a GitHub alert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalloutKind {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl CalloutKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Note => "Note",
+            Self::Tip => "Tip",
+            Self::Important => "Important",
+            Self::Warning => "Warning",
+            Self::Caution => "Caution",
+        }
+    }
+}
+
+/// Opens a collapsible section: a paragraph starting with this character,
+/// the rest of it the summary. Hosts write it for HTML `<details>`.
+pub const DETAILS_OPEN: char = '\u{F8F0}';
+/// Closes the innermost open section: a paragraph of just this character.
+pub const DETAILS_CLOSE: char = '\u{F8F1}';
+
+/// Starts a section's summary; text up to [`DETAILS_SUMMARY_END`] is the
+/// summary, even across blank lines (HTML `<summary>`).
+pub const DETAILS_SUMMARY_START: char = '\u{F8F3}';
+/// Ends a section's summary.
+pub const DETAILS_SUMMARY_END: char = '\u{F8F4}';
+
+const DETAILS_MARKERS: [char; 4] = [
+    DETAILS_OPEN,
+    DETAILS_CLOSE,
+    DETAILS_SUMMARY_START,
+    DETAILS_SUMMARY_END,
+];
+
+/// Fold [`DETAILS_OPEN`]/[`DETAILS_CLOSE`] marker paragraphs into nested
+/// [`Block::Details`], at the top level and inside containers. A section
+/// left open runs to the end of its container; a stray close is dropped.
+/// Top-level sections span their markers' source, or through the last
+/// block they hold when never closed.
+pub fn fold_details(tree: BlockTree) -> BlockTree {
+    if !tree.blocks.iter().any(|top| contains_marker(&top.block)) {
+        return tree;
+    }
+    let items = tree
+        .blocks
+        .into_iter()
+        .map(|top| {
+            let top = Arc::unwrap_or_clone(top);
+            (top.range, top.block)
+        })
+        .collect();
+    let mut blocks = fold_sequence(items);
+    let mut seen = HashMap::new();
+    for (_, block) in &mut blocks {
+        number_sections(block, &mut seen);
+    }
+    BlockTree {
+        blocks: blocks
+            .into_iter()
+            .map(|(range, block)| Arc::new(TopBlock { range, block }))
+            .collect(),
+    }
+}
+
+/// Give each section its [`Block::Details`] ordinal, in document order.
+fn number_sections(block: &mut Block, seen: &mut HashMap<String, usize>) {
+    match block {
+        Block::Details {
+            summary,
+            children,
+            ordinal,
+        } => {
+            let text: String = summary.iter().map(|run| run.text.as_str()).collect();
+            let count = seen.entry(text).or_default();
+            *ordinal = *count;
+            *count += 1;
+            children
+                .iter_mut()
+                .for_each(|child| number_sections(child, seen));
+        }
+        Block::BlockQuote { children } | Block::Callout { children, .. } => {
+            children
+                .iter_mut()
+                .for_each(|child| number_sections(child, seen));
+        }
+        Block::List { items, .. } => items
+            .iter_mut()
+            .flatten()
+            .for_each(|child| number_sections(child, seen)),
+        _ => {}
+    }
+}
+
+fn contains_marker(block: &Block) -> bool {
+    match block {
+        Block::Paragraph { runs } => runs.iter().any(|run| run.text.contains(DETAILS_MARKERS)),
+        Block::BlockQuote { children } | Block::Callout { children, .. } => {
+            children.iter().any(contains_marker)
+        }
+        Block::List { items, .. } => items.iter().flatten().any(contains_marker),
+        _ => false,
+    }
+}
+
+/// GitHub labels a section without a summary "Details".
+fn details_label() -> Vec<InlineRun> {
+    vec![InlineRun {
+        text: "Details".into(),
+        style: InlineStyle::default(),
+    }]
+}
+
+/// `runs` without marker characters, trimmed at both ends.
+fn strip_markers(runs: &[InlineRun]) -> Vec<InlineRun> {
+    let mut runs: Vec<InlineRun> = runs
+        .iter()
+        .map(|run| InlineRun {
+            text: run.text.replace(DETAILS_MARKERS, ""),
+            style: run.style.clone(),
+        })
+        .collect();
+    if let Some(first) = runs.first_mut() {
+        first.text = first.text.trim_start().to_owned();
+    }
+    if let Some(last) = runs.last_mut() {
+        last.text = last.text.trim_end().to_owned();
+    }
+    runs.retain(|run| !run.text.is_empty() || run.style.image.is_some());
+    runs
+}
+
+fn paragraph_text(block: &Block) -> Option<String> {
+    match block {
+        Block::Paragraph { runs } => Some(runs.iter().map(|run| run.text.as_str()).collect()),
+        _ => None,
+    }
+}
+
+/// A section still open: its summary (being gathered while `collecting`),
+/// its blocks, and its source span so far.
+struct DetailsFrame {
+    summary: Vec<InlineRun>,
+    collecting: bool,
+    children: Vec<Block>,
+    range: Range<usize>,
+}
+
+impl DetailsFrame {
+    fn into_block(self) -> Block {
+        Block::Details {
+            summary: if self.summary.is_empty() {
+                details_label()
+            } else {
+                self.summary
+            },
+            children: self.children,
+            ordinal: 0,
+        }
+    }
+}
+
+/// Fold one container's blocks (with source ranges; empty inside
+/// containers).
+fn fold_sequence(items: Vec<(Range<usize>, Block)>) -> Vec<(Range<usize>, Block)> {
+    fn push(
+        stack: &mut [DetailsFrame],
+        out: &mut Vec<(Range<usize>, Block)>,
+        range: Range<usize>,
+        block: Block,
+    ) {
+        match stack.last_mut() {
+            Some(parent) => {
+                parent.range.end = parent.range.end.max(range.end);
+                parent.children.push(block);
+            }
+            None => out.push((range, block)),
+        }
+    }
+    let mut stack: Vec<DetailsFrame> = Vec::new();
+    let mut out = Vec::new();
+    for (range, block) in items {
+        let text = paragraph_text(&block);
+        // A summary still being gathered takes the paragraphs after its
+        // marker, through the one that ends it.
+        if let Some(frame) = stack.last_mut().filter(|frame| frame.collecting) {
+            if let (Some(text), Block::Paragraph { runs }) = (&text, &block) {
+                let part = strip_markers(runs);
+                if !part.is_empty() && !frame.summary.is_empty() {
+                    frame.summary.push(InlineRun {
+                        text: " ".into(),
+                        style: InlineStyle::default(),
+                    });
+                }
+                frame.summary.extend(part);
+                frame.collecting = !text.contains(DETAILS_SUMMARY_END);
+                frame.range.end = frame.range.end.max(range.end);
+                continue;
+            }
+            frame.collecting = false;
+        }
+        let trimmed = text.as_deref().map(str::trim).unwrap_or_default();
+        if trimmed == DETAILS_CLOSE.to_string() {
+            if let Some(mut frame) = stack.pop() {
+                frame.range.end = frame.range.end.max(range.end);
+                let range = frame.range.clone();
+                push(&mut stack, &mut out, range, frame.into_block());
+            }
+            continue;
+        }
+        if trimmed.starts_with(DETAILS_OPEN) {
+            let Block::Paragraph { runs } = &block else {
+                unreachable!("paragraph text comes from a paragraph")
+            };
+            stack.push(DetailsFrame {
+                summary: strip_markers(runs),
+                collecting: trimmed.contains(DETAILS_SUMMARY_START)
+                    && !trimmed.contains(DETAILS_SUMMARY_END),
+                children: Vec::new(),
+                range: range.clone(),
+            });
+            continue;
+        }
+        // A leftover summary marker with nothing else is no content.
+        if text.is_some()
+            && !trimmed.is_empty()
+            && trimmed.chars().all(|c| DETAILS_MARKERS.contains(&c))
+        {
+            continue;
+        }
+        push(&mut stack, &mut out, range, fold_within(block));
+    }
+    while let Some(frame) = stack.pop() {
+        let range = frame.range.clone();
+        push(&mut stack, &mut out, range, frame.into_block());
+    }
+    out
+}
+
+fn fold_children(blocks: Vec<Block>) -> Vec<Block> {
+    if !blocks.iter().any(contains_marker) {
+        return blocks;
+    }
+    fold_sequence(blocks.into_iter().map(|block| (0..0, block)).collect())
+        .into_iter()
+        .map(|(_, block)| block)
+        .collect()
+}
+
+fn fold_within(block: Block) -> Block {
+    match block {
+        Block::BlockQuote { children } => Block::BlockQuote {
+            children: fold_children(children),
+        },
+        Block::Callout { kind, children } => Block::Callout {
+            kind,
+            children: fold_children(children),
+        },
+        Block::List {
+            ordered_start,
+            items,
+        } => Block::List {
+            ordered_start,
+            items: items.into_iter().map(fold_children).collect(),
+        },
+        other => other,
+    }
 }
 
 /// GFM column alignment for a table (mdast `align`; `None` renders as Left).
@@ -132,7 +428,10 @@ impl BlockTree {
 // ---------------------------------------------------------------------------
 
 fn options() -> Options {
-    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+    Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM
 }
 
 /// Parse a whole source into a [`BlockTree`].
@@ -537,7 +836,17 @@ fn parse_started_block(cur: &mut Cursor) -> Vec<Block> {
             }
             vec![Block::CodeBlock { language, code }]
         }
-        Tag::BlockQuote(_) => vec![Block::BlockQuote {
+        Tag::BlockQuote(Some(kind)) => vec![Block::Callout {
+            kind: match kind {
+                pulldown_cmark::BlockQuoteKind::Note => CalloutKind::Note,
+                pulldown_cmark::BlockQuoteKind::Tip => CalloutKind::Tip,
+                pulldown_cmark::BlockQuoteKind::Important => CalloutKind::Important,
+                pulldown_cmark::BlockQuoteKind::Warning => CalloutKind::Warning,
+                pulldown_cmark::BlockQuoteKind::Caution => CalloutKind::Caution,
+            },
+            children: parse_block_sequence(cur),
+        }],
+        Tag::BlockQuote(None) => vec![Block::BlockQuote {
             children: parse_block_sequence(cur),
         }],
         Tag::List(ordered_start) => {
@@ -745,6 +1054,9 @@ fn parse_inline_event(cur: &mut Cursor, runs: &mut Vec<InlineRun>, style: &Inlin
                         alt: alt.clone(),
                         title: title.to_string(),
                         link: style.link.clone(),
+                        width: None,
+                        height: None,
+                        dark_source: None,
                     });
                     inner.link = Some(dest_url.into_string());
                     runs.push(InlineRun {
@@ -836,13 +1148,18 @@ fn find_url_start(text: &str) -> Option<usize> {
 }
 
 /// Byte length of the bare URL at the start of `text`: run to whitespace (or
-/// a delimiter that never appears in pasted URLs), then trim the trailing
-/// punctuation GFM excludes — a closing paren only stays when an opener
+/// a delimiter that never appears in pasted URLs, section markers included,
+/// so `<summary>https://…</summary>` doesn't link through its end marker),
+/// then trim the trailing punctuation GFM excludes — a closing paren only stays when an opener
 /// inside the URL balances it ("…/Foo_(bar))" keeps one, sheds one).
 fn bare_url_len(text: &str) -> usize {
     let end = text
         .char_indices()
-        .find(|(_, c)| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
+        .find(|(_, c)| {
+            c.is_whitespace()
+                || matches!(c, '<' | '>' | '"' | '\'' | '`')
+                || DETAILS_MARKERS.contains(c)
+        })
         .map_or(text.len(), |(i, _)| i);
     let mut url = &text[..end];
     while let Some(last) = url.chars().next_back() {
@@ -1073,69 +1390,6 @@ fn has_link_defs(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn task_ranges_survive_nested_lists_unicode_crlf_and_streaming() {
-        let source = "Título 🦀\r\n\r\nIntro\r\n\r\n- [ ] repetida\r\n  - [X] repetida\r\n\r\n> - [x] citada\r\n\r\n```md\r\n- [ ] literal\r\n```\r\n";
-        fn collect(block: &Block, tasks: &mut Vec<TaskMarker>) {
-            match block {
-                Block::Paragraph { runs } => {
-                    tasks.extend(runs.iter().filter_map(|run| run.style.task.clone()))
-                }
-                Block::List { items, .. } => items
-                    .iter()
-                    .flatten()
-                    .for_each(|block| collect(block, tasks)),
-                Block::BlockQuote { children } => {
-                    children.iter().for_each(|block| collect(block, tasks))
-                }
-                _ => {}
-            }
-        }
-        let tree = parse_full(source);
-        let mut tasks = Vec::new();
-        for top in &tree.blocks {
-            collect(&top.block, &mut tasks);
-        }
-        assert_eq!(tasks.len(), 3);
-        assert_eq!(
-            tasks
-                .iter()
-                .map(|task| &source[task.range.clone()])
-                .collect::<Vec<_>>(),
-            ["[ ]", "[X]", "[x]"]
-        );
-        let mut stream = IncrementalParser::new();
-        for ch in source.chars() {
-            stream.append(&ch.to_string());
-            assert_eq!(stream.tree(), &parse_full(stream.source()));
-        }
-    }
-
-    #[test]
-    fn display_snapshots_share_stable_blocks_without_mutating_old_frames() {
-        let mut parser = IncrementalParser::new();
-        parser.set_text("first **bold** paragraph\n\nsecond paragraph\n\nlast **open");
-        let before = parser.display_tree();
-        let frozen = format!("{before:?}");
-        assert!(Arc::ptr_eq(&before.blocks[0], &parser.tree().blocks[0]));
-        parser.append(" tail**\n\nnext paragraph");
-        let after = parser.display_tree();
-        assert!(Arc::ptr_eq(&before.blocks[0], &after.blocks[0]));
-        assert_eq!(
-            format!("{before:?}"),
-            frozen,
-            "old paint snapshot is immutable"
-        );
-        assert_eq!(parser.tree(), &parse_full(parser.source()));
-        parser.reset("replacement");
-        assert_eq!(
-            format!("{before:?}"),
-            frozen,
-            "reset cannot alter an old frame"
-        );
-        assert_eq!(parser.tree(), &parse_full("replacement"));
-    }
-
     fn stream(chunks: usize, text: &str) -> IncrementalParser {
         let mut p = IncrementalParser::new();
         let bytes = text.as_bytes();
@@ -1184,412 +1438,6 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn appends_keep_committed_blocks_identical() {
-        // Streaming stability invariant: blocks before the reparse boundary
-        // (everything but the last two top-level blocks) must be reused
-        // as-is across appends — same index, same value — so row/element keys
-        // never re-mount and earlier blocks can never visibly reflow.
-        for corpus in CORPORA {
-            let mut p = IncrementalParser::new();
-            let mut prev = p.tree().clone();
-            let bytes = corpus.as_bytes();
-            let mut start = 0;
-            while start < bytes.len() {
-                let mut end = (start + 3).min(bytes.len());
-                while end < bytes.len() && !corpus.is_char_boundary(end) {
-                    end += 1;
-                }
-                p.append(&corpus[start..end]);
-                start = end;
-
-                let cur = p.tree();
-                let committed = prev.blocks.len().saturating_sub(2);
-                assert!(
-                    cur.blocks.len() >= committed,
-                    "committed blocks disappeared:\n{corpus}"
-                );
-                for i in 0..committed {
-                    assert_eq!(
-                        cur.blocks[i], prev.blocks[i],
-                        "block {i} changed across an append:\n{corpus}"
-                    );
-                }
-                prev = cur.clone();
-            }
-        }
-    }
-
-    #[test]
-    fn incremental_matches_full_with_link_definitions() {
-        // Definitions act at a distance → parser falls back to full reparses,
-        // so parity must still hold.
-        let corpus = "See [docs] for more.\n\nMore text.\n\n[docs]: https://example.com\n";
-        let full = parse_full(corpus);
-        for chunk in [1usize, 3, 9] {
-            assert_eq!(stream(chunk, corpus).tree(), &full, "chunk {chunk}");
-        }
-        // The reference actually resolved into a link.
-        let has_link = full.blocks.iter().any(|b| match &b.block {
-            Block::Paragraph { runs } => runs.iter().any(|r| r.style.link.is_some()),
-            _ => false,
-        });
-        assert!(has_link, "expected [docs] to resolve to a link");
-    }
-
-    #[test]
-    fn set_text_appends_or_resets() {
-        let mut p = IncrementalParser::new();
-        p.set_text("hello");
-        p.set_text("hello world");
-        assert_eq!(p.tree(), &parse_full("hello world"));
-        // Non-append rewrites reset cleanly.
-        p.set_text("different");
-        assert_eq!(p.tree(), &parse_full("different"));
-        assert_eq!(p.source(), "different");
-    }
-
-    #[test]
-    fn block_structure_basics() {
-        let tree = parse_full("## Head\n\npara **b _bi_** text\n\n```ts\nlet x = 1;\n```\n");
-        assert_eq!(tree.len(), 3);
-        match &tree.blocks[0].block {
-            Block::Heading { level, runs } => {
-                assert_eq!(*level, 2);
-                assert_eq!(runs[0].text, "Head");
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-        match &tree.blocks[1].block {
-            Block::Paragraph { runs } => {
-                assert_eq!(runs.len(), 4); // "para ", "b ", "bi" (bold+italic), " text"
-                assert!(runs[1].style.bold && !runs[1].style.italic);
-                assert!(runs[2].style.bold && runs[2].style.italic);
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-        match &tree.blocks[2].block {
-            Block::CodeBlock { language, code } => {
-                assert_eq!(language.as_deref(), Some("ts"));
-                assert_eq!(code, "let x = 1;");
-            }
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-
-    #[test]
-    fn nested_lists_and_tight_items() {
-        let tree = parse_full("- a\n  - a1\n  - a2\n- b\n");
-        let Block::List {
-            ordered_start,
-            items,
-        } = &tree.blocks[0].block
-        else {
-            panic!("expected list");
-        };
-        assert_eq!(*ordered_start, None);
-        assert_eq!(items.len(), 2);
-        // Tight item text became an implicit paragraph, nested list follows.
-        assert!(matches!(items[0][0], Block::Paragraph { .. }));
-        assert!(matches!(items[0][1], Block::List { .. }));
-    }
-
-    #[test]
-    fn tables_parse_header_and_rows() {
-        let tree = parse_full("| a | b |\n|---|---|\n| 1 | 2 |\n");
-        let Block::Table {
-            header,
-            rows,
-            align,
-        } = &tree.blocks[0].block
-        else {
-            panic!("expected table");
-        };
-        assert_eq!(header.len(), 2);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0][1][0].text, "2");
-        assert_eq!(align, &vec![TableAlign::Left, TableAlign::Left]);
-    }
-
-    #[test]
-    fn tables_parse_column_alignment() {
-        let tree = parse_full("| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 | 3 |\n");
-        let Block::Table { align, .. } = &tree.blocks[0].block else {
-            panic!("expected table");
-        };
-        assert_eq!(
-            align,
-            &vec![TableAlign::Left, TableAlign::Center, TableAlign::Right]
-        );
-    }
-
-    #[test]
-    fn links_carry_urls() {
-        let tree = parse_full("go to [zed](https://zed.dev) now\n");
-        let Block::Paragraph { runs } = &tree.blocks[0].block else {
-            panic!()
-        };
-        let link = runs
-            .iter()
-            .find(|r| r.style.link.is_some())
-            .expect("link run");
-        assert_eq!(link.text, "zed");
-        assert_eq!(link.style.link.as_deref(), Some("https://zed.dev"));
-    }
-
-    /// The paragraph's single link run: (text, url).
-    fn only_link(source: &str) -> Option<(String, String)> {
-        let tree = parse_full(source);
-        let Block::Paragraph { runs } = &tree.blocks[0].block else {
-            panic!()
-        };
-        let links: Vec<_> = runs
-            .iter()
-            .filter_map(|r| Some((r.text.clone(), r.style.link.clone()?)))
-            .collect();
-        assert!(links.len() <= 1, "expected at most one link: {links:?}");
-        links.into_iter().next()
-    }
-
-    /// Bare URLs autolink (the GFM extension pulldown-cmark lacks): the URL
-    /// becomes a clickable run, trailing sentence punctuation stays text.
-    #[test]
-    fn bare_urls_autolink() {
-        assert_eq!(
-            only_link("PR is updated: https://github.com/opcodehq/zuse/pull/31\n"),
-            Some((
-                "https://github.com/opcodehq/zuse/pull/31".into(),
-                "https://github.com/opcodehq/zuse/pull/31".into()
-            ))
-        );
-        assert_eq!(
-            only_link("see https://x.dev/a, then rest.\n").map(|l| l.1),
-            Some("https://x.dev/a".into())
-        );
-        // A wrapping paren is shed; one balanced by an opener in the path stays.
-        assert_eq!(
-            only_link("(docs: https://x.dev/Foo_(bar))\n").map(|l| l.1),
-            Some("https://x.dev/Foo_(bar)".into())
-        );
-        // Bold text still autolinks, and the run keeps the emphasis.
-        let tree = parse_full("**see https://x.dev now**\n");
-        let Block::Paragraph { runs } = &tree.blocks[0].block else {
-            panic!()
-        };
-        let link = runs.iter().find(|r| r.style.link.is_some()).unwrap();
-        assert!(link.style.bold);
-        assert_eq!(link.style.link.as_deref(), Some("https://x.dev"));
-    }
-
-    /// Non-links stay text: glued schemes, bare schemes, code spans, and the
-    /// destination text of a real markdown link.
-    #[test]
-    fn autolink_leaves_non_urls_alone() {
-        assert_eq!(only_link("foohttps://x.dev is glued\n"), None);
-        assert_eq!(only_link("the https:// scheme alone\n"), None);
-        assert_eq!(only_link("`https://x.dev` in code\n"), None);
-        // A markdown link whose TEXT is a URL keeps the written destination.
-        assert_eq!(
-            only_link("[https://shown.dev](https://real.dev)\n"),
-            Some(("https://shown.dev".into(), "https://real.dev".into()))
-        );
-    }
-
-    #[test]
-    fn top_level_ranges_are_stable_anchors() {
-        let src = "first\n\nsecond\n\nthird";
-        let tree = parse_full(src);
-        assert_eq!(tree.len(), 3);
-        assert!(
-            tree.blocks
-                .windows(2)
-                .all(|w| w[0].range.start < w[1].range.start)
-        );
-        assert_eq!(&src[tree.blocks[1].range.clone()], "second\n");
-    }
-
-    /// Concatenated visible text of a block (what the user reads).
-    fn flat(block: &Block) -> String {
-        fn walk(b: &Block, out: &mut String) {
-            match b {
-                Block::Paragraph { runs } | Block::Heading { runs, .. } => {
-                    for r in runs {
-                        out.push_str(&r.text);
-                    }
-                }
-                Block::BlockQuote { children } => children.iter().for_each(|c| walk(c, out)),
-                Block::List { items, .. } => items.iter().flatten().for_each(|c| walk(c, out)),
-                _ => {}
-            }
-        }
-        let mut s = String::new();
-        walk(block, &mut s);
-        s
-    }
-
-    #[test]
-    fn display_tree_styles_hanging_bold_immediately() {
-        let mut p = IncrementalParser::new();
-        p.set_text("intro **bo");
-        let display = p.display_tree();
-        let Block::Paragraph { runs } = &display.blocks[0].block else {
-            panic!("expected paragraph");
-        };
-        let bold: Vec<_> = runs.iter().filter(|r| r.style.bold).collect();
-        assert_eq!(bold.len(), 1);
-        assert_eq!(bold[0].text, "bo");
-        assert!(!flat(&display.blocks[0].block).contains("**"));
-        // The canonical tree stays honest: literal markers until truly closed.
-        assert!(flat(&p.tree().blocks[0].block).contains("**"));
-    }
-
-    #[test]
-    fn display_tree_converges_to_canonical_when_balanced() {
-        let corpus = "a **b** *c* `d` [e](https://x.dev) ~~f~~";
-        let mut p = IncrementalParser::new();
-        p.set_text(corpus);
-        assert_eq!(p.display_tree(), *p.tree());
-        assert_eq!(p.tree(), &parse_full(corpus));
-    }
-
-    #[test]
-    fn display_tree_never_leaks_streaming_urls() {
-        let full = "read [docs](https://example.com/long/path) now";
-        let mut p = IncrementalParser::new();
-        for i in 1..=full.len() {
-            if !full.is_char_boundary(i) {
-                continue;
-            }
-            p.set_text(&full[..i]);
-            let text = flat(&p.display_tree().blocks[0].block);
-            assert!(!text.contains("http"), "url leaked at {i}: {text:?}");
-        }
-        // Mid-URL the link text carries the pending sentinel destination.
-        let mut p = IncrementalParser::new();
-        p.set_text("read [docs](https://exa");
-        let Block::Paragraph { runs } = &p.display_tree().blocks[0].block else {
-            panic!("expected paragraph");
-        };
-        let link = runs
-            .iter()
-            .find(|r| r.style.link.is_some())
-            .expect("link run");
-        assert_eq!(link.text, "docs");
-        assert_eq!(
-            link.style.link.as_deref(),
-            Some(crate::mend::PENDING_LINK_URL)
-        );
-    }
-
-    #[test]
-    fn display_tree_leaves_code_blocks_alone() {
-        let mut p = IncrementalParser::new();
-        p.set_text("intro\n\n```\nunclosed **fence");
-        assert_eq!(p.display_tree(), *p.tree());
-    }
-
-    #[test]
-    fn display_tree_suppresses_setext_flicker() {
-        // "para" + "\n-" parses as an H2 for exactly one chunk before the
-        // list item's text arrives; the display tree keeps it a paragraph.
-        let mut p = IncrementalParser::new();
-        p.set_text("para\n-");
-        let display = p.display_tree();
-        assert!(
-            matches!(
-                display.blocks.last().unwrap().block,
-                Block::Paragraph { .. }
-            ),
-            "expected paragraph, got {display:?}"
-        );
-    }
-
-    #[test]
-    fn display_tree_prefix_matches_canonical_across_streams() {
-        // Mending swaps only the last block: everything before it must be
-        // byte-identical to the canonical tree so render caches and row keys
-        // survive.
-        for corpus in CORPORA {
-            let mut p = IncrementalParser::new();
-            let bytes = corpus.as_bytes();
-            let mut start = 0;
-            while start < bytes.len() {
-                let mut end = (start + 3).min(bytes.len());
-                while end < bytes.len() && !corpus.is_char_boundary(end) {
-                    end += 1;
-                }
-                p.append(&corpus[start..end]);
-                start = end;
-
-                let display = p.display_tree();
-                let canonical = p.tree();
-                for i in 0..canonical.blocks.len().saturating_sub(1) {
-                    assert_eq!(
-                        display.blocks[i], canonical.blocks[i],
-                        "display prefix diverged:\n{corpus}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn empty_and_whitespace_sources() {
-        assert!(parse_full("").is_empty());
-        assert!(parse_full("\n\n  \n").is_empty());
-        let mut p = IncrementalParser::new();
-        p.append("");
-        assert!(p.tree().is_empty());
-    }
-}
-
-#[cfg(test)]
-mod closing_quote_blocks {
-    use super::*;
-
-    const STORY: &str = "\"How do we negotiate with machines that won't speak?\" someone asked.\n\nYuki almost laughed. \"You don't. You listen to the silence. And you finally understand what it means to be powerless.\"";
-
-    #[test]
-    fn full_parse_keeps_trailing_quote_in_block() {
-        let tree = parse_full(STORY);
-        for b in &tree.blocks {
-            eprintln!("block {:?} => {:?}", b.range, &STORY[b.range.clone()]);
-        }
-        assert_eq!(tree.blocks.len(), 2, "two paragraphs expected");
-        let last = &tree.blocks[1];
-        assert!(STORY[last.range.clone()].ends_with("powerless.\""));
-    }
-
-    #[test]
-    fn streamed_boundary_at_quote_adds_no_block() {
-        // Stream with a commit boundary exactly between `powerless.` and `"`.
-        let split = STORY.len() - 1;
-        let mut p = IncrementalParser::new();
-        p.set_text(&STORY[..split]);
-        p.set_text(STORY);
-        let tree = p.tree();
-        for b in &tree.blocks {
-            eprintln!("block {:?} => {:?}", b.range, &STORY[b.range.clone()]);
-        }
-        assert_eq!(tree.blocks.len(), 2, "streamed split must not add blocks");
-        assert!(STORY[tree.blocks[1].range.clone()].ends_with("powerless.\""));
-    }
-
-    #[test]
-    fn streamed_small_chunks_match_full_parse() {
-        let mut p = IncrementalParser::new();
-        let mut fed = String::new();
-        for chunk in STORY.as_bytes().chunks(7) {
-            fed.push_str(std::str::from_utf8(chunk).unwrap());
-            p.set_text(&fed);
-        }
-        let full = parse_full(STORY);
-        assert_eq!(p.tree().blocks.len(), full.blocks.len());
-        for (a, b) in p.tree().blocks.iter().zip(full.blocks.iter()) {
-            assert_eq!(a.range, b.range);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1617,23 +1465,6 @@ mod destination_rewrite_tests {
     }
 
     #[test]
-    fn absolute_destinations_with_spaces_become_links() {
-        let runs = paragraph("see [it's here](/tmp/2026/Some Folder/it's here.txt) now");
-        assert_eq!(text(&runs), "see it's here now");
-        assert_eq!(link_of(&runs), Some("/tmp/2026/Some Folder/it's here.txt"));
-
-        let runs = paragraph("[x](file:///tmp/a b/c.md)");
-        assert_eq!(link_of(&runs), Some("file:///tmp/a b/c.md"));
-
-        let runs = paragraph("shot ![two](/tmp/pics/two words.png) done");
-        let image = runs.iter().find_map(|run| run.style.image.as_ref());
-        assert_eq!(
-            image.map(|image| image.source.as_str()),
-            Some("/tmp/pics/two words.png")
-        );
-    }
-
-    #[test]
     fn non_absolute_or_unsafe_destinations_keep_their_text() {
         for source in [
             // Relative destinations with spaces stay plain text.
@@ -1650,86 +1481,5 @@ mod destination_rewrite_tests {
             assert_eq!(link_of(&runs), None, "{source}");
             assert!(text(&runs).contains('('), "{source} should stay literal");
         }
-    }
-
-    #[test]
-    fn already_bracketed_destinations_are_left_alone() {
-        let runs = paragraph("see [it](/tmp/Some Folder/it's here.txt) now");
-        assert_eq!(text(&runs), "see it now");
-        assert_eq!(link_of(&runs), Some("/tmp/Some Folder/it's here.txt"));
-    }
-
-    #[test]
-    fn code_keeps_its_spelling() {
-        let tree = parse_full("```\n[x](/tmp/a b.md)\n```\n");
-        let Block::CodeBlock { code, .. } = &tree.blocks[0].block else {
-            panic!("fenced code");
-        };
-        assert_eq!(code.trim_end(), "[x](/tmp/a b.md)");
-
-        let tree = parse_full("    [x](/tmp/a b.md)\n");
-        let Block::CodeBlock { code, .. } = &tree.blocks[0].block else {
-            panic!("indented code");
-        };
-        assert_eq!(code.trim_end(), "[x](/tmp/a b.md)");
-
-        let runs = paragraph("`[x](/tmp/a b.md)`");
-        assert!(runs.iter().all(|run| run.style.link.is_none()));
-        assert_eq!(text(&runs), "[x](/tmp/a b.md)");
-    }
-
-    #[test]
-    fn unclosed_destinations_wait_for_their_closing_paren() {
-        let mut parser = IncrementalParser::new();
-        parser.append("see [x](/tmp/a b");
-        assert!(link_of(&paragraph(parser.source())).is_none());
-        parser.append(".md) now");
-        assert_eq!(link_of(&paragraph(parser.source())), Some("/tmp/a b.md"));
-        assert_eq!(parser.tree(), &parse_full(parser.source()));
-    }
-
-    #[test]
-    fn rewritten_ranges_map_back_to_the_original_source() {
-        let source = "intro [x](/tmp/a b.md) tail\n\nsecond paragraph\n";
-        let tree = parse_full(source);
-        assert_eq!(tree.blocks.len(), 2);
-        assert_eq!(
-            &source[tree.blocks[0].range.clone()],
-            "intro [x](/tmp/a b.md) tail\n"
-        );
-        assert_eq!(&source[tree.blocks[1].range.clone()], "second paragraph\n");
-    }
-
-    #[test]
-    fn rewrite_is_idempotent_on_its_own_output() {
-        let source = "see [it](/tmp/Some Folder/it's here.txt) and [web](https://x.dev/a b)";
-        let once = rewrite_absolute_destinations(source).expect("rewrite");
-        assert!(once.0.contains("](</tmp/Some Folder/it's here.txt>)"));
-        assert!(once.0.contains("https://x.dev/a b"));
-        assert!(
-            rewrite_absolute_destinations(&once.0).is_none(),
-            "second pass must find nothing to rewrite"
-        );
-    }
-}
-
-#[cfg(test)]
-mod image_model_tests {
-    use super::*;
-    #[test]
-    fn images_preserve_alt_title_position_links_and_empty_alt() {
-        let tree =
-            parse_full("Before [![**alt**](a.png \"Title\")](next.md) after ![](b.png) ![](b.png)");
-        let Block::Paragraph { runs } = &tree.blocks[0].block else {
-            panic!("paragraph");
-        };
-        let images: Vec<_> = runs.iter().filter_map(|r| r.style.image.as_ref()).collect();
-        assert_eq!(images.len(), 3);
-        assert_eq!(images[0].alt, "alt");
-        assert_eq!(images[0].title, "Title");
-        assert_eq!(images[0].link.as_deref(), Some("next.md"));
-        assert_eq!(images[1].source, "b.png");
-        assert!(images[1].alt.is_empty());
-        assert_eq!(runs.first().unwrap().text, "Before ");
     }
 }

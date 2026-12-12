@@ -1,0 +1,3 @@
+# Static pages skip the Worker; these match what the previous site's proxy set.
+/*
+  Accept-CH: Sec-CH-UA-Arch

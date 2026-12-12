@@ -134,8 +134,9 @@ impl Shell {
         let project = editor.config.project_id.clone();
         let device = editor.device.clone();
         let locked = editor.record.is_some();
-        let projects: Vec<(String, String)> = self
-            .state
+        let host = editor.host.clone();
+        let state = self.automation_picker_state(&host, cx);
+        let projects: Vec<(String, String)> = state
             .read(cx)
             .spaces
             .iter()

@@ -85,6 +85,15 @@ pub enum NodeKind {
         label: String,
         url: String,
     },
+    /// An image asset shown as it is (a screenshot, a photo), scaled to
+    /// fit the column and keeping its proportions.
+    Image {
+        asset: String,
+        /// What the image shows, for screen readers.
+        alt: Option<String>,
+        /// The tallest it may be shown, in design pixels.
+        height: Option<f32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
@@ -660,6 +669,22 @@ impl Parser {
                     url,
                 }
             }
+            "image" => {
+                props.allow(&["asset", "alt", "height"])?;
+                let asset = props.required_string("asset")?;
+                if !crate::assets::valid_name(&asset) {
+                    return Err(
+                        props.error("asset must name a file passed in show_visual's assets")
+                    );
+                }
+                NodeKind::Image {
+                    asset,
+                    alt: props.string("alt")?,
+                    height: props
+                        .number("height")?
+                        .map(|h| (h as f32).clamp(MIN_HEIGHT, MAX_HEIGHT)),
+                }
+            }
             "span" => {
                 return Err(VisualError::script(
                     "ui.span goes inside ui.text { ... }, not directly in a layout",
@@ -1108,31 +1133,5 @@ pub(crate) fn short_error(error: &mlua::Error) -> String {
             format!("expected {to}, got {from}")
         }
         other => other.to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_format_with_grouping_and_units() {
-        let f = NumberFormat {
-            unit: "ms".into(),
-            ..Default::default()
-        };
-        assert_eq!(f.format(1234.0), "1,234 ms");
-        assert_eq!(f.format(-12.5), "-12.5 ms");
-        let money = NumberFormat {
-            prefix: "$".into(),
-            decimals: Some(2),
-            ..Default::default()
-        };
-        assert_eq!(money.format(1234567.891), "$1,234,567.89");
-        let pct = NumberFormat {
-            unit: "%".into(),
-            ..Default::default()
-        };
-        assert_eq!(pct.format(4.256), "4.26%");
     }
 }

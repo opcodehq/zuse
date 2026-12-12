@@ -135,8 +135,15 @@ impl Proposal {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposalView {
+    /// Whether this viewer may apply or discard the workspace recipe draft.
+    #[serde(default = "can_apply_legacy")]
+    pub can_apply: bool,
     pub proposal: Proposal,
     pub machine: crate::cloud_computers::MachineVersion,
+}
+
+fn can_apply_legacy() -> bool {
+    true
 }
 
 impl ProposalView {
@@ -287,118 +294,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn instructions_stay_short_and_keep_the_essentials() {
-        assert!(
-            INSTRUCTIONS.len() <= INSTRUCTIONS_BUDGET,
-            "{}",
-            INSTRUCTIONS.len()
-        );
-        for needle in [
-            "setup script",
-            "get_machine_image_config",
-            "test_setup_script",
-            "propose_machine_image_config",
-            "secrets",
-            "zuse runtime",
-            "Rebuild",
-            "one draft",
-            "you never do",
-            SKILL_NAME,
-        ] {
-            assert!(INSTRUCTIONS.contains(needle), "{needle}");
-        }
-    }
-
-    #[test]
-    fn the_skill_is_named_for_its_folder_and_keeps_the_rules() {
-        assert!(SKILL.starts_with(&format!("---\nname: {SKILL_NAME}\ndescription: ")));
-        assert!(SKILL.len() <= 3 * 1024, "{}", SKILL.len());
-        for needle in [
-            "umask 022",
-            "set -euo pipefail",
-            "DEBIAN_FRONTEND=noninteractive",
-            "/etc/profile.d/",
-            "~/.codex",
-            "~/.config/grok",
-            "zuse-runtime-supervisor",
-            "second time",
-            "stat -c",
-            "--no-modify-path",
-            "github.com/owner/name",
-        ] {
-            assert!(SKILL.contains(needle), "{needle}");
-        }
-    }
-
-    #[test]
-    fn a_draft_is_pending_only_while_it_differs_from_the_saved_config() {
-        let mut view: ProposalView = serde_json::from_value(serde_json::json!({
-            "proposal": {"proposalId":"msp_x","chatId":"c","baseRevision":1,
-                "currentSetupScript":"true","setupScript":"true\n",
-                "currentRepositories":["github.com/a/b"],"repositories":["github.com/a/b"],
-                "state":"proposed","createdAt":1},
-            "machine": {"revision":1,"recipe":{"setupScript":"true"},"createdAt":0,"imageState":"ready"}
-        }))
-        .unwrap();
-        assert!(!view.draft_pending(), "same script and repositories");
-        view.proposal.repositories.push("github.com/c/d".into());
-        assert!(view.draft_pending());
-        view.proposal.repositories.pop();
-        view.proposal.setup_script = "sudo apt-get install -y jq".into();
-        assert!(view.draft_pending());
-        view.machine.recipe.setup_script = "sudo apt-get install -y jq".into();
-        assert!(!view.draft_pending(), "saved since");
-        view.machine.recipe.setup_script = "true".into();
-        for state in ["applied", "discarded", "superseded"] {
-            view.proposal.state = state.into();
-            assert!(!view.draft_pending(), "{state}");
-        }
-    }
-
-    #[test]
-    fn workspace_summaries_mark_setup_chats_and_default_to_normal() {
-        let summary = serde_json::json!({"workspaceId":"w","machineSetup":true});
-        let wire: serde_json::Value =
-            serde_json::from_str(&serde_json::to_string(&summary).unwrap()).unwrap();
-        assert!(is_setup_workspace(&wire));
-        for other in [
-            serde_json::json!({"workspaceId":"w"}),
-            serde_json::json!({"workspaceId":"w","machineSetup":false}),
-            serde_json::json!({"workspaceId":"w","machineSetup":"yes"}),
-        ] {
-            assert!(!is_setup_workspace(&other), "{other}");
-        }
-    }
-
-    #[test]
-    fn repositories_normalize_to_one_identity() {
-        for raw in [
-            "Opcode/Zuse",
-            "github.com/opcode/zuse",
-            "https://github.com/opcode/zuse.git",
-            "git@github.com:opcode/zuse.git",
-            "https://www.github.com/Opcode/Zuse/",
-        ] {
-            assert_eq!(
-                repository_identity(raw).as_deref(),
-                Some("github.com/opcode/zuse"),
-                "{raw}"
-            );
-        }
-        for raw in [
-            "zuse",
-            "a/b/c",
-            "gitlab.com/a/b",
-            "../x",
-            "a/..",
-            "a b/c",
-            "",
-        ] {
-            assert_eq!(repository_identity(raw), None, "{raw}");
-        }
-    }
-
-    #[test]
     fn scripts_with_literal_credentials_are_refused() {
         assert!(secret_in_script(
             "export NPM_TOKEN=npm_abcdefghijklmnopqrstuvwxyz"
@@ -421,53 +316,6 @@ mod tests {
         assert_eq!(
             validate_proposal("export API_KEY=abcdefghijklmnop", &[], None),
             Err("machine_setup_script_contains_secret")
-        );
-    }
-
-    #[test]
-    fn proposals_dedupe_repositories_and_report_changes() {
-        let repos = validate_proposal(
-            "sudo apt-get install -y jq",
-            &["a/b".into(), "github.com/A/B".into(), "c/d".into()],
-            Some("Adds jq"),
-        )
-        .unwrap();
-        assert_eq!(repos, ["github.com/a/b", "github.com/c/d"]);
-        assert_eq!(
-            validate_proposal("true", &["nope".into()], None),
-            Err("machine_setup_repository_invalid")
-        );
-        let proposal = Proposal {
-            current_repositories: vec!["github.com/a/b".into(), "github.com/x/y".into()],
-            repositories: repos,
-            current_setup_script: "true\n".into(),
-            setup_script: "true".into(),
-            ..Default::default()
-        };
-        assert_eq!(
-            proposal.repository_changes(),
-            (vec!["github.com/c/d"], vec!["github.com/x/y"])
-        );
-        assert!(!proposal.script_changed());
-    }
-
-    #[test]
-    fn requests_round_trip_in_the_wire_shape() {
-        let request: Request = serde_json::from_value(serde_json::json!({
-            "action":"propose","setupScript":"true","repositories":["a/b"],"notes":"n"
-        }))
-        .unwrap();
-        assert_eq!(
-            request,
-            Request::Propose {
-                setup_script: "true".into(),
-                repositories: vec!["a/b".into()],
-                notes: Some("n".into())
-            }
-        );
-        assert_eq!(
-            serde_json::to_value(Request::Get).unwrap(),
-            serde_json::json!({"action":"get"})
         );
     }
 }

@@ -262,14 +262,16 @@ impl LocalServers {
             .collect();
         let connections = rows
             .iter()
-            .map(|row| PluginConnection {
-                id: row.id.clone(),
-                plugin_id: row.id.clone(),
-                label: row.name.clone(),
-                owner: "user".into(),
-                state: PluginConnectionState::Connected,
-                created_at: row.created_at,
-                enabled: row.enabled,
+            .map(|row| {
+                PluginConnection::new(
+                    row.id.clone(),
+                    row.id.clone(),
+                    row.name.clone(),
+                    "user",
+                    PluginConnectionState::Connected,
+                    row.created_at,
+                    row.enabled,
+                )
             })
             .collect();
         Ok((catalog, connections))
@@ -445,7 +447,7 @@ impl LocalServers {
                                 .to_lowercase();
                                 terms.iter().all(|term| text.contains(term))
                             })
-                            .map(|tool| json!({"address":format!("{}{}",prefix(&row.id),tool.name),"description":tool.description}))
+                            .map(|tool| json!({"address":format!("{}{}",prefix(&row.id),tool.name),"description":tool.description,"plugin":row.name,"owner":"personal"}))
                             .collect::<Vec<_>>(),
                     )
                 });

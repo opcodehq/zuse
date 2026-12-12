@@ -1,6 +1,8 @@
 // Pure transcript logic ported from crates/ui/src/transcript.rs and zuse_protocol::view.
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
+import { activityOf, ACTIVITY_RUNNING, isSubagentSpawn, type ToolActivity } from "./turn-activity";
+export { activityOf, isSubagentSpawn, type ToolActivity } from "./turn-activity";
 
 export interface TodoItem {
   text: string;
@@ -116,11 +118,6 @@ export function protocolGroupSummary(tools: { call: ToolCall; isError: boolean }
   return summary.charAt(0).toUpperCase() + summary.slice(1);
 }
 
-export function isSubagentSpawn(call: ToolCall) {
-  const name = call.kind === "unknown" ? call.name : call.kind === "mcp" ? call.tool : null;
-  return name !== null && (name === "Agent" || name.startsWith("Agent: "));
-}
-
 export const isWorkflowRun = (call: ToolCall) => call.kind === "unknown" && call.name === "Workflow";
 
 export const isAgentItem = (item: ToolItem) => item.kind === "call" && isSubagentSpawn(callOf(item.part as ToolPart));
@@ -137,21 +134,6 @@ export function groupCollapses(tools: ToolItem[]) {
   return tools.some((t) => !isAgentItem(t) && t.kind !== "thought") || tools.filter(isAgentItem).length > 1;
 }
 
-export type ToolActivity = "command" | "read" | "search" | "edit" | "write" | "webSearch" | "fetch" | "other";
-
-export function activityOf(call: ToolCall): ToolActivity {
-  switch (call.kind) {
-    case "exec": return "command";
-    case "readFile": return "read";
-    case "search": case "glob": return "search";
-    case "editFile": case "applyPatch": return "edit";
-    case "writeFile": return "write";
-    case "webSearch": return "webSearch";
-    case "webFetch": return "fetch";
-    default: return "other";
-  }
-}
-
 const ACTIVITY_SUMMARY: Record<ToolActivity, (n: number) => string> = {
   command: (n) => `ran ${plural(n, "command", "commands")}`,
   read: (n) => `read ${plural(n, "file", "files")}`,
@@ -161,16 +143,6 @@ const ACTIVITY_SUMMARY: Record<ToolActivity, (n: number) => string> = {
   webSearch: (n) => `ran ${plural(n, "web search", "web searches")}`,
   fetch: (n) => `fetched ${plural(n, "page", "pages")}`,
   other: (n) => `used ${plural(n, "tool", "tools")}`,
-};
-
-const ACTIVITY_RUNNING: Record<Exclude<ToolActivity, "other">, string> = {
-  command: "Running command…",
-  read: "Reading files…",
-  search: "Searching files…",
-  edit: "Editing files…",
-  write: "Writing files…",
-  webSearch: "Searching the web…",
-  fetch: "Fetching page…",
 };
 
 function toolDisplayName(call: ToolCall) {
@@ -219,6 +191,18 @@ export function toolGroupSummary(tools: ToolItem[], live: boolean): GroupSummary
   const failed = calls.filter((c) => c.isError).length;
   if (failed) text += ` · ${failed} failed`;
   return { text, running: false };
+}
+
+export function zapperResults(tools: ToolItem[]): string {
+  const calls = tools.filter(t => t.kind === "call");
+  const completed = calls.filter(t => (t.part as ToolPart).resolved && !(t.part as ToolPart).isError && !isAgentItem(t));
+  const failed = calls.filter(t => agentStatus(t.part as ToolPart) === "failed").length;
+  const agents = calls.filter(t => isAgentItem(t) && agentStatus(t.part as ToolPart) !== "failed").length;
+  return [
+    completed.length && toolGroupSummary(completed, false).text,
+    agents && plural(agents, "agent", "agents"),
+    failed && `${failed} failed`,
+  ].filter(Boolean).join(" · ") || "Work details";
 }
 
 /** `turn_summary`: a settled turn's fold header. */
@@ -312,7 +296,6 @@ export function chipDiffStats(part: ToolPart): [number, number] | null {
 export const OUTPUT_DETAIL_MAX_LINES = 24;
 export const FULL_OUTPUT_MAX_LINES = 400;
 const OUTPUT_LINE_MAX_CHARS = 8 * 1024;
-const CALL_WRAP_COLS = 80;
 
 export interface OutputDetail {
   lines: string[];
@@ -327,20 +310,6 @@ export function outputDetail(text: string | undefined | null, max = OUTPUT_DETAI
   while (lines.length && !lines[lines.length - 1]!.trim()) lines.pop();
   if (!lines.length) return null;
   return { lines: lines.slice(0, max), truncatedBy: Math.max(0, lines.length - max) };
-}
-
-function wrapCols(line: string, cols: number): string[] {
-  const out: string[] = [];
-  let rest = line;
-  while (rest.length > cols) {
-    const window = rest.slice(0, cols);
-    const space = window.search(/\s\S*$/);
-    const cut = space + 1 >= cols / 2 ? space + 1 : cols;
-    out.push(rest.slice(0, cut));
-    rest = rest.slice(cut);
-  }
-  out.push(rest);
-  return out;
 }
 
 const todoMark = (item: TodoItem) =>
@@ -367,7 +336,7 @@ export function callBlock(call: ToolCall): OutputDetail | null {
     case "unknown": text = call.input !== undefined && call.input !== null ? `${call.name}\n${json(call.input)}` : call.name; break;
     default: return null;
   }
-  const lines = text.split("\n").flatMap((l) => wrapCols(l, CALL_WRAP_COLS));
+  const lines = text.split("\n").map(clipLine);
   while (lines.length && !lines[lines.length - 1]!.trim()) lines.pop();
   if (!lines.length) return null;
   return { lines: lines.slice(0, OUTPUT_DETAIL_MAX_LINES), truncatedBy: Math.max(0, lines.length - OUTPUT_DETAIL_MAX_LINES) };
@@ -508,11 +477,12 @@ export function agentBrand(agent: AgentIdentity) {
 
 /** The extension's icon in the bundled set; the desktop's full file-icon theme is not shipped to the web. */
 export function fileIcon(path: string) {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  const clean = path.replace(/:\d+(?:-\d+|:\d+)?$/, "");
+  const ext = clean.split(".").pop()?.toLowerCase() ?? "";
   if (/^(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/.test(ext)) return "file-image";
   if (/^(md|mdx|markdown|txt|rst)$/.test(ext)) return "file-markdown";
   if (/^(css|scss|sass|less|styl)$/.test(ext)) return "file-style";
   if (/^(json|ya?ml|toml|csv|tsv|xml|lock|ini|env)$/.test(ext)) return "file-data";
-  if (ext && ext !== path.toLowerCase()) return "file-code";
+  if (ext && ext !== clean.toLowerCase()) return "file-code";
   return "document";
 }

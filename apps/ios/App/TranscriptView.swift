@@ -6,43 +6,175 @@ import ZuseCore
   import UIKit
 #endif
 
+/// A conversation with the composer over its end.
+struct ChatColumn<Composer: View, Conversation: View>: View {
+  @ViewBuilder let composer: () -> Composer
+  @ViewBuilder let conversation: (_ composerHeight: CGFloat) -> Conversation
+  @State private var composerHeight: CGFloat = 56
+  var body: some View {
+    VStack(spacing: 0) { conversation(composerHeight) }
+      // An empty conversation is as narrow as its rows, and the composer would be too.
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(AppTheme.surface)
+      .overlay(alignment: .bottom) {
+        composer()
+          // Before its text field is set up the composer would take all the height there is, and
+          // making room for that would give it more.
+          .fixedSize(horizontal: false, vertical: true)
+          .onGeometryChange(for: CGFloat.self) {
+            $0.size.height
+          } action: {
+            composerHeight = $0
+          }
+          .background { ChatBottomFade() }
+      }
+  }
+}
+
+/// Behind the composer: messages fade as they reach it and stay faint below it, down to the edge
+/// of the screen.
+struct ChatBottomFade: View {
+  @Environment(\.pageBleed) private var bleed
+  private static let reach: CGFloat = 64
+  var body: some View {
+    GeometryReader { geometry in
+      LinearGradient(
+        stops: [
+          .init(color: AppTheme.surface.opacity(0), location: 0),
+          .init(color: AppTheme.surface.opacity(0.72), location: 0.45),
+          .init(color: AppTheme.surface.opacity(0.85), location: 1),
+        ], startPoint: .top, endPoint: .bottom
+      )
+      .frame(height: geometry.size.height + Self.reach + bleed.bottom)
+      .offset(y: -Self.reach)
+      .allowsHitTesting(false)
+    }
+  }
+}
+
 #if os(iOS)
   /// The conversation, newest at the bottom. SwiftUI lays rows out one after another at their
   /// real height, so they can't overlap or jump while they measure. The list follows new content
   /// only while the reader is at the latest message; scrolled back, what they read stays put.
+  ///
+  /// The rows are not in a lazy stack. One places rows it hasn't drawn by guessing their height,
+  /// and among replies many screens tall the guesses are so far out that a chat can open on blank
+  /// space, or freeze while they are corrected back and forth. Instead only the newest page is
+  /// drawn, and another each time the reader comes near the top.
   struct TranscriptView: View {
     let messages: [ChatMessage]
+    /// Just sent: shown after `messages` until they arrive there.
+    var sending: [ChatMessage] = []
     let sessionID: String
     let rpc: RPCClient?
     /// The host reports a turn in progress.
     var running = false
+    /// What the chat's computer is doing before it can answer, if it isn't ready yet.
+    var starting: ChatStarting?
     var bottomInset: CGFloat = 0
+    /// The computer has messages older than `messages`.
+    var hasEarlier = false
+    var loadingEarlier = false
+    /// The page in front; the ones beside it stay on what fits the screen.
+    var front = true
+    var loadEarlier: () -> Void = {}
     var respond: ((ChatMessage, String) async throws -> Void)?
     /// Opens the computer's working changes from a turn's changes card.
     var openChanges: (() -> Void)?
     var openFile: OpenChatFile?
 
-    /// How many of the newest messages to render. A long chat opens on its tail and projects only
-    /// that window, so opening is fast; "Show earlier" reveals more from what's already loaded.
-    @State private var window = Self.initialWindow
-    private static let initialWindow = 80
-    private static let windowStep = 160
+    /// The first message shown while the reader is scrolled back; `nil` at the latest message,
+    /// where the page follows the end of the chat.
+    @State private var oldest: String?
+    @State private var settling: Task<Void, Never>?
+    /// About how many characters are drawn, until the page is. A chat opens on what fits the
+    /// screen; drawing all of it would hold up the tap that opened it.
+    @State private var drawn: Int? = Self.openingSize
+    @State private var fillTask: Task<Void, Never>?
+    /// About five screens of prose: quick to draw while scrolling, and more than a screen ahead.
+    private static let pageSize = 4_000
+    private static let openingSize = 900
     var body: some View {
-      let total = messages.count
-      let start = ChatTimeline.windowStart(messages, keeping: window)
-      let windowed = start > 0 ? Array(messages[start...]) : messages
+      let start =
+        oldest.flatMap { id in messages.firstIndex { $0.id == id } }
+        ?? ChatTimeline.pageStart(
+          messages, before: messages.count, size: min(drawn ?? Self.pageSize, Self.pageSize))
+      let shown = start > 0 ? Array(messages[start...]) : messages
+      let items = ChatTimeline.project(
+        shown, running: running, sending: sending, starting: starting)
       TranscriptScroll(
-        sessionID: sessionID, items: ChatTimeline.project(windowed, running: running),
-        hasEarlier: start > 0,
-        // From what is shown, which a turn boundary may have made longer than the window.
-        showEarlier: { window = min(total, total - start + Self.windowStep) },
+        sessionID: sessionID, items: items, tails: tails(items), filling: drawn != nil,
+        fill: { drawn = .max },
+        hasEarlier: start > 0 || hasEarlier, loadingEarlier: start == 0 && loadingEarlier,
+        waiting: start > 0,
+        showEarlier: {
+          if start > 0 {
+            let page = ChatTimeline.pageStart(messages, before: start, size: Self.pageSize)
+            oldest = messages[page].id
+          } else if hasEarlier, !loadingEarlier {
+            // What arrives waits above until it is asked for.
+            oldest = messages.first?.id
+            loadEarlier()
+          }
+        },
+        followingChanged: { following in
+          settling?.cancel()
+          guard following else {
+            oldest = shown.first?.id
+            return
+          }
+          // Letting go of earlier messages shortens the list, which mustn't happen under a finger
+          // that is still flinging to the end.
+          settling = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { oldest = nil }
+          }
+        },
         rpc: rpc, bottomInset: bottomInset, respond: respond, openChanges: openChanges,
         openFile: openFile
       )
       // Each chat keeps its own scroll state and opens at its latest message.
       .id(sessionID)
-      // Reopen each chat on its tail rather than wherever the last one was expanded to.
-      .task(id: sessionID) { window = Self.initialWindow }
+      .opensSubagents(rpc: rpc)
+      // Not a `task`: one that starts as the page slides in can be cancelled for good, and what
+      // it hadn't filled in would stay missing.
+      .onChange(of: front && !messages.isEmpty, initial: true) { _, ready in
+        fillTask?.cancel()
+        fillTask = ready && drawn != nil ? Task { await fillPage() } : nil
+      }
+      .onChange(of: sessionID) {
+        settling?.cancel()
+        oldest = nil
+      }
+    }
+    /// The rest of the page, a little at a time while nothing is moving.
+    private func fillPage() async {
+      guard drawn != nil else { return }
+      let start = ChatTimeline.pageStart(
+        messages, before: messages.count, size: Self.pageSize)
+      let whole = messages[start...].reduce(0) { $0 + 100 + $1.text.utf8.count }
+      // The page slides in first.
+      try? await Task.sleep(for: .milliseconds(500))
+      while !Task.isCancelled, let size = drawn {
+        let waited = ContinuousClock.now
+        while ScreenMotion.active, !Task.isCancelled, ContinuousClock.now - waited < .seconds(1) {
+          try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard !Task.isCancelled else { return }
+        drawn = size < whole ? size + 1_200 : nil
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+    }
+    /// How much to draw of the replies there isn't room for yet.
+    private func tails(_ items: [TimelineItem]) -> [String: Int] {
+      guard var room = drawn else { return [:] }
+      var tails: [String: Int] = [:]
+      for case .reply(let reply) in items.reversed() {
+        let size = reply.text.utf8.count
+        if size > room { tails[reply.id] = room }
+        room = max(0, room - size)
+      }
+      return tails
     }
   }
 
@@ -50,19 +182,21 @@ import ZuseCore
   /// changed (a streaming reply) rather than every visible row.
   private struct TranscriptRow: View, @MainActor Equatable {
     let item: TimelineItem
+    let tail: Int?
     let rpc: RPCClient?
     let respond: ((ChatMessage, String) async throws -> Void)?
     let openChanges: (() -> Void)?
     let openFile: OpenChatFile?
     static func == (lhs: Self, rhs: Self) -> Bool {
-      lhs.item == rhs.item && lhs.rpc === rhs.rpc
+      lhs.item == rhs.item && lhs.tail == rhs.tail && lhs.rpc === rhs.rpc
         && (lhs.respond == nil) == (rhs.respond == nil)
         && (lhs.openChanges == nil) == (rhs.openChanges == nil)
         && (lhs.openFile == nil) == (rhs.openFile == nil)
     }
     var body: some View {
       TimelineItemView(
-        item: item, rpc: rpc, respond: respond, resize: TranscriptScroll.resizeInPlace,
+        item: item, tail: tail, rpc: rpc, respond: respond,
+        resize: TranscriptScroll.resizeInPlace,
         openChanges: openChanges, openFile: openFile)
     }
   }
@@ -83,6 +217,72 @@ import ZuseCore
         try? Data(line.utf8).write(to: url)
       }
     }
+  }
+
+  /// Keeps the list where the reader expects it as content changes size: at the end while
+  /// following, and at the same message while earlier ones are added above. It moves the scroll
+  /// view in the same pass as its content, which neither stops a fling nor shows a jump.
+  @MainActor private final class ScrollKeeper {
+    var following = true
+    /// A fling or a bounce is moving the list.
+    var decelerating = false
+    private weak var scroll: UIScrollView?
+    private var observations: [NSKeyValueObservation] = []
+    private var size = CGSize.zero
+
+    func attach(_ view: UIView) {
+      var parent = view.superview
+      while let next = parent, !(next is UIScrollView) { parent = next.superview }
+      guard let found = parent as? UIScrollView, found !== scroll else { return }
+      scroll = found
+      size = found.bounds.size
+      observations = [
+        found.observe(\.contentSize) { [weak self] _, _ in
+          MainActor.assumeIsolated { self?.follow() }
+        },
+        found.observe(\.contentInset) { [weak self] _, _ in
+          MainActor.assumeIsolated { self?.follow() }
+        },
+        // The keyboard and rotation; scrolling alone changes only the origin.
+        found.observe(\.bounds) { [weak self] scroll, _ in
+          MainActor.assumeIsolated {
+            guard let self, scroll.bounds.size != self.size else { return }
+            self.size = scroll.bounds.size
+            self.follow()
+          }
+        },
+      ]
+      follow()
+    }
+    /// Moves with a message that moved, so it stays where it is on screen.
+    func shift(by distance: CGFloat) {
+      guard !following, let scroll, distance != 0 else { return }
+      scroll.contentOffset.y += distance
+    }
+    func follow() {
+      guard following, let scroll, !scroll.isTracking else { return }
+      let inset = scroll.adjustedContentInset
+      let end = max(-inset.top, scroll.contentSize.height + inset.bottom - scroll.bounds.height)
+      if abs(scroll.contentOffset.y - end) > 0.5 { scroll.contentOffset.y = end }
+    }
+  }
+  /// Finds the scroll view it is in.
+  private struct ScrollKeeperAnchor: UIViewRepresentable {
+    let keeper: ScrollKeeper
+    final class Anchor: UIView {
+      var moved: ((UIView) -> Void)?
+      override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { moved?(self) }
+      }
+    }
+    func makeUIView(context: Context) -> Anchor {
+      let view = Anchor()
+      view.isUserInteractionEnabled = false
+      view.moved = { [keeper] in keeper.attach($0) }
+      return view
+    }
+    func updateUIView(_ view: Anchor, context: Context) {}
   }
 
   /// A round button over the bottom of the chat, shown while scrolled back.
@@ -108,16 +308,29 @@ import ZuseCore
   private struct TranscriptScroll: View {
     let sessionID: String
     let items: [TimelineItem]
-    /// More messages are loaded above the window and can be revealed.
+    /// Replies to draw only the end of.
+    var tails: [String: Int] = [:]
+    /// The rest of the page is still being drawn.
+    var filling = false
+    var fill: () -> Void = {}
+    /// There are messages above the window to reveal.
     var hasEarlier = false
+    var loadingEarlier = false
+    /// They are on this phone already.
+    var waiting = false
     var showEarlier: () -> Void = {}
+    /// The reader scrolled back, or returned to the latest message.
+    var followingChanged: (Bool) -> Void = { _ in }
     let rpc: RPCClient?
+    /// The system already blurs and fades what scrolls under the bar from iOS 26.
+    private static var topFade: Double {
+      if #available(iOS 26, *) { 0.45 } else { 0.92 }
+    }
+    @Environment(\.pageBleed) private var bleed
     let bottomInset: CGFloat
     let respond: ((ChatMessage, String) async throws -> Void)?
     let openChanges: (() -> Void)?
     let openFile: OpenChatFile?
-    @State private var position = ScrollPosition(
-      edge: TranscriptPreviewFlags.startAtTop ? .top : .bottom)
     /// Whether new content scrolls into view: true at the latest message, false once the reader
     /// takes hold of the list, and true again when they let go at the bottom.
     @State private var following = !TranscriptPreviewFlags.startAtTop
@@ -126,66 +339,107 @@ import ZuseCore
     /// Whether the latest message was in view when the reader's last scroll came to rest; away
     /// from it, a button brings it back.
     @State private var atLatest = true
-    /// The row at the top when "Show earlier" was tapped, so the revealed messages land above it
-    /// and the reader keeps their place instead of jumping to the oldest. It lands by estimated
-    /// heights, within about a message of where it was.
-    @State private var earlierAnchor: String?
+    /// Within a couple of screens of the oldest message shown.
+    @State private var nearTop = false
+    @State private var keeper = ScrollKeeper()
+    /// A message to hold in place while earlier ones are added above it.
+    @State private var held: String?
+    private static let rows = "transcript-rows"
 
     var body: some View {
       ScrollView {
         VStack(spacing: 0) {
-          // Outside the lazy stack on purpose: a lazy stack guesses the height of rows it hasn't
-          // drawn from the first rows it has. A short button as its first row made every guess
-          // far too small, so a long chat opened past the end of its content on a blank screen.
           if hasEarlier {
-            Button {
-              earlierAnchor = items.first?.id
-              showEarlier()
-            } label: {
+            Button(action: revealEarlier) {
+              // The spinner takes the text's place, so the messages below don't move.
               Text("Show earlier messages").font(.footnote.weight(.medium))
+                .opacity(loadingEarlier ? 0 : 1)
+                .overlay { if loadingEarlier { ProgressView().controlSize(.small) } }
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 12)
             }
-            .buttonStyle(.plain).accessibilityIdentifier("show-earlier-messages")
+            .buttonStyle(.plain).disabled(loadingEarlier)
+            .accessibilityIdentifier("show-earlier-messages")
           }
-          LazyVStack(spacing: 0) {
-            ForEach(items) { item in
-              TranscriptRow(
-                item: item, rpc: rpc, respond: respond, openChanges: openChanges,
-                openFile: openFile
-              )
-              .equatable()
+          ForEach(items) { item in
+            TranscriptRow(
+              item: item, tail: tails[item.id], rpc: rpc, respond: respond,
+              openChanges: openChanges, openFile: openFile
+            )
+            .equatable()
+            // A reply filled in above what the reader scrolled to leaves it in place.
+            .onGeometryChange(for: CGFloat?.self) { [filling] geometry in
+              filling ? geometry.size.height : nil
+            } action: { old, new in
+              if let old, let new, held == nil { keeper.shift(by: new - old) }
+            }
+            .onGeometryChange(for: CGFloat?.self) { [held] geometry in
+              held == item.id ? geometry.frame(in: .named(Self.rows)).minY : nil
+            } action: { old, new in
+              if let old, let new { keeper.shift(by: new - old) }
             }
           }
-          .scrollTargetLayout()
         }
+        .coordinateSpace(.named(Self.rows))
+        .background(alignment: .top) { ScrollKeeperAnchor(keeper: keeper).frame(height: 1) }
       }
-      .scrollPosition($position)
       .defaultScrollAnchor(
         TranscriptPreviewFlags.startAtTop ? .top : .bottom, for: .initialOffset
       )
-      // Following, every size change (a streamed line, a new row measuring, the composer)
-      // keeps the latest message at the bottom; scrolled back, the top stays where it is, so
-      // what is being read doesn't move.
-      .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
       .contentMargins(.bottom, bottomInset, for: .scrollContent)
       // Scrolling back to read puts the keyboard away at once, as it did before.
       .scrollDismissesKeyboard(.immediately)
-      // A lazy list places rows it hasn't drawn by estimate. If those estimates shrink after a
-      // jump to the end, the view can rest past the end of the content and show nothing; when
-      // the list is at rest there, it goes back to the latest message.
+      .onScrollGeometryChange(for: Bool.self) { geometry in
+        // Adding messages above while the list bounces at its end would leave it short of the end.
+        geometry.contentOffset.y + geometry.contentInsets.top < geometry.containerSize.height * 2
+          && !Self.isAtLatest(geometry)
+      } action: { _, near in
+        nearTop = near
+        showEarlierIfNear()
+      }
+      .onChange(of: following, initial: true) { keeper.following = following }
+      .onChange(of: following) {
+        followingChanged(following)
+        showEarlierIfNear()
+      }
+      .onChange(of: filling) { showEarlierIfNear() }
+      // Earlier messages the computer sent are ready to show.
+      .onChange(of: waiting) { showEarlierIfNear() }
+      // A short page can leave the reader near the top still.
+      .onChange(of: items.first?.id) {
+        Task { @MainActor in
+          try? await Task.sleep(for: .milliseconds(400))
+          showEarlierIfNear()
+        }
+      }
+      // The bars, the composer and the list settling all move the end; following goes with it.
+      .onScrollGeometryChange(for: Int.self) { geometry in
+        Int(
+          geometry.contentSize.height + geometry.contentInsets.bottom
+            - geometry.containerSize.height - geometry.contentOffset.y)
+      } action: { old, gap in
+        if gap != 0, following, !scrolling { keeper.follow() }
+        // A fling that reaches the end stays there, whatever arrives while it bounces.
+        if old > 0, gap <= 0, keeper.decelerating { following = true }
+      }
+      // A chat that gets much shorter can leave the view past its end, showing nothing; when it
+      // is at rest there, it goes back to the latest message.
       .onScrollGeometryChange(for: Bool.self) { geometry in
         Self.isPastEnd(geometry)
       } action: { _, pastEnd in
-        guard pastEnd, !scrolling else { return }
+        guard pastEnd, !scrolling, !following else { return }
         TranscriptLog.note("past end at rest with \(items.count) rows; returning to the latest")
-        following = true
-        atLatest = true
-        scrollToEnd()
+        jumpToLatest()
       }
       .onScrollPhaseChange { old, phase, context in
         scrolling = phase != .idle
+        keeper.decelerating = phase == .decelerating
+        ScreenMotion.set(keeper, scrolling)
         if phase == .interacting {
           following = false
+        } else if phase == .decelerating, Self.isPulledPastEnd(context.geometry),
+          (context.velocity?.dy ?? 0) >= 0
+        {
+          following = true
         } else if phase == .idle, old == .interacting || old == .decelerating {
           // Only the reader's own scrolling decides; the scroll view's settling never does.
           // Checked when a scroll comes to rest rather than every frame, which a streaming
@@ -194,47 +448,22 @@ import ZuseCore
           withAnimation(.easeOut(duration: 0.2)) { atLatest = following }
         }
       }
-      // While following, new content and a resized composer bring the end into view exactly.
-      .onChange(of: items.last) { followLatest() }
       .onChange(of: items.count) { old, new in
         // A chat that empties while open shows nothing; note it to tell that from a scroll.
         if old > 0, new == 0 { TranscriptLog.note("rows went from \(old) to none") }
-        if let anchor = earlierAnchor, new > old {
-          // "Show earlier" revealed older rows above: keep the previously-top row in view
-          // rather than settling to the latest. A window starts at a turn, so its rows keep
-          // their identity as it grows.
-          earlierAnchor = nil
-          // The revealed rows exist only after this update, so it is set again on the next pass.
-          let scrollToAnchor = {
-            var quiet = Transaction()
-            quiet.disablesAnimations = true
-            withTransaction(quiet) { position.scrollTo(id: anchor, anchor: .top) }
-          }
-          scrollToAnchor()
-          Task { @MainActor in
-            await Task.yield()
-            if !scrolling { scrollToAnchor() }
-          }
-          return
-        }
-        // Any new rows — the next turn after one finishes, a queued message, or history
-        // catching up — land on the latest message once they have measured, over several
-        // passes. Re-pinning on every growth (not only large jumps) stops an estimate that
-        // shrinks from leaving the list resting past the end showing a blank screen.
-        if new > old { settleAtEnd() }
       }
-      // The composer and keyboard resize over a short animation; settle across it so opening the
-      // composer re-pins to the latest message instead of resting past the end on a blank screen.
-      .onChange(of: bottomInset) { settleAtEnd() }
+      .onDisappear { ScreenMotion.set(keeper, false) }
       .accessibilityIdentifier("chat-transcript")
       .overlay(alignment: .top) {
-        // Messages dissolve into the top edge instead of cutting off hard under the navigation
-        // bar, mirroring the fade into the composer at the bottom.
+        // Messages dissolve under the navigation bar, mirroring the fade around the composer.
         LinearGradient(
-          colors: [AppTheme.surface, AppTheme.surface.opacity(0)],
-          startPoint: .top, endPoint: .bottom
+          stops: [
+            .init(color: AppTheme.surface.opacity(Self.topFade), location: 0),
+            .init(color: AppTheme.surface.opacity(Self.topFade * 0.8), location: 0.6),
+            .init(color: AppTheme.surface.opacity(0), location: 1),
+          ], startPoint: .top, endPoint: .bottom
         )
-        .frame(height: 28).allowsHitTesting(false)
+        .frame(height: bleed.top + 28).offset(y: -bleed.top).allowsHitTesting(false)
       }
       .overlay(alignment: .bottom) {
         // Only once the reader has scrolled away: while following, a growing reply can be
@@ -245,45 +474,40 @@ import ZuseCore
             .transition(.opacity.combined(with: .scale(scale: 0.85)))
         }
       }
-      // Opening, rows measure and the composer settles after the first layout.
-      .task { settleAtEnd() }
     }
 
-    private func followLatest() {
-      guard following, !TranscriptPreviewFlags.startAtTop else { return }
-      scrollToEnd()
-      // A row that just appeared is placed by an estimate; once it has measured (the next
-      // layout pass, and shortly after for text that lays out late), the end is set again.
-      Task { @MainActor in
-        await Task.yield()
-        if following { scrollToEnd() }
-        try? await Task.sleep(for: .milliseconds(50))
-        if following { scrollToEnd() }
-      }
-    }
-    /// Sets the end again over the next ~0.7 s while rows replace their estimated heights with
-    /// measured ones, so a chat lands exactly on its latest message rather than near it.
-    private func settleAtEnd() {
-      guard following, !TranscriptPreviewFlags.startAtTop else { return }
-      scrollToEnd()
-      Task { @MainActor in
-        for delay in [30, 60, 100, 150, 150, 200] {
-          try? await Task.sleep(for: .milliseconds(delay))
-          guard following else { return }
-          scrollToEnd()
+    private func revealEarlier() {
+      // What opens a partly loaded turn changes identity once the rest of it arrives; its
+      // messages don't.
+      let message = items.first {
+        switch $0 {
+        case .user, .reply: true
+        default: false
         }
       }
+      held = (message ?? items.first)?.id
+      Task { @MainActor [held] in
+        // Its place is known before anything goes in above it.
+        await Task.yield()
+        showEarlier()
+        // Rows take a moment to reach their full height after they appear.
+        try? await Task.sleep(for: .seconds(1))
+        if self.held == held { self.held = nil }
+      }
+    }
+    private func showEarlierIfNear() {
+      guard nearTop, !following else { return }
+      // The rest of the messages on this page come first.
+      guard !filling else { return fill() }
+      guard hasEarlier, !loadingEarlier else { return }
+      revealEarlier()
     }
     /// The button: back to the latest message, following it again.
     private func jumpToLatest() {
+      keeper.following = true
       following = true
       withAnimation(.easeOut(duration: 0.2)) { atLatest = true }
-      settleAtEnd()
-    }
-    private func scrollToEnd() {
-      var quiet = Transaction()
-      quiet.disablesAnimations = true
-      withTransaction(quiet) { position.scrollTo(edge: .bottom) }
+      keeper.follow()
     }
     /// Resting beyond the last row by more than a bounce: nothing on screen.
     private static func isPastEnd(_ geometry: ScrollGeometry) -> Bool {
@@ -291,6 +515,11 @@ import ZuseCore
         geometry.contentSize.height + geometry.contentInsets.bottom
         - geometry.containerSize.height
       return geometry.contentSize.height > 0 && geometry.contentOffset.y > max(0, end) + 80
+    }
+    /// Let go beyond the last row, to bounce back to it.
+    private static func isPulledPastEnd(_ geometry: ScrollGeometry) -> Bool {
+      geometry.contentOffset.y + geometry.containerSize.height
+        > geometry.contentSize.height + geometry.contentInsets.bottom
     }
     /// Within a short distance of the end counts as reading the latest message.
     private static func isAtLatest(_ geometry: ScrollGeometry) -> Bool {
@@ -310,11 +539,19 @@ import ZuseCore
   /// AppKit recycles hosting cells and estimates offscreen row heights.
   struct TranscriptView: NSViewControllerRepresentable {
     let messages: [ChatMessage]
+    /// Just sent: shown after `messages` until they arrive there.
+    var sending: [ChatMessage] = []
     let sessionID: String
     let rpc: RPCClient?
     /// The host reports a turn in progress.
     var running = false
+    /// What the chat's computer is doing before it can answer, if it isn't ready yet.
+    var starting: ChatStarting?
     var bottomInset: CGFloat = 0
+    var hasEarlier = false
+    var loadingEarlier = false
+    var front = true
+    var loadEarlier: () -> Void = {}
     var respond: ((ChatMessage, String) async throws -> Void)?
     var openChanges: (() -> Void)?
     var openFile: OpenChatFile?
@@ -323,7 +560,9 @@ import ZuseCore
     }
     func updateNSViewController(_ controller: MacTranscriptController, context: Context) {
       controller.update(
-        ChatTimeline.project(messages, running: running), sessionID: sessionID, rpc: rpc,
+        ChatTimeline.project(
+          messages, running: running, sending: sending, starting: starting), sessionID: sessionID,
+        rpc: rpc,
         respond: respond, openChanges: openChanges, openFile: openFile)
     }
   }

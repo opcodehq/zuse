@@ -30,9 +30,15 @@ struct ChatMarkdown: View {
   @Environment(\.openChatFile) private var openChatFile
   let text: String
   var size: Size = .standard
+  /// Draws only the end, about this many characters.
+  var tail: Int?
+  private var blocks: ArraySlice<MarkdownBlock> {
+    let blocks = MarkdownBlockCache.blocks(for: text)
+    return tail.map { MarkdownBlock.tail(blocks, size: $0) } ?? blocks[...]
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      ForEach(MarkdownBlockCache.blocks(for: text)) { block in
+      ForEach(blocks) { block in
         if block.kind == .diagram {
           DiagramView(source: block.content)
         } else if block.kind == .fileCitation {
@@ -58,31 +64,73 @@ struct ChatMarkdown: View {
           .accessibilityIdentifier("file-citation-\((block.content as NSString).lastPathComponent)")
           .accessibilityHint("Opens a preview beside this chat")
         } else {
-          StructuredText(markdown: block.content, syntaxExtensions: [.math])
-            .font(size.font)
-            // About 16 on 24 for replies: room to breathe without looking double-spaced.
-            .textual.lineSpacing(.fontScaled(size == .reply ? 0.36 : 0.26))
-            .textual.blockSpacing(.fontScaled(top: 0.55, bottom: 0.55))
-            .textual.listItemSpacing(.fontScaled(top: 0.18, bottom: 0.18))
-            .textual.unorderedListMarker(ChatListMarker())
-            .textual.inlineStyle(
-              InlineStyle()
-                .code(
-                  .monospaced, .fontScale(0.88),
-                  .backgroundColor(
-                    DynamicColor(light: .black.opacity(0.045), dark: .white.opacity(0.08)))
-                )
-                .strong(.fontWeight(.semibold))
-                .link(.foregroundColor(AppTheme.link))
-            )
-            .textual.headingStyle(ChatHeadingStyle())
-            .textual.codeBlockStyle(ChatCodeBlockStyle())
-            .textual.tableStyle(ChatTableStyle())
-            .textual.tableCellStyle(ChatTableCellStyle())
-            .textual.blockQuoteStyle(ChatBlockQuoteStyle())
-            .textual.textSelection(.enabled)
+          ChatProse(text: block.content, size: size).equatable()
+            .padding(.top, block.startsWithHeading && block.id > 0 ? 8 : 0)
         }
       }
+    }
+  }
+}
+
+/// A stretch of prose, redrawn only when its text changes.
+private struct ChatProse: View, @MainActor Equatable {
+  let text: String
+  let size: ChatMarkdown.Size
+  private static let inline = InlineStyle()
+    .code(
+      .monospaced, .fontScale(0.88),
+      .backgroundColor(DynamicColor(light: .black.opacity(0.045), dark: .white.opacity(0.08)))
+    )
+    .strong(.fontWeight(.semibold))
+    .link(.foregroundColor(AppTheme.link))
+  var body: some View {
+    #if os(iOS)
+      if size == .reply, let prose = ReplyText.prose(text) {
+        ReplyTextView(text: prose).frame(maxWidth: .infinity, alignment: .leading)
+      } else {
+        structured
+      }
+    #else
+      structured
+    #endif
+  }
+  private var structured: some View {
+    StructuredText(markdown: text, syntaxExtensions: [.math])
+      .font(size.font)
+      // About 16 on 24 for replies: room to breathe without looking double-spaced.
+      .textual.lineSpacing(.fontScaled(size == .reply ? 0.36 : 0.26))
+      .textual.blockSpacing(.fontScaled(top: 0.55, bottom: 0.55))
+      .textual.listItemSpacing(.fontScaled(top: 0.18, bottom: 0.18))
+      .textual.unorderedListMarker(ChatListMarker())
+      .textual.inlineStyle(Self.inline)
+      .textual.headingStyle(ChatHeadingStyle())
+      .textual.codeBlockStyle(ChatCodeBlockStyle())
+      .textual.tableStyle(ChatTableStyle())
+      .textual.tableCellStyle(ChatTableCellStyle())
+      .textual.blockQuoteStyle(ChatBlockQuoteStyle())
+      #if os(macOS)
+        .textual.textSelection(.enabled)
+      #endif
+  }
+}
+
+/// Draws a little of everything unseen soon after launch. The first reply on screen would
+/// otherwise wait for the text system and the code colours to load, just as its chat slides in.
+struct ChatMarkdownWarmUp: View {
+  @State private var drawing = false
+  var body: some View {
+    ZStack {
+      if drawing {
+        ChatMarkdown(text: "## A\n- **b** `c`\n\n```swift\nlet d = 1\n```", size: .reply)
+          .frame(width: 300, height: 1).clipped().opacity(0)
+      }
+    }
+    .allowsHitTesting(false).accessibilityHidden(true)
+    .task {
+      try? await Task.sleep(for: .seconds(1))
+      drawing = true
+      try? await Task.sleep(for: .seconds(1))
+      drawing = false
     }
   }
 }
@@ -166,7 +214,9 @@ private struct ChatTableStyle: StructuredText.TableStyle {
       .textual.tableOverlay { layout in
         Canvas { context, _ in
           for (index, divider) in layout.horizontalDividers().enumerated() {
-            context.fill(Path(divider), with: .color(.primary.opacity(index == 0 ? 0.16 : 0.08)))
+            // The gap between rows is wider than the rule in it.
+            let rule = CGRect(x: divider.minX, y: divider.midY, width: divider.width, height: 1)
+            context.fill(Path(rule), with: .color(.primary.opacity(index == 0 ? 0.16 : 0.08)))
           }
         }
       }

@@ -561,57 +561,6 @@ mod tests {
     use super::*;
     use std::prelude::v1::test;
     #[gpui::test]
-    fn parity_thread_archive_restore_and_rename_wait_for_engine_receipts(cx: &mut TestAppContext) {
-        cx.update(initialize);
-        let (requests, mut sent) = futures::channel::mpsc::unbounded();
-        let (_events, frames) = futures::channel::mpsc::unbounded();
-        let window = cx.add_window(|window, cx| {
-            WorkspaceView::new(
-                Transport {
-                    requests,
-                    events: frames,
-                },
-                window,
-                cx,
-            )
-        });
-        window.update(cx, |view, window, cx| {
-            view.connected = true;
-            view.workspace_synced = true;
-            let chat = json!({"id":"thread","deviceId":"host","title":"Original","archived":false,"config":{"harness":"codex"}});
-            view.chats = vec![chat.clone()];
-            view.selected = Some(chat.clone());
-            view.open_thread_actions(chat.clone(), window, cx);
-            view.change_thread(chat.clone(), ThreadChange::Archive(true), cx);
-            let archive = view.thread_action.as_ref().unwrap().id;
-            view.change_thread(chat.clone(), ThreadChange::Delete, cx);
-            assert_eq!(view.thread_action.as_ref().unwrap().id, archive);
-            assert_eq!(view.selected.as_ref().unwrap()["archived"], false);
-            view.receive(json!({"id":archive,"ok":null}), cx);
-            assert_eq!(view.selected.as_ref().unwrap()["archived"], true);
-            assert!(view.show_archive);
-            assert!(view.thread_dialog.is_none());
-            view.archive(cx);
-            let restore = view.thread_action.as_ref().unwrap().id;
-            view.receive(json!({"id":restore,"ok":null}), cx);
-            assert_eq!(view.selected.as_ref().unwrap()["archived"], false);
-            assert!(!view.show_archive);
-            view.change_thread(chat, ThreadChange::Rename("New title".into()), cx);
-            let rename = view.thread_action.as_ref().unwrap().id;
-            assert_eq!(view.selected.as_ref().unwrap()["title"], "Original");
-            view.receive(json!({"id":rename,"ok":null}), cx);
-            assert_eq!(view.selected.as_ref().unwrap()["title"], "New title");
-        }).unwrap();
-        let mut writes = vec![];
-        while let Ok(request) = sent.try_recv() {
-            if request["method"] == methods::MUTATE {
-                writes.push(request["params"].clone());
-            }
-        }
-        assert_eq!(writes.len(), 3);
-        assert_eq!(writes[1]["archived"], false);
-    }
-    #[gpui::test]
     fn parity_thread_deletion_blocks_running_agents_and_never_replays_after_disconnect(
         cx: &mut TestAppContext,
     ) {

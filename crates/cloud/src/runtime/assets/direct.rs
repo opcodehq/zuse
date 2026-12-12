@@ -271,9 +271,7 @@ impl RuntimeControl {
         let current = self
             .workspace_asset_locked(id, access, fence, &mut tx)
             .await?;
-        if current["request_config"]["sharingPolicy"]
-            != authorized["request_config"]["sharingPolicy"]
-        {
+        if !crate::access::WorkspaceChat::from_row(&authorized)?.same_revision(&current)? {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
         let changed=sqlx::query("UPDATE zuse_rust_launch_assets SET manifest=$3,state='ready',updated_at=$4 WHERE workspace_id=$1 AND asset_id=$2 AND state='uploading' AND manifest IS NULL").bind(id).bind(&asset_id).bind(serde_json::from_str::<Value>(&sealed).map_err(|_|failed())?).bind(now).execute(&mut *tx).await?;

@@ -269,10 +269,6 @@ queued or retrying reply. Comment drafts stay until the engine confirms them.
 
 Checks cover persistence/retry, stale revisions, atomic delegation/rollback,
 link validation, scoped worker writes, legacy records and report deduplication.
-`scripts/acceptance/zapper-issue-conversation.mjs` drives a deterministic
-coordinator and worker through a tied question, a top-level answer, an explicit
-reply, a retried command and an engine restart, and checks the worker received
-each answer once and its replies nested under them.
 The real-engine acceptance scenario uses a deterministic ACP coordinator and
 worker, exercises isolated checkout and scoped writes, and verifies clean visible
 kickoff text, hidden issue context, activity notices and explicit acceptance.
@@ -406,3 +402,202 @@ Both trees work from the keyboard, as the workspace explorer does:
 editor rebases onto the current version and says that saving replaces it; the
 browser also shows the latest text beside the draft.
 
+## Owner requests, open work and delegation
+
+Each message the owner sends a coordinator is also stored as an `ownerRequest`
+event (`crates/engine/src/zappers/requests.rs`). The event is marked as delivered,
+because the message is already that turn's input, so it never comes back as an
+activity update. It stays unacknowledged until the coordinator calls
+`zapper_acknowledge`, after answering it or after an issue tracks it.
+`zapper_events` returns the full text, capped at 64 KB. A retry with the same
+message id keeps the first text.
+
+From the second turn on, each turn also carries:
+
+- current work: open issues sorted by who needs to act, and open decisions;
+- open requests: a count, the oldest three and the newest three;
+- for harnesses without a system prompt, a line pointing back to `zapper_files`
+  for the brief, AGENTS.md and the purpose.
+
+Compaction or a fresh conversation can drop earlier turns, so these sections
+restate unfinished work from stored state on every turn.
+
+Delegation rules in the brief and guides:
+
+- One issue per outcome the user can check. Its steps go in doneCriteria.
+- Related changes go to one thread on one branch. Parallel threads are only for
+  separate areas of code that can merge on their own.
+- The coordinator decides scope and grouping. The thread reads the code and picks
+  files and approach.
+- A brief has a goal, constraints, done criteria and links.
+- `linkIssueThread` on an open issue the Zapper still owns hands it to that
+  thread and moves it to inProgress, the same as `delegate`. Reusing a thread
+  that already works in an area keeps its branch and context.
+- No hard limits decide how many threads start. New Zappers default to the
+  engine's maximum of 32 (`zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS`);
+  the guides tell the coordinator to start only as many as the work needs.
+
+
+## Owner requests, open work and delegation
+
+Each message the owner sends a coordinator is also stored as an `ownerRequest`
+event (`crates/engine/src/zappers/requests.rs`). The event is marked as delivered,
+because the message is already that turn's input, so it never comes back as an
+activity update. It stays unacknowledged until the coordinator calls
+`zapper_acknowledge`, after answering it or after an issue tracks it.
+`zapper_events` returns the full text, capped at 64 KB. A retry with the same
+message id keeps the first text.
+
+From the second turn on, each turn also carries:
+
+- current work: open issues sorted by who needs to act, and open decisions;
+- open requests: a count, the oldest three and the newest three;
+- for harnesses without a system prompt, a line pointing back to `zapper_files`
+  for the brief, AGENTS.md and the purpose.
+
+Compaction or a fresh conversation can drop earlier turns, so these sections
+restate unfinished work from stored state on every turn.
+
+Delegation rules in the brief and guides:
+
+- One issue per outcome the user can check. Its steps go in doneCriteria.
+- Related changes go to one thread on one branch. Parallel threads are only for
+  separate areas of code that can merge on their own.
+- The coordinator decides scope and grouping. The thread reads the code and picks
+  files and approach.
+- A brief has a goal, constraints, done criteria and links.
+- `linkIssueThread` on an open issue the Zapper still owns hands it to that
+  thread and moves it to inProgress, the same as `delegate`. Reusing a thread
+  that already works in an area keeps its branch and context.
+- No hard limits decide how many threads start. New Zappers default to the
+  engine's maximum of 32 (`zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS`);
+  the guides tell the coordinator to start only as many as the work needs.
+
+## Cloud Zapper files
+
+On a cloud computer whose server offers Drive (`zapperFilesOnDrive` in the
+runtime bootstrap), the guest installs `DriveFiles` and the Zapper store keeps
+files on the scope Drive under `/zappers/<id>/` instead of SQLite
+(`crates/engine/src/zappers/remote_files.rs`). File actions, lists, reads and
+the per-turn read of the Zapper's own files go through
+`runtime/zappers/{id}/files`. Each change carries an id derived from the
+command, so a retried command never applies a change twice. The Zapper's own
+files can be edited and restored but not moved or deleted, as locally.
+
+At start the guest moves files kept on the computer to the Drive (the current
+version of each live file and every folder) under the admission lock, then
+switches; a failed move leaves everything local and retries. Older local
+versions are not carried over. History reads open the newest 10 versions of
+each file. A deleted file can't be restored on a cloud Zapper yet. Read-only
+copies (`CloudZappers`) no longer carry files once they live on the Drive.
+
+## Cloud Zapper threads
+
+On a cloud computer whose server supports it (`zapperThreads` in the runtime
+bootstrap), each worker thread runs on its own cloud computer
+(`crates/engine/src/zappers/remote_threads.rs`). Delegate creates the thread
+through cloud orchestration from the computer's own conversation, so it
+inherits the project, agent and access; message and stop go to that computer.
+The mapping from worker chat to thread computer lives in
+`zapper_remote_threads`. A cloud computer holds Zapper deliveries until it
+has said where threads run (`set_remote_threads` or `keep_threads_here`).
+
+The thread is linked to the Zapper at creation (`zuse_rust_zapper_threads`).
+When one of its turns ends or waits for input, the server queues a report
+(`zuse_rust_zapper_thread_reports`) and a sweep posts it into the coordinator
+chat as a message attributed to the worker. Posting is ordinary command
+admission, so it wakes the coordinator's computer. The coordinator turn records
+the report as the worker's event, reads the worker's latest reply from its
+computer, and shows it with the event id to acknowledge.
+
+Holds, follow-up limits and routed comments that rely on watching a local
+thread's session apply only partly to threads on their own computers.
+
+## External MCP connections
+
+A running computer exposes its conversation tools at `/mcp` on its browser
+listener. `/mcp/connect` shows the connection URL and revokes connected apps.
+Remote listeners require the configured HTTPS public origin. Loopback HTTP is
+supported for local clients. This endpoint does not add a public tunnel.
+
+External apps use OAuth authorization code with PKCE S256. Registration is
+available through the advertised authorization metadata. The person approves
+access in a browser signed in through this computer's private owner link, selects
+projects on this computer or the account's other computers, and separately
+enables execution if needed. Read-only
+access is the default. Authorization codes are single-use and bound to the
+client, exact redirect, resource and verifier. Connections expire after 30 days
+and require a fresh sign-in; refresh tokens are not issued.
+
+The engine stores connection grants and hashed bearer tokens in
+`mcp-connections.sqlite` under its profile. Each call checks the grant before
+resolving or routing operations. Discovery and transcript watches are scoped to
+the selected projects. Revocation closes their active watches and rejects
+subsequent calls; it does not undo accepted work or stop an agent already running.
+Existing owner and coordinator control credentials keep their existing behavior.
+
+Execution grants permit creating, messaging and stopping conversations, using
+normal approval settings. They do not permit full access, automatic approval,
+permission answers, terminals, arbitrary filesystem access, account changes or
+calls to a computer that holds none of the selected projects. Conversations started or messaged through an
+external connection pass its project restrictions into their agent's built-in
+Zuse tools, including delegated conversations. A follow-up into an existing
+stronger or unscoped active run is rejected. These restrictions govern Zuse
+operations; the agent provider's sandbox still governs its shell and file tools.
+
+The HTTP adapter shares the existing tool dispatcher. It uses JSON responses and
+returns 405 for an optional GET event stream. Concurrent requests and cancellation
+are supported, and one connection retains its send/wait correlation. Neither an
+HTTP disconnect nor an uncertain engine reply automatically repeats a mutation.
+After an uncertain send, inspect the conversation before retrying. The stdio
+`zuse mcp` command remains available.
+
+Owner automation can inspect and revoke connections through the control client:
+
+```sh
+zuse-control call ManageMcpConnections '{"action":"list"}'
+zuse-control call ManageMcpConnections '{"action":"revoke","id":"connection-id"}'
+```
+
+A bound conversation retains its execution limits for later queued work and
+restarts. After revoking access, the owner can release a stopped conversation for
+normal use. Release refuses conversations with pending commands or messages:
+
+```sh
+zuse-control call ManageMcpConnections '{"action":"release","chatId":"conversation-id"}'
+```
+
+
+## The account's other computers
+
+A grant is one set of project IDs. Each project's own `deviceId` (synced with
+the account, fixed at creation) names the computer that serves it, so a grant
+needs no per-computer section. Another computer is offered on the approval page
+(`ManageMcpConnections` `choices`) and reachable only while this engine has the
+account route (`LinkCache`) and that computer's device row advertises
+`mcp-delegation-v1`. The existing tools address it as they already do: a
+`targetDeviceId`, a chat's host, or `createChat`'s `deviceId`.
+
+`Scoped` resolves the computer for every call. Calls for this computer pass its
+checks as before. A call for another computer is sent there as
+`DelegatedMcpRequest`, carrying the call and the grant narrowed to that
+computer's projects. The destination keeps a derived grant
+(`delegated:<grant id>`) and runs the call through its own `Scoped`, so the
+project, folder, approval and running-work checks happen where the work runs,
+and chats it starts there are bound to the derived grant. Their agents therefore
+get the same restricted tools as agents on the entry point. Creating a chat there
+waits up to five seconds for its row to sync, so follow-up tools can find it. A
+derived grant cannot delegate again, and the destination refuses a `DelegatedMcpRequest` that
+names another computer. The method is guest-blocked and absent from the control
+method list; it only ever narrows what an account-route caller could already do.
+
+Revoking a grant records a pending revocation for every other computer that
+holds one of its projects, whether or not it is reachable, deletes the grant,
+then delivers the revocations. A computer that does not answer gets them when
+its heartbeats return and before any later delegated call to it.
+The destination keeps a tombstone, so a call already in flight cannot recreate
+the derived grant. Revocation does not undo accepted work.
+
+Paired computers that only the desktop app connects to, and cloud computers, are
+not reachable through an external connection yet: this engine holds no route to
+them.

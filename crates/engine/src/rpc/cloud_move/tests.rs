@@ -45,11 +45,21 @@ struct Fake {
     interrupted: AtomicBool,
     export_error: Option<String>,
     failed: Mutex<Option<String>>,
+    /// What the computer saw of the chat's turn when the export began.
+    turn: super::super::handoff::HandoffTurn,
+    /// The server-queued messages the handoff carries, and whether that
+    /// queue was paused.
+    carried: Mutex<(Vec<api::CarriedMessage>, bool)>,
+    /// Files a carried message references, by path: name and bytes.
+    files: Mutex<BTreeMap<String, (String, Vec<u8>)>>,
+    /// What the destination said it can do.
+    capabilities: Mutex<Vec<String>>,
 }
 
 #[async_trait::async_trait]
 impl Server for Fake {
     async fn create(&self, request: &api::Create) -> anyhow::Result<api::Handoff> {
+        *self.capabilities.lock().unwrap() = request.capabilities.clone();
         let mut handoff = self.handoff.lock().unwrap();
         if handoff.handoff_id.is_empty() {
             *handoff = api::Handoff {
@@ -67,6 +77,9 @@ impl Server for Fake {
                 paused: false,
                 created_at: 1,
                 updated_at: 1,
+                direction: Default::default(),
+                source_device_id: None,
+                source_chat_id: None,
             };
         }
         Ok(handoff.clone())
@@ -85,7 +98,7 @@ impl Server for Fake {
         }
         let capture = self
             .source
-            .capture_chat_handoff(&handoff.session_id)
+            .capture_chat_handoff(&handoff.session_id, self.turn)
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let bytes = std::fs::read(capture.checkpoint.file.path())?;
@@ -121,6 +134,7 @@ impl Server for Fake {
         assert!(matches!(handoff.state, State::Uploaded | State::Restoring));
         handoff.state = State::Restoring;
         let (size, sha256) = self.upload.lock().unwrap().clone().unwrap();
+        let (carried, queue_paused) = self.carried.lock().unwrap().clone();
         Ok(api::Claimed {
             handoff: handoff.clone(),
             links: api::Links {
@@ -137,6 +151,8 @@ impl Server for Fake {
                     .collect(),
                 expires_at: 0,
             },
+            carried,
+            queue_paused,
         })
     }
     async fn complete(
@@ -163,6 +179,14 @@ impl Server for Fake {
     async fn repository(&self) -> anyhow::Result<(String, Option<String>)> {
         Ok(self.repository.clone())
     }
+    async fn read_file(&self, path: &str) -> anyhow::Result<(String, Vec<u8>)> {
+        self.files
+            .lock()
+            .unwrap()
+            .get(path)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("The computer is unreachable."))
+    }
 }
 
 /// Serves sealed parts like object storage does (GET, no credentials).
@@ -187,9 +211,13 @@ async fn storage(objects: Arc<Mutex<BTreeMap<u64, Vec<u8>>>>) -> String {
 }
 
 fn engine(root: &Path) -> crate::EngineCore {
+    engine_with(root, Arc::new(HarnessRegistry::new()))
+}
+
+fn engine_with(root: &Path, registry: Arc<HarnessRegistry>) -> crate::EngineCore {
     crate::EngineCore::assemble_with_profile(
         crate::EngineProfile::local(root).unwrap(),
-        Arc::new(HarnessRegistry::new()),
+        registry,
         HarnessId::Mock,
         None,
     )
@@ -228,6 +256,19 @@ fn entry(
 /// it with every kind of change, and a chat whose transcript has a full
 /// tool result saved.
 async fn world(export_error: Option<&str>) -> World {
+    world_with(
+        export_error,
+        Arc::new(HarnessRegistry::new()),
+        Default::default(),
+    )
+    .await
+}
+
+async fn world_with(
+    export_error: Option<&str>,
+    registry: Arc<HarnessRegistry>,
+    turn: super::super::handoff::HandoffTurn,
+) -> World {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().to_path_buf();
     let origin_repo = root.join("host/acme/app.git");
@@ -326,6 +367,7 @@ async fn world(export_error: Option<&str>) -> World {
                     diff: None,
                     output_ref,
                     output_bytes: None,
+                    computer_label: None,
                     diff_ref,
                     diff_stats: None,
                     subagent_ref: None,
@@ -342,7 +384,7 @@ async fn world(export_error: Option<&str>) -> World {
         doc.doc().push_message(&message).unwrap();
     }
 
-    let destination = engine(&root.join("device/data"));
+    let destination = engine_with(&root.join("device/data"), registry);
     let objects = Arc::new(Mutex::new(BTreeMap::new()));
     let origin = storage(objects.clone()).await;
     let url = origin_repo.to_string_lossy().into_owned();
@@ -366,12 +408,19 @@ async fn world(export_error: Option<&str>) -> World {
             paused: false,
             created_at: 0,
             updated_at: 0,
+            direction: Default::default(),
+            source_device_id: None,
+            source_chat_id: None,
         }),
         upload: Mutex::new(None),
         repository: (crate::cloud::checkout_sync::normalize(HOST_URL), Some(url)),
         interrupted: AtomicBool::new(false),
         export_error: export_error.map(str::to_owned),
         failed: Mutex::new(None),
+        turn,
+        carried: Mutex::new((Vec::new(), false)),
+        files: Mutex::new(BTreeMap::new()),
+        capabilities: Mutex::new(Vec::new()),
     });
     World {
         _temporary: temporary,
@@ -542,8 +591,13 @@ async fn a_cloud_chat_moves_into_a_worktree_of_the_users_clone_with_its_history_
         .doc()
         .read_entries()
         .unwrap();
-    assert_eq!(entries.len(), 2);
+    // The two messages, then the seam the app draws as "Moved back to …".
+    assert_eq!(entries.len(), 3);
     assert!(entries.iter().all(|e| e.device_id == device));
+    assert!(matches!(
+        &entries[2].parts[..],
+        [MessagePart::Moved { destination, back: true, .. }] if destination == "Studio Linux"
+    ));
     let MessagePart::Tool {
         output_ref: Some(reference),
         ..
@@ -573,47 +627,22 @@ async fn a_cloud_chat_moves_into_a_worktree_of_the_users_clone_with_its_history_
     assert!(note.contains("Untracked, still untracked: notes.txt"));
     assert!(note.contains("ignored by .gitignore"), "{note}");
 
+    // The turn was idle on the computer: nothing starts here on its own.
+    let queue = world
+        .destination
+        .doc_host
+        .open(&chat_id)
+        .unwrap()
+        .doc()
+        .read_queue()
+        .unwrap();
+    assert!(queue.is_empty());
+
     // The computer was told; the same request returns the same chat.
     assert_eq!(world.fake.handoff.lock().unwrap().state, State::Completed);
     let again = run(&world, &home).await;
     assert_eq!(again.stage, MoveStage::Done);
     assert_eq!(again.chat_id.as_deref(), Some(chat_id.as_str()));
-    world.source.sessions.shutdown().await;
-    world.destination.sessions.shutdown().await;
-}
-
-#[tokio::test]
-async fn without_a_clone_the_chat_lands_in_a_fresh_clone_on_a_macos_style_home() {
-    let world = world(None).await;
-    // Any home layout: the folder follows the home it is given.
-    let home = world.root.join("Users/me");
-    let done = run(&world, &home).await;
-    assert_eq!(done.stage, MoveStage::Done, "{:?}", done.error);
-    let folder = PathBuf::from(done.path.clone().unwrap());
-    assert!(folder.starts_with(home.join("zuse/cloud/handoff")));
-    assert_eq!(
-        git(&folder, &["rev-parse", "--git-common-dir"]),
-        ".git",
-        "a clone of its own"
-    );
-    assert_eq!(git(&folder, &["branch", "--show-current"]), "feature");
-    assert_eq!(
-        lines(git(&folder, &["diff", "--cached", "--name-only"])),
-        ["staged.rs"]
-    );
-    let chat = world
-        .destination
-        .workspace
-        .chat(&moved_chat_id(HANDOFF))
-        .unwrap()
-        .unwrap();
-    let space = world
-        .destination
-        .workspace
-        .space(chat.space_id.as_deref().unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(space.path, folder.to_string_lossy());
     world.source.sessions.shutdown().await;
     world.destination.sessions.shutdown().await;
 }
@@ -644,4 +673,315 @@ async fn a_refused_export_leaves_the_chat_on_its_computer() {
     assert!(!home.join("zuse").exists());
     world.source.sessions.shutdown().await;
     world.destination.sessions.shutdown().await;
+}
+
+/// Records each prompt the agent is given.
+struct Prompts(Arc<Mutex<Vec<String>>>);
+
+#[async_trait::async_trait]
+impl zuse_providers::Harness for Prompts {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Prompt fixture"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> zuse_protocol::SteeringMode {
+        zuse_protocol::SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: zuse_protocol::RunRequest,
+        mut controls: zuse_providers::RunControls,
+    ) -> Result<
+        futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
+        zuse_providers::HarnessError,
+    > {
+        self.0.lock().unwrap().push(request.prompt);
+        // A message sent while the runtime is still warm arrives here.
+        let prompts = self.0.clone();
+        tokio::spawn(async move {
+            while let Some(message) = controls.steering.recv().await {
+                prompts.lock().unwrap().push(message.prompt);
+            }
+        });
+        Ok(futures::stream::iter(vec![Ok(AgentEvent::Done {
+            status: zuse_protocol::DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        })])
+        .boxed())
+    }
+}
+
+#[tokio::test]
+async fn a_turn_the_move_stopped_continues_on_the_device_then_its_queue_runs() {
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(Arc::new(Prompts(prompts.clone())));
+    let turn = super::super::handoff::HandoffTurn {
+        interrupted: true,
+        approval_cancelled: true,
+    };
+    let world = world_with(None, registry, turn).await;
+    let mut queued = zuse_doc::QueuedMessage::new("q-docs", "Then update the docs", "cloud");
+    queued.issued_at = 5;
+    // Queued behind the turn on the computer (paused there, as the
+    // handoff's stop leaves it).
+    world
+        .source
+        .doc_host
+        .queue_moved_rows("session-1", &[queued])
+        .unwrap();
+    let home = world.root.join("device/home");
+    let done = run(&world, &home).await;
+    assert_eq!(done.stage, MoveStage::Done, "{:?}", done.error);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while prompts.lock().unwrap().len() < 2 {
+        if Instant::now() >= deadline {
+            let doc = world
+                .destination
+                .doc_host
+                .open(&moved_chat_id(HANDOFF))
+                .unwrap();
+            panic!(
+                "{:?} queue={:?} paused={} status={:?}",
+                prompts.lock().unwrap(),
+                doc.doc().read_queue().unwrap(),
+                doc.queue_paused(),
+                world
+                    .destination
+                    .sessions
+                    .session_status(&moved_chat_id(HANDOFF))
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let prompts = prompts.lock().unwrap().clone();
+    // First the stopped turn continues, led by what moved and what the
+    // move did to the turn; then the message queued on the computer.
+    assert!(prompts[0].contains("<handoff>"), "{}", prompts[0]);
+    assert!(
+        prompts[0].contains("stopped your last turn"),
+        "{}",
+        prompts[0]
+    );
+    assert!(prompts[0].contains("approval or question was cancelled"));
+    assert!(prompts[0].ends_with(CONTINUE_PROMPT), "{}", prompts[0]);
+    assert!(
+        prompts[1].contains("Then update the docs"),
+        "{}",
+        prompts[1]
+    );
+    assert!(!prompts[1].contains("<handoff>"));
+    world.source.sessions.shutdown().await;
+    world.destination.sessions.shutdown().await;
+}
+
+fn carried(
+    queue: &str,
+    text: &str,
+    attachments: Vec<zuse_protocol::cloud_assets::Asset>,
+    computer_files: Vec<String>,
+) -> api::CarriedMessage {
+    api::CarriedMessage {
+        queue_id: queue.into(),
+        message_id: format!("m-{queue}"),
+        text: text.into(),
+        attachments,
+        computer_files,
+        hold_for_turn_end: false,
+        queued_at: 7,
+    }
+}
+
+/// Every file under `dir` named `name`, with its bytes.
+fn found(dir: &Path, name: &str) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(found(&path, name));
+        } else if path.file_name().is_some_and(|n| n == name) {
+            out.push(std::fs::read(&path).unwrap());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn messages_queued_on_the_server_move_too_and_run_after_the_computers_own() {
+    use base64::Engine as _;
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let registry = Arc::new(HarnessRegistry::new());
+    registry.register(Arc::new(Prompts(prompts.clone())));
+    let turn = super::super::handoff::HandoffTurn {
+        interrupted: true,
+        approval_cancelled: false,
+    };
+    let world = world_with(None, registry, turn).await;
+    let mut queued = zuse_doc::QueuedMessage::new("q-docs", "Then update the docs", "cloud");
+    queued.issued_at = 5;
+    world
+        .source
+        .doc_host
+        .queue_moved_rows("session-1", &[queued])
+        .unwrap();
+    // Still on the server: one with a server-held file, one with only a
+    // file on the computer.
+    let shot = b"server-held screenshot".to_vec();
+    let asset = zuse_protocol::cloud_assets::Asset {
+        asset_id: "asset-shot".into(),
+        mime_type: "image/png".into(),
+        original_name: "shot.png".into(),
+        size_bytes: shot.len(),
+        sha256: base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(sha2::Sha256::digest(&shot)),
+    };
+    let reference = crate::cloud::task_commands::asset_ref(&asset).unwrap();
+    let notes = "/home/zuse/.zuse/uploads/up-1/notes.txt".to_owned();
+    *world.fake.carried.lock().unwrap() = (
+        vec![
+            carried("s1", "Then ship it", vec![asset], Vec::new()),
+            carried("s2", "", Vec::new(), vec![notes.clone()]),
+        ],
+        false,
+    );
+    {
+        let mut files = world.fake.files.lock().unwrap();
+        files.insert(reference, ("shot.png".into(), shot.clone()));
+        files.insert(notes, ("notes.txt".into(), b"computer notes".to_vec()));
+    }
+    let home = world.root.join("device/home");
+    let done = run(&world, &home).await;
+    assert_eq!(done.stage, MoveStage::Done, "{:?}", done.error);
+    assert_eq!(
+        *world.fake.capabilities.lock().unwrap(),
+        vec![api::CARRY_QUEUE_CAPABILITY.to_owned()]
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while prompts.lock().unwrap().len() < 4 {
+        if Instant::now() >= deadline {
+            let doc = world
+                .destination
+                .doc_host
+                .open(&moved_chat_id(HANDOFF))
+                .unwrap();
+            panic!(
+                "{:?} queue={:?}",
+                prompts.lock().unwrap(),
+                doc.doc().read_queue().unwrap(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let prompts = prompts.lock().unwrap().clone();
+    // The stopped turn, then the computer's queue, then the server's.
+    assert!(prompts[0].ends_with(CONTINUE_PROMPT), "{}", prompts[0]);
+    assert!(
+        prompts[1].contains("Then update the docs"),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[2].contains("Then ship it"), "{}", prompts[2]);
+    assert!(
+        prompts[3].contains("[Attachment: notes.txt]"),
+        "{}",
+        prompts[3]
+    );
+    // Both files were read and kept with this computer's uploads.
+    let data = world.root.join("device/data");
+    assert_eq!(found(&data, "shot.png"), vec![shot]);
+    assert_eq!(found(&data, "notes.txt"), vec![b"computer notes".to_vec()]);
+    world.source.sessions.shutdown().await;
+    world.destination.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_carried_file_that_cannot_be_read_fails_the_handoff() {
+    let world = world(None).await;
+    *world.fake.carried.lock().unwrap() = (
+        vec![carried(
+            "s1",
+            "Then ship it",
+            Vec::new(),
+            vec!["/home/zuse/.zuse/uploads/up-1/gone.txt".into()],
+        )],
+        false,
+    );
+    let home = world.root.join("device/home");
+    let done = run(&world, &home).await;
+    assert_eq!(done.stage, MoveStage::Failed);
+    // Failing the handoff puts the messages back in the server's queue.
+    assert!(world.fake.failed.lock().unwrap().is_some());
+    assert!(!home.join("zuse").exists(), "nothing landed here");
+    world.source.sessions.shutdown().await;
+    world.destination.sessions.shutdown().await;
+}
+
+#[test]
+fn only_an_interrupted_turn_continues_on_its_own() {
+    let queued = serde_json::json!([{"id": "q1", "text": "Next", "issuedAt": 3}]);
+    let (rows, paused) = moved_queue(
+        &serde_json::json!({"interrupted": true, "queued": queued, "queuePaused": true}),
+        Vec::new(),
+        false,
+        "chat",
+        "device",
+    );
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].text, CONTINUE_PROMPT);
+    assert_eq!((rows[1].id.as_str(), rows[1].issued_at), ("q1", 3));
+    assert!(!paused);
+    let (rows, paused) = moved_queue(
+        &serde_json::json!({"interrupted": false, "queued": queued, "queuePaused": true}),
+        Vec::new(),
+        false,
+        "chat",
+        "device",
+    );
+    assert_eq!(rows.len(), 1);
+    assert!(paused, "the source's pause moves with its messages");
+    let (rows, _) = moved_queue(
+        &serde_json::json!({"version": 2}),
+        Vec::new(),
+        false,
+        "chat",
+        "device",
+    );
+    assert!(rows.is_empty(), "older checkpoints start nothing");
+    // The server's queue follows the computer's, and its pause holds too.
+    let server = vec![zuse_doc::QueuedMessage::new(
+        "m-server",
+        "Then ship",
+        "device",
+    )];
+    let (rows, paused) = moved_queue(
+        &serde_json::json!({"interrupted": true, "queued": queued}),
+        server.clone(),
+        true,
+        "chat",
+        "device",
+    );
+    let ids: Vec<_> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["chat-continue", "q1", "m-server"]);
+    assert!(!paused, "a stopped turn continues");
+    let (_, paused) = moved_queue(
+        &serde_json::json!({"interrupted": false}),
+        server,
+        true,
+        "chat",
+        "device",
+    );
+    assert!(paused, "the server queue's pause moves with its messages");
 }

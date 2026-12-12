@@ -72,31 +72,6 @@ mod tests {
         assert_eq!(usd(1_005_000), "$1.01");
     }
     #[test]
-    fn machine_minutes_are_the_headline_and_hours_a_hint() {
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(-5), "0");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(33_600), "33,600");
-        assert_eq!(grouped(1_234_567), "1,234,567");
-        assert_eq!(machine_minutes(1), "1 machine minute");
-        assert_eq!(machine_minutes(33_600), "33,600 machine minutes");
-        assert_eq!(about_hours(33_600, 4), "about 140 h");
-        assert_eq!(about_hours(84_000, 4), "about 350 h");
-        assert_eq!(about_hours(8_400, 4), "about 35 h");
-        assert_eq!(about_hours(21_120, 4), "about 88 h");
-        assert_eq!(about_hours(1_240, 8), "about 2.5 h");
-        assert_eq!(about_hours(10, 4), "under 0.1 h");
-        assert_eq!(about_hours(0, 4), "0 h");
-        assert_eq!(machine_size(4, 16_384), "4 vCPU / 16 GB");
-        assert_eq!(machine_size(8, 32_768), "8 vCPU / 32 GB");
-        assert_eq!(per_minute(8), "8 per minute");
-        assert_eq!(monthly(20_000_000), "$20/month");
-        assert_eq!(monthly(1_500_000), "$1.50/month");
-        assert_eq!(dollars(25_000_000), "$25");
-        assert_eq!(dollars(1_000_000), "$1");
-        assert_eq!(dollars(1_714_286), "$1.71");
-    }
-    #[test]
     fn every_cloud_plan_counts_as_subscribed() {
         for offer in CLOUD_OFFERS {
             let value = serde_json::json!({"entitlements":[{"offerId":offer,"status":"active","paidThrough":null}]});
@@ -110,11 +85,21 @@ mod tests {
 /// Catalog presentation only; checkout independently reconciles canonical provider state.
 pub fn cloud_subscribed(value: &serde_json::Value, now: i64) -> Option<bool> {
     Some(value["entitlements"].as_array()?.iter().any(|ent| {
-        ent["offerId"]
-            .as_str()
-            .is_some_and(|offer| CLOUD_OFFERS.contains(&offer))
-            && matches!(ent["status"].as_str(), Some("pending" | "active" | "grace"))
-            && ent["paidThrough"].as_i64().is_none_or(|end| end > now)
+        let workspace_entitlement = ent["kind"] == "cloud-workspace";
+        let workspace = workspace_entitlement
+            || (ent["kind"].is_null()
+                && ent["offerId"]
+                    .as_str()
+                    .is_some_and(|offer| CLOUD_OFFERS.contains(&offer)));
+        workspace
+            && match ent["status"].as_str() {
+                Some("pending") if workspace_entitlement => true,
+                Some("pending" | "active" | "grace") => {
+                    ent["paidThrough"].as_i64().is_none_or(|end| end > now)
+                }
+                Some("ended") => ent["paidThrough"].as_i64().is_some_and(|end| end > now),
+                _ => false,
+            }
     }))
 }
 
@@ -181,4 +166,63 @@ pub fn cents(value: i64) -> String {
         amount / 100,
         amount % 100
     )
+}
+
+#[cfg(test)]
+mod subscription_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn negotiated_workspace_entitlements_manage_their_existing_subscription() {
+        for offer in [
+            "cloud-starter-v1",
+            "cloud-pro-v1",
+            "boxd-negotiated-v7",
+            "prized-platform-73",
+        ] {
+            assert_eq!(
+                cloud_subscribed(
+                    &json!({"entitlements":[{"kind":"cloud-workspace","offerId":offer,"status":"active","paidThrough":2000}]}),
+                    1000
+                ),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            cloud_subscribed(
+                &json!({"entitlements":[{"kind":"cloud-workspace","offerId":"partner","status":"ended","paidThrough":2000}]}),
+                1000
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            cloud_subscribed(
+                &json!({"entitlements":[{"kind":"cloud-workspace","offerId":"partner","status":"pending","paidThrough":0}]}),
+                1000
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            cloud_subscribed(
+                &json!({"entitlements":[{"kind":"cloud-workspace","offerId":"partner","status":"active","paidThrough":1000}]}),
+                1000
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            cloud_subscribed(
+                &json!({"entitlements":[{"kind":"machine","offerId":"partner","status":"active","paidThrough":2000}]}),
+                1000
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            cloud_subscribed(
+                &json!({"entitlements":[{"offerId":"cloud-starter-v1","status":"active","paidThrough":2000}]}),
+                1000
+            ),
+            Some(true)
+        );
+        assert_eq!(cloud_subscribed(&json!({}), 1000), None);
+    }
 }

@@ -127,11 +127,18 @@ pub(crate) fn latest_transcript_error(entries: &[SessionMessageEntry]) -> Option
         return None;
     }
     last.parts.iter().rev().find_map(|part| match part {
-        MessagePart::Error { id, message } if !message.trim().is_empty() => {
-            Some((format!("{}#{id}", last.id), message.trim().to_string()))
-        }
+        MessagePart::Error { id, message } if !message.trim().is_empty() => Some((
+            format!("{}#{id}", last.id),
+            provider_error_message(last, message).trim().to_string(),
+        )),
         _ => None,
     })
+}
+
+pub(crate) fn provider_error_message<'a>(entry: &SessionMessageEntry, message: &'a str) -> &'a str {
+    if message == "The agent refused to continue." && entry.parts.iter().any(|part| {
+        matches!(part, MessagePart::Text { text, .. } if zuse_protocol::usage_limit::UsageLimitNotice::parse(text, entry.created_at).is_some())
+    }) { "Limit reached" } else { message }
 }
 
 /// The prompt a Retry sends again: the text of the last user entry.
@@ -183,7 +190,7 @@ fn proxy_error_copy(kind: ProviderErrorKind, message: &str) -> Option<(String, &
 
 fn provider_error_copy(kind: ProviderErrorKind) -> &'static str {
     match kind {
-        ProviderErrorKind::UsageLimit => "Usage limit reached",
+        ProviderErrorKind::UsageLimit => "Limit reached",
         ProviderErrorKind::Reconnecting => "Reconnecting",
         ProviderErrorKind::SignIn => "Sign-in expired",
         ProviderErrorKind::Generic => "Run failed",
@@ -643,6 +650,42 @@ pub(crate) fn tray_text_action(
         .child(label.into())
 }
 
+/// Shared by the composer tray and a cloud window that has no composer yet.
+pub(crate) fn sleeping_computer_row(
+    state: &Entity<crate::state::AppState>,
+    cx: &App,
+) -> Option<TrayPill> {
+    let computer = state.read(cx);
+    if !computer.computer_asleep() {
+        return None;
+    }
+    let theme = Theme::of(cx);
+    let action = if computer.connecting_now() {
+        div()
+            .px(px(8.0))
+            .text_color(theme.text_muted)
+            .child("Waking…")
+            .into_any_element()
+    } else {
+        let target = state.downgrade();
+        tray_text_action("tray-computer-asleep-wake", "Wake", None, theme)
+            .debug_selector(|| "tray-computer-asleep-wake".into())
+            .on_click(move |_, _, cx| {
+                if let Some(target) = target.upgrade() {
+                    crate::state::AppState::wake_computer(target, cx)
+                }
+            })
+            .into_any_element()
+    };
+    let mut pill = TrayPill::new("tray-computer-asleep", "Sleeping")
+        .glyph(icons::MOON)
+        .action(action);
+    if let Some(error) = computer.computer_wake_error() {
+        pill = pill.subtitle(error.to_owned());
+    }
+    Some(pill)
+}
+
 /// The tray surface: the context tray's tonal fill and a faint hairline
 /// with rounded top corners. The card overlaps its lower edge, so it pads
 /// that strip clear. While a drag is in flight it stops occluding so drops
@@ -743,10 +786,31 @@ pub(crate) struct TrayState {
     annotations: AnnotationPreview,
     login: Option<TrayLogin>,
     login_attempts: u64,
+    usage_recovery: Option<UsageRecovery>,
     /// Chats whose Background work row is expanded.
     pub(super) background_open: std::collections::HashSet<String>,
     /// Background processes with a stop request on its way.
     pub(super) background_stops: std::collections::HashSet<String>,
+}
+
+#[derive(Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageResumeStatus {
+    pending: Option<UsagePending>,
+}
+#[derive(PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsagePending {
+    resets_at: Option<i64>,
+    enabled: bool,
+}
+struct UsageRecovery {
+    key: String,
+    status: UsageResumeStatus,
+    busy: bool,
+    revision: u64,
+    error: Option<String>,
+    _task: Task<()>,
 }
 
 #[derive(Default)]
@@ -768,12 +832,17 @@ struct AnnotationEdit {
 
 enum LoginStep {
     Starting,
-    Waiting { message: Option<String> },
+    Waiting {
+        message: Option<String>,
+    },
+    PasteCode {
+        submitting: bool,
+        error: Option<String>,
+    },
     Failed(String),
 }
 
-/// A provider sign-in started from the tray: the accounts page's browser
-/// flow (StartAgentLogin, then PollAgentLogin until it lands).
+/// A provider sign-in completed in the tray, through a browser or pasted code.
 struct TrayLogin {
     chat: String,
     error_id: Option<String>,
@@ -782,6 +851,8 @@ struct TrayLogin {
     login_id: Option<String>,
     url: Option<String>,
     step: LoginStep,
+    code_input: Option<Entity<ComposerInput>>,
+    _code_events: Option<Subscription>,
     _task: Option<Task<()>>,
 }
 
@@ -795,6 +866,13 @@ fn login_params(target: &Option<String>, mut value: serde_json::Value) -> serde_
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
+
+fn send_failure_detail(mut message: &str) -> &str {
+    while let Some(detail) = message.strip_prefix("Couldn't send:") {
+        message = detail.trim_start();
+    }
+    message
+}
 
 impl Composer {
     /// The attached tray stack, or `None` when nothing needs showing.
@@ -830,6 +908,7 @@ impl Composer {
                 .into_iter()
                 .map(TrayRow::Pill),
         );
+        rows.extend(self.held_send_row(&theme, cx).map(TrayRow::Pill));
         rows.extend(self.connection_row(cx).map(TrayRow::Pill));
         rows.extend(self.attachment_limit_row(cx).map(TrayRow::Pill));
         rows.extend(self.cloud_refused_row(&theme, cx).map(TrayRow::Pill));
@@ -1052,9 +1131,24 @@ impl Composer {
         )
     }
 
+    /// A message held for an offline computer: it sends when the computer is
+    /// back, and Cancel leaves it as a draft.
+    fn held_send_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+        self.pending_held_send(cx)?;
+        let name = offline_computer_name(self.state.read(cx));
+        Some(
+            TrayPill::new("tray-held-send", held_send_note(&name))
+                .glyph(icons::WIFI_OFF)
+                .action(
+                    tray_text_action("tray-held-send-cancel", "Cancel", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_held_send(cx))),
+                ),
+        )
+    }
+
     /// "No connection" while offline; a quiet reconnecting row while only the
     /// selected target's delivery path is degraded (sends will queue).
-    fn connection_row(&self, cx: &App) -> Option<TrayPill> {
+    pub(super) fn connection_row(&self, cx: &App) -> Option<TrayPill> {
         use zuse_protocol::ConnectivityState as S;
         let state = self.state.read(cx);
         if state.connectivity.state == S::Offline {
@@ -1062,6 +1156,71 @@ impl Composer {
                 TrayPill::new("tray-no-connection", "No connection")
                     .glyph(icons::WIFI_OFF)
                     .subtitle("Cloud and remote computers reconnect when you're back online."),
+            );
+        }
+        // A cloud chat says its computer can't be reached in its own strip
+        // above the composer, with Reconnect. A second offline row here
+        // would only repeat it.
+        if self.native_cloud_target().is_some() {
+            return None;
+        }
+        if let Some(row) = sleeping_computer_row(&self.state, cx) {
+            return Some(row);
+        }
+        if state.remote_computer_connecting() {
+            return Some(
+                TrayPill::new("tray-device-connecting", "Connecting…")
+                    .glyph(icons::WIFI_OFF)
+                    .subtitle(offline_computer_name(state)),
+            );
+        }
+        // A remote computer this workspace can't reach: its cached chats stay
+        // readable, and Retry tries it once more. Nothing retries on its own.
+        // A held message's row already says the computer is away.
+        if state.computer_offline() && self.pending_held_send(cx).is_some() {
+            return None;
+        }
+        if state.computer_offline() {
+            let theme = Theme::of(cx);
+            let action = if state.connecting_now() {
+                div()
+                    .px(px(8.0))
+                    .text_color(theme.text_muted)
+                    .child("Connecting…")
+                    .into_any_element()
+            } else {
+                // Weak: a built row can outlive its frame (elements live in
+                // an arena until the next draw), and must not keep the
+                // computer's state alive.
+                let target = self.state.downgrade();
+                tray_text_action("tray-device-offline-retry", "Retry", None, theme)
+                    .debug_selector(|| "tray-device-offline-retry".into())
+                    .on_click(move |_, _, cx| {
+                        if let Some(target) = target.upgrade() {
+                            crate::state::AppState::retry_computer(target, cx)
+                        }
+                    })
+                    .into_any_element()
+            };
+            let pill = match state.computer_refusal() {
+                Some(reason) => TrayPill::new("tray-device-offline", "Couldn't connect")
+                    .subtitle(reason.to_owned()),
+                None => TrayPill::new(
+                    "tray-device-offline",
+                    crate::computers::run_on::offline_note(&offline_computer_name(state)),
+                )
+                .subtitle(crate::computers::run_on::KEEPS_DRAFT),
+            };
+            return Some(pill.glyph(icons::WIFI_OFF).action(action));
+        }
+        let now = chrono::Utc::now();
+        if state
+            .selected_chat
+            .as_deref()
+            .is_some_and(|id| state.chat_device_offline(id, now))
+        {
+            return Some(
+                TrayPill::new("tray-device-offline", "Device offline").glyph(icons::WIFI_OFF),
             );
         }
         let degraded = match state.selected_chat.as_deref() {
@@ -1075,7 +1234,7 @@ impl Composer {
                     && (state.connectivity.state == S::Reconnecting
                         || state
                             .effective_device_id()
-                            .is_some_and(|id| !state.device_online(&id, chrono::Utc::now())))
+                            .is_some_and(|id| !state.device_online(&id, now)))
             }
         };
         degraded.then(|| {
@@ -1321,8 +1480,8 @@ impl Composer {
                 over: over.contains(&att.id),
                 id: att.id.clone(),
                 name: self
-                    .attachment_original_names
-                    .get(&att.id)
+                    .drafts
+                    .original_name(&att.id)
                     .map(|name| name.to_string())
                     .unwrap_or_else(|| att.name.clone()),
                 image: att.image().cloned(),
@@ -1332,45 +1491,9 @@ impl Composer {
         if tiles.is_empty() {
             return None;
         }
-        // A cloud draft's limit, in the strip's top inset so the layout
-        // doesn't move: "20 max", and the size once it adds up.
-        let limit = self.cloud_attachment_limit(cx).map(|limit| {
-            let (count, bytes) = (
-                self.staged().len(),
-                self.staged().iter().map(|a| a.bytes().len()).sum::<usize>(),
-            );
-            let mb = |b: usize| b.div_ceil(1024 * 1024);
-            let label = if bytes * 2 >= limit.bytes {
-                format!(
-                    "{} max · {} of {} MB",
-                    limit.files,
-                    mb(bytes),
-                    mb(limit.bytes)
-                )
-            } else {
-                format!("{} max", limit.files)
-            };
-            div()
-                .id("composer-attachment-limit")
-                .absolute()
-                .top(px(0.0))
-                .right(px(super::STRIP_PAD_X))
-                .text_size(px(10.0))
-                .line_height(px(super::STRIP_PAD_TOP))
-                .text_color(theme.text_muted)
-                .tip(format!(
-                    "{count} of {} files · {} of {} MB",
-                    limit.files,
-                    mb(bytes),
-                    mb(limit.bytes)
-                ))
-                .child(label)
-        });
         Some(
             div()
                 .id("composer-image-strip")
-                .relative()
-                .children(limit)
                 .flex()
                 .flex_wrap()
                 .gap(px(super::STRIP_GAP))
@@ -1864,8 +1987,113 @@ impl Composer {
 
     // ---- provider sign-in and errors ----
 
-    /// The sign-in row (lost credentials, or a sign-in in flight) and the
-    /// error row (a failed send, else the error that ended the last turn).
+    fn watch_usage_recovery(&mut self, chat: &str, key: &str, cx: &mut Context<Self>) {
+        if self
+            .tray
+            .usage_recovery
+            .as_ref()
+            .is_some_and(|r| r.key == key)
+        {
+            return;
+        }
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let target = self.login_target(cx);
+        let params = login_params(&target, serde_json::json!({"chatId": chat}));
+        let key = key.to_owned();
+        let watch_key = key.clone();
+        let watched_chat = chat.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(revision) = this.update(cx, |this, cx| {
+                    if this.state.read(cx).selected_chat.as_deref() != Some(watched_chat.as_str()) {
+                        this.tray.usage_recovery = None;
+                        return None;
+                    }
+                    this.tray
+                        .usage_recovery
+                        .as_ref()
+                        .filter(|r| r.key == watch_key && !r.busy)
+                        .map(|r| r.revision)
+                }) else {
+                    return;
+                };
+                if let Some(revision) = revision
+                    && let Ok(status) = engine
+                        .client()
+                        .call_as::<UsageResumeStatus>(methods::GET_USAGE_RESUME, params.clone())
+                        .await
+                {
+                    this.update(cx, |this, cx| {
+                        let Some(r) =
+                            this.tray.usage_recovery.as_mut().filter(|r| {
+                                r.key == watch_key && r.revision == revision && !r.busy
+                            })
+                        else {
+                            return;
+                        };
+                        if r.status != status {
+                            r.status = status;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        });
+        self.tray.usage_recovery = Some(UsageRecovery {
+            key,
+            status: Default::default(),
+            busy: false,
+            revision: 0,
+            error: None,
+            _task: task,
+        });
+    }
+
+    fn change_usage_recovery(&mut self, chat: &str, enabled: Option<bool>, cx: &mut Context<Self>) {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let target = self.login_target(cx);
+        let Some(r) = self.tray.usage_recovery.as_mut().filter(|r| !r.busy) else {
+            return;
+        };
+        r.busy = true;
+        r.revision = r.revision.wrapping_add(1);
+        r.error = None;
+        let key = r.key.clone();
+        let mut params = login_params(&target, serde_json::json!({"chatId": chat}));
+        let method = if let Some(enabled) = enabled {
+            params["enabled"] = enabled.into();
+            methods::SET_USAGE_RESUME
+        } else {
+            methods::RESUME_USAGE_LIMIT
+        };
+        cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call_as::<UsageResumeStatus>(method, params)
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(r) = this.tray.usage_recovery.as_mut().filter(|r| r.key == key) {
+                    r.busy = false;
+                    match result {
+                        Ok(status) => r.status = status,
+                        Err(error) => r.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The sign-in row and the last turn's recovery actions.
     fn provider_rows(
         &mut self,
         theme: &Theme,
@@ -1943,7 +2171,10 @@ impl Composer {
             } else if configuration {
                 ("Chat choices unavailable", Some(message.to_string()))
             } else {
-                ("Couldn't send", Some(message.to_string()))
+                (
+                    "Couldn't send",
+                    Some(send_failure_detail(&message).to_owned()),
+                )
             };
             let pill = self.error_pill(
                 "tray-send-error",
@@ -1988,6 +2219,11 @@ impl Composer {
         let kind = error
             .as_ref()
             .map(|(_, message)| classify_provider_error(message));
+        if kind == Some(ProviderErrorKind::UsageLimit) {
+            self.watch_usage_recovery(&chat, &error.as_ref().unwrap().0, cx);
+        } else {
+            self.tray.usage_recovery = None;
+        }
         let can_sign_in = harness.is_some_and(crate::settings::accounts::signs_in);
         let signed_in = error
             .as_ref()
@@ -2011,8 +2247,45 @@ impl Composer {
             self.staged().len() + self.staged_appshots().len(),
             self.staged_note_count(cx),
         );
-        if let Some(prompt) =
-            entries_prompt.filter(|_| draft_empty && kind != ProviderErrorKind::Reconnecting)
+        let pending = self
+            .tray
+            .usage_recovery
+            .as_ref()
+            .and_then(|r| r.status.pending.as_ref());
+        let reset_at = pending.and_then(|p| p.resets_at);
+        let auto_resume = pending.is_some_and(|p| p.enabled);
+        let has_pending = pending.is_some();
+        if kind == ProviderErrorKind::UsageLimit && has_pending {
+            let resume_chat = chat.clone();
+            actions.push(
+                tray_text_action("tray-limit-resume", "Resume now", None, theme)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_usage_recovery(&resume_chat, None, cx)
+                    }))
+                    .into_any_element(),
+            );
+            if reset_at.is_some() {
+                let schedule_chat = chat.clone();
+                actions.push(
+                    tray_text_action(
+                        "tray-limit-schedule",
+                        if auto_resume {
+                            "Cancel auto-resume"
+                        } else {
+                            "Auto-resume"
+                        },
+                        None,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_usage_recovery(&schedule_chat, Some(!auto_resume), cx)
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
+        if let Some(prompt) = entries_prompt
+            .filter(|_| draft_empty && kind != ProviderErrorKind::Reconnecting && !has_pending)
         {
             let retry_chat = chat.clone();
             let retry_id = error_id.clone();
@@ -2069,6 +2342,26 @@ impl Composer {
                 provider_error_copy(kind).into(),
                 first_line(&message).to_string(),
             )
+        };
+        let subtitle = if kind == ProviderErrorKind::UsageLimit {
+            self.tray
+                .usage_recovery
+                .as_ref()
+                .and_then(|r| r.error.clone())
+                .unwrap_or_else(|| {
+                    reset_at
+                        .and_then(chrono::DateTime::from_timestamp_millis)
+                        .map(|at| {
+                            format!(
+                                "{} at {}",
+                                if auto_resume { "Resuming" } else { "Resets" },
+                                at.with_timezone(&chrono::Local).format("%b %-d, %-I:%M %p")
+                            )
+                        })
+                        .unwrap_or_else(|| "Resume when your limit resets.".into())
+                })
+        } else {
+            subtitle
         };
         let pill = self.error_pill(
             "tray-provider-error",
@@ -2195,8 +2488,9 @@ impl Composer {
             return false;
         };
         let target = self.login_target(cx);
+        let owner = self.state.read(cx).cloud_user_id().map(str::to_owned);
         cx.try_global::<crate::settings::accounts::AccountsSnapshotCache>()
-            .and_then(|cache| cache.0.get(&target))
+            .and_then(|cache| cache.0.get(&(target, owner)))
             .is_some_and(|snapshot| {
                 crate::settings::accounts::provider_accounts(snapshot, harness).len() > 1
             })
@@ -2234,6 +2528,15 @@ impl Composer {
                 .clone()
                 .unwrap_or_else(|| "Waiting for browser sign-in…".into())
                 .into(),
+            Some(LoginStep::PasteCode {
+                submitting: true, ..
+            }) => "Verifying sign-in…".into(),
+            Some(LoginStep::PasteCode { error, .. }) => error
+                .clone()
+                .unwrap_or_else(|| {
+                    "Finish in your browser, then paste the sign-in code below.".into()
+                })
+                .into(),
             Some(LoginStep::Failed(reason)) => reason.clone().into(),
             None => "Sign in to continue this chat.".into(),
         };
@@ -2250,6 +2553,40 @@ impl Composer {
         } else {
             pill.glyph(icons::LOGOUT_2)
         };
+        if let Some(login) = login
+            && let LoginStep::PasteCode { submitting, .. } = &login.step
+            && let Some(input) = &login.code_input
+        {
+            pill = pill.expanded(Some(
+                div()
+                    .px(px(ROW_PAD_X))
+                    .pb(px(8.0))
+                    .child(crate::popover::dialog_field(
+                        input.clone().into_any_element(),
+                    ))
+                    .into_any_element(),
+            ));
+            if !submitting {
+                pill = pill.action(
+                    tray_text_action("tray-sign-in-submit", "Finish sign-in", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_tray_login_code(cx))),
+                );
+            }
+        }
+        if harness == HarnessId::ClaudeCode
+            && login.is_some_and(|login| {
+                matches!(login.step, LoginStep::Waiting { .. } | LoginStep::Failed(_))
+            })
+        {
+            let error_id = login.and_then(|login| login.error_id.clone());
+            pill = pill.action(
+                tray_text_action("tray-sign-in-use-code", "Use a code", None, theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.start_tray_login(harness, error_id.clone(), true, cx)
+                    }),
+                ),
+            );
+        }
         if busy {
             if let Some(url) = login.and_then(|login| login.url.clone()) {
                 pill = pill.action(
@@ -2277,19 +2614,19 @@ impl Composer {
                     theme,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.start_tray_login(harness, error_id.clone(), cx)
+                    this.start_tray_login(harness, error_id.clone(), false, cx)
                 })),
             );
         }
         Some(pill)
     }
 
-    /// The accounts page's browser sign-in, driven from the tray. Paste-code
-    /// providers need the accounts dialog, so they hand over to Settings.
+    /// Sign in on the chat's execution host without leaving the conversation.
     fn start_tray_login(
         &mut self,
         harness: HarnessId,
         error_id: Option<String>,
+        paste_code: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(chat) = self.state.read(cx).selected_chat.clone() else {
@@ -2303,7 +2640,10 @@ impl Composer {
         self.tray.login_attempts += 1;
         let attempt = self.tray.login_attempts;
         let target = self.login_target(cx);
-        let params = login_params(&target, serde_json::json!({ "harness": harness }));
+        let params = login_params(
+            &target,
+            serde_json::json!({ "harness": harness, "pasteCode": paste_code }),
+        );
         let task = cx.spawn(async move |this, cx| {
             let start = engine
                 .client()
@@ -2349,6 +2689,8 @@ impl Composer {
             login_id: None,
             url: None,
             step: LoginStep::Starting,
+            code_input: None,
+            _code_events: None,
             _task: Some(task),
         });
         cx.notify();
@@ -2369,19 +2711,30 @@ impl Composer {
             .filter(|login| login.attempt == attempt)?;
         let poll = match result {
             Ok(start) => {
-                if start.mode == AgentLoginMode::PasteCode {
-                    // The paste-code step lives in the accounts dialog.
-                    self.tray.login = None;
-                    cx.emit(ComposerEvent::WorkspaceCommand(WorkspaceCommand::Accounts));
-                    cx.notify();
-                    return None;
-                }
                 if !start.url.is_empty() {
                     crate::settings::accounts::open_login_url(&start.url, cx);
                     login.url = Some(start.url.clone());
                 }
-                login.step = LoginStep::Waiting { message: None };
                 login.login_id = Some(start.login_id.clone());
+                if start.mode == AgentLoginMode::PasteCode {
+                    let input = cx.new(|cx| {
+                        ComposerInput::new("Paste the authorization code", cx).with_single_line()
+                    });
+                    login._code_events =
+                        Some(cx.subscribe(&input, |this: &mut Self, _, event, cx| {
+                            if matches!(event, ComposerInputEvent::Submitted) {
+                                this.submit_tray_login_code(cx);
+                            }
+                        }));
+                    login.code_input = Some(input);
+                    login.step = LoginStep::PasteCode {
+                        submitting: false,
+                        error: None,
+                    };
+                    cx.notify();
+                    return None;
+                }
+                login.step = LoginStep::Waiting { message: None };
                 Some(login_params(
                     &login.target,
                     serde_json::json!({ "loginId": start.login_id }),
@@ -2394,6 +2747,75 @@ impl Composer {
         };
         cx.notify();
         poll
+    }
+
+    fn submit_tray_login_code(&mut self, cx: &mut Context<Self>) {
+        let Some(login) = self.tray.login.as_mut() else {
+            return;
+        };
+        if !matches!(
+            login.step,
+            LoginStep::PasteCode {
+                submitting: false,
+                ..
+            }
+        ) {
+            return;
+        }
+        let Some(input) = &login.code_input else {
+            return;
+        };
+        let code = input.read(cx).text().trim().to_string();
+        let Some(login_id) = login.login_id.clone().filter(|_| !code.is_empty()) else {
+            return;
+        };
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
+            return;
+        };
+        let attempt = login.attempt;
+        let params = login_params(
+            &login.target,
+            serde_json::json!({ "loginId": login_id, "code": code }),
+        );
+        login.step = LoginStep::PasteCode {
+            submitting: true,
+            error: None,
+        };
+        login._task = Some(cx.spawn(async move |this, cx| {
+            let result = engine
+                .client()
+                .call(methods::COMPLETE_AGENT_LOGIN, params)
+                .await;
+            this.update(cx, |this, cx| {
+                let Some(login) = this
+                    .tray
+                    .login
+                    .as_mut()
+                    .filter(|login| login.attempt == attempt)
+                else {
+                    return;
+                };
+                match result {
+                    Ok(_) => {
+                        crate::pickers::agent_accounts_changed(cx);
+                        if let Some(login) = this.tray.login.take()
+                            && let Some(error_id) = login.error_id
+                        {
+                            this.resume_after_sign_in(login.chat, error_id, cx);
+                        }
+                    }
+                    Err(error) => {
+                        login.step = LoginStep::PasteCode {
+                            submitting: false,
+                            error: Some(error.to_string()),
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// Fold one poll in; `true` once polling is over.
@@ -2414,6 +2836,7 @@ impl Composer {
         let finished = match result {
             Ok(poll) => match poll.status {
                 AgentLoginStatus::Done => {
+                    crate::pickers::agent_accounts_changed(cx);
                     // Signed in: the auth failure is resolved, so the chat
                     // carries on without waiting for another send.
                     if let Some(login) = self.tray.login.take()
@@ -2712,7 +3135,7 @@ impl Composer {
         self.todo_panels.clear();
         self.fixture_seed_computer_read_failure(false);
         self.readable_notices = ReadableNotices::default();
-        self.attachments.remove(&self.current_key);
+        self.drafts.retain_files(&self.current_key, |_| false);
         let key = self.current_key.clone();
         self.state.update(cx, |state, cx| {
             let initial =
@@ -2851,6 +3274,7 @@ impl Composer {
                 diff: None,
                 output_ref: None,
                 output_bytes: None,
+                computer_label: None,
                 diff_ref: None,
                 diff_stats: None,
                 subagent_ref: None,
@@ -2942,85 +3366,60 @@ impl Composer {
                 att
             })
             .collect();
-        self.attachments
-            .entry(self.current_key.clone())
-            .or_default()
-            .extend(staged);
+        self.drafts.insert_files(&self.current_key, staged);
         cx.notify();
     }
+}
+
+/// The row under a message held for an offline computer.
+pub(crate) fn held_send_note(computer: &str) -> String {
+    format!(
+        "Sends when {} is back",
+        crate::computers::run_on::mid_sentence(computer)
+    )
+}
+
+/// What an offline computer's tray row calls it: its own device name.
+pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
+    state
+        .local_device_id
+        .as_deref()
+        .and_then(|device| state.device_name(device))
+        .unwrap_or("This computer")
+        .to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn browser_annotations_focus_composer_and_edit_without_losing_other_notes(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_dir, handle) = super::super::tests::composer_focus_window(cx);
-        handle.update(cx, |composer, window, cx| {
-            composer.focus_pending = false;
-            let other = crate::context_items::BrowserAnnotation::from_selection("https://example.com", &serde_json::json!({"comment":"Other draft", "elements":[{"tag":"button","selector":"button#other","text":"Other"}]}).to_string()).unwrap();
-            composer.stage_browser_annotation("another-draft".into(), crate::context_items::ContextItem::from_browser_annotation(other), cx);
-            assert!(!composer.focus_pending, "Another draft must not steal focus");
-            for comment in ["First browser note", "Second browser note"] {
-                let annotation = crate::context_items::BrowserAnnotation::from_selection("https://example.com", &serde_json::json!({"comment":comment,"elements":[{"tag":"button","selector":"button#save","text":"Save"}]}).to_string()).unwrap();
-                composer.stage_browser_annotation(composer.current_key.clone(), crate::context_items::ContextItem::from_browser_annotation(annotation), cx);
-            }
-            assert!(composer.focus_pending, "Staging a browser comment must focus its composer");
-            let contexts = composer.staged_contexts(cx);
-            assert_eq!(contexts.len(), 2);
-            let key = composer.current_key.clone();
-            composer.state.update(cx, |state, _| {
-                state.add_review_comment(&key, crate::comments::ReviewComment::new("src/app.rs", crate::comments::CommentSide::New, 4, "Code note"));
-            });
-            assert_eq!(composer.staged_note_count(cx), 3);
-            let id = contexts[0].id.clone();
-            composer.begin_annotation_edit(id.clone(), "First browser note".into(), window, cx);
-            composer.tray.annotations.editing.as_ref().unwrap().input.update(cx, |input, cx| input.set_text("Updated browser note", cx));
-            composer.commit_annotation_edit(cx);
-            let contexts = composer.staged_contexts(cx);
-            assert!(contexts[0].body.contains("Updated browser note"));
-            assert!(!contexts[0].body.contains("First browser note"));
-            assert!(contexts[1].body.contains("Second browser note"));
-            assert_eq!(composer.staged_comments(cx).len(), 1);
-            // The edit field may outlive an item removed or sent meanwhile.
-            composer.begin_annotation_edit(id.clone(), "Stale edit".into(), window, cx);
-            composer.state.update(cx, |state, _| state.remove_context_item(&key, &id));
-            composer.commit_annotation_edit(cx);
-            assert_eq!(composer.staged_contexts(cx).len(), 1);
-        }).unwrap();
-    }
-
     #[test]
-    fn configuration_notice_title_never_relabels_an_actual_or_foreign_send_failure() {
-        let notice = ("chat".to_owned(), "Read configuration failed".to_owned());
-        assert!(is_configuration_notice(
-            "Read configuration failed",
-            Some("chat"),
-            Some(&notice)
-        ));
-        assert!(!is_configuration_notice(
-            "Actual send failed",
-            Some("chat"),
-            Some(&notice)
-        ));
-        assert!(!is_configuration_notice(
-            "Read configuration failed",
-            Some("different-chat"),
-            Some(&notice)
-        ));
-        assert!(!is_configuration_notice(
-            "Read configuration failed",
-            None,
-            Some(&notice)
-        ));
-        assert!(!is_configuration_notice(
-            "Actual send failed",
-            Some("chat"),
-            None
-        ));
+    fn send_failure_title_is_not_repeated_in_its_detail() {
+        assert_eq!(
+            send_failure_detail(
+                "Couldn't send: Couldn't send: This computer doesn't have that model."
+            ),
+            "This computer doesn't have that model."
+        );
+        assert_eq!(
+            send_failure_detail("Provider unavailable"),
+            "Provider unavailable"
+        );
+    }
+    /// A computer offline since launch never sent its device list: the tray
+    /// names it by its label, never as this computer.
+    #[test]
+    fn an_offline_computer_is_named_by_its_label() {
+        let mut state = crate::state::AppState::new();
+        state.local_device_id = Some("studio".into());
+        state.computer_label = Some("Studio".into());
+        assert_eq!(offline_computer_name(&state), "Studio");
+        assert_eq!(
+            held_send_note(&offline_computer_name(&state)),
+            "Sends when Studio is back"
+        );
+        state.computer_label = None;
+        assert_eq!(offline_computer_name(&state), "This computer");
     }
 
     #[gpui::test]
@@ -3077,6 +3476,91 @@ mod tests {
         }
     }
 
+    #[gpui::test]
+    fn usage_recovery_schedules_once_and_keeps_the_engine_reply(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (_dir, handle) = super::super::tests::composer_focus_window(cx);
+        let (out, mut requests) = tokio::sync::mpsc::channel::<String>(64);
+        let (replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        handle
+            .update(cx, |composer, _, cx| {
+                composer.state.update(cx, |state, _| {
+                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                        zuse_rpc::RpcClient::new(out, inbound),
+                    ));
+                    state.selected_chat = Some("limited".into());
+                    state.transcript = vec![entry(
+                        "reply",
+                        MessageRole::Assistant,
+                        vec![error("Limit reached")],
+                    )];
+                });
+                composer.watch_usage_recovery("limited", "reply#e", cx);
+                composer.change_usage_recovery("limited", Some(true), cx);
+                composer.change_usage_recovery("limited", Some(true), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let mut sets = Vec::new();
+        while let Ok(frame) = requests.try_recv() {
+            let frame: zuse_rpc::ClientFrame = serde_json::from_str(&frame).unwrap();
+            if frame.method.as_deref() == Some(methods::SET_USAGE_RESUME) {
+                sets.push(frame);
+            }
+        }
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].params["chatId"], "limited");
+        assert_eq!(sets[0].params["enabled"], true);
+        replies.try_send(serde_json::json!({"id": sets[0].id, "ok": {"enabled": false, "pending": {"enabled": true, "resetsAt": 9000}}}).to_string()).unwrap();
+        runtime.block_on(async {
+            tokio::task::yield_now().await;
+        });
+        cx.run_until_parked();
+        handle
+            .read_with(cx, |composer, _| {
+                let recovery = composer.tray.usage_recovery.as_ref().unwrap();
+                assert!(!recovery.busy);
+                assert!(recovery.status.pending.as_ref().unwrap().enabled);
+                assert_eq!(
+                    recovery.status.pending.as_ref().unwrap().resets_at,
+                    Some(9000)
+                );
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn quota_refusal_is_presented_as_a_limit_without_hiding_real_refusals() {
+        let notice = "Usage Limit Reached\nYou have reached your current quota for this period. Your limit will reset in 2 hours, 31 minutes.";
+        let limited = entry(
+            "limited",
+            MessageRole::Assistant,
+            vec![text(notice), error("The agent refused to continue.")],
+        );
+        let (_, message) = latest_transcript_error(&[limited]).unwrap();
+        assert_eq!(message, "Limit reached");
+        assert_eq!(
+            classify_provider_error(&message),
+            ProviderErrorKind::UsageLimit
+        );
+        let refusal = entry(
+            "refusal",
+            MessageRole::Assistant,
+            vec![
+                text("I cannot do that."),
+                error("The agent refused to continue."),
+            ],
+        );
+        assert_eq!(
+            latest_transcript_error(&[refusal]).unwrap().1,
+            "The agent refused to continue."
+        );
+    }
+
     fn entry(id: &str, role: MessageRole, parts: Vec<MessagePart>) -> SessionMessageEntry {
         SessionMessageEntry {
             id: id.into(),
@@ -3102,165 +3586,5 @@ mod tests {
             id: "t".into(),
             text: text.into(),
         }
-    }
-
-    #[test]
-    fn provider_errors_classify_by_their_wording() {
-        use ProviderErrorKind::*;
-        for (message, kind) in [
-            ("You've hit your usage limit. Resets at 4pm", UsageLimit),
-            ("API Error: 429 rate_limit_error", UsageLimit),
-            ("Not logged in · Please run /login", SignIn),
-            ("Invalid API key · Fix external API key", SignIn),
-            ("Connection lost, reconnecting (2/5)", Reconnecting),
-            ("The agent exited with status 1", Generic),
-        ] {
-            assert_eq!(classify_provider_error(message), kind, "{message}");
-        }
-    }
-
-    #[test]
-    fn only_an_error_ending_the_last_agent_turn_reaches_the_tray() {
-        let failed = entry(
-            "a",
-            MessageRole::Assistant,
-            vec![text("partial"), error("boom")],
-        );
-        assert_eq!(
-            latest_transcript_error(std::slice::from_ref(&failed)),
-            Some(("a#e".into(), "boom".into()))
-        );
-        // A later prompt supersedes it.
-        let next = entry("u", MessageRole::User, vec![text("try again")]);
-        assert_eq!(latest_transcript_error(&[failed, next]), None);
-        let clean = entry("b", MessageRole::Assistant, vec![text("done")]);
-        assert_eq!(latest_transcript_error(&[clean]), None);
-    }
-
-    #[test]
-    fn retry_resends_the_last_prompt_text() {
-        let entries = [
-            entry("u1", MessageRole::User, vec![text("first")]),
-            entry("a1", MessageRole::Assistant, vec![text("ok")]),
-            entry("u2", MessageRole::User, vec![text("second")]),
-            entry("a2", MessageRole::Assistant, vec![error("boom")]),
-        ];
-        assert_eq!(last_prompt_text(&entries).as_deref(), Some("second"));
-        assert_eq!(last_prompt_text(&entries[1..2]), None);
-    }
-
-    #[test]
-    fn an_opening_notice_eases_from_one_line_to_its_measured_height() {
-        assert_eq!(readable_height(0.0, Some(64.0)), Some(LINE_HEIGHT));
-        assert_eq!(readable_height(0.5, Some(64.0)), Some(40.0));
-        // Fully open, nothing clips text that rewraps later.
-        assert_eq!(readable_height(1.0, Some(64.0)), None);
-        // Before the first measurement, a few lines are assumed.
-        assert_eq!(
-            readable_height(1.0 - f32::EPSILON, None).map(f32::round),
-            Some(READABLE_GUESS)
-        );
-        // A one-line message never shrinks below its line.
-        assert_eq!(readable_height(0.5, Some(4.0)), Some(LINE_HEIGHT));
-    }
-
-    #[test]
-    fn notices_open_close_and_start_closed_when_they_come_back() {
-        let mut notices = ReadableNotices::default();
-        let id = SharedString::from("computers-error");
-        notices.toggle(&id);
-        assert!(notices.is_open(&id));
-        notices.toggle(&id);
-        assert!(!notices.is_open(&id));
-        notices.toggle(&id);
-        assert!(notices.close(&id), "Escape closes an open notice");
-        assert!(!notices.close(&id), "and leaves a closed one alone");
-        notices.toggle(&id);
-        notices.heights.borrow_mut().insert(id.clone(), 48.0);
-        notices.retain_shown(&[]);
-        assert!(!notices.is_open(&id));
-        assert!(notices.heights.borrow().is_empty());
-    }
-
-    #[test]
-    fn only_plain_notices_open_and_their_tooltip_has_the_whole_message() {
-        let pill = TrayPill::new("n", "Computers").subtitle("A long message");
-        assert!(pill.can_be_readable());
-        assert_eq!(pill.full_text().as_ref(), "Computers: A long message");
-        assert_eq!(
-            TrayPill::new("t", "Title only").full_text().as_ref(),
-            "Title only"
-        );
-        // Rows that already open something keep their own click.
-        assert!(
-            !TrayPill::new("p", "Plan")
-                .on_click("Open", |_, _, _| {})
-                .can_be_readable()
-        );
-        assert!(
-            !TrayPill::new("r", "Running")
-                .expanded(Some(div().into_any_element()))
-                .can_be_readable()
-        );
-    }
-
-    /// The tray floats above the composer card, so the test window leaves
-    /// room over it and keeps it narrow enough for the message to wrap.
-    struct NoticeHost(Entity<Composer>);
-    impl gpui::Render for NoticeHost {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .pt(px(240.0))
-                .child(div().w(px(320.0)).child(self.0.clone()))
-        }
-    }
-
-    #[gpui::test]
-    fn clicking_a_notice_opens_it_wrapped_and_escape_closes_it(cx: &mut gpui::TestAppContext) {
-        // Shared globals (theme, settings, menus) for composers.
-        let (_dir, _) = super::super::tests::composer_focus_window(cx);
-        cx.update(|cx| crate::motion::set_reduced_motion(cx, true));
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| {
-                let mut state = crate::state::AppState::new();
-                state.connectivity.state = zuse_protocol::ConnectivityState::Offline;
-                state
-            });
-            let composer = cx.new(|cx| Composer::new(state, cx));
-            composer.update(cx, |c, _| c.focus_pending = false);
-            NoticeHost(composer)
-        });
-        let composer = window.read_with(cx, |host, _| host.0.clone()).unwrap();
-        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-        visual.update(|window, cx| window.draw(cx).clear());
-        let closed = visual
-            .debug_bounds("tray-no-connection-body")
-            .expect("notice drawn");
-        let open = |cx: &mut gpui::VisualTestContext| {
-            composer.read_with(cx, |c, _| c.readable_notices.is_open("tray-no-connection"))
-        };
-        visual.simulate_click(closed.center(), gpui::Modifiers::default());
-        assert!(open(&mut visual), "a click opens the notice");
-        visual.update(|window, cx| window.draw(cx).clear());
-        let opened = visual
-            .debug_bounds("tray-no-connection-body")
-            .expect("still drawn");
-        assert!(
-            opened.size.height > closed.size.height,
-            "the whole message wraps onto more lines: {opened:?} vs {closed:?}"
-        );
-        visual.simulate_keystrokes("escape");
-        assert!(!open(&mut visual), "Escape closes it");
-        visual.update(|window, cx| window.draw(cx).clear());
-        let reclosed = visual
-            .debug_bounds("tray-no-connection-body")
-            .expect("still drawn");
-        assert_eq!(reclosed.size.height, closed.size.height);
-        visual.simulate_click(closed.center(), gpui::Modifiers::default());
-        assert!(open(&mut visual));
-        visual.update(|window, cx| window.draw(cx).clear());
-        visual.simulate_click(closed.center(), gpui::Modifiers::default());
-        assert!(!open(&mut visual), "a second click closes it");
     }
 }

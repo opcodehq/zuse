@@ -39,6 +39,20 @@ impl Pickers {
 
     /// Follow the editor: another session's agent, or another host device
     /// (whose catalog then reloads, keeping the old rows on screen).
+    pub fn set_automation_state(
+        &mut self,
+        state: Entity<AppState>,
+        choice: ChatConfig,
+        device: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state != state {
+            self.state = state;
+            self.invalidate_device_catalogs();
+        }
+        self.set_automation_target(choice, device, cx);
+    }
+
     pub fn set_automation_target(
         &mut self,
         choice: ChatConfig,
@@ -69,7 +83,12 @@ impl Pickers {
     }
 
     /// Picks reach the automation, never the composer's draft or memory.
-    pub(super) fn pick_automation_choice(&mut self, choice: ChatConfig, cx: &mut Context<Self>) {
+    pub(super) fn pick_automation_choice(
+        &mut self,
+        mut choice: ChatConfig,
+        cx: &mut Context<Self>,
+    ) {
+        to_wire(&mut choice.harness, &mut choice.model_options);
         let Some(binding) = &mut self.automation else {
             return;
         };
@@ -157,8 +176,8 @@ mod tests {
             );
             picker.pick_model("deep".into(), cx);
             picker.pick_reasoning(ReasoningLevel::High, cx);
-            assert_eq!(picker.effective_model_id(cx), Some("deep"));
-            assert_eq!(picker.effective_reasoning(cx), Some(ReasoningLevel::High));
+            assert_eq!(picker.selection(cx).model_id, Some("deep"));
+            assert_eq!(picker.selection(cx).reasoning(), Some(ReasoningLevel::High));
             // Another agent starts on its own default model and effort.
             picker.pick_harness(HarnessId::Codex, cx);
         });
@@ -196,7 +215,7 @@ mod tests {
         let picker = cx.new(|cx| Pickers::new_for_automation(state, choice, None, cx));
         picker.update(cx, |picker, cx| {
             let harness = HarnessId::ClaudeProxy;
-            assert_eq!(picker.effective_harness(cx), Some(harness));
+            assert_eq!(picker.selection(cx).harness, Some(harness));
             let mut model = bare_model("long", "Long");
             model.reasoning_levels = vec![ReasoningLevel::High];
             model.options = serde_json::from_value(serde_json::json!([

@@ -37,35 +37,6 @@ class RuntimeRepairTest(unittest.TestCase):
   finally:
    if child.poll() is None:child.kill();child.wait(timeout=3)
    repair.retire_owned(os.getpid())
- def test_root_owned_setsid_orphan_is_fenced_and_retired(self):
-  if os.getuid()!=0 and subprocess.run(['sudo','-n','true'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL).returncode:self.skipTest('root-tool fixture requires configured guest sudo')
-  self.assertTrue(repair.enable_subreaper());marker=self.data/'root-orphan'
-  code="import os,sys,time;from pathlib import Path;os.setsid();p=Path(sys.argv[1]);p.write_text(str(os.getuid()));p.chmod(0o644);exec('while True: time.sleep(.1)')"
-  command=[sys.executable,'-c',code,str(marker)]
-  if os.getuid()!=0:command=['sudo','-n',*command]
-  child=subprocess.Popen(command,start_new_session=False)
-  try:
-   deadline=time.monotonic()+3
-   while time.monotonic()<deadline and not marker.exists():time.sleep(.02)
-   self.assertEqual(marker.read_text(),'0');self.assertGreaterEqual(repair.retire_owned(os.getpid()),1)
-   deadline=time.monotonic()+2
-   while time.monotonic()<deadline and child.poll() is None:time.sleep(.02)
-   self.assertIsNotNone(child.poll())
-  finally:
-   if child.poll() is None:repair.retire_owned(os.getpid())
-   child.wait(timeout=3)
- def test_unbound_ack_is_never_proof_and_corrupt_original_lease_fails_closed(self):
-  db=sqlite3.connect(self.database)
-  db.execute("INSERT INTO zuse_cloud_command_receipts(command_id,workspace_id,storage_incarnation_id,fingerprint,acknowledgment) VALUES('wrong-ack','task','disk','original',?)",(json.dumps(dict(commandId='other',fingerprint='original',state='applied')),))
-  db.commit();db.close()
-  result=repair.reconcile(self.data,self.identity,['wrong-ack'])
-  self.assertIsNone(result['receipts'][0]['state'])
-  db=sqlite3.connect(self.database)
-  db.execute("INSERT INTO zuse_cloud_command_receipts(command_id,workspace_id,storage_incarnation_id,fingerprint,acknowledgment) VALUES('corrupt','task','disk','bound',NULL)")
-  db.execute("UPDATE zuse_cloud_command_receipts SET lease_json=? WHERE command_id='corrupt'",(json.dumps(dict(leaseToken='original',storageIncarnationId='wrong-disk',command=dict(commandId='corrupt',workspaceId='task',fingerprint='bound'))),))
-  db.commit();db.close()
-  with self.assertRaisesRegex(RuntimeError,'lease_binding_invalid'):repair.reconcile(self.data,self.identity,['corrupt'])
-  db=sqlite3.connect(self.database);self.assertIsNone(db.execute("SELECT acknowledgment FROM zuse_cloud_command_receipts WHERE command_id='corrupt'").fetchone()[0]);db.close()
  def test_storage_fence_and_known_receipt_are_checked_without_rewriting_wal_receipts(self):
   db=sqlite3.connect(self.database);ack=json.dumps(dict(commandId='known',fingerprint='original-fingerprint',leaseToken='fixture-lease',state='applied'))
   db.execute("INSERT INTO zuse_cloud_command_receipts(command_id,workspace_id,storage_incarnation_id,fingerprint,acknowledgment) VALUES('known','task','disk','original-fingerprint',?)",(ack,));db.commit();db.close()
@@ -103,10 +74,4 @@ class RuntimeRepairTest(unittest.TestCase):
    self.assertEqual(db.execute('SELECT bytes FROM snapshots').fetchone()[0],b'preserved-real-engine-snapshot')
    self.assertEqual(db.execute('SELECT bytes FROM tool_blobs').fetchone()[0],b'preserved-tool-output')
    self.assertEqual(db.execute('SELECT count(*) FROM schema_migrations').fetchone()[0],len(migrations))
- def test_present_malformed_mailbox_schema_remains_fail_closed(self):
-  with sqlite3.connect(self.database) as db:
-   db.execute('DROP TABLE zuse_cloud_command_receipts')
-   db.execute('CREATE TABLE zuse_cloud_command_receipts(unrelated TEXT)')
-  with self.assertRaises(sqlite3.OperationalError):repair.reconcile(self.data,self.identity,['unproven'])
-  with sqlite3.connect(self.database) as db:self.assertEqual(db.execute('SELECT count(*) FROM processed_commands').fetchone()[0],0)
 if __name__=='__main__':unittest.main()

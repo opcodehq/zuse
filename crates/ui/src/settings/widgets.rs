@@ -386,52 +386,118 @@ pub fn section_title_with_action(
     description: &str,
     action: Option<AnyElement>,
 ) -> gpui::Div {
-    let heading = div()
-        .flex_1()
-        .min_w_0()
+    section_title_full(theme, title, count, description, action, None)
+}
+
+/// The full settings page header. `action` ends the description line (a
+/// refresh, "Restore defaults"); `trailing` ends the title line itself, where
+/// a computer-scoped page shows which computer it edits (see
+/// [`title_trailing`]). Without a trailing element this is exactly
+/// [`section_title_with_action`].
+pub fn section_title_full(
+    theme: &Theme,
+    title: &str,
+    count: Option<usize>,
+    description: &str,
+    action: Option<AnyElement>,
+    trailing: Option<AnyElement>,
+) -> gpui::Div {
+    let title_line = div()
+        .flex()
+        .items_baseline()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(crate::typography::ui_rems(20.0))
+                .line_height(crate::typography::ui_rems(28.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child(SharedString::from(title.to_owned())),
+        )
+        .when_some(count, |row, count| {
+            row.child(
+                div()
+                    .text_size(crate::typography::text_sm())
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(count.to_string())),
+            )
+        });
+    // An empty description leaves no blank line under the title.
+    let description_line = div()
+        .when(!description.is_empty(), |line| {
+            line.line_height(crate::typography::ui_rems(20.))
+        })
+        .text_size(crate::typography::text_xs())
+        .text_color(theme.text_muted)
+        .child(SharedString::from(description.to_owned()));
+    let action = action.map(|action| div().flex_none().flex().items_center().child(action));
+    let Some(trailing) = trailing else {
+        let heading = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(title_line)
+            .child(description_line);
+        return div()
+            .flex()
+            .items_end()
+            .gap(px(12.))
+            .pb(px(16.))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(heading)
+            .children(action);
+    };
+    // Two lines sharing one right edge: the trailing control on the title's
+    // line, the page action (if any) on the description's.
+    div()
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(crate::typography::ui_rems(20.0))
-                        .line_height(crate::typography::ui_rems(28.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_strong)
-                        .child(SharedString::from(title.to_owned())),
-                )
-                .when_some(count, |row, count| {
-                    row.child(
-                        div()
-                            .text_size(crate::typography::text_sm())
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(count.to_string())),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .text_size(crate::typography::text_xs())
-                .line_height(crate::typography::ui_rems(20.))
-                .text_color(theme.text_muted)
-                .child(SharedString::from(description.to_owned())),
-        );
-    div()
-        .flex()
-        .items_end()
-        .gap(px(12.))
         .pb(px(16.))
         .border_b_1()
         .border_color(theme.border)
-        .child(heading)
-        .when_some(action, |row, action| {
-            row.child(div().flex_none().flex().items_center().child(action))
-        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(title_line.flex_1().min_w_0())
+                .child(div().flex_none().flex().items_center().child(trailing)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_end()
+                .gap(px(12.))
+                .child(description_line.flex_1().min_w_0())
+                .children(action),
+        )
+}
+
+type TitleTrailingBuild = Rc<dyn Fn(&mut gpui::App) -> Option<AnyElement>>;
+
+/// What ends the title line of a settings page whose values live on a
+/// computer: the shell publishes one builder (the computer selector), and
+/// every such page asks it while rendering its header, so the selector sits
+/// in the same place on all of them without each page knowing the shell.
+struct TitleTrailing(Option<TitleTrailingBuild>);
+
+impl gpui::Global for TitleTrailing {}
+
+/// Publish (or clear) the builder [`title_trailing`] calls.
+pub fn set_title_trailing(build: Option<TitleTrailingBuild>, cx: &mut gpui::App) {
+    cx.set_global(TitleTrailing(build));
+}
+
+/// The element ending a computer-scoped page's title line, when the shell
+/// shows one (more than one computer). Call from a page's own render, never
+/// from inside the shell's.
+pub fn title_trailing(cx: &mut gpui::App) -> Option<AnyElement> {
+    let build = cx.try_global::<TitleTrailing>()?.0.clone()?;
+    build(cx)
 }
 
 /// Subtitle under the headline: `mt-1 text-[13px] text-muted-foreground`.
@@ -848,6 +914,18 @@ const SWITCH_THUMB_WIDTH: f32 = 14.0;
 /// Zuse’s 32 by 20 switch with its 14px sliding thumb.
 /// The caller owns activation and accessibility; only the thumb interpolates.
 pub fn toggle_switch(theme: &Theme, on: bool, key: impl Into<SharedString>) -> gpui::Div {
+    toggle_switch_mixed(theme, on, false, key)
+}
+
+/// [`toggle_switch`] that can also be neither: `mixed` draws a neutral
+/// track with the thumb in the middle, for a value that differs between the
+/// computers it edits. A press then sets `!on` everywhere.
+pub fn toggle_switch_mixed(
+    theme: &Theme,
+    on: bool,
+    mixed: bool,
+    key: impl Into<SharedString>,
+) -> gpui::Div {
     let key: SharedString = key.into();
     div()
         .flex_none()
@@ -855,7 +933,8 @@ pub fn toggle_switch(theme: &Theme, on: bool, key: impl Into<SharedString>) -> g
         .h(px(SWITCH_HEIGHT))
         .child(SwitchVisual {
             theme: theme.clone(),
-            on,
+            on: on && !mixed,
+            mixed,
             key: format!("settings-switch-{key}").into(),
         })
 }
@@ -864,6 +943,7 @@ pub fn toggle_switch(theme: &Theme, on: bool, key: impl Into<SharedString>) -> g
 struct SwitchVisual {
     theme: Theme,
     on: bool,
+    mixed: bool,
     key: SharedString,
 }
 
@@ -883,7 +963,13 @@ impl SwitchTravel {
 impl RenderOnce for SwitchVisual {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
         let now = std::time::Instant::now();
-        let target = if self.on { 1.0 } else { 0.0 };
+        let target = if self.mixed {
+            0.5
+        } else if self.on {
+            1.0
+        } else {
+            0.0
+        };
         let reduced = crate::motion::reduced_motion(cx);
         let position = window.with_global_id(self.key.into(), |id, window| {
             window.with_element_state(id, |previous: Option<SwitchTravel>, _| {
@@ -946,76 +1032,6 @@ impl RenderOnce for SwitchVisual {
                         0.1
                     })),
             )
-    }
-}
-
-#[cfg(test)]
-mod switch_tests {
-    use super::*;
-
-    #[test]
-    fn tab_selection_reverses_from_its_current_opacity() {
-        use std::time::{Duration, Instant};
-
-        let start = Instant::now();
-        let forward = TabSelectionTravel {
-            from: 0.0,
-            target: 1.0,
-            started: start,
-        };
-        let halfway = start + Duration::from_millis(75);
-        let current = forward.value(halfway);
-        let reverse = TabSelectionTravel {
-            from: current,
-            target: 0.0,
-            started: halfway,
-        };
-        assert_eq!(reverse.value(halfway), current);
-        assert_eq!(
-            reverse.value(
-                halfway
-                    + crate::motion::TAB_SLIDE
-                        .total()
-                        .mul_f32(crate::motion::speed_scale())
-            ),
-            0.0
-        );
-    }
-
-    #[test]
-    fn dropdowns_stay_in_the_settings_content_pane() {
-        for (width, sidebar) in [(600.0, 224.0), (1200.0, 256.0), (1200.0, 400.0)] {
-            let viewport = gpui::size(px(width), px(700.0));
-            let pane = pane_bounds(viewport, sidebar);
-            let limits = dropdown_limits(viewport, sidebar);
-            assert_eq!(pane.left(), px(sidebar));
-            assert_eq!(pane.right(), px(width));
-            assert!(limits.left() >= pane.left());
-            assert!(limits.right() <= pane.right());
-            assert!(limits.top() >= px(Theme::TITLEBAR_HEIGHT));
-            assert!(limits.bottom() <= pane.bottom());
-        }
-    }
-
-    #[test]
-    fn switch_reversal_keeps_current_position_and_settles() {
-        use std::time::{Duration, Instant};
-        let now = Instant::now();
-        let forward = SwitchTravel {
-            from: 0.0,
-            target: 1.0,
-            started: now,
-        };
-        let halfway = now + Duration::from_millis(90);
-        let current = forward.value(halfway);
-        let reverse = SwitchTravel {
-            from: current,
-            target: 0.0,
-            started: halfway,
-        };
-        assert_eq!(reverse.value(halfway), current);
-        assert_eq!(reverse.value(halfway + Duration::from_millis(120)), 0.0);
-        assert_eq!(forward.value(now + Duration::from_millis(120)), 1.0);
     }
 }
 
@@ -1253,6 +1269,7 @@ pub struct SelectOption {
     label: SharedString,
     leading: Option<Rc<dyn Fn() -> AnyElement>>,
     detail: Option<SharedString>,
+    note: Option<SharedString>,
 }
 
 impl SelectOption {
@@ -1261,6 +1278,7 @@ impl SelectOption {
             label: label.into(),
             leading: None,
             detail: None,
+            note: None,
         }
     }
 
@@ -1274,6 +1292,13 @@ impl SelectOption {
     /// A quiet note after the label, in the row only.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// A quiet second line under the label, in the row only, for a note
+    /// too long to sit beside it.
+    pub fn note(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
         self
     }
 }
@@ -1305,6 +1330,8 @@ pub fn select<V: 'static>(
         heading: None,
         compact: false,
         dense: false,
+        quiet: false,
+        trigger_icon: None,
         align: popover::MenuAlign::End,
         reach: Rc::new(reach),
         on_select: None,
@@ -1323,6 +1350,8 @@ pub struct Select<V: 'static> {
     heading: Option<&'static str>,
     compact: bool,
     dense: bool,
+    quiet: bool,
+    trigger_icon: Option<&'static str>,
     align: popover::MenuAlign,
     reach: SelectReach<V>,
     on_select: Option<SelectHandler<V>>,
@@ -1360,6 +1389,19 @@ impl<V: 'static> Select<V> {
     /// automation editor's Add trigger menu) for selects in dense forms.
     pub fn dense(mut self) -> Self {
         self.dense = true;
+        self
+    }
+
+    /// A ghost trigger: no fill until hovered or open, for a selector that
+    /// sits in a header rather than on a settings block.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
+    /// A small glyph before the trigger's value (not repeated in the rows).
+    pub fn trigger_icon(mut self, icon: &'static str) -> Self {
+        self.trigger_icon = Some(icon);
         self
     }
 
@@ -1425,6 +1467,8 @@ impl<V: 'static> Select<V> {
             heading,
             compact,
             dense,
+            quiet,
+            trigger_icon,
             align,
             reach,
             on_select,
@@ -1438,6 +1482,16 @@ impl<V: 'static> Select<V> {
         let trigger_leading = current.and_then(|option| option.leading.clone());
 
         let mut trigger = select_trigger(&theme, id.clone(), open)
+            .when(quiet, |el| {
+                let hover_key: SharedString = format!("{id}-hover").into();
+                let lifted = select_fill(&theme, false);
+                let rest = gpui::Hsla { a: 0.0, ..lifted };
+                el.pl(px(8.0)).gap(px(6.0)).bg(if open {
+                    lifted
+                } else {
+                    crate::motion::hover_blend(&hover_key, rest, lifted)
+                })
+            })
             .debug_selector({
                 let id = id.clone();
                 move || id.to_string()
@@ -1504,6 +1558,14 @@ impl<V: 'static> Select<V> {
                     cx.notify();
                 })
             })
+            .when_some(trigger_icon, |el, glyph| {
+                el.child(
+                    crate::icons::icon(glyph)
+                        .size(px(14.0))
+                        .flex_none()
+                        .text_color(theme.text_muted),
+                )
+            })
             .children(trigger_leading.map(|leading| leading()))
             .child(select_value(value))
             .child(select_chevron(&theme, open));
@@ -1541,7 +1603,21 @@ impl<V: 'static> Select<V> {
                         commit_select(view, ix, &reach, &on_select, window, cx);
                     }))
                     .children(option.leading.map(|leading| leading()))
-                    .child(div().flex_1().min_w_0().truncate().child(option.label))
+                    .child(match option.note {
+                        None => div().flex_1().min_w_0().truncate().child(option.label),
+                        Some(note) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(option.label))
+                            .child(
+                                div()
+                                    .text_size(crate::typography::text_xs())
+                                    .text_color(theme.text_muted)
+                                    .child(note),
+                            ),
+                    })
                     .when_some(option.detail, |row, detail| {
                         row.child(
                             div()

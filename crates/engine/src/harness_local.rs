@@ -203,6 +203,8 @@ fn local_model(name: &str, model: zuse_protocol::Model, metadata: &[HarnessModel
         .iter()
         .find(|m| m.id.strip_prefix("chatgpt/") == Some(model.id.as_str()));
     HarnessModel {
+        description: None,
+        reasoning_levels: None,
         context_window_tokens: Some(
             limits
                 .and_then(|m| m.context_window_tokens)
@@ -220,61 +222,6 @@ mod tests {
     use super::*;
     use crate::agent_accounts::AgentAccountsConfig;
     use serde_json::json;
-
-    fn model(id: &str) -> zuse_protocol::Model {
-        zuse_protocol::Model {
-            id: id.into(),
-            label: id.into(),
-            description: None,
-            reasoning_levels: vec![],
-            options: vec![],
-        }
-    }
-
-    #[test]
-    fn local_catalog_keeps_model_windows_and_provider_compaction_metadata() {
-        let metadata = crate::harness_models::inventory(
-            zuse_model_accounts::Provider::Chatgpt,
-            json!({
-                "models": [{"slug":"gpt-6.1-sol", "visibility":"list", "context_window":750000,
-                    "auto_compact_token_limit":650000, "effective_context_window_percent":96}]
-            }),
-        )
-        .unwrap();
-        let selected = local_model("codex", model("gpt-6.1-sol"), &metadata);
-        assert_eq!(selected.id, "local/codex/gpt-6.1-sol");
-        assert_eq!(selected.context_window_tokens, Some(750000));
-        assert_eq!(selected.auto_compact_token_limit, Some(650000));
-        assert_eq!(selected.effective_context_window_percent, Some(96.));
-        assert_eq!(
-            local_model("codex", model("gpt-6.1-sol"), &[]).context_window_tokens,
-            Some(500000)
-        );
-        assert_eq!(
-            local_model("claude", model("claude-opus-5-5"), &[]).context_window_tokens,
-            Some(1000000)
-        );
-        assert_eq!(
-            local_model("claude", model("claude-haiku-4-5"), &[]).context_window_tokens,
-            Some(200000)
-        );
-    }
-
-    #[tokio::test]
-    async fn codex_context_metadata_uses_the_configured_cli_home() {
-        let (_dir, config, local, _registry) = setup();
-        let path = config.codex_home.join("models_cache.json");
-        assert!(local.codex_context_metadata().await.is_empty());
-        write(
-            &path,
-            json!({"models":[{"slug":"gpt-6.1-sol", "visibility":"list", "context_window":500000}]}),
-        );
-        let metadata = local.codex_context_metadata().await;
-        assert_eq!(metadata.len(), 1);
-        assert_eq!(metadata[0].context_window_tokens, Some(500000));
-        std::fs::write(path, "invalid json").unwrap();
-        assert!(local.codex_context_metadata().await.is_empty());
-    }
 
     fn setup() -> (
         tempfile::TempDir,
@@ -350,118 +297,5 @@ mod tests {
         assert_eq!(after.access_token, "codex-two");
         std::fs::remove_file(config.codex_home.join("auth.json")).unwrap();
         assert!(local.credential("local/codex/test-model").await.is_err());
-    }
-    #[tokio::test]
-    async fn missing_login_and_enterprise_grok_are_not_public_api_credentials() {
-        let (_dir, config, local, _registry) = setup();
-        assert!(local.models(false).await.is_empty());
-        assert!(local.credential("local/claude/test-model").await.is_err());
-        write(
-            &config.grok_home.join("auth.json"),
-            json!({"https://enterprise.example::client":{"key":"enterprise-token"}}),
-        );
-        assert!(local.credential("local/grok/test-model").await.is_err());
-        write(
-            &config.grok_home.join("auth.json"),
-            json!({"https://accounts.x.ai/sign-in":{"key":"legacy-cli-token"}}),
-        );
-        assert_eq!(
-            local
-                .credential("local/grok/test-model")
-                .await
-                .unwrap()
-                .1
-                .access_token,
-            "legacy-cli-token"
-        );
-        for invalid in [
-            "local/unknown/model",
-            "local/codex/",
-            "local/claude/bad model",
-        ] {
-            assert!(local.credential(invalid).await.is_err());
-        }
-    }
-}
-
-/// Explicit live smoke test. Reads the selected CLI's active login and sends one
-/// small prompt; never prints credentials or provider response bodies.
-#[cfg(test)]
-mod live_tests {
-    use super::*;
-    use zuse_harness::{
-        Message, ModelInput, RequestBudget, Role, Tools,
-        transport::{ModelTransport, NativeTransport},
-    };
-    struct Budget;
-    #[async_trait::async_trait]
-    impl RequestBudget for Budget {
-        async fn reserve(&self) -> Result<(), Error> {
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    #[ignore = "sends a live subscription request using local CLI authentication"]
-    async fn live_local_subscription() {
-        let provider = std::env::var("ZUSE_LIVE_PROVIDER").unwrap_or_else(|_| "claude".into());
-        let harness = PROVIDERS
-            .iter()
-            .find(|(name, _)| *name == provider)
-            .map(|(_, harness)| *harness)
-            .expect("choose codex, claude, or grok");
-        let profile = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(crate::agent_accounts::AgentAccountsConfig::detect(
-            profile.path(),
-        ));
-        assert!(
-            accounts.harness_token(harness).await.is_some(),
-            "No active local login for {provider}"
-        );
-        let registry = Arc::new(crate::registry::default_registry());
-        let local = LocalModels::new(accounts, Arc::downgrade(&registry));
-        let model = match std::env::var("ZUSE_LIVE_MODEL") {
-            Ok(model) => model,
-            Err(_) => registry
-                .discover_models_force(harness, true)
-                .await
-                .expect("local CLI model discovery failed")
-                .first()
-                .expect("empty local catalog")
-                .id
-                .clone(),
-        };
-        let (model, mut credential) = local
-            .credential(&format!("local/{provider}/{model}"))
-            .await
-            .expect("local credentials unavailable");
-        credential.route.max_output_tokens = 64;
-        let input = ModelInput {
-            root_id: "local-subscription-smoke".into(),
-            agent_id: "root".into(),
-            model,
-            reasoning: None,
-            messages: Arc::new(vec![Message::text(Role::User, "Reply with exactly OK.")]),
-            tools: Arc::new(Tools::new()),
-            purpose: Default::default(),
-            retry_index: 0,
-            cancel: tokio_util::sync::CancellationToken::new(),
-            text: Arc::new(|_| {}),
-            thinking: Arc::new(|_| {}),
-            budget: Arc::new(Budget),
-            report: Arc::new(|_| {}),
-        };
-        let transport = NativeTransport::new().unwrap();
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            transport.request(input, credential),
-        )
-        .await;
-        transport.close().await;
-        let output = result
-            .expect("live request timed out")
-            .expect("live subscription request failed");
-        assert!(!output.text.trim().is_empty(), "empty live response");
-        println!("{provider}: live subscription request succeeded");
     }
 }

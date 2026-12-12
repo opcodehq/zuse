@@ -79,8 +79,11 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
 
   // MARK: Connection
 
+  /// Follows this client from now on. What is known stays until it answers, so a reconnect
+  /// doesn't empty the screen.
   func attach(_ client: RPCClient) {
-    detach()
+    for task in tasks { task.cancel() }
+    tasks = []
     rpc = client
     tasks.append(
       Task { [weak self] in
@@ -96,9 +99,24 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
         }
         guard let self, !Task.isCancelled, self.rpc === client else { return }
         self.available = true
-        self.watch("WatchZappers", client) { store, value in store.apply(zappers: value) }
-        self.watch("WatchChats", client) { store, value in store.apply(chats: value) }
-        self.watch("WatchSessions", client) { store, value in store.apply(sessions: value) }
+        self.watch(client) {
+          try await client.stream("WatchZappers")
+        } apply: { store, value in
+          store.apply(zappers: value)
+        }
+        self.watch(client) {
+          await client.chats.updates()
+        } apply: { store, rows in
+          let next = await Self.chatInfo(rows)
+          if store.rpc === client, next != store.chats { store.chats = next }
+          // Running chats touch the list many times a second.
+          try? await Task.sleep(for: .milliseconds(300))
+        }
+        self.watch(client) {
+          await client.runs.updates()
+        } apply: { store, rows in
+          store.apply(sessions: rows)
+        }
       })
   }
 
@@ -118,9 +136,10 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
   }
 
   /// Keeps one subscription alive for as long as this client is attached.
-  private func watch(
-    _ method: String, _ client: RPCClient,
-    apply: @escaping @MainActor (ZapperStore, JSONValue) -> Void
+  private func watch<Value: Sendable>(
+    _ client: RPCClient,
+    open: @escaping @Sendable () async throws -> AsyncThrowingStream<Value, Error>,
+    apply: @escaping @MainActor (ZapperStore, Value) async -> Void
   ) {
     tasks.append(
       Task { [weak self] in
@@ -128,9 +147,9 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
         while !Task.isCancelled {
           let started = ContinuousClock.now
           do {
-            for try await value in try await client.stream(method) {
+            for try await value in try await open() {
               guard let self, self.rpc === client else { return }
-              apply(self, value)
+              await apply(self, value)
             }
           } catch {}
           guard !Task.isCancelled else { return }
@@ -145,12 +164,12 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
     members = ZapperMembership.members(zappers)
     loaded = true
   }
-  private func apply(chats value: JSONValue) {
+  private nonisolated static func chatInfo(_ rows: [JSONValue]) async -> [String: ZapperChatInfo] {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     let plain = ISO8601DateFormatter()
     var next: [String: ZapperChatInfo] = [:]
-    for chat in value.array {
+    for chat in rows {
       guard let id = chat["id"].string else { continue }
       let stamp = chat["lastMessageAt"].string
       next[id] = ZapperChatInfo(
@@ -159,14 +178,14 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
         archived: chat["archived"].bool, lastMessagePreview: chat["lastMessagePreview"].string,
         lastMessageAt: stamp.flatMap { formatter.date(from: $0) ?? plain.date(from: $0) })
     }
-    if next != chats { chats = next }
+    return next
   }
-  private func apply(sessions value: JSONValue) {
+  private func apply(sessions rows: [JSONValue]) {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     let plain = ISO8601DateFormatter()
     var next: [String: (status: ZapperRunStatus, updatedAt: Date)] = [:]
-    for row in value.array {
+    for row in rows {
       guard let chat = row["chatId"].string,
         let status = row["status"].string.flatMap(ZapperRunStatus.init(rawValue:)),
         let stamp = row["updatedAt"].string,
@@ -237,6 +256,7 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
   /// throws a message to show in the New Zapper sheet. The draft's ID and command are fixed,
   /// so retrying after an unconfirmed answer resends the same envelope.
   func create(_ draft: ZapperDraft) async throws -> String {
+    try await AIConsent.shared.require()
     if preview {
       guard let config = draft.config(homeDeviceID: "preview-mac", repositoryDeviceID: "") else {
         throw ClientError("Add a name, project and model first.")
@@ -258,7 +278,7 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
     let repositoryDevice: String
     do {
       home = try await rpc.call("EngineInfo")["deviceId"].string ?? ""
-      let spaces = try await rpc.snapshot("WatchSpaces").array
+      let spaces = try await rpc.spaces.rows()
       repositoryDevice =
         spaces.first { $0["id"].string == draft.projectID }?["deviceId"].string ?? home
     } catch {
@@ -287,6 +307,9 @@ struct UnconfirmedZapperCommand: Identifiable, Equatable {
 
   private func send(_ command: ZapperCommand, label: String) async -> Bool {
     let id = command.zapperId
+    if command.action.sharesWithAI {
+      guard await AIConsent.shared.request() else { return false }
+    }
     guard busy[id] == nil else { return false }
     busy[id] = label
     defer { busy.removeValue(forKey: id) }

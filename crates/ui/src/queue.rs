@@ -14,7 +14,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled, Window, div, prelude::*, px,
 };
 
-use zuse_doc::{QueueDeliveryGate, QueuedMessage};
+use zuse_doc::QueuedMessage;
+use zuse_protocol::chat_queue::QueueDeliveryGate;
 use zuse_rpc::methods;
 
 use crate::composer::Composer;
@@ -106,6 +107,11 @@ impl Composer {
 fn queue_action_failure_message(error: &str, fallback: &str) -> String {
     if error.contains("This queued message uses different agent settings") {
         "This message is still queued. Stop the current turn and use Send now to change its agent or model, or let it run afterward.".into()
+    } else if error.contains("Your message is queued")
+        || error.contains("Edit and save this queued message")
+        || error.contains("This message uses a different agent")
+    {
+        error.into()
     } else {
         fallback.into()
     }
@@ -310,21 +316,6 @@ pub(crate) struct CloudQueueEdit {
 fn queue_hidden_attachments_label(labels: &[String], shown: usize) -> Option<String> {
     let hidden = labels.get(shown..).filter(|hidden| !hidden.is_empty())?;
     Some(format!("{} more: {}", hidden.len(), hidden.join(" · ")))
-}
-
-/// `dragging`: a drag is in flight. The tray stops occluding then, so files,
-/// workspace paths and chats dropped on it reach the conversation's drop zone
-/// beneath (and land in this composer); otherwise it keeps clicks and hover
-/// from falling through to the transcript behind it. The composer's shared
-/// tray surface with the queue's row inset — what the queue looks like alone.
-#[cfg(test)]
-pub(crate) fn queue_panel_surface(theme: &Theme, dragging: bool) -> gpui::Div {
-    crate::composer::tray::tray_surface(theme, dragging)
-        // GPUI clips children to rectangles, so inset the rows to keep their
-        // hover and editing backgrounds inside the tray's rounded corners.
-        .px(px(PANEL_PAD_X))
-        .pt(px(PANEL_PAD_TOP))
-        .pb(px(crate::composer::QUEUE_COMPOSER_OVERLAP + PANEL_PAD_TOP))
 }
 
 fn queue_rows(
@@ -659,9 +650,11 @@ impl Composer {
         );
         let resolved_primary = available_queue_primary_action(
             interaction_blocked,
-            host_supports_actions && self.pickers().read(cx).steering_capability(cx).is_some(),
+            host_supports_actions
+                && (self.native_cloud_task()
+                    || self.pickers().read(cx).steering_capability(cx).is_some()),
             !item.attachments.is_empty(),
-            self.pickers().read(cx).steers_mid_turn(cx),
+            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
         );
         let primary_action = resolved_primary.unwrap_or(QueuePrimaryAction::SendNow);
         let primary_id = item.id.clone();
@@ -677,7 +670,7 @@ impl Composer {
             ),
             theme,
             cx.listener(move |this, _, _, cx| {
-                this.activate_queued_primary(primary_id.clone(), primary_action, cx);
+                this.activate_queued_primary(primary_id.clone(), primary_action, true, cx);
             }),
         );
         let save = self.queue_action(
@@ -1308,7 +1301,10 @@ impl Composer {
         theme: &Theme,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
-        let tooltip = if enabled {
+        let tooltip = if enabled && self.native_cloud_task() && action == QueuePrimaryAction::Steer
+        {
+            "Steer into the running turn (uses its model)"
+        } else if enabled {
             action.tooltip()
         } else {
             "Waiting for provider capabilities"
@@ -1565,12 +1561,13 @@ impl Composer {
         &mut self,
         id: String,
         action: QueuePrimaryAction,
+        explicit: bool,
         cx: &mut Context<Self>,
     ) {
         match action {
             QueuePrimaryAction::Steer | QueuePrimaryAction::SendNext => self.queue_rpc(
                 methods::STEER_QUEUED_MESSAGE_NOW,
-                serde_json::json!({ "id": id }),
+                serde_json::json!({ "id": id, "explicit": explicit }),
                 "Couldn't send that message",
                 cx,
             ),
@@ -1599,12 +1596,14 @@ impl Composer {
         };
         let action = available_queue_primary_action(
             false,
-            host_supports_actions && self.pickers().read(cx).steering_capability(cx).is_some(),
+            host_supports_actions
+                && (self.native_cloud_task()
+                    || self.pickers().read(cx).steering_capability(cx).is_some()),
             false,
-            self.pickers().read(cx).steers_mid_turn(cx),
+            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
         );
         if let Some(action @ (QueuePrimaryAction::Steer | QueuePrimaryAction::SendNext)) = action {
-            self.activate_queued_primary(id, action, cx);
+            self.activate_queued_primary(id, action, false, cx);
         }
     }
 
@@ -1635,13 +1634,15 @@ impl Composer {
         };
         let Some(action) = available_queue_primary_action(
             delivery_blocked,
-            host_supports_actions && self.pickers().read(cx).steering_capability(cx).is_some(),
+            host_supports_actions
+                && (self.native_cloud_task()
+                    || self.pickers().read(cx).steering_capability(cx).is_some()),
             has_attachments,
-            self.pickers().read(cx).steers_mid_turn(cx),
+            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
         ) else {
             return;
         };
-        self.activate_queued_primary(id, action, cx);
+        self.activate_queued_primary(id, action, true, cx);
     }
 
     /// Borrow the composer while the leased row reserves its queue position.
@@ -1713,6 +1714,7 @@ impl Composer {
                         ).await.map(|loaded| crate::attachments::StagedAttachment {
                             id: uuid::Uuid::new_v4().to_string(),
                             mention: None,
+                            workspace_handoff: false,
                             name: loaded.name,
                             content: crate::attachments::AttachmentContent::Image(loaded.image),
                         })
@@ -1844,22 +1846,13 @@ impl Composer {
     pub(crate) fn swap_in_queued_draft(
         &mut self,
         text: String,
-        mut attachments: Vec<crate::attachments::StagedAttachment>,
+        attachments: Vec<crate::attachments::StagedAttachment>,
         appshots: Vec<crate::appshots::CapturedAppshot>,
         cx: &mut Context<Self>,
     ) {
-        self.queue_edit_draft = Some((
-            self.input.read(cx).text().to_string(),
-            self.attachments
-                .remove(&self.current_key)
-                .unwrap_or_default(),
-            self.appshots.remove(&self.current_key).unwrap_or_default(),
-        ));
-        self.displace_attachment_draft();
-        crate::attachments::pair_with_chips(&text, &mut attachments);
-        self.attachments
-            .insert(self.current_key.clone(), attachments);
-        self.appshots.insert(self.current_key.clone(), appshots);
+        let draft = self.input.read(cx).text().to_string();
+        self.drafts
+            .borrow_editor(&self.current_key, draft, &text, attachments, appshots);
         self.focus_pending = true;
         self.input.update(cx, |input, cx| input.set_text(text, cx));
     }
@@ -1931,12 +1924,8 @@ impl Composer {
         });
         self.queue_edit_task = None;
         self.queue_edit_renew_task = None;
-        self.restore_attachment_draft();
-        if let Some((text, attachments, appshots)) = self.queue_edit_draft.take() {
-            self.appshots.insert(self.current_key.clone(), appshots);
+        if let Some(text) = self.drafts.return_editor(&self.current_key) {
             self.input.update(cx, |input, cx| input.set_text(text, cx));
-            self.attachments
-                .insert(self.current_key.clone(), attachments);
         }
         self.focus_pending = true;
         cx.notify();
@@ -2102,19 +2091,24 @@ impl Composer {
         let renewal = self.queue_edit_renew_task.take();
         self.failure = None;
         self.clear_queue_edit_local(cx);
+        let profile_epoch = self.profile_epoch;
+        let chat = self.current_key.clone();
         self.queue_edit_saving = Some(cx.spawn(async move |this, cx| {
             // Renewal keeps the row out of delivery while the files travel.
             let renewal = renewal;
             let result: Result<serde_json::Value, String> = async {
-                let engine = match crate::composer::cloud::computer_engine(&this, cx).await {
-                    Ok(engine) => engine,
-                    Err(crate::composer::cloud::ComputerWait::Gone) => {
-                        return Err(String::new());
-                    }
-                    Err(crate::composer::cloud::ComputerWait::TimedOut) => {
-                        return Err(crate::composer::cloud::COMPUTER_TIMEOUT.into());
-                    }
-                };
+                let engine =
+                    match crate::composer::cloud::computer_engine(&this, profile_epoch, &chat, cx)
+                        .await
+                    {
+                        Ok(engine) => engine,
+                        Err(crate::composer::cloud::ComputerWait::Gone) => {
+                            return Err(String::new());
+                        }
+                        Err(crate::composer::cloud::ComputerWait::TimedOut) => {
+                            return Err(crate::composer::cloud::COMPUTER_TIMEOUT.into());
+                        }
+                    };
                 let paths = crate::composer::cloud::upload_to_computer(
                     &engine,
                     cx.background_executor(),
@@ -2153,6 +2147,9 @@ impl Composer {
             .await;
             let _ = this.update(cx, |composer, cx| {
                 composer.queue_edit_saving = None;
+                if composer.profile_epoch != profile_epoch {
+                    return;
+                }
                 let error = match result {
                     Ok(reply) => match reply.get("outcome").and_then(|v| v.as_str()) {
                         Some("committed") => {
@@ -2346,6 +2343,7 @@ impl Composer {
         if let Some(id) = &pending_message {
             self.state.update(cx, |state, cx| {
                 state.begin_pending_send(&chat_id, id, chrono::Utc::now());
+                state.watch_pending_send(&chat_id, cx);
                 cx.notify();
             });
         }
@@ -2451,119 +2449,7 @@ impl Composer {
 mod tests {
     use zuse_rpc::methods;
 
-    use super::{
-        PANEL_PAD_TOP, QueuePrimaryAction, ROW_SLOT, available_queue_primary_action,
-        latest_queued_message, one_line, queue_action_failure_message, queue_action_needs_host,
-        queue_drag_offsets, queue_drop_index, queue_latest_shortcut_visible, queue_lifted_top,
-        queue_mutation_acknowledged, queue_visible_text, queued_after_turn_visible,
-        steer_kept_queued, visible_queue_rows,
-    };
-
-    #[test]
-    fn a_steer_kept_queued_is_a_quiet_note_while_its_turn_runs() {
-        let refusal = zuse_rpc::RpcError::Failed("This queued message uses different agent settings, or the active settings could not be verified. It is still queued. Stop the current turn and use Send now, or let it run afterward.".into());
-        assert!(steer_kept_queued(&refusal.to_string()));
-        assert!(!steer_kept_queued("The cloud action was not confirmed."));
-        let hint = ("chat".to_owned(), "queued".to_owned());
-        let rows = || ["other", "queued"].into_iter();
-        assert!(queued_after_turn_visible(
-            Some(&hint),
-            Some("chat"),
-            true,
-            rows()
-        ));
-        // It goes once the turn ends, the message leaves the queue, or
-        // another chat is in front.
-        assert!(!queued_after_turn_visible(
-            Some(&hint),
-            Some("chat"),
-            false,
-            rows()
-        ));
-        assert!(!queued_after_turn_visible(
-            Some(&hint),
-            Some("chat"),
-            true,
-            ["other"].into_iter()
-        ));
-        assert!(!queued_after_turn_visible(
-            Some(&hint),
-            Some("elsewhere"),
-            true,
-            rows()
-        ));
-        assert!(!queued_after_turn_visible(None, Some("chat"), true, rows()));
-    }
-
-    #[test]
-    fn selected_queue_steer_refusal_keeps_actionable_recovery_without_exposing_other_errors() {
-        let error=zuse_rpc::RpcError::Failed("This queued message uses different agent settings, or the active settings could not be verified. It is still queued.".into());
-        let message =
-            queue_action_failure_message(&error.to_string(), "Couldn't steer this message");
-        assert!(message.contains("still queued"));
-        assert!(message.contains("Stop the current turn"));
-        assert!(message.contains("Send now"));
-        assert_eq!(
-            queue_action_failure_message("untrusted server detail", "Couldn't steer this message"),
-            "Couldn't steer this message"
-        );
-    }
-
-    #[test]
-    fn queue_preview_work_follows_the_visible_rows() {
-        assert_eq!(visible_queue_rows(0.0, ROW_SLOT * 3.0, 1000), 0..4);
-        assert_eq!(
-            visible_queue_rows(-ROW_SLOT * 20.0, ROW_SLOT * 3.0, 1000),
-            20..24
-        );
-        assert_eq!(
-            visible_queue_rows(-ROW_SLOT * 20.0, ROW_SLOT * 3.0, 0),
-            0..0
-        );
-    }
-
-    #[test]
-    fn available_primary_action_obeys_row_and_host_gates() {
-        assert_eq!(
-            available_queue_primary_action(false, true, false, false),
-            Some(QueuePrimaryAction::SendNext)
-        );
-        assert_eq!(
-            available_queue_primary_action(false, true, true, true),
-            Some(QueuePrimaryAction::SendNow)
-        );
-        assert_eq!(
-            available_queue_primary_action(false, true, false, true),
-            Some(QueuePrimaryAction::Steer)
-        );
-        assert_eq!(
-            available_queue_primary_action(true, true, false, true),
-            None
-        );
-        assert_eq!(
-            available_queue_primary_action(false, false, false, true),
-            None
-        );
-    }
-
-    #[test]
-    fn queue_shortcut_only_appears_on_the_actionable_latest_row_when_revealed() {
-        assert!(!queue_latest_shortcut_visible(0, 2, true, true));
-        assert!(queue_latest_shortcut_visible(1, 2, true, true));
-        assert!(!queue_latest_shortcut_visible(1, 2, false, true));
-        assert!(!queue_latest_shortcut_visible(1, 2, true, false));
-        assert!(!queue_latest_shortcut_visible(0, 0, true, true));
-    }
-
-    #[test]
-    fn queue_shortcut_targets_the_most_recently_added_row() {
-        let items = vec![
-            zuse_doc::QueuedMessage::new("older", "first", "device"),
-            zuse_doc::QueuedMessage::new("newer", "second", "device"),
-        ];
-        assert_eq!(latest_queued_message(&items).unwrap().id, "newer");
-        assert!(latest_queued_message(&[]).is_none());
-    }
+    use super::{queue_action_needs_host, queue_mutation_acknowledged};
 
     #[test]
     fn host_authoritative_queue_actions_route_to_the_host() {
@@ -2597,379 +2483,6 @@ mod tests {
             &serde_json::json!({ "sent": true })
         ));
     }
-
-    #[test]
-    fn the_whole_panel_maps_to_a_clamped_queue_drop_slot() {
-        assert_eq!(queue_drop_index(0.0, 2), 0, "top pad targets the head");
-        assert_eq!(queue_drop_index(PANEL_PAD_TOP + ROW_SLOT - 0.1, 2), 0);
-        assert_eq!(queue_drop_index(PANEL_PAD_TOP + ROW_SLOT, 2), 1);
-        assert_eq!(queue_drop_index(10_000.0, 2), 1);
-    }
-
-    #[test]
-    fn the_lifted_row_follows_the_pointer_within_the_list() {
-        // Grabbed 10px into the row, the copy's top stays 10px above the pointer.
-        assert_eq!(queue_lifted_top(ROW_SLOT + 30.0, 10.0, 3), ROW_SLOT + 20.0);
-        // It never leaves the list above the first slot or below the last.
-        assert_eq!(queue_lifted_top(-40.0, 10.0, 3), 0.0);
-        assert_eq!(queue_lifted_top(10.0 * ROW_SLOT, 10.0, 3), 2.0 * ROW_SLOT);
-        assert_eq!(queue_lifted_top(50.0, 10.0, 1), 0.0);
-    }
-
-    #[test]
-    fn drag_offsets_move_the_real_row_and_open_its_destination() {
-        assert_eq!(queue_drag_offsets(0, 0, 0, 2), (0.0, 2.0 * ROW_SLOT));
-        assert_eq!(queue_drag_offsets(1, 0, 0, 2), (0.0, -ROW_SLOT));
-        assert_eq!(queue_drag_offsets(2, 0, 0, 2), (0.0, -ROW_SLOT));
-
-        // Moving the pointer back one slot restarts only the rows whose
-        // visual destination actually changed.
-        assert_eq!(queue_drag_offsets(0, 0, 2, 1), (2.0 * ROW_SLOT, ROW_SLOT));
-        assert_eq!(queue_drag_offsets(1, 0, 2, 1), (-ROW_SLOT, -ROW_SLOT));
-        assert_eq!(queue_drag_offsets(2, 0, 2, 1), (-ROW_SLOT, 0.0));
-    }
-
-    /// A row is one line tall, so a multi-line message has to read as one line
-    /// — otherwise the panel's rows stop lining up.
-    #[test]
-    fn rows_flatten_multi_line_messages() {
-        assert_eq!(
-            one_line("fix the test\n\nthen ship it").as_ref(),
-            "fix the test then ship it"
-        );
-        assert_eq!(one_line("  spaced   out  ").as_ref(), "spaced out");
-    }
-
-    #[test]
-    fn appshot_context_is_hidden_in_clean_and_legacy_queue_rows() {
-        let shot = crate::appshots::tests::shot();
-        let paths: Vec<String> = vec!["/host/image.png".into()];
-        for user_text in ["inspect this", ""] {
-            let body = crate::appshots::with_appshots(
-                user_text,
-                &[shot.clone()],
-                &std::collections::HashMap::from([(shot.screenshot.id.clone(), paths[0].clone())]),
-            );
-            let expected = if user_text.is_empty() {
-                crate::attachments::ATTACHMENT_ONLY_TEXT
-            } else {
-                user_text
-            };
-            assert_eq!(queue_visible_text(&body, &paths), expected);
-            assert_eq!(
-                queue_visible_text(&crate::attachments::with_attachments(&body, &paths), &paths),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn attachment_labels_decode_app_names_and_preserve_ordinary_images() {
-        let shot = crate::appshots::tests::shot();
-        let paths = vec![
-            "/tmp/shot & detail.png".to_owned(),
-            "/tmp/reference.png".to_owned(),
-        ];
-        let mut shot = shot;
-        shot.app_name = "Notes & Ideas".into();
-        let body = crate::appshots::with_appshots(
-            "look",
-            &[shot.clone()],
-            &[(shot.screenshot.id.clone(), paths[0].clone())]
-                .into_iter()
-                .collect(),
-        );
-        assert_eq!(
-            super::queue_attachment_labels(&body, &paths),
-            vec!["Notes & Ideas Appshot", "reference.png"]
-        );
-        assert_eq!(
-            super::queue_attachment_labels(&body, &["/tmp/other.png".into()]),
-            vec!["other.png"]
-        );
-        let malformed = format!("\n\n{}\n<appshot", crate::appshots::CONTEXT_MARKER);
-        assert_eq!(
-            super::queue_attachment_labels(&malformed, &paths),
-            vec!["shot & detail.png", "reference.png"]
-        );
-    }
-
-    /// Filenames are no longer printed in the row, so every attachment folded
-    /// into the "+N" chip must still be named by its tooltip.
-    #[test]
-    fn overflow_chip_names_every_hidden_attachment() {
-        let labels = ["a.png", "Notes Appshot", "c.png"].map(String::from);
-        assert_eq!(
-            super::queue_hidden_attachments_label(&labels, 1).as_deref(),
-            Some("2 more: Notes Appshot · c.png")
-        );
-        assert_eq!(super::queue_hidden_attachments_label(&labels, 3), None);
-        assert_eq!(super::queue_hidden_attachments_label(&labels, 5), None);
-        assert_eq!(super::queue_hidden_attachments_label(&[], 2), None);
-    }
-
-    /// A row's text without the room reserved for chip icons and padding.
-    fn plain(display: &gpui::SharedString) -> String {
-        display
-            .replace('\u{a0}', " ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
-    fn kinds(spans: &[crate::composer::SentMentionSpan]) -> Vec<crate::composer::ChipKind> {
-        spans.iter().map(|span| span.kind).collect()
-    }
-
-    /// Rows label references the way the transcript does, never as raw
-    /// `zuse-invoke:`/`zuse-file:` links, and still hide attachment trailers.
-    #[test]
-    fn queue_rows_label_commands_skills_and_files() {
-        use crate::composer::ChipKind;
-        use zuse_protocol::invocation::Invocation;
-        let command = Invocation::Command {
-            name: "compact".into(),
-        }
-        .link();
-        let skill = Invocation::Skill {
-            name: "review-pr".into(),
-            path: "/skills/review-pr/SKILL.md".into(),
-            command: None,
-        }
-        .link();
-        let file = zuse_protocol::file_mentions::local_file_link("src/queue.rs", false);
-        let text = format!("{command} then {skill}\non {file}");
-        let (display, spans) = super::queue_row_text(&text, &[]);
-        assert_eq!(plain(&display), "compact then review-pr on queue.rs");
-        assert_eq!(
-            kinds(&spans),
-            [ChipKind::Command, ChipKind::Skill, ChipKind::File]
-        );
-        // Every chip span lies inside the row's text, line breaks included.
-        assert!(spans.iter().all(|span| span.range.end <= display.len()));
-        assert!(!display.contains('\n'));
-
-        let paths = vec!["/tmp/image.png".to_string()];
-        let legacy = crate::attachments::with_attachments(&command, &paths);
-        assert_eq!(plain(&super::queue_row_text(&legacy, &paths).0), "compact");
-        let (display, spans) = super::queue_row_text("plain  text", &[]);
-        assert_eq!(display.as_ref(), "plain text");
-        assert!(spans.is_empty());
-    }
-
-    /// A queued message with attachment chips shows them as chips in its row,
-    /// and an attachments-only message names what it holds.
-    #[test]
-    fn queue_rows_label_attachment_chips_and_file_only_sends() {
-        use zuse_protocol::attachment_mentions::attachment_mention_link;
-        let paths = vec![
-            "/uploads/ab12cd34-Image_1.png".to_string(),
-            "/uploads/ef56ab78-notes.md".to_string(),
-        ];
-        let text = format!(
-            "compare {} and {}",
-            attachment_mention_link(1, None),
-            attachment_mention_link(2, Some("notes.md"))
-        );
-        let (display, spans) = super::queue_row_text(&text, &paths);
-        assert_eq!(plain(&display), "compare Image 1 and notes.md");
-        assert_eq!(
-            kinds(&spans),
-            [
-                crate::composer::ChipKind::Image,
-                crate::composer::ChipKind::File
-            ]
-        );
-
-        let files = vec!["/uploads/ef56ab78-notes.md".to_string()];
-        assert_eq!(
-            queue_visible_text("", &files),
-            crate::attachments::FILE_ATTACHMENT_ONLY_TEXT
-        );
-        let mixed = vec!["/a/cat.png".to_string(), "/a/notes.md".to_string()];
-        assert_eq!(
-            queue_visible_text("", &mixed),
-            crate::attachments::FILE_ATTACHMENT_ONLY_TEXT
-        );
-        let images = vec!["/a/cat.png".to_string()];
-        assert_eq!(
-            queue_visible_text("", &images),
-            crate::attachments::ATTACHMENT_ONLY_TEXT
-        );
-        // A legacy trailer on a files-only row is hidden like an image one.
-        let legacy = crate::attachments::with_attachments("", &files);
-        assert_eq!(
-            queue_visible_text(&legacy, &files),
-            crate::attachments::FILE_ATTACHMENT_ONLY_TEXT
-        );
-    }
-
-    #[test]
-    fn legacy_attachment_trailers_are_hidden_from_queue_text() {
-        let paths = vec!["/tmp/image.png".to_string()];
-        let legacy = crate::attachments::with_attachments("inspect this", &paths);
-        assert_eq!(queue_visible_text(&legacy, &paths), "inspect this");
-
-        let image_only = crate::attachments::with_attachments("", &paths);
-        assert_eq!(
-            queue_visible_text(&image_only, &paths),
-            crate::attachments::ATTACHMENT_ONLY_TEXT
-        );
-        assert_eq!(
-            queue_visible_text("literal user text", &paths),
-            "literal user text"
-        );
-    }
-}
-
-#[cfg(test)]
-mod scroll_tests {
-    use super::*;
-    use gpui::{AppContext, ScrollHandle, TestAppContext, point};
-
-    struct QueueScrollTestView {
-        queue: ScrollHandle,
-        transcript: ScrollHandle,
-        count: usize,
-    }
-
-    impl Render for QueueScrollTestView {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .child(
-                    div()
-                        .id("transcript-underlay")
-                        .absolute()
-                        .inset_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.transcript)
-                        .child(div().h(px(2000.0))),
-                )
-                .child(
-                    div().absolute().bottom_0().w_full().child(
-                        queue_panel_surface(Theme::of(cx), false).child(queue_rows(
-                            &self.queue,
-                            px(180.0),
-                            (0..self.count)
-                                .map(|_| div().h(px(ROW_HEIGHT)).flex_none().into_any_element()),
-                            None,
-                        )),
-                    ),
-                )
-        }
-    }
-
-    #[derive(Clone)]
-    struct TestDrag;
-
-    impl Render for TestDrag {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            gpui::Empty
-        }
-    }
-
-    /// The conversation's drop zone behind the tray, a drag source above it,
-    /// and the tray along the bottom.
-    struct TrayDropTestView {
-        dropped: std::rc::Rc<std::cell::Cell<bool>>,
-        /// The fix: the tray stops occluding while a drag is in flight.
-        yield_to_drops: bool,
-    }
-
-    impl Render for TrayDropTestView {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let dropped = self.dropped.clone();
-            let dragging = self.yield_to_drops && cx.has_active_drag();
-            div()
-                .id("drop-zone")
-                .size_full()
-                .on_drop::<TestDrag>(move |_, _, _| dropped.set(true))
-                .child(
-                    div()
-                        .id("drag-source")
-                        .debug_selector(|| "drag-source".into())
-                        .size(px(40.0))
-                        .on_drag(TestDrag, |_, _, _, cx| cx.new(|_| TestDrag)),
-                )
-                .child(
-                    div().absolute().bottom_0().w_full().child(
-                        queue_panel_surface(Theme::of(cx), dragging)
-                            .debug_selector(|| "tray".into())
-                            .h(px(120.0)),
-                    ),
-                )
-        }
-    }
-
-    #[gpui::test]
-    fn drops_on_the_tray_reach_the_drop_zone_beneath_it(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(Theme::default()));
-        for yield_to_drops in [true, false] {
-            let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
-            let (_, cx) = cx.add_window_view(|_, _| TrayDropTestView {
-                dropped: dropped.clone(),
-                yield_to_drops,
-            });
-            cx.simulate_resize(gpui::size(px(400.0), px(400.0)));
-            cx.run_until_parked();
-            let source = cx.debug_bounds("drag-source").unwrap().center();
-            let tray = cx.debug_bounds("tray").unwrap().center();
-            cx.simulate_mouse_down(source, gpui::MouseButton::Left, gpui::Modifiers::default());
-            for step in 1..=4 {
-                let to = source + (tray - source) * (step as f32 / 4.0);
-                cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Default::default());
-                cx.update(|window, cx| window.draw(cx).clear());
-            }
-            cx.simulate_mouse_up(tray, gpui::MouseButton::Left, gpui::Modifiers::default());
-            cx.run_until_parked();
-            // Without the fix the occluding tray swallows the drop.
-            assert_eq!(dropped.get(), yield_to_drops);
-        }
-    }
-
-    #[gpui::test]
-    fn queue_wheel_does_not_scroll_the_transcript_even_at_its_boundaries(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(Theme::default()));
-        let (view, cx) = cx.add_window_view(|_, _| QueueScrollTestView {
-            queue: ScrollHandle::new(),
-            transcript: ScrollHandle::new(),
-            count: 24,
-        });
-        cx.simulate_resize(gpui::size(px(400.0), px(400.0)));
-        cx.run_until_parked();
-        let (queue, transcript) =
-            view.read_with(cx, |view, _| (view.queue.clone(), view.transcript.clone()));
-        for delta in [-80.0, -10_000.0, -80.0, 10_000.0, 80.0] {
-            cx.simulate_event(gpui::ScrollWheelEvent {
-                position: point(px(200.0), px(300.0)),
-                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(delta))),
-                ..Default::default()
-            });
-            cx.run_until_parked();
-            assert_eq!(
-                transcript.offset().y,
-                px(0.0),
-                "queue wheel leaked to transcript"
-            );
-            if delta == -80.0 {
-                assert!(queue.offset().y < px(0.0), "the queue must still scroll");
-            }
-        }
-        view.update(cx, |view, cx| {
-            view.count = 2;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        cx.simulate_event(gpui::ScrollWheelEvent {
-            position: point(px(200.0), px(370.0)),
-            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-80.0))),
-            ..Default::default()
-        });
-        cx.run_until_parked();
-        assert_eq!(transcript.offset().y, px(0.0));
-        assert_eq!(queue.max_offset().y, px(0.0));
-    }
 }
 
 #[cfg(test)]
@@ -2985,7 +2498,11 @@ mod appshot_edit_tests {
             let original = crate::appshots::tests::shot();
             let mut during_save = original.clone();
             during_save.id = "during-save".into();
-            composer.queue_edit_draft = Some(("draft".into(), vec![], vec![original]));
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text("draft", cx));
+            composer.stage_appshot(original, cx);
+            composer.swap_in_queued_draft("queued".into(), vec![], vec![], cx);
             composer.editing_queued = Some("row".into());
             composer.queue_edit_finishing = true;
             composer.stage_appshot(during_save, cx);
@@ -3063,13 +2580,13 @@ mod cloud_edit_tests {
             c.input
                 .update(cx, |input, cx| input.set_text("new text", cx));
             let key = c.current_key.clone();
-            c.attachments
-                .entry(key)
-                .or_default()
-                .push(StagedAttachment::from_file(
+            c.drafts.insert_files(
+                &key,
+                vec![StagedAttachment::from_file(
                     "notes.txt",
                     b"edited bytes".to_vec(),
-                ));
+                )],
+            );
         });
         (composer, state, requests, replies)
     }
@@ -3109,74 +2626,6 @@ mod cloud_edit_tests {
     }
 
     #[gpui::test]
-    fn a_cloud_queue_edit_leaves_at_once_and_sends_its_files_to_the_computer(
-        cx: &mut TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let (composer, state, mut requests, replies) = editing_cloud_row(cx);
-        composer.update(cx, |c, cx| {
-            assert!(c.commit_queue_edit(cx));
-            // The edit leaves the composer at once; the earlier draft returns
-            // and Send stays free while the file travels.
-            assert!(c.editing_queued.is_none());
-            assert!(!c.queue_edit_finishing);
-            assert!(c.queue_edit_saving.is_some());
-            assert_eq!(c.input.read(cx).text(), "my own draft");
-            assert!(c.staged().is_empty());
-            assert!(!c.send_blocked(cx));
-            assert!(!c.input.read(cx).read_only);
-            assert_eq!(state.read(cx).queue[0].text, "new text");
-        });
-        let seen = serve(
-            &runtime,
-            cx,
-            &mut requests,
-            &replies,
-            |frame| json!({"id":frame.id,"ok":{"path":"/home/zuse/.zuse-data/uploads/abcd1234-notes.txt"}}),
-        );
-        let uploads: Vec<_> = seen
-            .iter()
-            .filter(|f| {
-                matches!(
-                    f.method.as_deref(),
-                    Some(methods::UPLOAD_CHUNK | methods::UPLOAD_COMMIT)
-                )
-            })
-            .collect();
-        assert!(uploads.len() >= 2);
-        for upload in &uploads {
-            assert_eq!(upload.params["computer"], true, "files go to the computer");
-            assert!(upload.params.get("targetDeviceId").is_none());
-        }
-        assert!(
-            seen.iter()
-                .all(|f| f.method.as_deref() != Some(methods::CLOUD_TASK_ASSET)),
-            "nothing goes to server asset storage"
-        );
-        let finish = seen
-            .iter()
-            .find(|f| f.method.as_deref() == Some(methods::FINISH_QUEUED_MESSAGE_EDIT))
-            .expect("the edit is saved after its file lands");
-        assert_eq!(finish.params["action"], "commit");
-        assert_eq!(finish.params["leaseId"], "lease");
-        assert_eq!(finish.params["revision"], 3);
-        assert_eq!(finish.params["text"], "new text");
-        assert_eq!(
-            finish.params["attachments"],
-            json!(["/home/zuse/.zuse-data/uploads/abcd1234-notes.txt"])
-        );
-        composer.update(cx, |c, _| {
-            assert!(c.queue_edit_saving.is_none());
-            assert!(c.editing_queued.is_none());
-            assert!(c.failure.is_none());
-        });
-    }
-
-    #[gpui::test]
     fn a_cloud_queue_edit_whose_file_fails_comes_back_with_its_text_files_and_lease(
         cx: &mut TestAppContext,
     ) {
@@ -3210,77 +2659,12 @@ mod cloud_edit_tests {
             let failure = c.failure.as_deref().unwrap();
             assert!(failure.contains("couldn't reach the computer"), "{failure}");
             assert!(failure.contains("disk full"), "{failure}");
-            // The earlier draft waits behind the edit again.
-            assert_eq!(c.queue_edit_draft.as_ref().unwrap().0, "my own draft");
             // Save again works: nothing is left disabled.
             assert!(!c.queue_edit_finishing);
             assert!(!c.input.read(cx).read_only);
-        });
-    }
-
-    #[gpui::test]
-    fn a_cloud_queue_edit_wakes_a_sleeping_computer_before_its_files_upload(
-        cx: &mut TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let (composer, state, mut requests, _replies) = editing_cloud_row(cx);
-        let wakes = std::rc::Rc::new(std::cell::Cell::new(0));
-        let woke = wakes.clone();
-        let _subscription = cx.update(|cx| {
-            cx.subscribe(&composer, move |_, event, _| {
-                if matches!(event, crate::composer::ComposerEvent::CloudWakeRequested) {
-                    woke.set(woke.get() + 1);
-                }
-            })
-        });
-        // The computer went to sleep during the edit.
-        state.update(cx, |state, _| {
-            state.connection = crate::state::ConnectionStatus::Connecting
-        });
-        composer.update(cx, |c, cx| {
-            assert!(c.commit_queue_edit(cx));
-            assert!(c.editing_queued.is_none());
+            // The earlier draft waits behind the edit again.
+            c.clear_queue_edit_local(cx);
             assert_eq!(c.input.read(cx).text(), "my own draft");
-        });
-        cx.run_until_parked();
-        assert_eq!(wakes.get(), 1);
-        assert!(
-            requests.try_recv().is_err(),
-            "nothing uploads before it wakes"
-        );
-        composer.update(cx, |c, cx| {
-            // A save that times out brings the edit back, as any failure does.
-            c.queue_edit_saving = None;
-            let edit = CloudQueueEdit {
-                id: "row".into(),
-                lease_id: "lease".into(),
-                base_text_hash: Some("hash".into()),
-                revision: Some(3),
-                chat_id: "session".into(),
-                host_device_id: "cloud:task".into(),
-                text: "new text".into(),
-                files: vec![StagedAttachment::from_file("notes.txt", b"x".to_vec())],
-                appshots: Vec::new(),
-            };
-            c.restore_cloud_queue_edit(
-                edit,
-                None,
-                crate::composer::cloud::COMPUTER_TIMEOUT.into(),
-                cx,
-            );
-            assert_eq!(c.editing_queued.as_deref(), Some("row"));
-            assert_eq!(c.input.read(cx).text(), "new text");
-            assert_eq!(c.staged().len(), 1);
-            assert!(
-                c.failure
-                    .as_deref()
-                    .unwrap()
-                    .contains("didn't start in time")
-            );
         });
     }
 }

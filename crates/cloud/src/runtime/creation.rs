@@ -69,11 +69,15 @@ fn validate(body: &CreateWorkspace) -> Result<(), ApiError> {
     if held > zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES {
         return Err(ApiError::bad_request("cloud_task_assets_too_large"));
     }
-    if body
-        .purpose
-        .as_deref()
-        .is_some_and(|p| p != zuse_protocol::machine_setup::PURPOSE)
-    {
+    if body.purpose.as_deref().is_some_and(|p| {
+        !matches!(
+            p,
+            zuse_protocol::machine_setup::PURPOSE
+                | zuse_protocol::handoff::WORKSPACE_PURPOSE
+                | zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE
+                | zuse_protocol::zappers::COMPUTER_PURPOSE
+        )
+    }) {
         return Err(ApiError::bad_request("invalid_cloud_workspace_purpose"));
     }
     if body.idempotency_key.is_empty()
@@ -194,7 +198,8 @@ impl RuntimeControl {
         body: CreateWorkspace,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
-        self.create_workspace_impl(access, body, now, false).await
+        self.create_workspace_impl(access, body, now, false, None, None)
+            .await
     }
     /// A Slack task creates a personal workspace for the linked member; Slack
     /// never creates organization runtimes.
@@ -207,30 +212,108 @@ impl RuntimeControl {
         if access.membership.is_some() || access.owner_id.starts_with("organization:") {
             return Err(ApiError::conflict("slack_organization_runtime_unavailable"));
         }
-        self.create_workspace_impl(access, body, now, true).await
+        self.create_workspace_impl(access, body, now, true, None, None)
+            .await
     }
+    pub(super) async fn create_workspace_for_orchestration(
+        &self,
+        access: &Access,
+        body: CreateWorkspace,
+        now: i64,
+        fence: super::orchestration_creation::SourceFence<'_>,
+    ) -> Result<(Value, bool), ApiError> {
+        self.create_workspace_impl(access, body, now, false, Some(fence), None)
+            .await
+    }
+    pub(super) async fn create_workspace_for_automation(
+        &self,
+        access: &Access,
+        body: CreateWorkspace,
+        author: &str,
+        now: i64,
+    ) -> Result<(Value, bool), ApiError> {
+        self.create_workspace_impl(access, body, now, false, None, Some(author))
+            .await
+    }
+
     async fn create_workspace_impl(
         &self,
         access: &Access,
         body: CreateWorkspace,
         now: i64,
         slack: bool,
+        source_fence: Option<super::orchestration_creation::SourceFence<'_>>,
+        automation_author: Option<&str>,
     ) -> Result<(Value, bool), ApiError> {
         if !creation_actor_allowed(access) || !self.creation_accounts.contains(&access.owner_id) {
             return Err(ApiError::forbidden("cloud_workspace_creation_disabled"));
         }
+        let mut body = body;
+        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+            if !crate::model_catalog::native_models_available(&self.pool).await? {
+                return Err(ApiError::conflict("native_models_runtime_required"));
+            }
+            if body.agent == "zuse" {
+                body.agent = provider.into();
+            }
+            if body.agent != provider {
+                return Err(ApiError::bad_request("cloud_task_agent_not_installed"));
+            }
+        }
         validate(&body)?;
-        let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
-        // Only someone who may change the account's machine starts a setup
-        // chat: a personal owner or an organization admin.
-        if setup
-            && (slack
-                || access
-                    .membership
-                    .as_ref()
-                    .is_some_and(|m| m.role.slug != "admin"))
+        let credits = zuse_protocol::cloud_catalog::is_managed_inference(&body.agent, &body.model);
+        if body.agent == "zuse"
+            && (!credits
+                || body.agent_connection_id.is_some()
+                || self.authority.is_none()
+                || body.initial_message_delivery.as_deref()
+                    != Some(zuse_protocol::cloud_task_commands::MODE))
         {
-            return Err(ApiError::forbidden("machine_setup_requires_admin"));
+            return Err(ApiError::conflict("managed_inference_launch_unavailable"));
+        }
+        let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
+        let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        let staged_checkpoint =
+            body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_PURPOSE);
+        let checkpoint_import =
+            body.purpose.as_deref() == Some(zuse_protocol::handoff::WORKSPACE_MOVE_PURPOSE);
+        let handoff = staged_checkpoint || checkpoint_import;
+        if handoff
+            && (slack
+                || source_fence.is_some()
+                || automation_author.is_some()
+                || access.membership.is_none())
+        {
+            return Err(ApiError::forbidden("workspace_handoff_requires_membership"));
+        }
+        if staged_checkpoint
+            && (body
+                .first_message
+                .as_deref()
+                .is_none_or(|message| message.trim().is_empty())
+                || !body
+                    .attachments
+                    .iter()
+                    .any(|asset| asset.mime_type == "application/zip")
+                    && !body
+                        .pending_attachments
+                        .iter()
+                        .any(|asset| asset.mime_type == "application/zip"))
+        {
+            return Err(ApiError::bad_request(
+                "workspace_handoff_checkpoint_required",
+            ));
+        }
+        if checkpoint_import
+            && (body.first_message.is_some()
+                || !body.attachments.is_empty()
+                || !body.pending_attachments.is_empty()
+                || body.fork_source.is_some())
+        {
+            return Err(ApiError::bad_request("cloud_handoff_session_not_empty"));
+        }
+        if setup && slack {
+            return Err(ApiError::forbidden("machine_setup_requires_chat_access"));
         }
         // An accepted idempotent retry must return its original receipt even if
         // repository access later changed. Default admission preflights access;
@@ -296,7 +379,7 @@ impl RuntimeControl {
             }
         }
         let owner = &access.owner_id;
-        if self.authority.is_some() && body.agent_connection_id.is_none() {
+        if self.authority.is_some() && body.agent_connection_id.is_none() && !credits {
             return Err(ApiError::conflict("agent_connection_required"));
         }
         let digest = self.master.digest_api(
@@ -318,6 +401,16 @@ impl RuntimeControl {
             .pool
             .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
             .await?;
+        if let Some(fence) = source_fence {
+            // Deletion takes the account admission lock before the source
+            // ownership fence. Keep that order for delegated creation too.
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("cloud-create:{owner}"))
+                .execute(&mut *tx)
+                .await?;
+            self.orchestration_creation_fence_tx(&mut tx, access, fence)
+                .await?;
+        }
         if body.idempotency_key.starts_with("automation:") {
             // Cancellation and creation must inspect the tombstone under the
             // same lock, including the newer batched admission path.
@@ -370,6 +463,10 @@ impl RuntimeControl {
                 return Err(ApiError::conflict("cloud_workspace_idempotency_conflict"));
             }
             return Ok((create_response(row), false));
+        }
+        if credits {
+            self.require_managed_inference_tx(&mut tx, owner, now)
+                .await?;
         }
         let repository_authorization = repository_authorization.transpose()?;
         // Rollback may disable new version-two creation without stranding
@@ -435,11 +532,36 @@ impl RuntimeControl {
             } else {
                 sqlx::query_scalar("SELECT owner_id FROM cloud_agent_connections WHERE owner_id IN ($1,$2) AND connection_id=$3 AND agent=$4 AND state='connected'").bind(owner).bind(&access.actor.account_id).bind(connection).bind(agent).fetch_optional(&mut *tx).await?
             };
-            connection_owner =
-                Some(selected.ok_or_else(|| ApiError::conflict("agent_connection_required"))?);
+            let selected =
+                selected.ok_or_else(|| ApiError::conflict("agent_connection_required"))?;
+            // The starter's own connection in this workspace, or a shared one.
+            let member =
+                crate::connections::connection_member(&mut *tx, &selected, connection).await?;
+            if !crate::connections::connection_usable(
+                agent,
+                &selected,
+                member.as_deref(),
+                owner,
+                &access.actor.account_id,
+            ) {
+                return Err(crate::connections::not_usable(agent));
+            }
+            if zuse_protocol::cloud_catalog::native_provider(&body.model).is_some() {
+                super::task_commands::agents::require_native_model_policy(
+                    &mut tx,
+                    owner,
+                    &selected,
+                    connection,
+                    &body.model,
+                )
+                .await?;
+            }
+            connection_owner = Some(selected);
         }
         if !staging_allowance {
+            crate::billing::require_hosted_creation_capacity(&mut tx, owner, now).await?;
             if let Some(facts) = &facts {
+                crate::billing::require_hosted_capability(&mut tx, owner, now).await?;
                 crate::billing::validate_capacity_snapshot(
                     facts.optional("billingPeriod"),
                     facts.get("billingTotals"),
@@ -447,6 +569,14 @@ impl RuntimeControl {
             } else {
                 crate::billing::require_capacity(&mut tx, owner, now).await?;
             }
+            // A workspace member at their own monthly limit cannot start computers.
+            crate::billing::require_member_capacity(
+                &mut tx,
+                owner,
+                access.membership.as_ref().map(|m| m.id.as_str()),
+                now,
+            )
+            .await?;
             // Only Cloud Max sells machines larger than the default.
             let plan = if let Some(facts) = &facts {
                 facts
@@ -494,7 +624,7 @@ impl RuntimeControl {
         let build = match build.filter(|_| project["state"] == "ready" && self.authority.is_none())
         {
             Some(build) => build,
-            None if self.authority.is_some() && body.agent_connection_id.is_some() => {
+            None if self.authority.is_some() && (body.agent_connection_id.is_some() || credits) => {
                 if project["visibility"] != "public" && !github_enabled {
                     return Err(ApiError::conflict("github_runtime_credentials_required"));
                 }
@@ -596,6 +726,23 @@ impl RuntimeControl {
                 "cloud_task_command_admission_unavailable",
             ));
         }
+        let inference_catalog =
+            if server_admitted && build["settings"]["rustManagedInferenceVersion"] == 1 {
+                match self.inference.get() {
+                    Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
+                    None => None,
+                }
+            } else {
+                None
+            };
+        if credits
+            && inference_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.resolve_model(&body.model))
+                .is_none()
+        {
+            return Err(ApiError::forbidden("managed_inference_not_enabled"));
+        }
         if access.membership.is_some() && build["settings"]["rustOrganizationExecutionVersion"] != 1
         {
             return Err(ApiError::conflict("workspace_runtime_update_required"));
@@ -691,7 +838,7 @@ impl RuntimeControl {
                     .to_owned(),
             );
         }
-        let workload_bindings = workload_bindings.into_iter().collect::<Vec<_>>();
+        let mut workload_bindings = workload_bindings.into_iter().collect::<Vec<_>>();
         if !workload_bindings.is_empty() {
             if !managed || build["settings"]["rustWorkloadSecretsVersion"] != 1 {
                 return Err(ApiError::conflict(
@@ -717,6 +864,19 @@ impl RuntimeControl {
                 )
                 .await?;
             }
+        }
+        // The creator's personal secrets reach only this creator's chats. Shared
+        // bindings stay; the grant prefers the creator's value for a name both
+        // have. Runtimes without workload secrets simply don't get them.
+        if let Some(member) = &access.membership
+            && managed
+            && build["settings"]["rustWorkloadSecretsVersion"] == 1
+        {
+            workload_bindings.extend(
+                self.personal_workload_bindings_tx(&mut tx, owner, &body.project_id, &member.id)
+                    .await?,
+            );
+            workload_bindings.truncate(64);
         }
         if slack && build["settings"]["rustSlackVersion"] != 1 {
             return Err(ApiError::conflict("slack_runtime_update_required"));
@@ -758,7 +918,7 @@ impl RuntimeControl {
             || (!managed
                 && layout.is_none()
                 && build["settings"]["rustRuntimeCheckoutProjectId"] != body.project_id)
-            || build["settings"]["providerConnectionId"].is_string()
+            || super::resolver::connection_id(&build["settings"]).is_some()
         {
             return Err(ApiError::conflict("cloud_project_runtime_update_required"));
         }
@@ -776,7 +936,8 @@ impl RuntimeControl {
         if brokered && body.agent == "codex" && codex_subscription && !codex_brokered {
             return Err(ApiError::conflict("runtime_provider_auth_adapter_required"));
         }
-        if (brokered || codex_brokered)
+        if !credits
+            && (brokered || codex_brokered)
             && body.agent_connection_id.is_none()
             && (self.grant_issuer.is_none()
                 || !matches!(body.agent.as_str(), "claude" | "claude-code" | "codex"))
@@ -986,13 +1147,27 @@ impl RuntimeControl {
             .create_transcript_key(owner, &id)
             .map_err(|_| ApiError::unavailable("cloud_transcript_key_unavailable"))?;
         let mut config = json!({"rustActorId":access.actor.account_id,"runtimeGeneration":1,"gatewayEpoch":1,"rustCreateRequestDigest":digest,"rustNativeTranscriptEnabled":self.transcript_objects.is_some(),"rustCommandMailboxEnabled":mailbox,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"title":title,"agent":body.agent,"initialTurnId":turn,"providerAuthMode":if brokered{"broker-v1"}else{"legacy-image"},"runtimeMode":intent["runtimeMode"],"permissions":intent["permissions"],"repositoryCache":"account-image","rustRepositoryCheckout":{"branch":branch,"baseRef":body.base_ref},"startupTimings":{"requestedAt":now}});
+        if let Some(author) = automation_author {
+            let name: String = author
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(160)
+                .collect();
+            config["automationAuthor"] = json!(format!("{name} (automation)"));
+        }
+        if zapper {
+            config["computerPurpose"] = json!(zuse_protocol::zappers::COMPUTER_PURPOSE);
+        }
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
-        if managed && brokered && self.fast_start_accounts.contains(owner) {
+        if managed && brokered && !credits && self.fast_start_accounts.contains(owner) {
             config["rustFastStartVersion"] = json!(1);
         }
-        if managed && body.provider_id == "boat" {
+        if managed
+            && crate::providers::manifest::by_name(&body.provider_id)
+                .is_some_and(|m| m.guest_start())
+        {
             // The first start waits inside the computer (allocation::guest_start).
             config[crate::runtime::allocation::guest_start::VERSION_KEY] = json!(1);
         }
@@ -1013,12 +1188,24 @@ impl RuntimeControl {
             config["gitAuthMode"] = json!("broker-v1");
             config["rustGithubUserId"] = json!(github_user_id);
         }
+        if let Some(catalog) = inference_catalog {
+            config["rustManagedInferenceVersion"] = json!(1);
+            config["managedInferenceCatalog"] = json!(catalog);
+        }
         if let Some(owner) = connection_owner {
             config["agentConnectionOwnerId"] = json!(owner);
         }
         if let Some(member) = &access.membership {
             config["rustOrganizationExecutionVersion"] = json!(1);
-            config["sharingPolicy"] = json!({"audience":"private","permission":"view","creatorSubject":access.actor.account_id,"creatorMembershipId":member.id,"grants":[],"revision":1});
+            // Private unless the workspace chose "Shared with the workspace
+            // (read)" for new chats. The creator can change it afterwards.
+            let audience =
+                if !handoff && new_chats_shared(&mut *tx, &member.organization_id).await? {
+                    "organization"
+                } else {
+                    "private"
+                };
+            config["sharingPolicy"] = json!({"audience":audience,"permission":"view","creatorSubject":access.actor.account_id,"creatorMembershipId":member.id,"grants":[],"revision":1});
         }
         if managed {
             if build["settings"]["rustGithubCliVersion"] == 1 {
@@ -1080,6 +1267,9 @@ impl RuntimeControl {
         }
         if let Some(hit) = &user_image {
             config["rustMachineImage"] = hit.config();
+        }
+        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+            config["nativeModelProvider"] = json!(provider);
         }
         if let Some(connection) = &body.agent_connection_id {
             if !brokered {
@@ -1318,6 +1508,30 @@ fn create_response(row: Value) -> Value {
 
 /// Task creation never enrolls a member or changes seats. Scope authorization has
 /// already checked the fresh membership; pin the same actor on the task.
+/// The workspace's "New chats start" setting: `true` when new chats are
+/// readable by every chat-capable member. Missing settings (or schema) mean
+/// private.
+pub(crate) async fn new_chats_shared(
+    connection: &mut sqlx::PgConnection,
+    organization: &str,
+) -> Result<bool, ApiError> {
+    if !crate::db::schema::present_in(
+        &mut *connection,
+        "SELECT to_regclass('zuse_workspace_settings') IS NOT NULL",
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    let setting: Option<String> = sqlx::query_scalar(
+        "SELECT new_chat_sharing FROM zuse_workspace_settings WHERE organization_id=$1",
+    )
+    .bind(organization)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(setting.as_deref() == Some("workspace-view"))
+}
+
 pub(super) fn creation_actor_allowed(access: &Access) -> bool {
     match (&access.scope, &access.membership) {
         (crate::access::Scope::Personal, None) => access.owner_id == access.actor.account_id,
@@ -1326,109 +1540,13 @@ pub(super) fn creation_actor_allowed(access: &Access) -> bool {
                 && member.organization_id == *organization_id
                 && member.user_id == access.actor.account_id
                 && member.status == "active"
-                && matches!(member.role.slug.as_str(), "admin" | "member")
+                && zuse_protocol::workspace_account::WorkspaceRole::parse(&member.role.slug)
+                    .is_some_and(|role| role.can_run())
         }
         _ => false,
     }
 }
+
 #[cfg(test)]
-mod pending_attachment_tests {
-    use super::*;
-    fn body(delivery: &str, pending: Value) -> CreateWorkspace {
-        serde_json::from_value(
-            json!({"projectId":"project","providerId":"boxd","baseRef":"main",
-            "agent":"codex","model":"fixture","idempotencyKey":"key","firstMessage":"Look",
-            "initialMessageDelivery":delivery,"pendingAttachments":pending}),
-        )
-        .unwrap()
-    }
-    fn file(upload: &str, name: &str) -> Value {
-        use base64::Engine as _;
-        use sha2::Digest as _;
-        let digest = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(sha2::Sha256::digest(name.as_bytes()));
-        json!({"uploadId":upload,"mimeType":"image/png","originalName":name,"sizeBytes":10,
-            "sha256":digest})
-    }
-    /// Files still uploading only ride a server-admitted first turn, with
-    /// exactly the metadata their commit records.
-    #[test]
-    fn pending_attachments_need_a_held_first_turn_and_committable_metadata() {
-        let mode = zuse_protocol::cloud_task_commands::MODE;
-        assert!(valid_pending_attachments(&body(
-            mode,
-            json!([file("shot", "shot.png")])
-        )));
-        assert!(!valid_pending_attachments(&body(
-            "mailbox-v1",
-            json!([file("shot", "shot.png")])
-        )));
-        assert!(!valid_pending_attachments(&body(
-            mode,
-            json!([file("shot", "shot.png"), file("shot", "again.png")])
-        )));
-        assert!(!valid_pending_attachments(&body(
-            mode,
-            json!([file("shot", "dir/shot.png")])
-        )));
-        assert!(!valid_pending_attachments(&body(
-            mode,
-            json!([file("bad id", "shot.png")])
-        )));
-        let mut huge = file("shot", "shot.png");
-        huge["sizeBytes"] = json!(zuse_protocol::cloud_assets::MAX_BYTES + 1);
-        assert!(!valid_pending_attachments(&body(mode, json!([huge]))));
-        // 43 characters, but not the encoding of any 32-byte digest.
-        let mut padded = file("shot", "shot.png");
-        padded["sha256"] = json!("a".repeat(43));
-        assert!(!valid_pending_attachments(&body(mode, json!([padded]))));
-        let many: Vec<Value> = (0..=zuse_protocol::cloud_assets::MAX_ASSETS)
-            .map(|n| file(&format!("f{n}"), &format!("f{n}.png")))
-            .collect();
-        assert!(!valid_pending_attachments(&body(mode, json!(many))));
-    }
-
-    /// A long pasted report that opens with blank and padded lines is named
-    /// from its first words, never from the computer's branch.
-    #[test]
-    fn a_pasted_first_message_names_the_chat_not_the_branch() {
-        let branch = "cloud-863f3cc61cee";
-        let report = "\n  \t\nInternal pages\t404 page\t1\t0\t0\t0\t0\t0\n\
-            4XX page\t1\t0\t0\t0\t0\t0\n\
-            Indexability\tNoindex page\t420\t4\t10\t0\t6\t0\n";
-        assert_eq!(
-            launch_title(Some(report), branch),
-            "Internal pages 404 page 1 0 0 0 0 0"
-        );
-        let wide = format!(
-            "\r\n{}\nsecond line",
-            "Indexability Noindex page 420 ".repeat(5)
-        );
-        let title = launch_title(Some(&wide), branch);
-        assert!(
-            title.ends_with('…') && title.chars().count() <= 78,
-            "{title}"
-        );
-        assert!(title.starts_with("Indexability Noindex page 420"));
-        assert_eq!(
-            launch_title(Some("fix the login\nredirect"), branch),
-            "fix the login"
-        );
-        // Literally no text: the branch is the only name there is.
-        assert_eq!(launch_title(Some(" \n\t\n"), branch), branch);
-        assert_eq!(launch_title(None, branch), branch);
-    }
-
-    #[test]
-    fn a_chat_is_a_task_or_a_machine_setup_chat() {
-        let mut request = body("mailbox-v1", json!([]));
-        assert!(validate(&request).is_ok());
-        request.purpose = Some(zuse_protocol::machine_setup::PURPOSE.into());
-        assert!(validate(&request).is_ok());
-        request.purpose = Some("anything-else".into());
-        assert_eq!(
-            validate(&request).unwrap_err().code,
-            "invalid_cloud_workspace_purpose"
-        );
-    }
-}
+#[path = "creation_purpose_tests.rs"]
+mod purpose_tests;

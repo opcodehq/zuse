@@ -7,6 +7,9 @@ pub(super) async fn exercise(
     access: &crate::access::Access,
     now: i64,
 ) {
+    control
+        .run_queue_scenarios(pool, "crypto", "session:crypto", access, now)
+        .await;
     let request = |cid: &str, action: w::Action| w::Request {
         command_id: cid.into(),
         session_id: "session:crypto".into(),
@@ -172,6 +175,7 @@ pub(super) async fn exercise(
             request(
                 "steer-current",
                 w::Action::SteerNow {
+                    explicit: false,
                     queue_id: "q-steer".into(),
                     revision: 1,
                     based_on: None,
@@ -212,6 +216,7 @@ pub(super) async fn exercise(
                 request(
                     "stale-steer",
                     w::Action::SteerNow {
+                        explicit: false,
                         queue_id: "q-stale-steer".into(),
                         revision: 1,
                         based_on: Some(zuse_protocol::session_commands::CommandBasedOn {

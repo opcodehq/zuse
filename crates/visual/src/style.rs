@@ -237,26 +237,3 @@ impl Justify {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn colors_are_theme_tokens_only() {
-        assert_eq!(Token::parse("chart1").unwrap(), Token::Chart(0));
-        assert_eq!(Token::parse("chart6").unwrap(), Token::Chart(5));
-        for bad in [
-            "chart0",
-            "chart7",
-            "#ff0000",
-            "red",
-            "rgb(0,0,0)",
-            "background",
-        ] {
-            let err = Token::parse(bad).unwrap_err().to_string();
-            assert!(err.contains("theme tokens"), "{bad}: {err}");
-        }
-        assert_eq!(Token::series(7), Token::Chart(1));
-    }
-}

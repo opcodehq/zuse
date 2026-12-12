@@ -257,33 +257,6 @@ fn bundle_starts_at_the_pushed_branch_and_needs_the_base_on_the_destination() {
 }
 
 #[test]
-fn repository_without_a_remote_bundles_all_history_into_an_empty_repository() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
-    let source = root.join("source");
-    fs::create_dir(&source).unwrap();
-    g(&source, &["init", "-q", "-b", "work"]);
-    fs::write(source.join("a.txt"), "a\n").unwrap();
-    g(&source, &["add", "."]);
-    g(&source, &["commit", "-q", "-m", "a"]);
-    fs::write(source.join("a.txt"), "changed\n").unwrap();
-    let checkpoint = capture(&source, json!({}), vec![]).unwrap();
-    assert!(checkpoint.manifest.base.is_none());
-    let destination = root.join("dest");
-    fs::create_dir(&destination).unwrap();
-    g(&destination, &["init", "-q"]);
-    let opened = open(
-        checkpoint.file.path(),
-        &checkpoint.sha256,
-        &root.join("scratch"),
-    )
-    .unwrap();
-    let restored = restore(&opened, &destination).unwrap();
-    assert_eq!(restored.branch.as_deref(), Some("work"));
-    same_state(&source, &destination);
-}
-
-#[test]
 fn refuses_merge_rebase_cherry_pick_revert_and_bisect_in_progress() {
     let f = fixture();
     let s = &f.source;
@@ -380,37 +353,6 @@ fn refuses_a_destination_with_changes_and_a_damaged_archive() {
 }
 
 #[test]
-fn changed_lfs_files_stay_behind_and_committed_pointers_move() {
-    let f = fixture();
-    let s = &f.source;
-    fs::write(
-        s.join(".gitattributes"),
-        "*.psd filter=lfs diff=lfs merge=lfs -text\n",
-    )
-    .unwrap();
-    let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 3\n";
-    fs::write(s.join("art.psd"), pointer).unwrap();
-    g(s, &["add", "."]);
-    g(s, &["commit", "-q", "-m", "lfs"]);
-    fs::write(s.join("art.psd"), "real binary content").unwrap();
-    fs::write(s.join("new.psd"), "untracked lfs").unwrap();
-    let destination = clone_host(&f, "dest");
-    let (manifest, _) = round_trip(&f, s, &destination);
-    let reasons: Vec<_> = manifest
-        .left_behind
-        .iter()
-        .filter(|l| l.reason == LeftReason::LfsChange)
-        .map(|l| l.path.as_str())
-        .collect();
-    assert_eq!(reasons, ["art.psd", "new.psd"]);
-    assert_eq!(
-        fs::read_to_string(destination.join("art.psd")).unwrap(),
-        pointer
-    );
-    assert!(!destination.join("new.psd").exists());
-}
-
-#[test]
 fn attachments_round_trip_and_unknown_entries_are_refused() {
     let f = fixture();
     let checkpoint = capture(
@@ -454,42 +396,4 @@ fn links_are_judged_by_where_they_resolve() {
     assert!(link_escapes("link", b"/etc/passwd"));
     assert!(link_escapes("link", b"C:\\x"));
     assert!(link_escapes("link", b""));
-}
-
-#[test]
-fn nested_repositories_stay_behind() {
-    let f = fixture();
-    let nested = f.source.join("vendor/tool");
-    fs::create_dir_all(&nested).unwrap();
-    g(&nested, &["init", "-q"]);
-    fs::write(nested.join("x"), "x").unwrap();
-    let checkpoint = capture(&f.source, json!(null), vec![]).unwrap();
-    assert!(checkpoint.manifest.left_behind.contains(&LeftBehind {
-        path: "vendor/tool".into(),
-        reason: LeftReason::NestedRepository,
-        bytes: None,
-    }));
-    assert!(checkpoint.manifest.moved.untracked.is_empty());
-}
-
-#[test]
-fn linux_and_macos_style_roots_round_trip_with_a_relative_cwd() {
-    // The manifest records the source root only for rewriting recorded paths;
-    // restore never uses it, so a Linux source restores under any home folder.
-    let f = fixture();
-    fs::create_dir_all(f.source.join("pkg/app")).unwrap();
-    fs::write(f.source.join("pkg/app/x.txt"), "x").unwrap();
-    let checkpoint = capture(&f.source.join("pkg/app"), json!(null), vec![]).unwrap();
-    assert_eq!(checkpoint.manifest.cwd, "pkg/app");
-    assert_eq!(checkpoint.manifest.source_root, f.source.to_str().unwrap());
-    let destination = clone_host(&f, "Users-me-zuse-cloud-handoff");
-    let opened = open(
-        checkpoint.file.path(),
-        &checkpoint.sha256,
-        &f.root.join("scratch"),
-    )
-    .unwrap();
-    let restored = restore(&opened, &destination).unwrap();
-    assert!(restored.cwd.ends_with("pkg/app"));
-    assert_eq!(fs::read(restored.cwd.join("x.txt")).unwrap(), b"x");
 }

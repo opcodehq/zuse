@@ -1,0 +1,9 @@
+{
+	"meta_title": "Zuse: Open-Source-Cloud-Agenten zum Programmieren",
+	"schema_worktrees": "Isolierte Git-Worktrees für parallele Agentenläufe",
+	"schema_environments": "Lokale und Cloud-Ausführungsumgebungen",
+	"schema_parallel": "Mehrere Programmieragenten in einem Arbeitsbereich ausführen",
+	"schema_tools": "Integrierte Diff-, Terminal-, Browser- und Pull-Request-Überprüfung",
+	"meta_description": "Zuse ist ein Open-Source-Arbeitsbereich für lokale und Cloud-Coding-Agenten. Nutzen Sie Ihre eigenen Modell-Abonnements, isolieren Sie Aufgaben und prüfen Sie jede Änderung.",
+	"schema_subscriptions": "Bringen Sie Ihre bestehenden Modellabonnements mit"
+}

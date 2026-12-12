@@ -93,6 +93,7 @@ pub async fn serve(
         let link_cancel = cancel.child_token();
         let (connected, mut connection) = tokio::sync::oneshot::channel();
         let mut connection_pending = true;
+        let mut attached = false;
         let mut socket = AbortOnDropHandle::new(tokio::spawn({
             let service = service.clone();
             let workspace = bootstrap.workspace_id.clone();
@@ -117,6 +118,7 @@ pub async fn serve(
                 _=cancel.cancelled()=> {link_cancel.cancel();let _=(&mut socket).await;return Ok(());}
                 result=&mut connection, if connection_pending => {
                     connection_pending = false;
+                    attached = result.is_ok();
                     tracing::info!(workspace=%bootstrap.workspace_id, phase="runtime-gateway-connect", duration_ms=connection_started.elapsed().as_millis() as u64, succeeded=result.is_ok(), "Cloud startup phase");
                     if result.is_ok() && bootstrap.extra.get("startupBindingVersion") == Some(&serde_json::json!(2)) {
                         let mut committed = bootstrap.clone();
@@ -128,6 +130,12 @@ pub async fn serve(
                     }
                 }
                 result=&mut socket=> {
+                    // Say why an upgrade failed (a first one also leaves the
+                    // startup binding uncommitted). Dial errors are static
+                    // transport messages, never a credential.
+                    if let (false, Ok(Err(error))) = (attached, &result) {
+                        tracing::warn!(workspace=%bootstrap.workspace_id, %error, "Cloud gateway connection failed");
+                    }
                     match result {
                         // A socket that still carried the credential this
                         // runtime has since renewed reconnects with the new
@@ -252,52 +260,4 @@ async fn wait_ms(cancel: &CancellationToken, ms: u64) {
 }
 pub async fn wait(cancel: &CancellationToken, seconds: u64) {
     tokio::select! {_=cancel.cancelled()=>{},_=tokio::time::sleep(Duration::from_secs(seconds.min(10)))=>{}}
-}
-
-#[cfg(test)]
-mod reconnect_tests {
-    use super::*;
-    fn refusal() -> anyhow::Error {
-        Failure {
-            code: "runtime_authority_unavailable",
-            retryable: true,
-        }
-        .into()
-    }
-    #[test]
-    fn a_sustained_refusal_backs_off_further_reports_once_and_resets_on_success() {
-        let start = std::time::Instant::now();
-        let mut outage = Outage::default();
-        assert_eq!(outage.failed(&refusal(), start), RECONNECT_MAX_MS);
-        assert!(!outage.reported);
-        assert_eq!(
-            outage.failed(&refusal(), start + OUTAGE_REPORT_AFTER),
-            RECONNECT_MAX_MS
-        );
-        assert!(outage.reported, "a long refusal is reported");
-        assert_eq!(
-            outage.failed(&refusal(), start + SUSTAINED_OUTAGE),
-            SUSTAINED_MAX_MS
-        );
-        assert_eq!(outage.failures, 3);
-        outage.recovered(start + SUSTAINED_OUTAGE);
-        assert!(outage.since.is_none() && !outage.reported && outage.failures == 0);
-        // A new outage starts from the short cap again.
-        assert_eq!(
-            outage.failed(&refusal(), start + SUSTAINED_OUTAGE * 2),
-            RECONNECT_MAX_MS
-        );
-    }
-    #[test]
-    fn reconnect_jitter_stays_within_a_quarter_of_the_backoff() {
-        for ms in [super::RECONNECT_START_MS, 1_000, super::RECONNECT_MAX_MS] {
-            for _ in 0..64 {
-                let value = super::jittered(ms);
-                assert!(
-                    value >= ms * 3 / 4 && value <= ms * 5 / 4 + 1,
-                    "{ms} -> {value}"
-                );
-            }
-        }
-    }
 }

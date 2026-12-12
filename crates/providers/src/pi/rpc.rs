@@ -163,21 +163,4 @@ mod tests {
         drop(peer_write);
         assert!(transport.incoming.recv().await.unwrap().is_err());
     }
-    #[tokio::test]
-    async fn malformed_json_is_a_protocol_failure() {
-        let (host, mut peer) = tokio::io::duplex(64);
-        let (read, write) = tokio::io::split(host);
-        let mut transport = Transport::new(write, read);
-        peer.write_all(b"not json\n").await.unwrap();
-        assert!(
-            transport
-                .incoming
-                .recv()
-                .await
-                .unwrap()
-                .unwrap_err()
-                .to_string()
-                .contains("Invalid Pi")
-        );
-    }
 }

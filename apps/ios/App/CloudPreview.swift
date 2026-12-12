@@ -32,7 +32,7 @@
     static let connections =
       #"[{"connectionId":"conn_codex","agent":"codex","method":"device-code","state":"connected","accountLabel":"preview@zuse.invalid","expiresAt":null,"version":3,"errorCode":null,"connectionScope":"personal"},{"connectionId":"conn_claude","agent":"claude","method":"setup-token","state":"reconnect-required","accountLabel":"Claude subscription","expiresAt":null,"version":2,"errorCode":null,"connectionScope":"personal"}]"#
     static let projects =
-      #"[{"projectId":"proj_web","repositoryIdentity":"github.com/acme/web","repositoryUrl":"https://github.com/acme/web","displayName":"acme/web","defaultBranch":"main","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0},{"projectId":"proj_api","repositoryIdentity":"github.com/acme/api","repositoryUrl":"https://github.com/acme/api","displayName":"acme/api","defaultBranch":"develop","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0}]"#
+      #"[{"projectId":"proj_web","repositoryIdentity":"github.com/acme/web","repositoryUrl":"https://github.com/acme/web","displayName":"web","defaultBranch":"main","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0},{"projectId":"proj_api","repositoryIdentity":"github.com/acme/api","repositoryUrl":"https://github.com/acme/api","displayName":"api","defaultBranch":"develop","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0},{"projectId":"proj_fork","repositoryIdentity":"github.com/acme-labs/web","repositoryUrl":"https://github.com/acme-labs/web","displayName":"web","defaultBranch":"main","visibility":"private","state":"ready","activeBuilds":{},"latestBuilds":{},"createdAt":0,"updatedAt":0}]"#
     static func response(_ request: URLRequest) -> (Int, String) {
       let path = request.url?.path ?? ""
       switch (request.httpMethod ?? "GET", path) {
@@ -49,6 +49,8 @@
           #"{"connections":\#(connections),"supportsDeviceReconnect":true,"supportsCredentialReconfiguration":true}"#
         )
       case ("GET", "/v1/cloud/workspaces"): return (200, #"{"workspaces":[]}"#)
+      case ("GET", "/v1/account"): return (200, #"{"workspaces":[]}"#)
+      case ("DELETE", "/v1/account"): return (202, #"{"cleanupPending":true}"#)
       case ("GET", "/v1/environments"): return (200, #"{"environments":[]}"#)
       default: return (409, #"{"error":"cloud_workspace_creation_disabled"}"#)
       }

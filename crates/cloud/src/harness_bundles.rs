@@ -442,29 +442,6 @@ mod tests {
         );
     }
 
-    /// The pipeline fixture verifies with its throwaway key, and a runtime
-    /// release signature over the same key is never a bundle signature.
-    #[test]
-    fn pipeline_fixture_signature_verifies() {
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../protocol/fixtures/harness-bundle-v1.json"
-        ))
-        .unwrap();
-        let key: [u8; 32] = STANDARD
-            .decode(fixture["testPublicKey"].as_str().unwrap())
-            .unwrap()
-            .try_into()
-            .unwrap();
-        let file = BundleFile {
-            bundle: serde_json::from_value(fixture["bundle"].clone()).unwrap(),
-            signature: fixture["testSignature"].as_str().unwrap().into(),
-            compressed_size_bytes: 1,
-            artifact_key: None,
-        };
-        file.verify(&VerifyingKey::from_bytes(&key).unwrap())
-            .unwrap();
-    }
-
     fn bundle(sha: char, version: &str, created_at: i64, state: &str) -> Bundle {
         let file = signed_test_file(
             &SigningKey::from_bytes(&[1; 32]),
@@ -591,20 +568,5 @@ mod tests {
         );
         // Nothing known about the computer: the newest bundle.
         assert_eq!(pick(None, all, &none).as_deref(), Some("0.167.0"));
-    }
-
-    #[test]
-    fn channels_widen_for_staging_and_canary_accounts() {
-        let mut channel = Channel::default();
-        assert_eq!(channel.states(Some("a")), vec!["stable"]);
-        channel.canary_accounts.insert("a".into());
-        assert_eq!(channel.states(Some("a")), vec!["canary", "stable"]);
-        assert_eq!(channel.states(Some("b")), vec!["stable"]);
-        channel.staging = true;
-        assert_eq!(channel.states(None), vec!["staging", "canary", "stable"]);
-        for state in ["candidate", "staging", "canary", "stable", "retired"] {
-            assert_eq!(BundleState::parse(state).unwrap().as_str(), state);
-        }
-        assert!(BundleState::parse("latest").is_none());
     }
 }

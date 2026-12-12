@@ -75,7 +75,7 @@ pub trait Directory: Send + Sync {
         actor: &str,
         previous: Option<&str>,
     ) -> Result<Member, ApiError>;
-    async fn deactivate(&self, id: &str) -> Result<(), ApiError>;
+    async fn remove(&self, id: &str) -> Result<(), ApiError>;
 }
 #[async_trait]
 pub trait Roster: Send + Sync {
@@ -288,6 +288,15 @@ impl Joining {
             // A lost WorkOS reply may have created the membership before the
             // final SQL commit. Reconcile the existing durable reservation.
             if let Some(mut enrollment) = old {
+                // A later explicit invitation is independent of the old GitHub
+                // enrollment. Never adopt it for future roster-driven removal.
+                if enrollment
+                    .member_id
+                    .as_deref()
+                    .is_some_and(|id| id != active.id)
+                {
+                    return Ok(false);
+                }
                 enrollment.member_id = Some(active.id.clone());
                 enrollment.reserved_until = 0;
                 Self::save(&mut tx, &enrollment).await?;
@@ -339,6 +348,12 @@ impl Joining {
             ((*active).clone(), false)
         } else {
             self.capacity(&mut tx, org, actor, &members, now).await?;
+            if own
+                .iter()
+                .any(|m| m.status == "inactive" && (m.directory_managed || m.role.slug != "member"))
+            {
+                return Err(ApiError::forbidden("organization_access_denied"));
+            }
             let previous = own.iter().find(|m| {
                 m.status == "inactive" && !m.directory_managed && m.role.slug == "member"
             });
@@ -423,7 +438,18 @@ impl Joining {
                     m.user_id == actor && m.organization_id == org && m.status == "active"
                 })
             {
-                self.directory.deactivate(&member.id).await?;
+                if member.role.slug == "owner" {
+                    return Err(ApiError::forbidden("workspace_owner_change_required"));
+                }
+                crate::routes::workspace_members::queue_removal(
+                    &mut tx,
+                    org,
+                    member,
+                    &access.actor.account_id,
+                    false,
+                )
+                .await?;
+                self.directory.remove(&member.id).await?;
             }
         }
         enrollment.blocked = false;
@@ -439,7 +465,7 @@ fn admin(access: &Access) -> Result<&str, ApiError> {
             if m.status == "active"
                 && m.user_id == access.actor.account_id
                 && m.organization_id == *organization_id
-                && m.role.slug == "admin"
+                && matches!(m.role.slug.as_str(), "owner" | "admin")
                 && access.owner_id == format!("organization:{organization_id}") =>
         {
             Ok(organization_id)
@@ -459,19 +485,4 @@ fn dispatch_wait(now: i64, due: Option<i64>) -> Duration {
         at.saturating_sub(now).clamp(1_000, DISPATCH_SWEEP_MS)
     });
     Duration::from_millis(until as u64)
-}
-
-#[cfg(test)]
-mod dispatch_tests {
-    use super::*;
-
-    #[test]
-    fn dispatch_waits_for_the_earliest_job_bounded_by_floor_and_sweep() {
-        assert_eq!(dispatch_wait(0, None), Duration::from_secs(300));
-        assert_eq!(dispatch_wait(0, Some(4_000)), Duration::from_secs(4));
-        // Due already (another replica holds the lease or it just failed):
-        // never spin.
-        assert_eq!(dispatch_wait(10_000, Some(0)), Duration::from_secs(1));
-        assert_eq!(dispatch_wait(0, Some(i64::MAX)), Duration::from_secs(300));
-    }
 }

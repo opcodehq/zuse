@@ -3,7 +3,7 @@ import ZuseCore
 
 /// Pages pushed from the More tab.
 enum MoreRoute: Hashable {
-  case account, issues, computers, appearance, archived, help
+  case account, issues, computers, appearance, archived, privacy, help
 }
 
 /// The More tab: your account, everything across Zappers, your computers and the app's settings.
@@ -29,7 +29,7 @@ struct MoreView: View {
     }
   }
   private var archivedCount: Int {
-    workspace.archivedSessions.filter { !workspace.zappers.keepsChat($0.id) }.count
+    workspace.listedArchivedSessions.filter { !workspace.zapperKeepsChat($0.id) }.count
       + workspace.cloudChats.filter(\.isArchived).count
   }
 
@@ -91,6 +91,10 @@ struct MoreView: View {
           }
         }
       }
+      NavigationLink(value: MoreRoute.privacy) {
+        MoreRow(title: "Privacy", icon: "hand.raised")
+      }
+      .accessibilityIdentifier("more-privacy")
       NavigationLink(value: MoreRoute.help) {
         MoreRow(title: "Help", icon: "questionmark.circle")
       }
@@ -176,10 +180,10 @@ struct ArchivedChatsView: View {
   /// Shows a restored chat in the Chats tab.
   let open: (SessionRow) -> Void
   var body: some View {
-    let sessions = workspace.archivedSessions.filter { !workspace.zappers.keepsChat($0.id) }
+    let sessions = workspace.listedArchivedSessions.filter { !workspace.zapperKeepsChat($0.id) }
     let clouds = workspace.cloudChats.filter(\.isArchived)
     let names = Dictionary(
-      workspace.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+      workspace.listedProjects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     List {
       ForEach(sessions) { session in
         ArchivedChatRow(
@@ -188,7 +192,7 @@ struct ArchivedChatsView: View {
         ) { reopen in
           Task {
             guard await workspace.restoreChat(session), reopen else { return }
-            open(workspace.sessions.first { $0.id == session.id } ?? session)
+            open(workspace.listedSessions.first { $0.id == session.id } ?? session)
           }
         }
         .chatsRow()

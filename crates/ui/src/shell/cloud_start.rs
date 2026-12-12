@@ -25,7 +25,7 @@ impl Shell {
         let project = self
             .state
             .read(cx)
-            .cloud_sidebar_projects()
+            .cloud_sidebar_projects(cx)
             .into_iter()
             .find(|row| {
                 row["projectId"] == project["projectId"] && row["accountId"] == project["accountId"]

@@ -19,7 +19,7 @@ public struct ZapperDraft: Sendable, Hashable {
     zapperID: String = UUID().uuidString.lowercased(),
     commandID: String = UUID().uuidString.lowercased(), name: String = "", purpose: String = "",
     projectID: String? = nil, harness: String? = nil, model: String? = nil,
-    avatar: ZapperAvatar? = nil, maxConcurrentWorkers: Int = 4, maxFollowups: Int = 3
+    avatar: ZapperAvatar? = nil, maxConcurrentWorkers: Int = 32, maxFollowups: Int = 3
   ) {
     self.zapperID = zapperID
     self.commandID = commandID

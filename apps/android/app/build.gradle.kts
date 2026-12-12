@@ -14,13 +14,15 @@ android {
             setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF", "META-INF/versions/*/OSGI-INF/**")
     }
     namespace = "sh.zuse.android"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
-        applicationId = "sh.zuse.android"
+        // Same listing as the iPhone app on Google Play.
+        applicationId = "com.zuse.sh"
         minSdk = 28
-        targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        targetSdk = 36
+        // Each Play upload needs a higher versionCode: pass -PversionCode=N.
+        versionCode = providers.gradleProperty("versionCode").orElse("6").get().toInt()
+        versionName = providers.gradleProperty("versionName").orElse("2.1.0").get()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     defaultConfig {
@@ -36,7 +38,6 @@ android {
         buildConfigField("String", "API_URL", "\"${profile["apiUrl"]}\"")
         buildConfigField("String", "WORKOS_CLIENT_ID", "\"${profile["workosPublicClientId"]}\"")
     }
-    testOptions { unitTests.isIncludeAndroidResources = true }
     buildFeatures {
         compose = true
         buildConfig = true
@@ -46,8 +47,21 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // Play upload key: read from ~/.gradle/gradle.properties (ZUSE_UPLOAD_*), never committed.
+    val uploadStore = providers.gradleProperty("ZUSE_UPLOAD_STORE_FILE").orNull
+    signingConfigs {
+        if (uploadStore != null) {
+            create("upload") {
+                storeFile = file(uploadStore)
+                storePassword = providers.gradleProperty("ZUSE_UPLOAD_STORE_PASSWORD").get()
+                keyAlias = providers.gradleProperty("ZUSE_UPLOAD_KEY_ALIAS").get()
+                keyPassword = providers.gradleProperty("ZUSE_UPLOAD_KEY_PASSWORD").get()
+            }
+        }
+    }
     buildTypes {
         release {
+            if (uploadStore != null) signingConfig = signingConfigs.getByName("upload")
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -58,10 +72,6 @@ android {
 }
 
 dependencies {
-    testImplementation("org.robolectric:robolectric:4.15.1")
-    testImplementation(platform("androidx.compose:compose-bom:2025.05.01"))
-    testImplementation("androidx.compose.ui:ui-test-junit4")
-    testImplementation("androidx.test:core:1.6.1")
     implementation(project(":core"))
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
@@ -90,14 +100,6 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
-}
-
-tasks.withType<Test>().configureEach {
-    maxHeapSize = "2g"
-    systemProperty(
-        "zuse.screenshots",
-        layout.buildDirectory.dir("screenshots").get().asFile.absolutePath,
-    )
 }
 
 // Reuse the same audited Noise channel on physical devices and the emulator.

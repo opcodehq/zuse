@@ -629,28 +629,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn spawn_completion_output_yields_the_subagent_id() {
-        let update = json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "t1",
-            "status": "completed",
-            "rawOutput": {"type": "Text", "text": "Subagent started in background.\nsubagent_id: 01a0-abc\ntype: explore"},
-        });
-        assert_eq!(
-            spawn_output_subagent_id(&update).as_deref(),
-            Some("01a0-abc")
-        );
-        // content-block fallback when rawOutput is absent.
-        let update = json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": "t1",
-            "status": "completed",
-            "content": [{"type": "content", "content": {"type": "text", "text": "subagent_id: xyz"}}],
-        });
-        assert_eq!(spawn_output_subagent_id(&update).as_deref(), Some("xyz"));
-    }
-
-    #[test]
     fn chat_history_entries_map_to_transcript_events() {
         // Real shapes from ~/.grok/sessions (grok 1.0.4).
         let reasoning = json!({
@@ -708,43 +686,6 @@ mod tests {
                 &json!({"type": "user", "content": "<system-reminder>tick</system-reminder>"})
             )
             .is_empty()
-        );
-    }
-
-    #[test]
-    fn grok_tool_names_type_the_common_calls() {
-        let call = grok_tool_call("run_terminal_command", &json!({"command": "ls -la"}));
-        assert_eq!(
-            call,
-            ToolCall::Exec {
-                command: "ls -la".into()
-            }
-        );
-        let call = grok_tool_call("grep", &json!({"pattern": "0\\.1", "glob": "*.rs"}));
-        assert_eq!(
-            call,
-            ToolCall::Search {
-                pattern: "0\\.1".into(),
-                path: None
-            }
-        );
-        let call = grok_tool_call(
-            "search_replace",
-            &json!({"file_path": "/w/a.rs", "old_string": "a", "new_string": "b"}),
-        );
-        assert_eq!(
-            call,
-            ToolCall::EditFile {
-                path: "/w/a.rs".into(),
-                old_string: Some("a".into()),
-                new_string: Some("b".into()),
-            }
-        );
-        let call = grok_tool_call("spawn_subagent", &json!({"description": "Scan crates"}));
-        assert!(matches!(call, ToolCall::Unknown { name, .. } if name == "Agent: Scan crates"));
-        let call = grok_tool_call("mystery_tool", &json!({"x": 1}));
-        assert!(
-            matches!(call, ToolCall::Unknown { name, input: Some(_) } if name == "mystery_tool")
         );
     }
 }

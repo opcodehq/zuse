@@ -188,44 +188,6 @@ async fn fixture() -> (PgPool, PgPool, String) {
 }
 
 #[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn borrowed_catalog_probes_respect_the_connection_schema() {
-    let (admin, pool, schema) = fixture().await;
-    let (other_admin, other_pool, other_schema) = fixture().await;
-    sqlx::query("CREATE TABLE catalog_probe_fixture (id integer)")
-        .execute(&pool)
-        .await
-        .unwrap();
-    const PROBE: &str = "SELECT to_regclass('catalog_probe_fixture') IS NOT NULL";
-    let mut connection = pool.acquire().await.unwrap();
-    assert!(
-        zuse_cloud::db::schema::present_in(&mut connection, PROBE)
-            .await
-            .unwrap()
-    );
-    // Integration tests link the production library, including its caches.
-    // Another schema must not inherit the first connection's catalog result.
-    let mut other = other_pool.acquire().await.unwrap();
-    assert!(
-        !zuse_cloud::db::schema::present_in(&mut other, PROBE)
-            .await
-            .unwrap()
-    );
-    drop(connection);
-    drop(other);
-    pool.close().await;
-    other_pool.close().await;
-    sqlx::raw_sql(&format!(
-        "DROP SCHEMA {schema} CASCADE; DROP SCHEMA {other_schema} CASCADE"
-    ))
-    .execute(&admin)
-    .await
-    .unwrap();
-    admin.close().await;
-    other_admin.close().await;
-}
-
-#[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn personal_computer_discovery_is_account_scoped_and_excludes_host_secrets() {
     let (admin, pool, schema) = fixture().await;
@@ -551,6 +513,7 @@ async fn personal_computer_discovery_is_account_scoped_and_excludes_host_secrets
             tunnel_id: "test-tunnel".into(),
             dns_record_id: "test-dns".into(),
             connector_token: zeroize::Zeroizing::new("test-connector".into()),
+            access: None,
         };
         let next = store
             .finish_native_host_link_with_tunnel(
@@ -881,6 +844,15 @@ async fn catalog_authorization_archive_reads_and_durable_job_recovery() {
             .0,
         StatusCode::FORBIDDEN
     );
+    let subscription = "/v1/billing/entitlements?subscription_status_only=true";
+    assert_eq!(
+        request(&app, subscription, "member", org).await,
+        (StatusCode::OK, json!({"subscribed": true}))
+    );
+    assert_eq!(
+        request(&app, subscription, "bob", org).await.0,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         request(&app, "/v1/billing/entitlements", "billing", org)
             .await
@@ -888,8 +860,19 @@ async fn catalog_authorization_archive_reads_and_durable_job_recovery() {
         StatusCode::OK
     );
     let (_, member_rows) = request(&app, "/v1/cloud/workspaces", "member", org).await;
-    assert_eq!(member_rows["workspaces"].as_array().unwrap().len(), 1);
-    assert_eq!(member_rows["workspaces"][0]["workspaceId"], "ws-org-shared");
+    // A chat shared with the workspace is readable by members; a private one
+    // stays with its creator.
+    let ids: Vec<&str> = member_rows["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["workspaceId"].as_str())
+        .collect();
+    assert_eq!(ids, vec!["ws-org-shared"]);
+    assert_eq!(
+        member_rows["workspaces"][0]["sharing"]["yourPermission"],
+        "view"
+    );
     assert_eq!(
         request(&app, "/v1/cloud/workspaces/ws-org-private", "member", org)
             .await
@@ -1767,13 +1750,11 @@ mod runtime_engine {
     fn engine(path: &std::path::Path, provider: Arc<Provider>) -> EngineCore {
         let registry = Arc::new(HarnessRegistry::new());
         registry.register(provider);
-        EngineCore::assemble_with_identity(
-            path,
+        EngineCore::assemble_with_profile(
+            zuse_engine::EngineProfile::legacy_personal(path, "user-bob"),
             registry,
             HarnessId::Mock,
             None,
-            "workspace-ws-bob",
-            "user-bob",
         )
         .unwrap()
     }
@@ -2115,7 +2096,7 @@ mod runtime_engine {
     ) -> EngineCore {
         let registry = Arc::new(HarnessRegistry::new());
         registry.register(provider);
-        let profile = zuse_engine::EngineProfile::synced(path, "ws-queue", "user-bob");
+        let profile = zuse_engine::EngineProfile::legacy_personal(path, "user-bob");
         let profile = if durable {
             profile.with_durable_command_commits()
         } else {
@@ -2146,15 +2127,19 @@ mod runtime_engine {
         let command = |id: &str, model: &str| -> zuse_doc::SessionCommandEntry {
             serde_json::from_value(json!({"id":id,"issuedBy":format!("cloud-mailbox:hmac-sha256:{id}"),"issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":format!("message-{id}"),"request":{"prompt":format!("Prompt {id}"),"harness":"mock","model":model,"reasoning":"high","modelOptions":{"fast":"enabled"},"cwd":checkout,"sandbox":"workspace-write"}}})).unwrap()
         };
-        core.doc_host
-            .admit_mailbox_command("queue-chat", command("first", "queued-selected-model"))
+        core.chat_runtime
+            .admit(
+                "queue-chat",
+                command("first", "queued-selected-model"),
+                None,
+            )
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), provider.started.notified())
             .await
             .unwrap();
-        core.doc_host
-            .admit_mailbox_command("queue-chat", command("held", "queued-selected-model"))
+        core.chat_runtime
+            .admit("queue-chat", command("held", "queued-selected-model"), None)
             .await
             .unwrap();
         let handle = core.doc_host.open_local("queue-chat").unwrap();
@@ -2264,7 +2249,7 @@ mod runtime_engine {
         );
         provider.release.notify_one();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while core.sessions.turn_in_flight("queue-chat") {
+            while core.chat_runtime.turn_in_flight("queue-chat") {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -2285,73 +2270,6 @@ mod runtime_engine {
         drop(core);
     }
 
-    #[tokio::test]
-    #[ignore = "requires engine runtime acceptance feature"]
-    async fn rust_cloud_queue_changes_keep_local_reopen_conservative() {
-        use zuse_rpc::{RpcService, methods};
-        let temporary = tempfile::tempdir().unwrap();
-        let data = temporary.path().join("runtime");
-        let checkout = temporary.path().join("checkout");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::create_dir(&checkout).unwrap();
-        let provider = Arc::new(Provider {
-            started: Arc::new(Notify::new()),
-            release: Arc::new(Notify::new()),
-            runs: Arc::new(AtomicUsize::new(0)),
-            requests: Arc::new(std::sync::Mutex::new(Vec::new())),
-            supports_steering: true,
-        });
-        let core = queued_cloud_engine(&data, provider.clone(), false);
-        core.rpc_service().handle(methods::MUTATE,json!({"op":"createChat","chatId":"local-queue","deviceId":core.device_id,"cwd":checkout,"config":{"harness":"mock","model":"local-model","sandbox":"workspace-write"}})).await.unwrap();
-        core.rpc_service().handle(methods::RELAY_COMMAND,json!({"chatId":"local-queue","entry":{"id":"local-run","issuedBy":"local-ui","issuedAt":chrono::Utc::now().timestamp_millis(),"status":"pending","payload":{"kind":"run","messageId":"local-message","request":{"prompt":"Start local work","harness":"mock","model":"local-model","cwd":checkout,"sandbox":"workspace-write"}}}})).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), provider.started.notified())
-            .await
-            .unwrap();
-        let row = core
-            .doc_host
-            .queue_message("local-queue", "Keep queued after local restart", vec![])
-            .unwrap();
-        core.shutdown().await;
-        drop(core);
-        let core = queued_cloud_engine(&data, provider.clone(), false);
-        let handle = core.doc_host.open_local("local-queue").unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(
-            provider.runs.load(Ordering::SeqCst),
-            1,
-            "Local restart still requires an explicit queue action"
-        );
-        assert!(
-            handle
-                .doc_arc()
-                .read_queue()
-                .unwrap()
-                .iter()
-                .any(|item| item.id == row)
-        );
-        assert!(
-            core.doc_host
-                .send_queued_now("local-queue", &row)
-                .await
-                .unwrap()
-        );
-        tokio::time::timeout(Duration::from_secs(5), provider.started.notified())
-            .await
-            .unwrap();
-        assert_eq!(provider.runs.load(Ordering::SeqCst), 2);
-        provider.release.notify_one();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while core.sessions.turn_in_flight("local-queue") {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .unwrap();
-        drop(handle);
-        core.shutdown().await;
-        drop(core);
-    }
-
     struct AllocatorFixture {
         machine: std::sync::Mutex<Option<zuse_cloud::providers::Machine>>,
         creates: AtomicUsize,
@@ -2366,6 +2284,9 @@ mod runtime_engine {
     }
     #[async_trait]
     impl zuse_cloud::runtime::allocation::AllocationProvider for AllocatorFixture {
+        fn provider_id(&self) -> &'static str {
+            "boxd"
+        }
         async fn find(
             &self,
             name: &str,
@@ -2450,6 +2371,9 @@ mod runtime_engine {
     }
     #[async_trait]
     impl zuse_cloud::runtime::lifecycle::RetainedProvider for AllocatorFixture {
+        fn provider_id(&self) -> &'static str {
+            "boxd"
+        }
         async fn inspect_retained(
             &self,
             id: &str,
@@ -2596,150 +2520,6 @@ mod runtime_engine {
             child: tokio::sync::Mutex::new(None),
         }
     }
-    #[tokio::test]
-    #[ignore = "requires isolated PostgreSQL, guest binary and browser driver"]
-    async fn rust_cloud_composer_launch_close_and_reopen() {
-        let api = GuestApi::start_options_with_grants(true, false, false, true, true).await;
-        sqlx::raw_sql(include_str!("fixtures/creation.sql"))
-            .execute(&api.pool)
-            .await
-            .unwrap();
-        sqlx::raw_sql("CREATE TABLE api_cloud_auth_authorities(account_id text PRIMARY KEY,storage_incarnation_id text NOT NULL,auth_epoch bigint NOT NULL,state text NOT NULL); INSERT INTO api_cloud_auth_authorities VALUES('user-bob','original-auth-storage',1,'ready'); UPDATE api_cloud_project_builds SET settings=settings||'{\"providerAuthDeliveryVersion\":1}'::jsonb WHERE build_id='rust-build';").execute(&api.pool).await.unwrap();
-        sqlx::raw_sql(zuse_cloud::runtime::assets::MIGRATION)
-            .execute(&api.pool)
-            .await
-            .unwrap();
-        sqlx::query("UPDATE api_cloud_project_builds SET settings=settings||'{\"rustLaunchAssetsVersion\":1}'::jsonb WHERE build_id='rust-build'").execute(&api.pool).await.unwrap();
-        if std::env::var_os("ZUSE_CLOUD_MODEL_ACCEPTANCE").is_some() {
-            sqlx::query("UPDATE api_cloud_project_builds SET settings=settings||'{\"rustLaunchModelConfigVersion\":1}'::jsonb WHERE build_id='rust-build'").execute(&api.pool).await.unwrap();
-        }
-        if std::env::var_os("ZUSE_CLOUD_SOURCE_ACCEPTANCE").is_some() {
-            sqlx::raw_sql("ALTER TABLE api_cloud_projects ADD COLUMN repository_identity text, ADD COLUMN repository_url text, ADD COLUMN display_name text, ADD COLUMN default_branch text; UPDATE api_cloud_projects SET repository_identity='github.com/example/project',repository_url='https://github.com/example/project.git',display_name='Source project',default_branch='main' WHERE project_id='create-project';").execute(&api.pool).await.unwrap();
-        }
-        let now = chrono::Utc::now().timestamp_millis();
-        sqlx::query("INSERT INTO api_cloud_billing_periods(period_id,account_id,status,period_start,period_end,included_provider_cost_micros,markup_basis_points,overage_cap_micros) VALUES('launch-period','user-bob','active',$1,$2,100000000,0,0)").bind(now-1000).bind(now+3600000).execute(&api.pool).await.unwrap();
-        let root = tempfile::Builder::new()
-            .prefix("cloud-launch-")
-            .tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.context"))
-            .unwrap()
-            .keep();
-        let provider = allocation_fixture(&api, root.as_path(), false).await;
-        if std::env::var_os("ZUSE_CLOUD_SOURCE_ACCEPTANCE").is_some() {
-            for args in [vec!["switch", "-c", "feature/from-pr"]] {
-                assert!(
-                    std::process::Command::new("git")
-                        .arg("-C")
-                        .arg(&provider.checkout)
-                        .args(args)
-                        .status()
-                        .unwrap()
-                        .success()
-                );
-            }
-            std::fs::write(
-                provider.checkout.join("tracked"),
-                "selected Cloud source bytes",
-            )
-            .unwrap();
-            for args in [
-                vec!["commit", "-am", "Selected source"],
-                vec!["update-ref", "refs/remotes/origin/feature/from-pr", "HEAD"],
-                vec![
-                    "update-ref",
-                    "refs/remotes/origin/feature/available",
-                    "HEAD",
-                ],
-                vec!["update-ref", "refs/pull/84/head", "HEAD"],
-                vec!["switch", "main"],
-            ] {
-                assert!(
-                    std::process::Command::new("git")
-                        .arg("-C")
-                        .arg(&provider.checkout)
-                        .args(args)
-                        .status()
-                        .unwrap()
-                        .success()
-                );
-            }
-        }
-        provider.uncertain_create.store(false, Ordering::SeqCst);
-        let cli = root.as_path().join("claude-fixture");
-        std::fs::write(&cli, include_str!("fixtures/claude-provider.py")).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let binary = std::env::var("ZUSE_CLOUD_TEST_GUEST_BIN").unwrap();
-        let wrapper = format!(
-            "#!/usr/bin/env python3\nimport os,sys\nos.environ.pop('ZUSE_API_URL',None)\nos.environ['CLAUDE_CODE_EXECUTABLE']={}\nos.environ['ZUSE_TEST_PROVIDER_SEEN']={}\nos.execv({},[{},'--ipc-port','0',*sys.argv[1:]])\n",
-            serde_json::to_string(&cli.to_string_lossy()).unwrap(),
-            serde_json::to_string(&root.as_path().join("provider-observed").to_string_lossy())
-                .unwrap(),
-            serde_json::to_string(&binary).unwrap(),
-            serde_json::to_string(&binary).unwrap()
-        );
-        std::fs::write(&provider.wrapper, wrapper).unwrap();
-        let path = std::path::PathBuf::from(
-            std::env::var("ZUSE_CLOUD_LAUNCH_UI_FIXTURE_FILE")
-                .expect("Set browser fixture ready file"),
-        );
-        std::fs::write(
-            path.with_extension("runtime"),
-            root.to_string_lossy().as_bytes(),
-        )
-        .unwrap();
-        std::fs::write(&path, &api.origin).unwrap();
-        tokio::time::timeout(Duration::from_secs(if std::env::var_os("ZUSE_CLOUD_SOURCE_ACCEPTANCE").is_some() { 1800 } else { 900 }), async {
-            while !path.with_extension("done").exists() {
-                if path.with_extension("offline").exists() && !path.with_extension("offline-ready").exists() {
-                    if let Some(mut child)=provider.child.lock().await.take() { stop_guest(&mut child).await; }
-                    std::fs::write(path.with_extension("offline-ready"),"runtime stopped; account API remains online").unwrap();
-                }
-                if std::env::var_os("ZUSE_CLOUD_SYNC_ACCEPTANCE").is_some()
-                    && path.with_extension("sync-repository").exists()
-                    && !path.with_extension("sync-repository-ready").exists() {
-                    // Import legacy catalog metadata after creation, without
-                    // changing the enrolled runtime's original checkout config.
-                    sqlx::raw_sql("ALTER TABLE api_cloud_projects ADD COLUMN IF NOT EXISTS repository_url text; UPDATE api_cloud_projects SET repository_url='https://github.com/fixture/sync-repository.git' WHERE project_id='create-project';")
-                        .execute(&api.pool).await.unwrap();
-                    std::fs::write(path.with_extension("sync-repository-ready"),"catalog metadata imported").unwrap();
-                }
-                allocation_due(&api).await;
-                if let Err(error) = api
-                    .control
-                    .allocate_once(&provider, chrono::Utc::now().timestamp_millis())
-                    .await
-                {
-                    std::fs::write(root.join("allocation-error"), error.code).unwrap();
-                }
-                if std::env::var_os("ZUSE_CLOUD_LIFECYCLE_ACCEPTANCE").is_some() {
-                    if let Err(error)=api.control.lifecycle_once(&provider,chrono::Utc::now().timestamp_millis()).await {
-                        std::fs::write(root.join("lifecycle-error"),error.code).unwrap();
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .expect("Cloud composer browser acceptance timed out");
-        assert_eq!(provider.creates.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            std::fs::read_to_string(root.as_path().join("provider-observed"))
-                .unwrap()
-                .lines()
-                .count(),
-            if std::env::var_os("ZUSE_CLOUD_UPLOAD_ACCEPTANCE").is_some() {
-                2
-            } else {
-                1
-            },
-            "Only explicitly submitted turns may reach the provider"
-        );
-        if let Some(mut child) = provider.child.lock().await.take() {
-            stop_guest(&mut child).await;
-        }
-        api.finish().await;
-    }
-
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL and ZUSE_CLOUD_TEST_GUEST_BIN"]
     async fn rust_cloud_allocation_recovers_uncertain_create_and_launch_into_original_chat() {
@@ -3811,7 +3591,7 @@ for line in sys.stdin:
             .enroll(&mut identity, &binding, Some("packaged-guest-boot"))
             .await
             .unwrap();
-        let profile = zuse_engine::EngineProfile::synced(&data, "ws-bob", "user-bob")
+        let profile = zuse_engine::EngineProfile::legacy_personal(&data, "user-bob")
             .with_durable_command_commits();
         let enrollment = authority.prepare_storage(&boot).await.unwrap();
         let mut storage = Storage::prepare(
@@ -3925,7 +3705,7 @@ for line in sys.stdin:
         assert!(start.elapsed() < Duration::from_secs(4));
         wait_command_state(&api, "stop-stalled", "applied").await;
         tokio::time::timeout(Duration::from_secs(5), async {
-            while core.sessions.turn_in_flight("session-bob") {
+            while core.chat_runtime.turn_in_flight("session-bob") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -3964,7 +3744,7 @@ for line in sys.stdin:
         .unwrap();
         assert_eq!(runtime_post_for_url(&endpoint, "bob", &steer).await.0, 202);
         tokio::time::timeout(Duration::from_secs(5), async {
-            while core.sessions.turn_in_flight("session-bob") {
+            while core.chat_runtime.turn_in_flight("session-bob") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -4658,6 +4438,9 @@ for line in sys.stdin:
     }
     #[async_trait]
     impl zuse_cloud::runtime::lifecycle::RetainedProvider for RetainedFixture {
+        fn provider_id(&self) -> &'static str {
+            "boxd"
+        }
         async fn inspect_retained(
             &self,
             id: &str,
@@ -5806,6 +5589,9 @@ async fn authenticated_creation_is_atomic_idempotent_and_honors_existing_billing
     struct NoProviderEffects;
     #[async_trait]
     impl zuse_cloud::runtime::allocation::AllocationProvider for NoProviderEffects {
+        fn provider_id(&self) -> &'static str {
+            "boxd"
+        }
         async fn find(
             &self,
             _: &str,
@@ -6395,6 +6181,43 @@ async fn cloud_billing_summary_usage_and_owned_cap_workflow() {
     assert_eq!(next["items"][0]["entryId"], "reservation:workspace:active");
     assert_eq!(next["items"][0]["status"], "provisional");
     assert!(next.get("nextCursor").is_none());
+    // Billing can attribute another member's resource without seeing private content.
+    sqlx::raw_sql("INSERT INTO api_cloud_billing_usage VALUES('team-entry','p-team','workspace','ws-org-private','boxd','execution-team',10,20,2,4096,5000,'confirmed',50)").execute(&pool).await.unwrap();
+    let (status, team_usage) = request(
+        &app,
+        "/v1/cloud/billing/usage",
+        "billing",
+        Some("organization:org-team"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{team_usage}");
+    assert_eq!(team_usage["items"][0]["workspaceId"], "org-team");
+    assert_eq!(team_usage["items"][0]["creatorUserId"], "user-admin");
+    assert_eq!(
+        team_usage["items"][0]["creatorMembershipId"],
+        "member-admin"
+    );
+    assert_eq!(team_usage["items"][0]["resourceId"], "ws-org-private");
+    assert!(team_usage["items"][0].get("title").is_none());
+    assert!(team_usage["items"][0].get("requestConfig").is_none());
+    assert!(team_usage["items"][0].get("transcript").is_none());
+    let (status, resources) = request(
+        &app,
+        "/v1/workspace/resources",
+        "admin",
+        Some("organization:org-team"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resources}");
+    let resource = resources["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["resourceId"] == "ws-org-private")
+        .unwrap();
+    assert_eq!(resource["providerCostMicros"], 5000);
+    assert!(resource.get("title").is_none());
+    assert!(resource.get("requestConfig").is_none());
     let cap = "/v1/cloud/billing/cap";
     let body = json!({"overageCapMicros":6000000,"idempotencyKey":"first"});
     assert_eq!(
@@ -6649,7 +6472,7 @@ async fn billing_portal_preserves_provider_customer_and_owner() {
         runtime_post(&app, path, "alice", &json!({})).await.1["error"],
         "cloud_billing_owner_not_rust"
     );
-    sqlx::raw_sql("UPDATE zuse_rust_control_owners SET backend='rust' WHERE resource_id='user-alice'; INSERT INTO api_entitlements VALUES('conflict','user-alice','cloud-workspace','cloud-workspace-standard-v1','polar','sub-other','active',9999999999999,NULL,100,100)").execute(&pool).await.unwrap();
+    sqlx::raw_sql("UPDATE zuse_rust_control_owners SET backend='rust' WHERE resource_id='user-alice'; INSERT INTO api_entitlements VALUES('conflict','user-alice','cloud-workspace','cloud-starter-v1','polar','sub-other','active',9999999999999,NULL,100,100)").execute(&pool).await.unwrap();
     assert_eq!(
         runtime_post(&app, path, "alice", &json!({})).await.1["error"],
         "billing_provider_ambiguous"

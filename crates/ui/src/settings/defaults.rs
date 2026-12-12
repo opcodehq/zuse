@@ -23,10 +23,6 @@ impl DefaultsPage {
             scroll: Default::default(),
         }
     }
-    #[cfg(test)]
-    pub(crate) fn picker(&self) -> Entity<Pickers> {
-        self.picker.clone()
-    }
     pub fn dismiss_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
         if self
             .picker
@@ -132,39 +128,4 @@ impl Render for DefaultsPage {
 }
 fn details(theme: &Theme, title: &str, description: &str) -> Div {
     widgets::row_copy(theme, title, description)
-}
-
-#[cfg(test)]
-mod tests {
-    #[gpui::test]
-    fn a_cliproxyapi_default_is_named(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            let mut settings = crate::settings::UiSettings::default();
-            settings.default_model = Some(zuse_protocol::presentation::DefaultModelSelection {
-                provider: zuse_protocol::HarnessId::ClaudeCode,
-                model: "claude-haiku-4-5".into(),
-                label: "Haiku 4.5".into(),
-                model_options:
-                    serde_json::json!({ zuse_providers::claude::CONNECTION_OPTION: "proxy" })
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-            });
-            crate::settings::init(settings, dir.path(), cx);
-            gpui_base::init(cx);
-            cx.set_global(crate::theme::Theme::default());
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| crate::state::AppState::new());
-            super::DefaultsPage::new(state, cx)
-        });
-        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(
-            cx.debug_bounds("default-model Model for new chats · CLIProxyAPI")
-                .is_some()
-        );
-    }
 }

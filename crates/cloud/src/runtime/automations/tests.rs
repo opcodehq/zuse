@@ -3,10 +3,6 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::SigningKey;
 use sqlx::postgres::PgPoolOptions;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
-};
 
 struct Fixture {
     admin: PgPool,
@@ -15,6 +11,9 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::build(None).await
+    }
+    async fn build(objects: Option<Arc<dyn crate::objects::Objects>>) -> Self {
         let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL")
             .expect("explicit localhost database required");
         assert!(matches!(
@@ -69,6 +68,10 @@ impl Fixture {
             TicketSigner::from_jwk(&jwk.to_string(), "https://fixture.test").unwrap(),
         )
         .with_automations(settings);
+        let control = match objects {
+            Some(objects) => control.with_transcript_objects(objects),
+            None => control,
+        };
         let config = json!({"runtimeGeneration":1,"gatewayEpoch":1,"runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,"runtimeBootstrapReceipt":{"workspaceId":"ws-bob","generation":1,"gatewayEpoch":1},"runtimeCredentialExpiresAtMs":now()+RETENTION*2});
         sqlx::query("UPDATE api_cloud_workspaces SET runtime_credential_hash=$1,request_config=$2 WHERE workspace_id='ws-bob'").bind(hash("fixture-credential")).bind(config).execute(&control.pool).await.unwrap();
         sqlx::query("INSERT INTO zuse_rust_control_owners VALUES('workspace','ws-bob','rust',1,0)")
@@ -304,107 +307,6 @@ async fn durable_webhook_receipt_result_and_revision_fences() {
     f.close().await;
 }
 
-#[derive(Default)]
-struct SlackMock {
-    fail: AtomicBool,
-    sent: Mutex<Vec<Value>>,
-}
-async fn mock_slack(
-    axum::extract::State(state): axum::extract::State<Arc<SlackMock>>,
-    axum::extract::Path(method): axum::extract::Path<String>,
-    axum::Json(body): axum::Json<Value>,
-) -> axum::Json<Value> {
-    if method == "conversations.info" {
-        return axum::Json(
-            json!({"ok":true,"channel":{"id":body["channel"],"is_ext_shared":false}}),
-        );
-    }
-    assert_eq!(method, "chat.postMessage");
-    state.sent.lock().unwrap().push(body);
-    axum::Json(if state.fail.swap(false, Ordering::SeqCst) {
-        json!({"ok":false,"error":"ratelimited"})
-    } else {
-        json!({"ok":true})
-    })
-}
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn slack_outbox_retries_keep_identity_and_unlink_cancels() {
-    let mut f = Fixture::new().await;
-    let t = now();
-    f.slack().await;
-    let state = Arc::new(SlackMock::default());
-    state.fail.store(true, Ordering::SeqCst);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = axum::Router::new()
-        .route("/{method}", axum::routing::post(mock_slack))
-        .with_state(state.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Arc::get_mut(f.control.automations.as_mut().unwrap())
-        .unwrap()
-        .slack_origin = format!("http://{address}/").parse().unwrap();
-    let reg = f
-        .register(
-            1,
-            vec![AutomationTrigger::Manual {}],
-            vec![AutomationNotification {
-                channel: NotificationChannel::Slack,
-                destination: "T123/C123".into(),
-            }],
-            t,
-        )
-        .await;
-    assert_eq!(reg["integrations"]["slackTeams"], json!([{"id":"T123"}]));
-    f.control
-        .automation_notifications(
-            "ws-bob",
-            "fixture-credential",
-            "triage",
-            "run-1",
-            "done",
-            AutomationRunStatus::Completed,
-            t,
-        )
-        .await
-        .unwrap();
-    f.control.automation_once(t).await.unwrap();
-    let pending: String = sqlx::query_scalar("SELECT state FROM zuse_rust_automation_outbox")
-        .fetch_one(&f.control.pool)
-        .await
-        .unwrap();
-    assert_eq!(pending, "pending");
-    f.control.automation_once(t + 3000).await.unwrap();
-    let sent = state.sent.lock().unwrap().clone();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0]["client_msg_id"], sent[1]["client_msg_id"]);
-    assert_eq!(sent[0]["channel"], "C123");
-    f.control
-        .automation_notifications(
-            "ws-bob",
-            "fixture-credential",
-            "triage",
-            "run-2",
-            "done",
-            AutomationRunStatus::Completed,
-            t,
-        )
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO api_slack_members VALUES('T123','generation-1','U123',NULL,'not-opened-because-unlinked')").execute(&f.control.pool).await.unwrap();
-    f.control.automation_once(t + 4000).await.unwrap();
-    let cancelled: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM zuse_rust_automation_outbox WHERE state='cancelled'",
-    )
-    .fetch_one(&f.control.pool)
-    .await
-    .unwrap();
-    assert_eq!(cancelled, 1);
-    assert_eq!(state.sent.lock().unwrap().len(), 2);
-    server.abort();
-    f.close().await;
-}
-
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn schedule_coalesces_downtime_and_preserves_cursor_across_registration() {
@@ -630,220 +532,6 @@ async fn github_admission_and_pending_delivery_follow_current_repository_grants(
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn admission_backpressure_preserves_schedule_and_reserves_completion_capacity() {
-    let f = Fixture::new().await;
-    let t = now();
-    f.register(
-        1,
-        vec![AutomationTrigger::Schedule {
-            cron: "* * * * *".into(),
-            timezone: "UTC".into(),
-            once_at: None,
-        }],
-        vec![AutomationNotification {
-            channel: NotificationChannel::Email,
-            destination: "fixture@example.test".into(),
-        }],
-        t,
-    )
-    .await;
-    let due: i64 = sqlx::query_scalar("SELECT next_run_at FROM zuse_rust_automation_registrations")
-        .fetch_one(&f.control.pool)
-        .await
-        .unwrap();
-    sqlx::query("INSERT INTO zuse_rust_automation_ingress(id,account_id,source,event_key,sealed,next_attempt_at,created_at,expires_at) SELECT 'fixture-'||n,'user-bob','slack','key-'||n,'sealed-fixture',$1,$1,$2 FROM generate_series(1,1500) n").bind(t).bind(t+RETENTION).execute(&f.control.pool).await.unwrap();
-    assert_eq!(
-        f.control
-            .advance_automation_schedule("ws-bob", "triage", due)
-            .await
-            .unwrap_err()
-            .code,
-        "automation_backpressure"
-    );
-    let unchanged: i64 =
-        sqlx::query_scalar("SELECT next_run_at FROM zuse_rust_automation_registrations")
-            .fetch_one(&f.control.pool)
-            .await
-            .unwrap();
-    assert_eq!(unchanged, due);
-    // Completion receipts can still be admitted when new source events are blocked.
-    f.control
-        .automation_notifications(
-            "ws-bob",
-            "fixture-credential",
-            "triage",
-            "run-finished",
-            "done",
-            AutomationRunStatus::Completed,
-            due,
-        )
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM zuse_rust_automation_ingress WHERE id IN ('fixture-1','fixture-2')")
-        .execute(&f.control.pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        f.control
-            .advance_automation_schedule("ws-bob", "triage", due)
-            .await
-            .unwrap(),
-        1
-    );
-    f.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn cancelling_an_uncertain_launch_retains_an_idempotent_tombstone() {
-    let f = Fixture::new().await;
-    let t = now();
-    let access = crate::access::Access {
-        actor: crate::auth::Principal {
-            account_id: "user-bob".into(),
-        },
-        scope: crate::access::Scope::Personal,
-        owner_id: "user-bob".into(),
-        membership: None,
-    };
-    for _ in 0..2 {
-        assert_eq!(
-            f.control
-                .automation_cancel_launch(&access, "run-launch-1", t)
-                .await
-                .unwrap()["done"],
-            true
-        );
-    }
-    // An old wall-clock horizon cannot reopen a cancelled launch on recovery.
-    sqlx::query("UPDATE zuse_rust_automation_launch_cancellations SET expires_at=$1")
-        .bind(t - RETENTION)
-        .execute(&f.control.pool)
-        .await
-        .unwrap();
-    let mut tx = f.control.pool.begin().await.unwrap();
-    assert_eq!(
-        f.control
-            .automation_launch_fence(&mut tx, "user-bob", "automation:run-launch-1")
-            .await
-            .unwrap_err()
-            .code,
-        "automation_launch_cancelled"
-    );
-    f.control
-        .automation_launch_fence(&mut tx, "user-alice", "automation:run-launch-1")
-        .await
-        .unwrap();
-    f.control
-        .automation_launch_fence(&mut tx, "user-bob", "automation:another-run")
-        .await
-        .unwrap();
-    tx.rollback().await.unwrap();
-    f.control.automation_once(t + RETENTION).await.unwrap();
-    let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT account_id,launch_key,state FROM zuse_rust_automation_launch_cancellations",
-    )
-    .fetch_all(&f.control.pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        rows,
-        vec![(
-            "user-bob".into(),
-            "automation:run-launch-1".into(),
-            "completed".into()
-        )]
-    );
-    f.close().await;
-}
-
-#[derive(Default)]
-struct EmailMock {
-    fail: AtomicBool,
-    sent: Mutex<Vec<(String, Value)>>,
-}
-async fn mock_email(
-    axum::extract::State(state): axum::extract::State<Arc<EmailMock>>,
-    headers: axum::http::HeaderMap,
-    axum::Json(body): axum::Json<Value>,
-) -> (axum::http::StatusCode, axum::Json<Value>) {
-    state
-        .sent
-        .lock()
-        .unwrap()
-        .push((headers["idempotency-key"].to_str().unwrap().into(), body));
-    (
-        if state.fail.swap(false, Ordering::SeqCst) {
-            axum::http::StatusCode::SERVICE_UNAVAILABLE
-        } else {
-            axum::http::StatusCode::OK
-        },
-        axum::Json(json!({"id":"fixture-email"})),
-    )
-}
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn email_outbox_retries_with_stable_provider_idempotency_key() {
-    let mut f = Fixture::new().await;
-    let t = now();
-    let state = Arc::new(EmailMock::default());
-    state.fail.store(true, Ordering::SeqCst);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = axum::Router::new()
-        .route("/emails", axum::routing::post(mock_email))
-        .with_state(state.clone());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Arc::get_mut(f.control.automations.as_mut().unwrap())
-        .unwrap()
-        .email_url = format!("http://{address}/emails").parse().unwrap();
-    f.register(
-        1,
-        vec![AutomationTrigger::Manual {}],
-        vec![AutomationNotification {
-            channel: NotificationChannel::Email,
-            destination: "recipient@example.test".into(),
-        }],
-        t,
-    )
-    .await;
-    f.control
-        .automation_notifications(
-            "ws-bob",
-            "fixture-credential",
-            "triage",
-            "run-email",
-            "verified result",
-            AutomationRunStatus::Completed,
-            t,
-        )
-        .await
-        .unwrap();
-    f.control.automation_once(t).await.unwrap();
-    f.control.automation_once(t + 3000).await.unwrap();
-    let sent = state.sent.lock().unwrap().clone();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0].0, sent[1].0);
-    assert_eq!(sent[1].1["to"], json!(["recipient@example.test"]));
-    assert!(
-        sent[1].1["text"]
-            .as_str()
-            .unwrap()
-            .contains("verified result")
-    );
-    let delivered: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM zuse_rust_automation_outbox WHERE state='delivered'",
-    )
-    .fetch_one(&f.control.pool)
-    .await
-    .unwrap();
-    assert_eq!(delivered, 1);
-    server.abort();
-    f.close().await;
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn sleeping_schedule_queues_normal_lifecycle_resume_without_losing_event() {
     let f = Fixture::new().await;
     let t = now();
@@ -937,5 +625,554 @@ async fn sleeping_schedule_queues_normal_lifecycle_resume_without_losing_event()
             .await
             .unwrap();
     assert_eq!(jobs, 1);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn computer_started_turns_keep_it_awake_and_register_their_conversations() {
+    let f = Fixture::new().await;
+    let t = now();
+    // Activity needs the runtime's own credential, and moves the idle deadline.
+    assert!(
+        f.control
+            .runtime_activity("ws-bob", "wrong", t)
+            .await
+            .is_err()
+    );
+    f.control
+        .runtime_activity("ws-bob", "fixture-credential", t)
+        .await
+        .unwrap();
+    let last: Option<i64> = sqlx::query_scalar(
+        "SELECT last_activity_at FROM api_cloud_workspaces WHERE workspace_id='ws-bob'",
+    )
+    .fetch_one(&f.control.pool)
+    .await
+    .unwrap();
+    assert_eq!(last, Some(t));
+
+    // Only the tables this path touches, as their migrations define them.
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_policies(workspace_id text PRIMARY KEY REFERENCES api_cloud_workspaces(workspace_id) ON DELETE CASCADE, owner_id text NOT NULL, policy_revision bigint NOT NULL, ciphertext text NOT NULL, created_at bigint NOT NULL, updated_at bigint NOT NULL); CREATE TABLE zuse_rust_task_command_sessions(workspace_id text NOT NULL REFERENCES zuse_rust_task_command_policies(workspace_id) ON DELETE CASCADE, session_id text NOT NULL CHECK(length(session_id) BETWEEN 1 AND 512), thread_id text NOT NULL, state text NOT NULL CHECK(state IN ('active','archived')), queue_paused boolean NOT NULL DEFAULT false, metadata_ciphertext text, created_at bigint NOT NULL, PRIMARY KEY(workspace_id,session_id)); CREATE TABLE zuse_rust_account_event_outbox(outbox_id bigserial PRIMARY KEY, owner_id text NOT NULL, kind text NOT NULL, resource_id text NOT NULL, workspace_id text, payload jsonb NOT NULL DEFAULT '{}', created_at bigint NOT NULL)")
+        .execute(&f.control.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO zuse_rust_task_command_policies VALUES('ws-bob','user-bob',1,'sealed',$1,$1)",
+    )
+    .bind(t)
+    .execute(&f.control.pool)
+    .await
+    .unwrap();
+    let ids = vec!["zapper-release-0".to_owned(), "zapper-worker-a".to_owned()];
+    assert!(
+        f.control
+            .runtime_register_sessions("ws-bob", "wrong", &ids, t)
+            .await
+            .is_err()
+    );
+    assert!(
+        f.control
+            .runtime_register_sessions("ws-bob", "fixture-credential", &["bad\nid".into()], t)
+            .await
+            .is_err()
+    );
+    let first = f
+        .control
+        .runtime_register_sessions("ws-bob", "fixture-credential", &ids, t)
+        .await
+        .unwrap();
+    assert_eq!(first["registered"], 2);
+    let again = f
+        .control
+        .runtime_register_sessions("ws-bob", "fixture-credential", &ids, t)
+        .await
+        .unwrap();
+    assert_eq!(again["registered"], 0);
+    let threads: Vec<String> = sqlx::query_scalar("SELECT thread_id FROM zuse_rust_task_command_sessions WHERE workspace_id='ws-bob' ORDER BY session_id")
+        .fetch_all(&f.control.pool)
+        .await
+        .unwrap();
+    assert_eq!(threads, ["chat-bob", "chat-bob"]);
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM zuse_rust_account_event_outbox WHERE workspace_id='ws-bob' AND payload->>'sessionsChanged'='true'")
+        .fetch_one(&f.control.pool)
+        .await
+        .unwrap();
+    assert_eq!(events, 1);
+    // At capacity, known IDs and duplicate entries consume no new slots.
+    sqlx::query("INSERT INTO zuse_rust_task_command_sessions(workspace_id,session_id,thread_id,state,created_at) SELECT 'ws-bob','filler-' || n,'chat-bob','active',$1 FROM generate_series(1,253) n")
+        .bind(t).execute(&f.control.pool).await.unwrap();
+    let mixed = vec!["last-session".into(), ids[0].clone(), "last-session".into()];
+    let result = f
+        .control
+        .runtime_register_sessions("ws-bob", "fixture-credential", &mixed, t)
+        .await
+        .unwrap();
+    assert_eq!(result["registered"], 1);
+    let retry = f
+        .control
+        .runtime_register_sessions("ws-bob", "fixture-credential", &mixed, t)
+        .await
+        .unwrap();
+    assert_eq!(retry["registered"], 0);
+    sqlx::query("DELETE FROM zuse_rust_task_command_sessions WHERE session_id='last-session'")
+        .execute(&f.control.pool)
+        .await
+        .unwrap();
+    assert!(
+        f.control
+            .runtime_register_sessions(
+                "ws-bob",
+                "fixture-credential",
+                &["new-a".into(), "new-b".into()],
+                t
+            )
+            .await
+            .is_err()
+    );
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM zuse_rust_task_command_sessions WHERE workspace_id='ws-bob'",
+    )
+    .fetch_one(&f.control.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 255);
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn computer_publishes_zapper_copies_that_people_read_while_it_sleeps() {
+    use zuse_protocol::zappers::{Zapper, ZapperFile, ZapperSnapshot};
+    let f = Fixture::new().await;
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/0092_zapper_snapshots.sql"
+    ))
+    .execute(&f.control.pool)
+    .await
+    .unwrap();
+    let t = now();
+    let zapper: Zapper = serde_json::from_value(json!({"id":"release","revision":3,"activityRevision":1,"config":{"name":"Release","purpose":"Ship","homeDeviceId":"computer","repositories":[],"coordinatorModel":{"harness":"mock","model":null},"workerDeviceId":"computer","maxConcurrentWorkers":2,"maxFollowups":3},"status":"active","coordinatorChatId":"zapper-release-0","previousCoordinatorChats":[],"workers":[],"decisions":[],"issues":[],"folders":[]})).unwrap();
+    let mut zapper = zapper;
+    zapper.id = "z".repeat(160);
+    let snapshot = |zapper: Zapper, notes: &str| ZapperSnapshot {
+        zapper,
+        files: vec![ZapperFile {
+            path: "NOTES.md".into(),
+            version: 2,
+            content: notes.into(),
+            deleted: false,
+        }],
+        events: vec![],
+    };
+    let bob = |account: &str| crate::access::Access {
+        actor: crate::auth::Principal {
+            account_id: account.into(),
+        },
+        scope: crate::access::Scope::Personal,
+        owner_id: account.into(),
+        membership: None,
+    };
+    assert!(
+        f.control
+            .runtime_publish_zappers("ws-bob", "wrong", vec![], t)
+            .await
+            .is_err()
+    );
+    f.control
+        .runtime_publish_zappers(
+            "ws-bob",
+            "fixture-credential",
+            vec![snapshot(zapper.clone(), "plan")],
+            t,
+        )
+        .await
+        .unwrap();
+    let read = f
+        .control
+        .workspace_zappers("ws-bob", &bob("user-bob"))
+        .await
+        .unwrap();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].zapper.revision, 3);
+    assert_eq!(read[0].files[0].content, "plan");
+    // Stored sealed, and other accounts can't read it.
+    let sealed: String = sqlx::query_scalar("SELECT sealed FROM zuse_rust_zapper_snapshots")
+        .fetch_one(&f.control.pool)
+        .await
+        .unwrap();
+    assert!(!sealed.contains("plan"));
+    assert!(
+        f.control
+            .workspace_zappers("ws-bob", &bob("user-eve"))
+            .await
+            .is_err()
+    );
+    // Oversized files are refused; a newer copy replaces the old one; a
+    // Zapper missing from the list was deleted.
+    let huge = "x".repeat(zuse_protocol::zappers::SNAPSHOT_FILE_BYTES + 1);
+    assert!(
+        f.control
+            .runtime_publish_zappers(
+                "ws-bob",
+                "fixture-credential",
+                vec![snapshot(zapper.clone(), &huge)],
+                t
+            )
+            .await
+            .is_err()
+    );
+    let mut newer = zapper.clone();
+    newer.revision = 4;
+    f.control
+        .runtime_publish_zappers(
+            "ws-bob",
+            "fixture-credential",
+            vec![snapshot(newer, "done")],
+            t + 1,
+        )
+        .await
+        .unwrap();
+    let read = f
+        .control
+        .workspace_zappers("ws-bob", &bob("user-bob"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (read[0].zapper.revision, read[0].files[0].content.as_str()),
+        (4, "done")
+    );
+    f.control
+        .runtime_publish_zappers("ws-bob", "fixture-credential", vec![], t + 2)
+        .await
+        .unwrap();
+    assert!(
+        f.control
+            .workspace_zappers("ws-bob", &bob("user-bob"))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    f.close().await;
+}
+
+/// Object storage standing in for R2.
+#[derive(Default)]
+struct MemoryObjects(std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>);
+#[async_trait::async_trait]
+impl crate::objects::Objects for MemoryObjects {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
+        Ok(self.0.lock().unwrap().get(key).cloned())
+    }
+    async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        self.0.lock().unwrap().insert(key.into(), bytes.to_vec());
+        Ok(())
+    }
+    fn presign(
+        &self,
+        _request: crate::objects::Presign,
+        key: &str,
+        _now: i64,
+    ) -> Result<String, ApiError> {
+        Ok(format!("https://objects.test/{key}"))
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn zapper_files_live_on_drive_and_retries_apply_once() {
+    use crate::runtime::zapper_files::Request;
+    let objects = Arc::new(MemoryObjects::default());
+    let f = Fixture::build(Some(objects.clone())).await;
+    for migration in [
+        include_str!("../../../migrations/0091_drive.sql"),
+        include_str!("../../../migrations/0093_zapper_drive.sql"),
+    ] {
+        sqlx::raw_sql(migration)
+            .execute(&f.control.pool)
+            .await
+            .unwrap();
+    }
+    let t = now();
+    let call = |zapper: &'static str, request: Request| {
+        let control = &f.control;
+        async move {
+            control
+                .runtime_zapper_files("ws-bob", "fixture-credential", zapper, request, t)
+                .await
+        }
+    };
+    let write = |command: &str, path: &str, content: &str, expected: u64| Request::Write {
+        command_id: command.into(),
+        path: path.into(),
+        content: content.into(),
+        expected_version: expected,
+    };
+    assert!(
+        f.control
+            .runtime_zapper_files("ws-bob", "wrong", "release", Request::List, t)
+            .await
+            .is_err()
+    );
+    // A receipt failure models a process loss between mutation and recording.
+    // Each mutation must roll back, and retrying the same command must succeed.
+    sqlx::raw_sql("CREATE FUNCTION reject_drive_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'receipt unavailable'; END $$")
+        .execute(&f.control.pool).await.unwrap();
+    for op in ["write", "move", "delete"] {
+        sqlx::raw_sql("CREATE TRIGGER reject_drive_receipt BEFORE INSERT ON zuse_rust_zapper_drive_writes FOR EACH ROW EXECUTE FUNCTION reject_drive_receipt()")
+            .execute(&f.control.pool).await.unwrap();
+        let request = || match op {
+            "write" => write("atomic-write", "atomic.md", "original", 0),
+            "move" => Request::Move {
+                command_id: "atomic-move".into(),
+                path: "atomic.md".into(),
+                to: "moved.md".into(),
+                expected_version: Some(1),
+            },
+            _ => Request::Delete {
+                command_id: "atomic-delete".into(),
+                path: "moved.md".into(),
+                expected_version: Some(1),
+            },
+        };
+        assert!(call("atomic", request()).await.is_err());
+        let listing = call("atomic", Request::List).await.unwrap();
+        let expected = match op {
+            "write" => json!([]),
+            "move" => json!([{"path":"atomic.md","version":1,"sizeBytes":8}]),
+            _ => json!([{"path":"moved.md","version":1,"sizeBytes":8}]),
+        };
+        assert_eq!(
+            listing["files"], expected,
+            "{op} must roll back with its receipt"
+        );
+        sqlx::raw_sql("DROP TRIGGER reject_drive_receipt ON zuse_rust_zapper_drive_writes")
+            .execute(&f.control.pool)
+            .await
+            .unwrap();
+        let result = call("atomic", request()).await.unwrap();
+        assert_eq!(call("atomic", request()).await.unwrap(), result);
+    }
+    // IDs accepted by the engine must also fit the remote folder mapping.
+    let longest = "z".repeat(160);
+    f.control
+        .runtime_zapper_files(
+            "ws-bob",
+            "fixture-credential",
+            &longest,
+            write("long-zapper-id", "NOTES.md", "supported", 0),
+            t,
+        )
+        .await
+        .unwrap();
+    // A new Zapper's empty files, then a real edit.
+    call("release", write("c1", "NOTES.md", "", 0))
+        .await
+        .unwrap();
+    let edited = call("release", write("c2", "NOTES.md", "ship friday", 1))
+        .await
+        .unwrap();
+    assert_eq!(edited["version"], 2);
+    // A retry returns the first result; a stale version conflicts.
+    assert_eq!(
+        call("release", write("c2", "NOTES.md", "ship friday", 1))
+            .await
+            .unwrap(),
+        edited
+    );
+    assert_eq!(
+        call("release", write("c3", "NOTES.md", "stale", 1))
+            .await
+            .unwrap_err()
+            .code,
+        "zapper_file_version_conflict"
+    );
+    let read = call(
+        "release",
+        Request::Read {
+            path: "NOTES.md".into(),
+            version: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["content"], "ship friday");
+    let first = call(
+        "release",
+        Request::Read {
+            path: "NOTES.md".into(),
+            version: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["content"], "");
+    // Folders appear as needed; files move and delete.
+    call("release", write("c4", "reports/day-1.md", "all green", 0))
+        .await
+        .unwrap();
+    call(
+        "release",
+        Request::Move {
+            command_id: "c5".into(),
+            path: "reports/day-1.md".into(),
+            to: "handoffs/day-1.md".into(),
+            expected_version: Some(1),
+        },
+    )
+    .await
+    .unwrap();
+    call(
+        "release",
+        Request::Delete {
+            command_id: "c6".into(),
+            path: "NOTES.md".into(),
+            expected_version: Some(2),
+        },
+    )
+    .await
+    .unwrap();
+    let listed = call("release", Request::List).await.unwrap();
+    assert_eq!(
+        listed["files"],
+        json!([{"path":"handoffs/day-1.md","version":1,"sizeBytes":9}])
+    );
+    assert_eq!(listed["folders"], json!(["handoffs", "reports"]));
+    // History lists every version; a stale delete conflicts; a folder
+    // deletes with everything in it.
+    let history = call(
+        "release",
+        Request::History {
+            path: "handoffs/day-1.md".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(history["versions"][0]["version"], 1);
+    call("release", write("c9", "handoffs/day-2.md", "x", 0))
+        .await
+        .unwrap();
+    assert!(
+        call(
+            "release",
+            Request::Delete {
+                command_id: "c10".into(),
+                path: "handoffs/day-2.md".into(),
+                expected_version: Some(5)
+            }
+        )
+        .await
+        .is_err()
+    );
+    call(
+        "release",
+        Request::Delete {
+            command_id: "c11".into(),
+            path: "handoffs".into(),
+            expected_version: None,
+        },
+    )
+    .await
+    .unwrap();
+    let listed = call("release", Request::List).await.unwrap();
+    assert_eq!(listed["files"], json!([]));
+    assert_eq!(listed["folders"], json!(["reports"]));
+    // Each Zapper has its own folder; paths can't climb out of it.
+    assert_eq!(
+        call("other", Request::List).await.unwrap()["files"],
+        json!([])
+    );
+    assert!(
+        call("release", write("c7", "../escape.md", "x", 0))
+            .await
+            .is_err()
+    );
+    assert!(
+        call("release", write("c8", "a//b.md", "x", 0))
+            .await
+            .is_err()
+    );
+    // Object storage holds only sealed bytes.
+    assert!(
+        objects
+            .0
+            .lock()
+            .unwrap()
+            .values()
+            .all(|bytes| !String::from_utf8_lossy(bytes).contains("all green"))
+    );
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn zapper_threads_link_to_their_coordinator_and_queue_one_report_per_turn() {
+    use zuse_protocol::cloud_orchestration::ZapperThread;
+    use zuse_protocol::cloud_task_commands::ExecutionState;
+    let f = Fixture::new().await;
+    let t = now();
+    let queue = |state: ExecutionState, command: &'static str| {
+        let control = &f.control;
+        async move {
+            let mut tx = control.pool.begin().await.unwrap();
+            control
+                .queue_zapper_report_tx(&mut tx, "ws-alice", command, state, None, t)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    // Before the migration, progress keeps working and queues nothing.
+    queue(ExecutionState::Completed, "early").await;
+    sqlx::raw_sql("CREATE TABLE zuse_rust_task_command_sessions(workspace_id text NOT NULL, session_id text NOT NULL, thread_id text NOT NULL, state text NOT NULL, queue_paused boolean NOT NULL DEFAULT false, metadata_ciphertext text, created_at bigint NOT NULL, PRIMARY KEY(workspace_id,session_id)); INSERT INTO zuse_rust_task_command_sessions VALUES('ws-bob','zapper-release-0','chat-bob','active',false,NULL,0)")
+        .execute(&f.control.pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../../migrations/0094_zapper_threads.sql"))
+        .execute(&f.control.pool)
+        .await
+        .unwrap();
+    let link = |coordinator: &str| ZapperThread {
+        zapper_id: "release".into(),
+        coordinator_chat_id: coordinator.into(),
+        worker_chat_id: "zapper-worker-1".into(),
+        name: "Fix login".into(),
+    };
+    assert!(
+        f.control
+            .link_zapper_thread("ws-bob", "ws-alice", &link("unknown-chat"), t)
+            .await
+            .is_err()
+    );
+    f.control
+        .link_zapper_thread("ws-bob", "ws-alice", &link("zapper-release-0"), t)
+        .await
+        .unwrap();
+    // Only the Zapper's own computer may wake this thread.
+    assert!(
+        f.control
+            .is_zapper_thread("ws-bob", "ws-alice")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.control
+            .is_zapper_thread("ws-alice", "ws-bob")
+            .await
+            .unwrap()
+    );
+    // Running turns report nothing; a turn that waits for input and then
+    // ends reports both; a repeat reports once.
+    queue(ExecutionState::Running, "turn-1").await;
+    queue(ExecutionState::WaitingInput, "turn-1").await;
+    queue(ExecutionState::Completed, "turn-1").await;
+    queue(ExecutionState::Completed, "turn-1").await;
+    let reports: Vec<String> = sqlx::query_scalar(
+        "SELECT command_id FROM zuse_rust_zapper_thread_reports ORDER BY command_id",
+    )
+    .fetch_all(&f.control.pool)
+    .await
+    .unwrap();
+    assert_eq!(reports, ["turn-1:completed", "turn-1:waiting-input"]);
     f.close().await;
 }

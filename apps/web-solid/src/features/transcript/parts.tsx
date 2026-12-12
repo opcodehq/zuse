@@ -1,14 +1,19 @@
 // Small transcript rows: notices, attachments, generated images, UI blocks, the working trailer.
 import type { MessagePart } from "@/core/protocol";
 import { state } from "@/core/store";
+import { view } from "@/core/view";
+import { pendingInput } from "./Input";
+import { LiveMascot } from "@/features/zappers/LiveMascot";
+import { selectedZapper } from "@/features/zappers/state";
+import { activityLabel, zapperActivity } from "./turn-activity";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { Dialog } from "@/ui/primitives";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { copyText } from "./clipboard";
 import { agentBrand, agentLabel, fileBadgeName, fileIcon, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
-import { imageState, loadImage } from "./resources";
+import { blobState, fetchBlob, imageState, loadImage } from "./resources";
 
 type Part<K extends MessagePart["kind"]> = Extract<MessagePart, { kind: K }>;
 
@@ -37,14 +42,51 @@ export function ErrorChip(props: { part: Part<"error"> }) {
   );
 }
 
-/** A passive marker for a question the agent asked; the controls live in the docked panel. */
-export function InputChip(props: { part: Part<"input"> }) {
-  const header = () => (props.part.questions as { header?: string }[])[0]?.header ?? "";
+/** A marker for a question the agent asked; the controls live in the docked panel. Once answered, it opens to the question and the answer. */
+export function InputChip(props: { part: Part<"input">; answerTool?: Part<"tool"> }) {
+  const [open, setOpen] = createSignal(false);
+  const questions = () => props.part.questions as { header?: string; question?: string; options?: string[] }[];
+  const header = () => questions()[0]?.header ?? "";
+  const ref = () => props.answerTool?.outputRef;
+  // The fold keeps only a summary inline; the full answer sits in a blob fetched on first open.
+  const answer = () => {
+    const key = ref();
+    const blob = key ? blobState(key) : undefined;
+    return blob?.status === "ready" ? blob.text.trim() : props.answerTool?.output?.trim();
+  };
+  const toggle = () => {
+    const next = !open();
+    setOpen(next);
+    const key = ref();
+    if (next && key) void fetchBlob(key);
+  };
+  const expandable = () => !!props.part.resolved && (!!props.answerTool || questions().some((q) => q.question));
   return (
-    <div class="t-notice">
-      <span class="t-notice-tile"><Icon name="chat-round-line" size={12} /></span>
-      <span class="t-notice-label">Question</span>
-      <span class="t-notice-value">{props.part.resolved ? header() : "Awaiting your answer…"}</span>
+    <div class="t-notice-box">
+      <div class="t-notice">
+        <span class="t-notice-tile"><Icon name="chat-round-line" size={12} /></span>
+        <span class="t-notice-label">Question</span>
+        <span class="t-notice-value">{props.part.resolved ? header() : "Awaiting your answer…"}</span>
+        <Show when={expandable()}>
+          <button type="button" class="t-notice-action" aria-expanded={open() ? "true" : "false"} onClick={toggle}>
+            {open() ? "Hide" : "Show answer"}
+          </button>
+        </Show>
+      </div>
+      <Show when={open()}>
+        <div class="t-qa">
+          <For each={questions()}>
+            {(q) => (
+              <Show when={q.question}>
+                <div class="t-qa-question">{q.header ? <strong>{q.header}: </strong> : null}{q.question}</div>
+              </Show>
+            )}
+          </For>
+          <Show when={answer()} fallback={<Show when={ref() && blobState(ref()!)?.status === "loading"}><div class="t-qa-question">Loading answer…</div></Show>}>
+            <div class="t-qa-answer">{answer()}</div>
+          </Show>
+        </div>
+      </Show>
     </div>
   );
 }
@@ -233,24 +275,40 @@ function AnimeWorkingWord() {
   return <span class="t-working-word" aria-hidden="true">{animePhrases[Math.floor(Math.max(0, now.read() - since) / 6000) % animePhrases.length]}</span>;
 }
 
-/** Anime status with the turn's elapsed time, or the subagents the turn waits on. */
+function turnWorking(chatId: string) {
+  const status = state.sessions[chatId]?.status;
+  if (status === "working") return true;
+  if (view.route.kind !== "zappers" || status === "awaitingInput" || status === "error") return false;
+  const transcript = state.transcript;
+  const entry = transcript?.messages.at(-1);
+  return transcript?.chatId === chatId && transcript.ready && state.connection.kind === "connected"
+    && entry?.role === "assistant" && entry.status === "streaming" && !pendingInput();
+}
+
 export function WorkingTrailer(props: { chatId: string }) {
+  const zapper = () => view.route.kind === "zappers";
   const session = () => state.sessions[props.chatId];
-  const working = () => session()?.status === "working";
+  const current = createMemo(() => zapper() ? zapperActivity(state.transcript?.messages.at(-1)) : "thinking");
+  const working = () => turnWorking(props.chatId);
   const waiting = () => (working() ? 0 : Number(session()?.runningSubagents ?? 0));
+  const phase = () => working() ? current() : "wait";
+  const activity = () => activityLabel(phase(), waiting());
   const started = () => {
     const at = session()?.startedAt;
     return typeof at === "string" ? Date.parse(at) : NaN;
   };
   return (
-    <Show when={working() || waiting() > 0}>
+    <Show when={(working() || waiting() > 0) && !(zapper() && pendingInput())}>
       <div class="t-working">
-        <GlyphSpinner cell={2.5} box={14} tone="glyph" decorative />
-        <Show when={working()} fallback={<span class="t-working-word">{waiting() === 1 ? "Waiting for 1 agent" : `Waiting for ${waiting()} agents`}</span>}>
-          <AnimeWorkingWord />
-        </Show>
-        <Show when={working() && Number.isFinite(started())}>
-          <Elapsed since={started()} />
+        <Show when={zapper() && selectedZapper()} fallback={<>
+          <GlyphSpinner cell={2.5} box={14} tone="glyph" decorative />
+          <Show when={working()} fallback={<span class="t-working-word">{activity()}</span>}><AnimeWorkingWord /></Show>
+          <Show when={working() && Number.isFinite(started())}><Elapsed since={started()} /></Show>
+        </>}>
+          {owner => <>
+            <LiveMascot owner={owner()} activity={phase()} />
+            <span class="zp-live-label" role="status">{activity()}</span>
+          </>}
         </Show>
       </div>
     </Show>
@@ -262,8 +320,9 @@ export function TurnStatus(props: { chatId: string }) {
   const [said, setSaid] = createSignal("");
   createEffect(() => {
     const session = state.sessions[props.chatId];
-    const waiting = session?.status === "working" ? 0 : Number(session?.runningSubagents ?? 0);
-    return session?.status === "working" ? "working" : waiting > 0 ? `waiting:${waiting}` : "idle";
+    if (turnWorking(props.chatId)) return "working";
+    const waiting = Number(session?.runningSubagents ?? 0);
+    return waiting > 0 ? `waiting:${waiting}` : "idle";
   }, (status, previous) => {
     const agent = harnessName(chatProvider(state.chats[props.chatId]?.config));
     if (status === "working") setSaid(`${agent} is working`);

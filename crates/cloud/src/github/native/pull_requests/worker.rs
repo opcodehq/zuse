@@ -61,32 +61,6 @@ impl PullRequestWorker {
         })
     }
 
-    /// A worker with no runtime (no cloud-chat delivery) and no organizations.
-    #[cfg(test)]
-    pub(super) fn for_test(github: Arc<NativeGithub>) -> Self {
-        struct NoIdentity;
-        #[async_trait::async_trait]
-        impl crate::auth::Identity for NoIdentity {
-            async fn verify(&self, _: &str) -> Result<Principal, ApiError> {
-                Err(ApiError::unauthorized("test_bearer_unused"))
-            }
-            async fn membership(
-                &self,
-                _: &str,
-                _: &str,
-            ) -> Result<crate::auth::Membership, ApiError> {
-                Err(ApiError::forbidden("test_membership_unused"))
-            }
-        }
-        Self {
-            github,
-            runtime: None,
-            identity: Arc::new(NoIdentity),
-            organizations_enabled: false,
-            organization_ids: Arc::new(vec![]),
-        }
-    }
-
     /// One pass; true when there may be more to do right away.
     pub async fn work_once(&self) -> Result<bool, ApiError> {
         if !self.github.pull_request_schema().await? {
@@ -339,7 +313,9 @@ impl PullRequestWorker {
         let membership = self.identity.membership(actor, organization).await?;
         if membership.status != "active"
             || membership.user_id != actor
-            || !matches!(membership.role.slug.as_str(), "member" | "admin")
+            || membership.organization_id != organization
+            || !zuse_protocol::workspace_account::WorkspaceRole::parse(&membership.role.slug)
+                .is_some_and(|role| role.can_run())
         {
             return Err(ApiError::forbidden("workspace_access_denied"));
         }

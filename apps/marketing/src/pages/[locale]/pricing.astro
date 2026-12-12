@@ -1,0 +1,13 @@
+---
+import Pricing from "@/components/pricing/Pricing.astro";
+import { TRANSLATED_LOCALES } from "@/lib/localized-pages";
+
+/** /fr/pricing, /de/pricing, /zh-Hans/pricing, /zh-Hant/pricing, /ja/pricing, /ko/pricing. */
+export function getStaticPaths() {
+	return TRANSLATED_LOCALES.map((locale) => ({ params: { locale }, props: { locale } }));
+}
+
+const { locale } = Astro.props;
+---
+
+<Pricing locale={locale} />

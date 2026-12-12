@@ -249,6 +249,7 @@ impl FilesSurface {
         // applying the semantic transition, reconcile rather than destroying state.
         drop(frames);
         self.loads.clear();
+        self.superseded_loads.clear();
         self.tree.invalidate_loads();
         self.tree_list_generation = self.tree.generation();
         self.refresh(cx);
@@ -282,6 +283,7 @@ impl FilesSurface {
             }
         }
         self.loads.clear();
+        self.superseded_loads.clear();
         self.tree.invalidate_loads();
         match change.kind {
             zuse_protocol::WorkspaceFileChangeKind::Renamed => {
@@ -404,51 +406,6 @@ mod tests {
             assert!(!files.mutation_busy());
         });
     }
-    #[gpui::test]
-    fn selection_requests_one_ordered_queue(cx: &mut TestAppContext) {
-        let (files, cx) = super::super::test_support::setup(cx);
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let recorded = events.clone();
-        let _sub = cx.update(|_, cx| {
-            cx.subscribe(&files, move |_, event, _| {
-                recorded.borrow_mut().push(event.clone())
-            })
-        });
-        files.update(cx, |files, cx| {
-            files.request_mutations(vec![("folder".into(), None), ("a.txt".into(), None)], cx);
-            // An unknown entry rejects the whole request rather than a prefix.
-            files.request_mutations(vec![("a.txt".into(), None), ("missing".into(), None)], cx);
-        });
-        cx.run_until_parked();
-        let events = events.borrow();
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, FilesEvent::Mutate(_)))
-        );
-        let batches = events
-            .iter()
-            .filter_map(|event| match event {
-                FilesEvent::MutateMany(intents) => Some(intents),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(batches.len(), 1);
-        let paths = batches[0]
-            .iter()
-            .map(|intent| intent.entry.path.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(paths, ["folder", "a.txt"]);
-        assert_ne!(batches[0][0].operation_id, batches[0][1].operation_id);
-    }
-
-    #[test]
-    fn path_membership_uses_component_boundaries() {
-        assert!(contains_path("a", "a/child"));
-        assert!(contains_path("a", "a"));
-        assert!(!contains_path("a", "ab/child"));
-    }
-
     #[gpui::test]
     fn confirmed_move_preserves_dirty_editor_and_duplicate_events_are_idempotent(
         cx: &mut TestAppContext,

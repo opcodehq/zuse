@@ -10,6 +10,7 @@ use crate::settings::widgets::{self as w, SelectOption};
 use std::collections::BTreeMap;
 use zuse_protocol::{ChatConfig, HarnessId, SandboxLevel};
 
+mod cloud_project;
 mod options;
 mod triggers;
 
@@ -32,7 +33,6 @@ enum Field {
     Name,
     Description,
     Prompt,
-    CloudProject,
     Rate,
     Concurrency,
     Trigger(u64),
@@ -87,6 +87,9 @@ pub(super) enum Menu {
 pub(super) struct Editor {
     pub(super) project: String,
     pub(super) device: String,
+    /// The computer the automation is saved on ([`crate::computers::LOCAL`]
+    /// or another computer's key).
+    host: String,
     pub(super) record: Option<a::Automation>,
     config: a::AutomationConfig,
     initial: a::AutomationConfig,
@@ -95,7 +98,6 @@ pub(super) struct Editor {
     prompt: Entity<ComposerInput>,
     /// The composer's model menu, bound to this draft's agent.
     model_picker: Entity<crate::pickers::Pickers>,
-    cloud_project: Entity<ComposerInput>,
     rate: Entity<ComposerInput>,
     concurrency: Entity<ComposerInput>,
     triggers: Vec<TriggerDraft>,
@@ -149,6 +151,13 @@ fn form_errors(config: &a::AutomationConfig) -> BTreeMap<String, String> {
     }
     if config.prompt.trim().is_empty() {
         errors.insert("prompt".into(), "Describe what the agent should do.".into());
+    }
+    if config
+        .cloud_machine
+        .as_ref()
+        .is_some_and(|machine| machine.project_id.trim().is_empty())
+    {
+        errors.insert("cloudProject".into(), "Choose a cloud project.".into());
     }
     if config.triggers.is_empty() {
         errors.insert("triggers".into(), "Add at least one trigger.".into());
@@ -340,6 +349,8 @@ impl Shell {
             }],
             action: a::AutomationAction::NewSession,
             session_id: None,
+            worktree: false,
+            reuse_session: false,
             prompt: String::new(),
             agent,
             queue: a::AutomationQueue {
@@ -501,19 +512,8 @@ impl Shell {
         record: Option<a::Automation>,
         cx: &mut Context<Self>,
     ) {
-        let device = self
-            .automations
-            .project
-            .as_ref()
-            .filter(|(project, _)| *project == initial.project_id)
-            .map(|(_, device)| device.clone())
-            .or_else(|| {
-                self.state
-                    .read(cx)
-                    .space_row(&initial.project_id)
-                    .map(|s| s.device_id.clone())
-            })
-            .unwrap_or_default();
+        let host = self.automation_host(&initial.project_id, cx);
+        let device = host.device.clone();
         let mut subs = Vec::new();
         let c = initial.clone();
         let name = self.automation_input(
@@ -540,18 +540,8 @@ impl Shell {
             &mut subs,
             cx,
         );
-        let model_picker = self.automation_model_picker(&c.agent, &device, &mut subs, cx);
-        let cloud_project = self.automation_input(
-            "Cloud project ID",
-            true,
-            c.cloud_machine
-                .as_ref()
-                .map(|m| m.project_id.as_str())
-                .unwrap_or(""),
-            Field::CloudProject,
-            &mut subs,
-            cx,
-        );
+        let model_picker =
+            self.automation_model_picker(&c.agent, &host.key, &device, &mut subs, cx);
         let rate = self.automation_input(
             "50",
             true,
@@ -589,6 +579,7 @@ impl Shell {
         let editor = Editor {
             project: c.project_id.clone(),
             device: device.clone(),
+            host: host.key.clone(),
             focus_pending: record.is_none(),
             record,
             more_open: !c.notifications.is_empty(),
@@ -598,7 +589,6 @@ impl Shell {
             description,
             prompt,
             model_picker,
-            cloud_project,
             rate,
             concurrency,
             triggers,
@@ -625,7 +615,12 @@ impl Shell {
 
     /// Fetch the saved endpoint URL and token (only `get` returns them).
     fn load_automation_hook(&mut self, id: String, device: String, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self
+            .automations
+            .editor
+            .as_ref()
+            .and_then(|e| self.automation_engine(&e.host, cx))
+        else {
             return;
         };
         let task = cx.spawn(async move |this, cx| {
@@ -662,12 +657,6 @@ impl Shell {
             Field::Name => e.config.name = text(&e.name),
             Field::Description => e.config.description = text(&e.description),
             Field::Prompt => e.config.prompt = text(&e.prompt),
-            Field::CloudProject => {
-                let project = text(&e.cloud_project).trim().to_owned();
-                if let Some(machine) = e.config.cloud_machine.as_mut() {
-                    machine.project_id = project;
-                }
-            }
             Field::Rate => e.config.rate_limit.count = text(&e.rate).trim().parse().unwrap_or(0),
             Field::Concurrency => {
                 e.config.queue.max_concurrency = text(&e.concurrency).trim().parse().unwrap_or(0)
@@ -720,22 +709,24 @@ impl Shell {
         cx.notify();
     }
 
-    /// The host device as the model menu's catalog target: `None` when the
-    /// automation runs on this machine.
-    fn automation_device_target(&self, device: &str, cx: &App) -> Option<String> {
-        let local = self.state.read(cx).local_device_id.as_deref();
-        (!device.is_empty() && local != Some(device)).then(|| device.to_owned())
+    fn automation_picker_state(&self, host: &str, cx: &App) -> Entity<AppState> {
+        self.computer_sources(cx)
+            .into_iter()
+            .find(|source| source.key == host)
+            .map(|source| source.data.client(cx))
+            .unwrap_or_else(|| self.state.clone())
     }
 
     fn automation_model_picker(
         &mut self,
         agent: &zuse_protocol::ChatConfig,
+        host: &str,
         device: &str,
         subscriptions: &mut Vec<Subscription>,
         cx: &mut Context<Self>,
     ) -> Entity<crate::pickers::Pickers> {
-        let target = self.automation_device_target(device, cx);
-        let state = self.state.clone();
+        let target = self.catalog_target(host, device, cx);
+        let state = self.automation_picker_state(host, cx);
         let agent = agent.clone();
         let picker =
             cx.new(|cx| crate::pickers::Pickers::new_for_automation(state, agent, target, cx));
@@ -755,6 +746,59 @@ impl Shell {
             },
         ));
         picker
+    }
+
+    /// The device a catalog request targets: only a project reached through
+    /// this computer's engine on another device needs one.
+    fn catalog_target(&self, host: &str, device: &str, cx: &App) -> Option<String> {
+        (host == crate::computers::LOCAL
+            && self.state.read(cx).local_device_id.as_deref() != Some(device))
+        .then(|| device.to_owned())
+    }
+
+    /// Runs on: another computer holding the project. The automation then
+    /// lives in that computer's engine, against its copy of the project.
+    fn set_automation_host(&mut self, host: super::hosts::AutomationHost, cx: &mut Context<Self>) {
+        self.update_editor(cx, |e, _| {
+            e.config.cloud_machine = None;
+            if e.host != host.key || e.project != host.project {
+                e.host = host.key.clone();
+                e.project = host.project.clone();
+                e.device = host.device.clone();
+                e.config.project_id = host.project.clone();
+                e.config.session_id = None;
+            }
+        });
+    }
+
+    /// Runs on: a new cloud agent for each run.
+    pub(super) fn set_automation_cloud(&mut self, cx: &mut Context<Self>) {
+        if self
+            .automations
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.config.cloud_machine.is_some())
+        {
+            return;
+        }
+        let project = self.default_automation_cloud_project(cx);
+        self.update_editor(cx, |e, _| {
+            e.config.cloud_machine = Some(a::AutomationCloudMachine {
+                project_id: project.as_ref().map(|p| p.id.clone()).unwrap_or_default(),
+                provider_id: "boxd".into(),
+                base_ref: project.map(|p| p.branch).unwrap_or_else(|| "main".into()),
+            });
+            // A cloud agent always starts fresh in its own machine.
+            e.config.worktree = false;
+            e.config.reuse_session = false;
+            if matches!(
+                e.config.action,
+                a::AutomationAction::ExistingSession | a::AutomationAction::CodeScan
+            ) {
+                e.config.action = a::AutomationAction::NewSession;
+                e.config.session_id = None;
+            }
+        });
     }
 
     fn update_editor(
@@ -799,9 +843,10 @@ impl Shell {
     }
 
     fn save_automation(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let host = self.automations.editor.as_ref().map(|e| e.host.clone());
+        let Some(engine) = host.and_then(|host| self.automation_engine(&host, cx)) else {
             if let Some(editor) = self.automations.editor.as_mut() {
-                editor.error = Some("Zuse isn't connected to its engine yet.".into());
+                editor.error = Some("That computer isn't connected right now.".into());
             }
             cx.notify();
             return;
@@ -989,6 +1034,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let theme = Theme::of(cx).clone();
+        self.resolve_automation_cloud_project(cx);
         let editor = self.automations.editor.as_mut()?;
         if std::mem::take(&mut editor.focus_pending) {
             window.focus(&editor.name.focus_handle(cx), cx);
@@ -1205,124 +1251,39 @@ impl Shell {
         let prompt_error = editor.shown("prompt");
         let config = editor.config.clone();
         let device = editor.device.clone();
+        let host = editor.host.clone();
         let project = editor.project.clone();
         let model_picker = editor.model_picker.clone();
-        let cloud_project = editor.cloud_project.clone();
+        let cloud_project_error = editor.shown("cloudProject");
         let existing = config.action == a::AutomationAction::ExistingSession;
         let machine = config.cloud_machine.clone();
-        let show_machine =
-            self.automations.capabilities["cloudMachines"] == true || machine.is_some();
-        let slack_only = slack_only(&config);
 
         let mut cells: Vec<AnyElement> = Vec::new();
         let project_control = self.render_editor_project(theme, cx);
         cells.push(c::field(theme, "Project", project_control, None).into_any_element());
-        if show_machine {
-            let runs_on = self.editor_select(
-                theme,
-                "machine".into(),
-                "Runs on",
-                vec![
-                    SelectOption::new("This computer"),
-                    SelectOption::new("Cloud"),
-                ],
-                usize::from(machine.is_some()),
-                |this, index, _, cx| {
-                    this.update_editor(cx, |e, cx| {
-                        e.config.cloud_machine = (index == 1).then(|| a::AutomationCloudMachine {
-                            project_id: e.cloud_project.read(cx).text().trim().to_owned(),
-                            provider_id: "boxd".into(),
-                            base_ref: e
-                                .config
-                                .cloud_machine
-                                .as_ref()
-                                .map(|m| m.base_ref.clone())
-                                .unwrap_or_else(|| "main".into()),
-                        });
-                    })
-                },
-                cx,
-            );
-            cells.push(c::field(theme, "Runs on", runs_on, None).into_any_element());
-            if machine.is_some() {
-                cells.push(
-                    c::field(
-                        theme,
-                        "Cloud project",
-                        c::input_frame(theme, &cloud_project, false),
-                        None,
-                    )
-                    .into_any_element(),
-                );
-            }
-        }
-        // Where it runs fills its own rows; what runs starts on a fresh row.
-        if cells.len() % 2 == 1 {
-            cells.push(div().into_any_element());
-        }
+        cells.push(div().into_any_element());
+        let runs_on = self.render_runs_on(theme, cx);
+        cells.push(c::field(theme, "Runs on", runs_on, None).into_any_element());
+        cells.push(if machine.is_some() {
+            let picker = self.render_automation_cloud_project(theme, cx);
+            c::field(theme, "Cloud project", picker, None)
+                .when_some(cloud_project_error, |el, error| {
+                    el.child(c::field_error(theme, error))
+                })
+                .into_any_element()
+        } else if existing {
+            div().into_any_element()
+        } else {
+            let run_in = self.render_run_in(theme, &config, cx);
+            c::field(theme, "Run in", run_in, None).into_any_element()
+        });
 
-        let action_index = f::ACTIONS
-            .iter()
-            .position(|(action, ..)| *action == config.action)
-            .unwrap_or(0);
-        let action_select = self.editor_select(
-            theme,
-            "action".into(),
-            "Action",
-            f::ACTIONS
-                .iter()
-                .map(|(action, label, _)| {
-                    let option = SelectOption::new(*label);
-                    if *action == a::AutomationAction::AutoTriage && !slack_only {
-                        option.detail("Slack triggers only")
-                    } else {
-                        option
-                    }
-                })
-                .collect(),
-            action_index,
-            move |this, index, _, cx| {
-                let Some((action, ..)) = f::ACTIONS.get(index).copied() else {
-                    return;
-                };
-                this.update_editor(cx, |e, _| {
-                    if action == a::AutomationAction::AutoTriage
-                        && !slack_only_config(&e.config)
-                        && e.config.action != action
-                    {
-                        return;
-                    }
-                    e.config.action = action;
-                    if action != a::AutomationAction::ExistingSession {
-                        e.config.session_id = None;
-                    }
-                })
-            },
-            cx,
-        );
-        cells.push(c::field(theme, "Action", action_select, None).into_any_element());
+        let action = self.render_action_select(theme, &config, cx);
+        cells.push(c::field(theme, "Action", action, None).into_any_element());
 
         if existing {
-            let sessions: Vec<(String, String, Option<ChatConfig>)> = self
-                .state
-                .read(cx)
-                .chats_in_space(&project)
-                .into_iter()
-                .filter(|chat| {
-                    chat.device_id == device
-                        && (!chat.archived || Some(&chat.id) == config.session_id.as_ref())
-                })
-                .map(|chat| {
-                    (
-                        chat.id.clone(),
-                        chat.title
-                            .clone()
-                            .filter(|t| !t.is_empty())
-                            .unwrap_or_else(|| "Untitled session".into()),
-                        chat.config.clone(),
-                    )
-                })
-                .collect();
+            let sessions: Vec<(String, String, Option<ChatConfig>)> =
+                self.automation_sessions(&project, &device, config.session_id.as_deref(), cx);
             let selected = config
                 .session_id
                 .as_ref()
@@ -1375,9 +1336,10 @@ impl Shell {
         let model = if existing {
             disabled_select(theme, &saved_model_label(&config.agent))
         } else {
-            let target = self.automation_device_target(&device, cx);
+            let target = self.catalog_target(&host, &device, cx);
+            let state = self.automation_picker_state(&host, cx);
             model_picker.update(cx, |picker, cx| {
-                picker.set_automation_target(config.agent.clone(), target, cx)
+                picker.set_automation_state(state, config.agent.clone(), target, cx)
             });
             div().w_full().child(model_picker).into_any_element()
         };
@@ -1457,6 +1419,217 @@ impl Shell {
             .child(instructions)
             .child(c::section(theme, "Run settings", None).child(grid))
             .into_any_element()
+    }
+}
+
+impl Shell {
+    /// Unarchived sessions of `project` on its computer, plus the saved one.
+    fn automation_sessions(
+        &self,
+        project: &str,
+        device: &str,
+        saved: Option<&str>,
+        cx: &App,
+    ) -> Vec<(String, String, Option<ChatConfig>)> {
+        let host = self.automations.editor.as_ref().map(|e| e.host.clone());
+        let state = match host.as_deref() {
+            Some(key) if key != crate::computers::LOCAL => self
+                .computer_sources(cx)
+                .into_iter()
+                .find(|source| source.key == key)
+                .map(|source| source.data.client(cx))
+                .unwrap_or_else(|| self.state.clone()),
+            _ => self.state.clone(),
+        };
+        state
+            .read(cx)
+            .chats_in_space(project)
+            .into_iter()
+            .filter(|chat| {
+                chat.device_id == device && (!chat.archived || Some(chat.id.as_str()) == saved)
+            })
+            .map(|chat| {
+                (
+                    chat.id.clone(),
+                    chat.title
+                        .clone()
+                        .filter(|t| !t.is_empty())
+                        .unwrap_or_else(|| "Untitled session".into()),
+                    chat.config.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Runs on: this computer, every other computer holding the project,
+    /// then a cloud agent. A saved automation stays on its computer.
+    fn render_runs_on(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let editor = self.automations.editor.as_ref().unwrap();
+        let host_key = editor.host.clone();
+        let project = editor.project.clone();
+        let locked = editor.record.is_some();
+        let machine = editor.config.cloud_machine.is_some();
+        let cloud = self.automations.capabilities["cloudMachines"] == true || machine;
+        let mut hosts = self.automation_hosts(cx);
+        if locked {
+            hosts.retain(|h| h.key == host_key && h.project == project);
+        }
+        if hosts.is_empty() {
+            hosts.push(self.automation_host(&project, cx));
+        }
+        let selected = if machine {
+            hosts.len()
+        } else {
+            hosts
+                .iter()
+                .position(|h| h.key == host_key && h.project == project)
+                .unwrap_or(0)
+        };
+        let mut options: Vec<SelectOption> = hosts
+            .iter()
+            .map(|h| {
+                let option = SelectOption::new(h.label.clone());
+                if h.online {
+                    option
+                } else {
+                    option.detail("Offline")
+                }
+            })
+            .collect();
+        if cloud {
+            options.push(SelectOption::new("Cloud agent (Boxd)").detail("A new machine each run"));
+        }
+        if options.len() == 1 {
+            return disabled_select(theme, &hosts[0].label);
+        }
+        self.editor_select(
+            theme,
+            "machine".into(),
+            "Runs on",
+            options,
+            selected,
+            move |this, index, _, cx| match hosts.get(index).cloned() {
+                Some(host) => this.set_automation_host(host, cx),
+                None => this.set_automation_cloud(cx),
+            },
+            cx,
+        )
+    }
+
+    /// Run in: a fresh git worktree for each new session, or the project
+    /// folder itself. Triage always works in a worktree.
+    fn render_run_in(
+        &mut self,
+        theme: &Theme,
+        config: &a::AutomationConfig,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if config.action == a::AutomationAction::AutoTriage {
+            return disabled_select(theme, "New worktree");
+        }
+        let detail = if config.reuse_session {
+            "Made on the first run"
+        } else {
+            "A new one each run"
+        };
+        self.editor_select(
+            theme,
+            "run-in".into(),
+            "Run in",
+            vec![
+                SelectOption::new("Project folder").detail("Works in your checkout"),
+                SelectOption::new("New worktree").detail(detail),
+            ],
+            usize::from(config.worktree),
+            |this, index, _, cx| this.update_editor(cx, |e, _| e.config.worktree = index == 1),
+            cx,
+        )
+    }
+
+    fn render_action_select(
+        &mut self,
+        theme: &Theme,
+        config: &a::AutomationConfig,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let slack_only = slack_only(config);
+        let cloud = config.cloud_machine.is_some();
+        let selected = f::ACTIONS
+            .iter()
+            .position(|(action, reuse, ..)| {
+                *action == config.action
+                    && (*reuse == config.reuse_session
+                        || config.action != a::AutomationAction::NewSession)
+            })
+            .unwrap_or(0);
+        let blocked = move |action: a::AutomationAction, reuse: bool| {
+            if action == a::AutomationAction::AutoTriage && !slack_only {
+                Some("Slack triggers only")
+            } else if cloud
+                && (reuse
+                    || matches!(
+                        action,
+                        a::AutomationAction::ExistingSession | a::AutomationAction::CodeScan
+                    ))
+            {
+                Some("Not on cloud agents")
+            } else {
+                None
+            }
+        };
+        let options = f::ACTIONS
+            .iter()
+            .map(|(action, reuse, label, _)| {
+                let option = SelectOption::new(*label);
+                match blocked(*action, *reuse) {
+                    Some(note) => option.detail(note),
+                    None => option,
+                }
+            })
+            .collect();
+        self.editor_select(
+            theme,
+            "action".into(),
+            "Action",
+            options,
+            selected,
+            move |this, index, _, cx| {
+                let Some((action, reuse, ..)) = f::ACTIONS.get(index).copied() else {
+                    return;
+                };
+                this.update_editor(cx, |e, cx| {
+                    let slack_only = slack_only_config(&e.config);
+                    let cloud = e.config.cloud_machine.is_some();
+                    let unchanged = e.config.action == action && e.config.reuse_session == reuse;
+                    if !unchanged
+                        && ((action == a::AutomationAction::AutoTriage && !slack_only)
+                            || (cloud
+                                && (reuse
+                                    || matches!(
+                                        action,
+                                        a::AutomationAction::ExistingSession
+                                            | a::AutomationAction::CodeScan
+                                    ))))
+                    {
+                        return;
+                    }
+                    e.config.action = action;
+                    e.config.reuse_session = reuse;
+                    if action != a::AutomationAction::ExistingSession {
+                        e.config.session_id = None;
+                    } else {
+                        e.config.worktree = false;
+                    }
+                    // One chat takes one run at a time.
+                    if reuse && e.config.queue.max_concurrency != 1 {
+                        e.config.queue.max_concurrency = 1;
+                        e.concurrency
+                            .update(cx, |input, cx| input.set_text("1".to_owned(), cx));
+                    }
+                })
+            },
+            cx,
+        )
     }
 }
 

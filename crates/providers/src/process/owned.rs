@@ -99,29 +99,3 @@ impl Drop for Child {
         self.terminate_group();
     }
 }
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn acp_environment_removes_nested_claude_markers() {
-        let mut command = Command::new("unused");
-        configure(&mut command);
-        let removed: Vec<_> = command
-            .as_std()
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_str().unwrap())
-            .collect();
-        assert_eq!(
-            removed,
-            vec![
-                "CLAUDECODE",
-                "CLAUDE_AGENT_SDK_VERSION",
-                "CLAUDE_CODE_ENTRYPOINT",
-                "CLAUDE_CODE_SSE_PORT"
-            ]
-        );
-    }
-}

@@ -299,6 +299,26 @@ impl RuntimeControl {
         {
             return Err(ApiError::conflict("runtime-storage-replaced"));
         }
+        if task_commands::command_mode(&row) {
+            let (policy, _) = self.task_policy_tx(&mut tx, &row).await?;
+            if policy.catalog.id == zuse_protocol::HarnessId::Zuse
+                && !super::runtime_capable(
+                    &row,
+                    zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY,
+                )
+            {
+                let waiting = self
+                    .demand_runtime_update(
+                        &mut tx,
+                        &row,
+                        zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY,
+                        now,
+                    )
+                    .await;
+                tx.commit().await?;
+                return Err(waiting);
+            }
+        }
         let sandbox = required(&row, "provider_sandbox_id")?;
         if row["request_config"]["rustStorageEnrollment"]["storageIncarnationId"]
             .as_str()

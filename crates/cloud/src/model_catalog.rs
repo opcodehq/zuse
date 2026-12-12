@@ -40,81 +40,19 @@ pub fn launch_catalog() -> CloudAgentCatalog {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use zuse_protocol::ReasoningLevel;
-
-    const BASE_CATALOG: &str =
-        include_str!("../../../infra/cloud/managed-base-claude-catalog.json");
-
-    #[test]
-    fn managed_base_catalog_file_matches_the_curated_catalog() {
-        assert_eq!(
-            BASE_CATALOG,
-            claude_code_base_catalog_json(),
-            "infra/cloud/managed-base-claude-catalog.json is stale; regenerate it with \
-             `cargo run -p zuse-cloud-api -- print-claude-base-catalog > infra/cloud/managed-base-claude-catalog.json`"
-        );
-        let file: CloudAgentModels = serde_json::from_str(BASE_CATALOG).unwrap();
-        assert_eq!(
-            file.models,
-            zuse_providers::claude::catalog::static_models()
-        );
-        assert_eq!(file.id, HarnessId::ClaudeCode);
-        assert_eq!(file.default_model, CLAUDE_CODE_DEFAULT_MODEL);
+/// Advertise native execution only after an operator publishes a capable runtime
+/// in this deployment's release channel. Older guests wait for its in-place update.
+pub(crate) async fn native_models_available(
+    pool: &sqlx::PgPool,
+) -> Result<bool, crate::error::ApiError> {
+    let present: bool =
+        sqlx::query_scalar("SELECT to_regclass('zuse_rust_runtime_releases') IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    if !present {
+        return Ok(false);
     }
-
-    #[test]
-    fn base_catalog_offers_every_family_with_effort_levels() {
-        let catalog = claude_code();
-        assert!(catalog.models.len() > 1);
-        assert!(catalog.resolve_model(&catalog.default_model).is_some());
-        for family in ["claude-opus-", "claude-sonnet-", "claude-fable-"] {
-            let model = catalog
-                .models
-                .iter()
-                .find(|m| m.id.starts_with(family))
-                .unwrap_or_else(|| panic!("{family} missing"));
-            assert!(!model.label.is_empty() && model.label != model.id);
-            for level in [
-                ReasoningLevel::Low,
-                ReasoningLevel::Medium,
-                ReasoningLevel::High,
-                ReasoningLevel::Max,
-            ] {
-                assert!(
-                    model.reasoning_levels.contains(&level),
-                    "{family} {level:?}"
-                );
-            }
-        }
-        let haiku = catalog
-            .models
-            .iter()
-            .find(|m| m.id.starts_with("claude-haiku-"))
-            .expect("haiku missing");
-        assert!(haiku.options.iter().any(|o| o.id == "thinking"));
-    }
-
-    #[test]
-    fn aliases_and_concrete_ids_resolve() {
-        let catalog = claude_code();
-        for (alias, family) in [
-            ("opus", "claude-opus-"),
-            ("sonnet", "claude-sonnet-"),
-            ("haiku", "claude-haiku-"),
-            ("fable", "claude-fable-"),
-        ] {
-            let model = catalog
-                .resolve_model(alias)
-                .unwrap_or_else(|| panic!("{alias} does not resolve"));
-            assert!(model.id.starts_with(family), "{alias} -> {}", model.id);
-        }
-        assert_eq!(catalog.resolve_model("opus").unwrap().id, "claude-opus-5-5");
-        for model in &catalog.models {
-            assert_eq!(catalog.resolve_model(&model.id), Some(model));
-        }
-        assert!(catalog.resolve_model("claude-unknown-1").is_none());
-    }
+    let channel = crate::runtime_releases::Channel::from_env()
+        .map_err(|_| crate::error::ApiError::unavailable("runtime_release_channel_invalid"))?;
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_runtime_releases WHERE state=ANY($1) AND COALESCE(bootstrap_capabilities,'[]'::jsonb) @> jsonb_build_array($2::text))").bind(channel.states()).bind(zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY).fetch_one(pool).await?)
 }

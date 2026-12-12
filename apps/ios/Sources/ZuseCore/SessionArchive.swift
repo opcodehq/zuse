@@ -16,18 +16,41 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
   public let modelOptions: [String: String]?
   public let createdAt: Date
   public var delivery: Delivery
+  /// Sent while the agent was working: it waits for the turn to end.
+  public var followUp: Bool?
 
   public init(
-    sessionID: String, text: String, input: JSONValue? = nil, modelOptions: [String: String]? = nil
+    sessionID: String, text: String, input: JSONValue? = nil, modelOptions: [String: String]? = nil,
+    messageID: String? = nil, followUp: Bool = false
   ) {
     id = UUID().uuidString
-    messageID = UUID().uuidString
+    self.messageID = messageID ?? UUID().uuidString
+    self.followUp = followUp ? true : nil
     self.sessionID = sessionID
     self.text = text
     self.input = input
     self.modelOptions = modelOptions
     createdAt = Date()
     delivery = .queued
+  }
+  /// A message's input when it carries uploaded files.
+  public static func input(text: String, attachments: [JSONValue]) -> JSONValue {
+    .object([
+      "text": .string(text), "attachments": .array(attachments), "fileRefs": .array([]),
+      "skillRefs": .array([]), "annotations": .array([]),
+    ])
+  }
+  /// This message as its chat will show it, under the identity the host gives it, so the real one
+  /// takes its place unnoticed. Nothing for one that is only attachments.
+  public var preview: ChatMessage? {
+    guard !text.isEmpty else { return nil }
+    return ChatMessage(
+      id: messageID + ":t0", sessionId: sessionID, role: "user",
+      content: .object([
+        "_tag": .string("text"), "id": .string("t0"), "text": .string(text),
+        "_entryId": .string(messageID), "_sending": .bool(true),
+      ]),
+      createdAt: createdAt.formatted(.iso8601))
   }
   public var payload: [String: JSONValue] {
     var value: [String: JSONValue] = [
@@ -138,10 +161,13 @@ public actor ArchiveStore {
   public func saveMessages(_ messages: [ChatMessage], sessionID: String) throws {
     try Task.checkCancellation()
     var record = try load(sessionID)
-    record.messages = messages
-    try saveHistory(messages, sessionID: sessionID)
     let observed = Set(messages.map(\.id))
-    record.pending.removeAll { observed.contains($0.messageID) }
+    let pending = record.pending.filter { !observed.contains($0.messageID) }
+    // Reopening a chat that hasn't changed writes nothing.
+    guard record.messages != messages || record.pending != pending else { return }
+    if record.messages != messages { try saveHistory(messages, sessionID: sessionID) }
+    record.messages = messages
+    record.pending = pending
     try save(record, sessionID: sessionID)
   }
   private func readSealed(_ url: URL, authenticating identity: String) throws -> Data {

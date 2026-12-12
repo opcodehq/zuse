@@ -45,7 +45,7 @@ pub fn too_many_message(limit: usize) -> String {
 pub const TOO_LARGE_MESSAGE: &str =
     "A cloud message's files can total 200 MB. Remove some and send again.";
 pub const CHUNK_BYTES: usize = 512 * 1024;
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Asset {
     pub asset_id: String,

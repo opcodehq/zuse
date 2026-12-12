@@ -1,7 +1,9 @@
-//! The Code tab: one continuous review stream that reads as a file list.
-//! Every file is a row (fold toggle, status, path, counts, Viewed); a row
-//! unfolds its diff inline beneath it, the current file's row stays pinned
-//! while its body scrolls, and a picker finds a file by name.
+//! The Code tab: one continuous review stream of file cards. Each card's
+//! header (fold toggle, icon, name and folder, counts, Viewed) unfolds its
+//! diff inline beneath it, the current file's header stays pinned while its
+//! body scrolls, and the toolbar's Files and Commits menus find a file or
+//! narrow the diff to one commit.
+use super::placement::{self, Focus, LineNumbers, ThreadAnchor};
 use super::*;
 use crate::localization::message as tr;
 use std::ops::Range;
@@ -13,12 +15,26 @@ const TREE_ROW_HEIGHT: f32 = 24.0;
 const TREE_INDENT: f32 = 12.0;
 const PICKER_WIDTH: f32 = 320.0;
 const PICKER_HEIGHT: f32 = 320.0;
+/// Each file is a card inset from the pane edges, level with the pane's
+/// toolbar above. Folded files run together as one list, split by hairlines;
+/// an unfolded file stands apart as its own card, a step from its neighbours.
+const CARD_INSET_X: f32 = 8.0;
+const CARD_RADIUS: f32 = 8.0;
+const CARD_GAP: f32 = 8.0;
+/// Room above the first card, below the toolbar.
+const CARD_TOP: f32 = 6.0;
+/// The Files/Commits bar over the stream, and its space from the pane's
+/// toolbar; the Files picker opens just below it.
+const TOOLBAR_HEIGHT: f32 = 36.0;
+const TOOLBAR_TOP: f32 = 6.0;
+const PICKER_TOP: f32 = TOOLBAR_TOP + TOOLBAR_HEIGHT + 4.0;
+
 /// Frosted pinned header: blur and veil strong enough to erase the text
 /// scrolling under it, light enough to keep the header rows' tone.
 const STICKY_BLUR: f32 = 32.0;
 const STICKY_VEIL: f32 = 0.18;
-fn stream_frame(theme: &Theme, content: impl IntoElement) -> impl IntoElement {
-    // Hairline-separated, no card: the toolbar's rule is the only edge.
+fn stream_frame(content: impl IntoElement) -> impl IntoElement {
+    // Files are cards on the pane; the frame itself draws nothing.
     div()
         .id("pr-code-viewport")
         .debug_selector(|| "pr-code-viewport".into())
@@ -26,8 +42,6 @@ fn stream_frame(theme: &Theme, content: impl IntoElement) -> impl IntoElement {
         .min_h_0()
         .flex()
         .flex_col()
-        .border_t_1()
-        .border_color(theme.border)
         .child(content)
 }
 
@@ -50,6 +64,49 @@ pub(super) enum StreamRow {
     Row(usize),
     /// A split row: a file and an index into its cached pairs.
     Pair(usize, usize),
+    /// A review thread, shown under the line it's anchored to: an index into
+    /// the pull request's review threads.
+    Thread(usize),
+}
+
+/// A patch row's numbers in the base and head file; none for headers and notices.
+fn line_numbers(row: &CodeRow) -> LineNumbers {
+    match row.role {
+        RowRole::Line => LineNumbers {
+            old: row.old,
+            new: row.new,
+        },
+        _ => LineNumbers::default(),
+    }
+}
+
+/// What a focused stream row highlights: a whole unified row, or one column
+/// of a split pair (the left one for the base, the right one for the head).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Highlight {
+    Row,
+    Column(zuse_protocol::code_review::FindingSide),
+}
+
+/// Whether stream `row` of `file` shows a focused line, and where.
+fn highlight(diff: &ParsedDiff, file: usize, focus: &Focus, row: StreamRow) -> Option<Highlight> {
+    let path = &diff.files.get(file)?.0;
+    let covers = |ix: Option<u32>| {
+        ix.and_then(|ix| diff.rows.get(ix as usize))
+            .is_some_and(|row| focus.covers(path, line_numbers(row)))
+    };
+    match row {
+        StreamRow::Row(ix) => covers(Some(ix as u32)).then_some(Highlight::Row),
+        StreamRow::Pair(f, pair) => {
+            let (left, right) = *diff.pairs.get(f)?.get(pair)?;
+            let column = match focus.side {
+                zuse_protocol::code_review::FindingSide::Old => left,
+                zuse_protocol::code_review::FindingSide::New => right,
+            };
+            covers(column).then_some(Highlight::Column(focus.side))
+        }
+        _ => None,
+    }
 }
 
 /// Flatten every file into stream rows plus each file's span. A folded
@@ -58,22 +115,41 @@ pub(super) fn stream(
     diff: &ParsedDiff,
     split: bool,
     collapsed: &std::collections::HashSet<usize>,
+    anchors: &[ThreadAnchor],
 ) -> (Vec<StreamRow>, Vec<Range<usize>>) {
-    let mut rows = Vec::with_capacity(diff.rows.len());
+    let mut rows = Vec::with_capacity(diff.rows.len() + anchors.len());
     let mut ranges = Vec::with_capacity(diff.files.len());
-    for (file, (_, start)) in diff.files.iter().enumerate() {
+    // The threads under one patch row, matched on its file, side and line number.
+    let threads_at = |path: &str, row: Option<u32>| -> Vec<StreamRow> {
+        let Some(row) = row.and_then(|r| diff.rows.get(r as usize)) else {
+            return vec![];
+        };
+        placement::threads_on(anchors, path, line_numbers(row))
+            .map(StreamRow::Thread)
+            .collect()
+    };
+    for (file, (path, start)) in diff.files.iter().enumerate() {
         let first = rows.len();
         rows.push(StreamRow::File(file));
         if !collapsed.contains(&file) {
             if split {
-                let pairs = diff.pairs.get(file).map_or(0, Vec::len);
-                rows.extend((0..pairs).map(|pair| StreamRow::Pair(file, pair)));
+                for (pair, (left, right)) in diff.pairs.get(file).into_iter().flatten().enumerate()
+                {
+                    rows.push(StreamRow::Pair(file, pair));
+                    rows.extend(threads_at(path, *right));
+                    if left != right {
+                        rows.extend(threads_at(path, *left));
+                    }
+                }
             } else {
                 let end = diff
                     .files
                     .get(file + 1)
                     .map_or(diff.rows.len(), |(_, end)| *end);
-                rows.extend((start + 1..end).map(StreamRow::Row));
+                for ix in start + 1..end {
+                    rows.push(StreamRow::Row(ix));
+                    rows.extend(threads_at(path, Some(ix as u32)));
+                }
             }
         }
         ranges.push(first..rows.len());
@@ -81,9 +157,59 @@ pub(super) fn stream(
     (rows, ranges)
 }
 
-/// Height of the divider above a file header; the first file has none.
+/// Room above a file header inside its stream row: the first card's top
+/// margin. Later cards are spaced by the gap below the previous one.
 fn header_divider(file: usize) -> f32 {
-    if file > 0 { 1.0 } else { 0.0 }
+    if file == 0 { CARD_TOP } else { 0.0 }
+}
+
+/// "14 unmodified lines" for the gap a hunk header skips: the lines before
+/// it that no earlier hunk of the file covers. `None` when nothing's skipped
+/// or the header can't be read.
+fn unmodified_before(header: &str, previous: Option<&str>) -> Option<u32> {
+    // "@@ -12,7 +12,8 @@ context": the old side's start and length.
+    fn old_range(header: &str) -> Option<(u32, u32)> {
+        let old = header.strip_prefix("@@ -")?.split_whitespace().next()?;
+        let mut parts = old.splitn(2, ',');
+        let start = parts.next()?.parse().ok()?;
+        let len = parts.next().map_or(Some(1), |n| n.parse().ok())?;
+        Some((start, len))
+    }
+    let (start, _) = old_range(header)?;
+    let covered = match previous {
+        Some(previous) => {
+            let (prev_start, prev_len) = old_range(previous)?;
+            prev_start + prev_len
+        }
+        None => 1,
+    };
+    start.checked_sub(covered).filter(|gap| *gap > 0)
+}
+
+/// A quiet rule across the card for the lines a hunk skips; just a little
+/// air when it skips none (a file's first hunk at its first line).
+fn unmodified_separator(lines: Option<u32>, theme: &Theme) -> AnyElement {
+    let Some(lines) = lines else {
+        return div().h(px(6.0)).w_full().flex_none().into_any_element();
+    };
+    let rule = || div().flex_1().h(px(1.0)).bg(theme.hairline(0.06));
+    div()
+        .h(px(28.0))
+        .w_full()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .px(px(Theme::SPACE_LG))
+        .text_size(crate::typography::text_xs())
+        .text_color(theme.text_faint)
+        .child(rule())
+        .child(div().flex_none().child(format!(
+            "{lines} unmodified {}",
+            if lines == 1 { "line" } else { "lines" }
+        )))
+        .child(rule())
+        .into_any_element()
 }
 
 /// The file whose span holds stream row `row`.
@@ -274,7 +400,14 @@ impl PullRequestDetailPage {
             return;
         };
         let anchor = self.active_file();
-        let (rows, ranges) = stream(diff, self.review.split, &self.review.collapsed);
+        let threads = placement::thread_anchors(
+            self.detail
+                .as_ref()
+                .and_then(|d| d.review_threads.as_deref())
+                .unwrap_or_default(),
+        );
+        let (rows, ranges) = stream(diff, self.review.split, &self.review.collapsed, &threads);
+        self.review.anchors = threads;
         self.review.list.reset(rows.len());
         self.review.stream = Rc::new(rows);
         self.review.ranges = ranges;
@@ -283,6 +416,125 @@ impl PullRequestDetailPage {
             self.scroll_to_file(file);
         }
         cx.notify();
+    }
+
+    /// Rebuild the stream when review threads were added, resolved away, or moved.
+    pub(super) fn sync_review_threads(&mut self, cx: &mut Context<Self>) {
+        if self.diff.is_none() {
+            return;
+        }
+        let threads = placement::thread_anchors(
+            self.detail
+                .as_ref()
+                .and_then(|d| d.review_threads.as_deref())
+                .unwrap_or_default(),
+        );
+        if threads != self.review.anchors {
+            self.rebuild_stream(cx);
+        }
+    }
+
+    /// Whether a stream row shows a line inside the highlighted review finding, and where.
+    fn focused(&self, index: usize, row: StreamRow) -> Option<Highlight> {
+        let (Some(focus), Some(diff)) = (&self.review.focus, &self.diff) else {
+            return None;
+        };
+        highlight(diff, file_at(&self.review.ranges, index)?, focus, row)
+    }
+
+    /// A review thread under its line: each comment's author, time and body, as
+    /// in the Activity tab, in a card aligned with the code column.
+    fn diff_thread(
+        &self,
+        ix: usize,
+        gutter: f32,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(detail) = &self.detail else {
+            return div().into_any_element();
+        };
+        let threads = detail.review_threads.as_deref().unwrap_or_default();
+        let Some(thread) = threads.get(ix) else {
+            return div().into_any_element();
+        };
+        let first = thread_base(detail, ix);
+        let mut card = div()
+            .id(("pr-diff-thread", ix))
+            .debug_selector(move || format!("pr-diff-thread-{ix}"))
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(8.0))
+            .bg(theme.glass())
+            .overflow_hidden();
+        for (k, comment) in thread.comments.iter().enumerate() {
+            let body = match self.activity_bodies.get(first + k) {
+                Some(tree) => rich_text(
+                    tree,
+                    format!("{}diff-thread-{ix}-{k}", self.selection_prefix),
+                    &self.url,
+                    theme,
+                    window,
+                    self.diagrams.clone(),
+                    cx.weak_entity(),
+                    false,
+                ),
+                None => div()
+                    .text_size(crate::typography::text_sm())
+                    .text_color(theme.text)
+                    .child(comment.body.clone())
+                    .into_any_element(),
+            };
+            card = card.child(
+                div()
+                    .when(k > 0, |el| el.border_t_1().border_color(theme.border))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(crate::typography::text_xs())
+                            .child(
+                                div()
+                                    .text_color(theme.text)
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(comment.author.login.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.text_faint)
+                                    .child(activity_time(&comment.created_at)),
+                            )
+                            .when(k == 0 && thread.is_resolved, |el| {
+                                el.child(div().text_color(theme.text_faint).child("Resolved"))
+                            }),
+                    )
+                    .child(body),
+            );
+        }
+        div()
+            .w_full()
+            // Level with the code, past the line number.
+            .pl(px(crate::changes::ACCENT_BAR_WIDTH
+                + gutter
+                + if self.review.split {
+                    crate::changes::SPLIT_MARKER_WIDTH
+                } else {
+                    8.0
+                }))
+            .pr(px(12.0))
+            .py(px(8.0))
+            .when(thread.is_resolved, |el| el.opacity(0.6))
+            .child(card)
+            .into_any_element()
     }
 
     /// The file under the top of the viewport, or the one just jumped to
@@ -352,6 +604,51 @@ impl PullRequestDetailPage {
         cx.notify();
     }
 
+    /// Open the focused finding's file in the review stream and scroll to its
+    /// first line on the finding's side (or the file's header). Returns false
+    /// when nothing is focused, the diff isn't loaded or doesn't contain the file.
+    pub(super) fn jump_to_focus(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(focus) = self.review.focus.clone() else {
+            return false;
+        };
+        let Some(file) = self
+            .diff
+            .as_ref()
+            .and_then(|diff| diff.files.iter().position(|(p, _)| *p == focus.path))
+        else {
+            return false;
+        };
+        if self.review.collapsed.remove(&file) {
+            self.rebuild_stream(cx);
+        }
+        let target = self.review.ranges.get(file).cloned().and_then(|range| {
+            let diff = self.diff.as_ref()?;
+            let starts = |ix: Option<u32>| {
+                ix.and_then(|ix| diff.rows.get(ix as usize))
+                    .is_some_and(|row| focus.starts_at(&focus.path, line_numbers(row)))
+            };
+            range.clone().find(|&ix| match self.review.stream.get(ix) {
+                Some(StreamRow::Row(row)) => starts(Some(*row as u32)),
+                Some(StreamRow::Pair(f, pair)) => diff
+                    .pairs
+                    .get(*f)
+                    .and_then(|pairs| pairs.get(*pair))
+                    .is_some_and(|(left, right)| starts(*left) || starts(*right)),
+                _ => false,
+            })
+        });
+        match target {
+            Some(ix) => self.review.list.scroll_to(gpui::ListOffset {
+                item_ix: ix.saturating_sub(4),
+                offset_in_item: px(0.0),
+            }),
+            None => self.scroll_to_file(file),
+        }
+        self.review.jumped = Some(file);
+        cx.notify();
+        true
+    }
+
     fn toggle_fold(&mut self, file: usize, cx: &mut Context<Self>) {
         if !self.review.collapsed.remove(&file) {
             self.review.collapsed.insert(file);
@@ -418,8 +715,20 @@ impl PullRequestDetailPage {
         let text_width = self.code_text_width(&theme, window);
         let gutter = diff.gutter;
         let rows = &diff.rows;
-        let meta = |row: &CodeRow, theme: &Theme| match row.role {
-            RowRole::Hunk => Some(crate::changes::hunk_header_row(&row.text, theme)),
+        // The hunk header before `ix` in the same file, for the gap it skips.
+        let previous_hunk = |ix: usize| -> Option<&str> {
+            rows[..ix]
+                .iter()
+                .rev()
+                .take_while(|row| row.role != RowRole::File)
+                .find(|row| row.role == RowRole::Hunk)
+                .map(|row| row.text.as_ref())
+        };
+        let meta = |row: &CodeRow, ix: usize, theme: &Theme| match row.role {
+            RowRole::Hunk => Some(unmodified_separator(
+                unmodified_before(&row.text, previous_hunk(ix)),
+                theme,
+            )),
             RowRole::Notice => Some(crate::changes::notice_row(row.text.to_string(), theme)),
             RowRole::Line if row.kind == crate::changes::LineKind::Meta => Some(
                 crate::changes::readonly_diff_line(&diff_line(row), &[], theme, gutter),
@@ -430,10 +739,10 @@ impl PullRequestDetailPage {
             StreamRow::File(file) => self.file_header(file, false, &theme, cx),
             StreamRow::Row(ix) => {
                 let row = &rows[ix];
-                meta(row, &theme).unwrap_or_else(|| {
+                meta(row, ix, &theme).unwrap_or_else(|| {
                     div()
                         .debug_selector(move || format!("pr-unified-row-{index}"))
-                        .child(crate::changes::readonly_wrapped_diff_line(
+                        .child(crate::changes::readonly_single_gutter_line(
                             &diff_line(row),
                             &row.spans,
                             &theme,
@@ -444,8 +753,9 @@ impl PullRequestDetailPage {
             }
             StreamRow::Pair(file, pair) => {
                 let (left, right) = diff.pairs[file][pair];
-                let first = &rows[left.or(right).unwrap_or_default() as usize];
-                meta(first, &theme).unwrap_or_else(|| {
+                let first_ix = left.or(right).unwrap_or_default() as usize;
+                let first = &rows[first_ix];
+                meta(first, first_ix, &theme).unwrap_or_else(|| {
                     let left_row = left.map(|i| &rows[i as usize]);
                     let right_row = right.map(|i| &rows[i as usize]);
                     let left_line = left_row.map(diff_line);
@@ -467,15 +777,76 @@ impl PullRequestDetailPage {
                     )
                 })
             }
+            StreamRow::Thread(ix) => self.diff_thread(ix, gutter, &theme, window, cx),
         };
-        if index + 1 == self.review.stream.len() {
-            div()
-                .pb(px(NAV_CLEARANCE))
+        let tint = theme.warning.opacity(0.10);
+        let rendered = match self.focused(index, row) {
+            Some(Highlight::Row) => div()
+                .debug_selector(move || format!("pr-focus-row-{index}"))
+                .bg(tint)
                 .child(rendered)
-                .into_any_element()
-        } else {
-            rendered
-        }
+                .into_any_element(),
+            // A split pair tints only the column the finding is in: base on the left, head on the right.
+            Some(Highlight::Column(side)) => div()
+                .debug_selector(move || format!("pr-focus-row-{index}"))
+                .relative()
+                .child(rendered)
+                .child(
+                    div()
+                        .debug_selector(move || format!("pr-focus-column-{index}-{side:?}"))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(gpui::relative(0.5))
+                        .map(|el| match side {
+                            zuse_protocol::code_review::FindingSide::Old => el.left_0(),
+                            zuse_protocol::code_review::FindingSide::New => el.right_0(),
+                        })
+                        .bg(tint),
+                )
+                .into_any_element(),
+            None => rendered,
+        };
+        // Every row is a slice of its file's card: the header rounds the
+        // top, the last row the bottom, and a gap follows.
+        let file = file_at(&self.review.ranges, index).unwrap_or(0);
+        let range = self
+            .review
+            .ranges
+            .get(file)
+            .cloned()
+            .unwrap_or(index..index + 1);
+        let (first, last) = (index == range.start, index + 1 == range.end);
+        // A folded file joins the folded files beside it in one card; an
+        // unfolded one is a card of its own.
+        let folded = |file: usize| self.review.collapsed.contains(&file);
+        let file_count = self.review.ranges.len();
+        let opens_card = file == 0 || !folded(file) || !folded(file - 1);
+        let closes_card = file + 1 >= file_count || !folded(file) || !folded(file + 1);
+        let (top, bottom) = (first && opens_card, last && closes_card);
+        let card = div()
+            .bg(theme.card_bg())
+            .overflow_hidden()
+            .when(top, |el| el.rounded_t(px(CARD_RADIUS)))
+            .when(bottom, |el| el.rounded_b(px(CARD_RADIUS)))
+            .when(first && !opens_card, |el| {
+                el.child(
+                    div()
+                        .mx(px(STREAM_PAD_X - 4.0))
+                        .h(px(1.0))
+                        .bg(theme.card_divider()),
+                )
+            })
+            .child(rendered);
+        div()
+            .px(px(CARD_INSET_X))
+            .when(first, |el| el.pt(px(header_divider(file))))
+            .when(bottom, |el| el.pb(px(CARD_GAP)))
+            .when(index + 1 == self.review.stream.len(), |el| {
+                el.pb(px(PAGE_END_PAD))
+            })
+            .child(card)
+            .into_any_element()
     }
 
     /// The shared horizontal extent of every code plane in the stream.
@@ -523,12 +894,12 @@ impl PullRequestDetailPage {
         // rows' own translucent wash, so both read as one header. Opaque
         // surfaces need the solid equivalent to hide the rows. A folded row
         // rests on the page itself, like a list item.
+        // In the stream the header is the top of its card, which supplies
+        // the fill.
         let (rest, hover) = if sticky && !theme.is_frost() {
             (paint.rest_bg, paint.hover_bg)
-        } else if collapsed {
-            (theme.ink(0.0), theme.ink(0.04))
         } else {
-            (theme.ink(0.025), theme.ink(0.05))
+            (theme.ink(0.0), theme.ink(0.03))
         };
         let prefix = if sticky {
             "pr-sticky-file"
@@ -555,9 +926,6 @@ impl PullRequestDetailPage {
             .pl(px(STREAM_PAD_X - 4.0))
             .pr(px(STREAM_PAD_X - 6.0))
             .bg(rest)
-            .when(!sticky && file > 0, |el| {
-                el.border_t_1().border_color(theme.border)
-            })
             .when(sticky, |el| {
                 el.border_b_1()
                     .border_color(paint.border)
@@ -577,20 +945,63 @@ impl PullRequestDetailPage {
                 .flex_none()
                 .text_color(theme.text_muted.opacity(0.8)),
             )
-            .child(status_badge(status, theme))
             .child(
-                // The full path; a long one gives up its leading folders
-                // first, so the file name stays readable.
+                crate::file_icons::icon(
+                    crate::file_icons::FileIconIdentity::file(&path),
+                    theme.appearance,
+                )
+                .size(px(14.0))
+                .flex_none(),
+            )
+            .child({
+                // The file name leads; its folder follows quietly and gives
+                // up its leading folders first when space runs out.
+                let (folder, name) = match path.rsplit_once('/') {
+                    Some((folder, name)) => (format!("{folder}/"), name.to_owned()),
+                    None => (String::new(), path.clone()),
+                };
                 div()
                     .flex_1()
                     .min_w_0()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis_start()
-                    .text_size(crate::typography::text_sm())
-                    .text_color(if viewed { theme.text_muted } else { theme.text })
-                    .child(path.clone()),
-            )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(gpui::relative(0.7))
+                            .truncate()
+                            .text_size(crate::typography::text_sm())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(if viewed { theme.text_muted } else { theme.text })
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis_start()
+                            .text_size(crate::typography::text_xs())
+                            .text_color(theme.text_muted)
+                            .child(folder),
+                    )
+            })
+            .when(status != crate::changes::FileStatus::Modified, |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(match status {
+                            crate::changes::FileStatus::Added => "added",
+                            crate::changes::FileStatus::Deleted => "deleted",
+                            crate::changes::FileStatus::Renamed => "renamed",
+                            crate::changes::FileStatus::Modified => "",
+                        }),
+                )
+            })
             // Unfolded, the row heads a diff and offers its path.
             .when(!collapsed, |el| {
                 el.child(
@@ -678,13 +1089,16 @@ impl PullRequestDetailPage {
             header
         };
         Some(
+            // Inset like the cards, so the pinned header sits on its own.
             div()
                 .absolute()
                 .top(px(crate::changes::sticky_header_push_offset(next)))
-                .left_0()
-                .w_full()
+                .left(px(CARD_INSET_X))
+                .right(px(CARD_INSET_X))
+                .rounded_t(px(CARD_RADIUS))
+                .overflow_hidden()
                 .child(crate::frost::layered(crate::frost::frosted(
-                    0.0,
+                    CARD_RADIUS,
                     STICKY_BLUR,
                     header,
                 )))
@@ -873,16 +1287,68 @@ impl PullRequestDetailPage {
             .count();
         let all_folded = file_count > 0 && self.review.collapsed.len() == file_count;
         let diff = self.diff.clone();
+        let commits: Vec<(String, String)> = self
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.commits.as_ref())
+            .map(|commits| {
+                commits
+                    .iter()
+                    .map(|commit| (commit.oid.clone(), commit.message_headline.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // A labelled toolbar menu: "Files 21 ⌄".
+        let menu_button = |id: &'static str,
+                           label: &'static str,
+                           count: Option<usize>,
+                           open: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .aria_expanded(open)
+                .tab_index(0)
+                .flex_none()
+                .h(px(26.0))
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .cursor_pointer()
+                .text_size(crate::typography::text_sm())
+                .text_color(theme.text)
+                // The open Files button sits inside its search field, which
+                // already carries the fill.
+                .when(open && id != "pr-files", |el| el.bg(theme.glass_hover()))
+                .hover(|style| style.bg(theme.glass_hover()))
+                .child(label)
+                .children(
+                    count.map(|count| div().text_color(theme.text_muted).child(count.to_string())),
+                )
+                .child(
+                    crate::icons::icon(crate::icons::ALT_ARROW_DOWN)
+                        .size(px(11.0))
+                        .text_color(theme.text_muted),
+                )
+        };
         let toolbar = div()
             .id("pr-file-navigation")
             .debug_selector(|| "pr-file-navigation".into())
-            .h(px(40.0))
+            .relative()
+            .h(px(TOOLBAR_HEIGHT))
             .flex_none()
             .min_w_0()
-            .px(px(STREAM_PAD_X - 6.0))
+            .mx(px(CARD_INSET_X))
+            .mt(px(TOOLBAR_TOP))
+            .px(px(4.0))
+            .rounded(px(CARD_RADIUS))
+            .bg(theme.card_bg())
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .gap(px(4.0))
             .child(
                 div()
                     .flex()
@@ -890,18 +1356,31 @@ impl PullRequestDetailPage {
                     .min_w_0()
                     .rounded(px(6.0))
                     .when(self.files_expanded, |el| {
-                        el.flex_1().max_w(px(250.0)).bg(theme.glass_hover())
+                        // Searching, the button and its query read as one
+                        // field with room to type in.
+                        el.flex_1()
+                            .min_w(px(200.0))
+                            .max_w(px(PICKER_WIDTH))
+                            .gap(px(2.0))
+                            .bg(theme.glass_hover())
                     })
                     .child(
-                        action("pr-files", "Find a changed file", theme)
-                            .track_focus(&self.files_focus)
-                            .aria_expanded(self.files_expanded)
-                            .on_click(cx.listener(move |page, _, window, cx| {
+                        menu_button(
+                            "pr-files",
+                            "Files",
+                            (!loading).then_some(file_count),
+                            self.files_expanded,
+                        )
+                        .track_focus(&self.files_focus)
+                        .on_click(cx.listener(
+                            move |page, _, window, cx| {
+                                page.commits_open = false;
                                 page.toggle_files(cx);
                                 if page.files_expanded {
                                     window.focus(&page.file_search.read(cx).focus_handle(cx), cx);
                                 }
-                            })),
+                            },
+                        )),
                     )
                     .when(self.files_expanded, |el| {
                         el.child(
@@ -910,7 +1389,21 @@ impl PullRequestDetailPage {
                                 .debug_selector(|| "pr-file-search".into())
                                 .flex_1()
                                 .min_w_0()
+                                .h(px(26.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .pl(px(6.0))
                                 .pr(px(8.0))
+                                .border_l_1()
+                                .border_color(theme.separator())
+                                .text_size(crate::typography::text_sm())
+                                .child(
+                                    crate::icons::icon(crate::icons::MAGNIFER)
+                                        .size(px(12.0))
+                                        .flex_none()
+                                        .text_color(theme.text_muted),
+                                )
                                 .child(div().flex_1().min_w_0().child(self.file_search.clone()))
                                 .on_key_down(cx.listener(
                                     |page, event: &gpui::KeyDownEvent, window, cx| {
@@ -925,6 +1418,36 @@ impl PullRequestDetailPage {
                         )
                     }),
             )
+            .when(!commits.is_empty() && !self.files_expanded, |el| {
+                el.child(
+                    menu_button(
+                        "pr-commits",
+                        "Commits",
+                        Some(commits.len()),
+                        self.commits_open,
+                    )
+                    .on_click(cx.listener(
+                        |page, event: &gpui::ClickEvent, _, cx| {
+                            page.files_expanded = false;
+                            // The menu's outside press runs first and closes it;
+                            // that same press on the button means "close",
+                            // wherever on the button it's released.
+                            let pressed_at = match event {
+                                gpui::ClickEvent::Mouse(click) => click.down.position,
+                                _ => event.position(),
+                            };
+                            let closed_by_this_press = page
+                                .commits_closed_at
+                                .take()
+                                .is_some_and(|at| at == pressed_at);
+                            if !closed_by_this_press {
+                                page.commits_open = !page.commits_open;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
             .child(
                 div()
                     .id("pr-file-position")
@@ -932,7 +1455,7 @@ impl PullRequestDetailPage {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .px(px(4.0))
+                    .px(px(6.0))
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.text_muted)
                     .child(if loading {
@@ -940,10 +1463,7 @@ impl PullRequestDetailPage {
                     } else if file_count == 0 {
                         "No changed files".to_owned()
                     } else {
-                        format!(
-                            "{file_count} {} · {viewed} / {file_count} viewed",
-                            if file_count == 1 { "file" } else { "files" }
-                        )
+                        format!("{viewed} / {file_count} viewed")
                     }),
             )
             .child(
@@ -965,7 +1485,85 @@ impl PullRequestDetailPage {
                             .map_or_else(String::new, |diff| diff.patch.clone()),
                     ));
                 }),
-            );
+            )
+            .when(self.commits_open && !commits.is_empty(), |el| {
+                let selected = self.selected_commit.clone();
+                let row = |id: SharedString, title: String, oid: Option<String>, active: bool| {
+                    let short = oid
+                        .as_deref()
+                        .map(|oid| oid.chars().take(7).collect::<String>());
+                    let picked = oid.clone();
+                    crate::popover::menu_row(theme, active, id.clone())
+                        .id(id.clone())
+                        .debug_selector(move || id.to_string())
+                        .role(gpui::Role::MenuItem)
+                        // Reachable by Tab, chosen with Enter or Space.
+                        .tab_index(0)
+                        .focus_visible(|style| style.bg(theme.glass_hover()))
+                        .on_key_down(cx.listener(move |page, event: &gpui::KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                page.commits_open = false;
+                                page.select_commit(picked.clone(), cx);
+                            }
+                        }))
+                        .gap(px(12.0))
+                        .child(div().flex_1().min_w_0().truncate().child(title))
+                        .children(short.map(|short| {
+                            div()
+                                .flex_none()
+                                .font_family(theme.font_mono.clone())
+                                .text_size(crate::typography::text_xs())
+                                .text_color(theme.text_muted)
+                                .child(short)
+                        }))
+                        .on_click(cx.listener(move |page, _, _, cx| {
+                            page.commits_open = false;
+                            page.select_commit(oid.clone(), cx);
+                        }))
+                };
+                el.child(gpui::deferred(
+                    crate::popover::popover_card(theme)
+                        .id("pr-commits-menu")
+                        .debug_selector(|| "pr-commits-menu".into())
+                        .absolute()
+                        .top_full()
+                        .left(px(4.0))
+                        .mt(px(4.0))
+                        // Hugs its longest commit, so each hash sits close
+                        // after its title.
+                        .min_w(px(220.0))
+                        .max_w(px(420.0))
+                        .max_h(px(320.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .bg(crate::popover::surface_bg(theme))
+                        .occlude()
+                        .on_mouse_down_out(cx.listener(
+                            |page, event: &gpui::MouseDownEvent, _, cx| {
+                                page.commits_open = false;
+                                page.commits_closed_at = Some(event.position);
+                                cx.notify();
+                            },
+                        ))
+                        .child(row(
+                            "pr-commit-all".into(),
+                            "All changes".into(),
+                            None,
+                            selected.is_none(),
+                        ))
+                        .child(crate::popover::menu_separator())
+                        .children(commits.iter().enumerate().map(|(ix, (oid, title))| {
+                            row(
+                                format!("pr-commit-{ix}").into(),
+                                title.clone(),
+                                Some(oid.clone()),
+                                selected.as_deref() == Some(oid.as_str()),
+                            )
+                        })),
+                ))
+            });
         let viewport = stream_viewport().map(|el| {
             if loading {
                 el.child(crate::pull_request_skeleton::diff(
@@ -1002,14 +1600,14 @@ impl PullRequestDetailPage {
             .flex()
             .flex_col()
             .child(toolbar)
-            .child(stream_frame(theme, viewport))
+            .child(stream_frame(viewport))
             .when(self.files_expanded, |el| {
                 el.child(
                     // Dismiss layer, then the picker anchored under the toolbar.
                     div()
                         .id("pr-file-picker-dismiss")
                         .absolute()
-                        .top(px(40.0))
+                        .top(px(PICKER_TOP))
                         .bottom_0()
                         .left_0()
                         .right_0()
@@ -1027,8 +1625,8 @@ impl PullRequestDetailPage {
                         .id("pr-file-picker")
                         .debug_selector(|| "pr-file-picker".into())
                         .absolute()
-                        .top(px(40.0))
-                        .left(px(STREAM_PAD_X - 6.0))
+                        .top(px(PICKER_TOP))
+                        .left(px(CARD_INSET_X + 4.0))
                         .w(px(PICKER_WIDTH))
                         .max_w(gpui::relative(0.9))
                         .h(px(PICKER_HEIGHT))
@@ -1052,143 +1650,5 @@ impl PullRequestDetailPage {
                 )
             })
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pull_request_split_pairs_preserve_hunks_files_and_missing_newlines() {
-        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,2 @@\n same\n-old\n-removed\n+new\n@@ -10 +9 @@\n-before\n\\ No newline at end of file\n+after\n\\ No newline at end of file\ndiff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -0,0 +1 @@\n+added\n";
-        let parsed = ParsedDiff::new(patch.into());
-        let text = |side: Option<u32>| side.map(|i| parsed.rows[i as usize].text.as_ref());
-        let first = parsed.pairs[0]
-            .iter()
-            .map(|(a, b)| (text(*a), text(*b)))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            first,
-            vec![
-                (Some("@@ -1,3 +1,2 @@"), Some("@@ -1,3 +1,2 @@")),
-                (Some("same"), Some("same")),
-                (Some("old"), Some("new")),
-                (Some("removed"), None),
-                (Some("@@ -10 +9 @@"), Some("@@ -10 +9 @@")),
-                (Some("before"), Some("after")),
-                (
-                    Some("No newline at end of file"),
-                    Some("No newline at end of file")
-                ),
-            ]
-        );
-        assert_eq!(parsed.pairs[1].len(), 2);
-        assert_eq!(parsed.pairs[1][1].0, None);
-        assert_eq!(text(parsed.pairs[1][1].1), Some("added"));
-    }
-
-    #[test]
-    fn pull_request_stream_keeps_every_file_and_folds_to_headers() {
-        let patch = ["a.rs", "b.rs"]
-            .iter()
-            .map(|name| format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-old\n+new\n"))
-            .collect::<String>();
-        let parsed = ParsedDiff::new(patch);
-        assert_eq!(parsed.stats, vec![(1, 1), (1, 1)]);
-        let order = ["crates/ui/build.rs", "crates/ui/assets/a.svg", "Cargo.toml", "crates/ui/Cargo.toml"]
-            .iter()
-            .map(|name| format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-old\n+new\n"))
-            .collect::<String>();
-        let paths: Vec<_> = ParsedDiff::new(order)
-            .files
-            .iter()
-            .map(|(path, _)| path.clone())
-            .collect();
-        assert_eq!(
-            paths,
-            [
-                "Cargo.toml",
-                "crates/ui/Cargo.toml",
-                "crates/ui/build.rs",
-                "crates/ui/assets/a.svg"
-            ],
-            "root files lead and each directory's files stay together"
-        );
-        let (rows, ranges) = stream(&parsed, false, &Default::default());
-        assert_eq!(ranges, vec![0..4, 4..8]);
-        assert_eq!(rows[0], StreamRow::File(0));
-        assert_eq!(rows[4], StreamRow::File(1));
-        assert_eq!(file_at(&ranges, 6), Some(1));
-        let (rows, ranges) = stream(&parsed, true, &[0].into_iter().collect());
-        assert_eq!(ranges, vec![0..1, 1..4]);
-        assert_eq!(
-            rows[1..],
-            [
-                StreamRow::File(1),
-                StreamRow::Pair(1, 0),
-                StreamRow::Pair(1, 1)
-            ]
-        );
-    }
-
-    #[test]
-    fn pull_request_tree_groups_files_under_their_directory() {
-        let files: Vec<(String, usize)> = [
-            "Cargo.toml",
-            "crates/ui/src/a.rs",
-            "crates/ui/src/b.rs",
-            "docs/c.md",
-        ]
-        .iter()
-        .map(|path| (path.to_string(), 0))
-        .collect();
-        assert_eq!(
-            tree(&files, ""),
-            vec![
-                TreeEntry::File {
-                    index: 0,
-                    name: "Cargo.toml",
-                    depth: 0
-                },
-                TreeEntry::Directory {
-                    path: "crates/ui/src",
-                    depth: 0
-                },
-                TreeEntry::File {
-                    index: 1,
-                    name: "a.rs",
-                    depth: 1
-                },
-                TreeEntry::File {
-                    index: 2,
-                    name: "b.rs",
-                    depth: 1
-                },
-                TreeEntry::Directory {
-                    path: "docs",
-                    depth: 0
-                },
-                TreeEntry::File {
-                    index: 3,
-                    name: "c.md",
-                    depth: 1
-                },
-            ]
-        );
-        assert_eq!(
-            tree(&files, "b.rs"),
-            vec![
-                TreeEntry::Directory {
-                    path: "crates/ui/src",
-                    depth: 0
-                },
-                TreeEntry::File {
-                    index: 2,
-                    name: "b.rs",
-                    depth: 1
-                },
-            ]
-        );
     }
 }

@@ -1,7 +1,8 @@
 import { frameId } from "@/features/connection/multi/model";
 // Local view state: what is open, not what exists. Persisted preferences live here too.
 import { createEffect, createRoot, createSignal, createStore } from "solid-js";
-import { zapperForChat } from "./zappers";
+import { hiddenZapperChat, zapperForChat } from "./zappers";
+import { experimentScope, zappersEnabled } from "./experiments";
 
 export type Route =
   | { kind: "chat" }
@@ -24,6 +25,8 @@ export interface Preferences {
   sidebarOpen: boolean;
   collapsedProjects: string[];
   rightPanelWidth: number;
+  /** Set once the user drags the panel seam, so opening the panel restores that width instead of re-splitting. */
+  rightPanelSized?: boolean;
   language: string;
   /** New-chat defaults (Settings → Default models). Null model follows the composer's own choice. */
   defaultPermissionMode: "approval-required" | "auto" | "full-access";
@@ -111,6 +114,16 @@ export function setSidebarVisible(open: boolean) {
 }
 
 createRoot(() => {
+  createEffect(() => {
+    if (!experimentScope() || zappersEnabled()) return false;
+    return hiddenZapperChat(view.selectedChatId) || view.route.kind === "zappers" || view.route.kind === "newZapper";
+  }, blocked => {
+    if (blocked) setView(draft => {
+      draft.selectedChatId = null;
+      draft.rightPanel = null;
+      if (draft.route.kind === "zappers" || draft.route.kind === "newZapper") draft.route = { kind: "chat" };
+    });
+  });
   createEffect(() => view.route.kind === "chat" ? zapperForChat(view.selectedChatId)?.id : undefined, id => {
     if (id) setView(draft => { draft.route = { kind: "zappers", zapperId: id }; });
   });
@@ -134,10 +147,12 @@ createRoot(() => {
 });
 
 export function openChat(chatId: string | null) {
+  if (hiddenZapperChat(chatId)) return;
   const owner = zapperForChat(chatId);
   setView(draft => { draft.selectedChatId = chatId; draft.route = owner ? { kind: "zappers", zapperId: owner.id } : { kind: "chat" }; });
 }
 export function navigate(route: Route) {
+  if ((route.kind === "zappers" || route.kind === "newZapper") && !zappersEnabled()) return;
   if (route.kind === "chat") {
     const owner = zapperForChat(view.selectedChatId);
     if (owner) route = { kind: "zappers", zapperId: owner.id };

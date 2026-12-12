@@ -65,6 +65,75 @@ pub(crate) async fn download(
     Ok(contents)
 }
 
+/// The versioned recipe can deliver text files and has a bounded file list.
+pub fn workspace_recipe_supports(entry: CatalogEntry) -> bool {
+    entry.package.files.len() <= 17
+        && entry
+            .package
+            .files
+            .iter()
+            .all(|file| !file.executable && file.bytes <= 64 * 1024)
+}
+
+pub async fn add_to_workspace_recipe(
+    entry: CatalogEntry,
+    recipe: &mut zuse_protocol::cloud_computers::MachineRecipe,
+) -> Result<(), String> {
+    use zuse_protocol::cloud_computers::{MachineFile, MachineSkill};
+    if !workspace_recipe_supports(entry) {
+        return Err(
+            "This package exceeds the workspace recipe’s file or executable limits.".into(),
+        );
+    }
+    let files = download(entry).await?;
+    let mut additions = Vec::new();
+    let mut instructions = None;
+    for (file, bytes) in files {
+        let content = String::from_utf8(bytes)
+            .map_err(|_| "This skill contains a file the workspace recipe cannot store.")?;
+        if file.path == "SKILL.md" {
+            instructions = Some(content);
+        } else {
+            for root in [".agents/skills", ".claude/skills"] {
+                additions.push(MachineFile {
+                    path: format!("{root}/{}/{}", entry.package.name, file.path),
+                    content: content.clone(),
+                });
+            }
+        }
+    }
+    let skill = MachineSkill {
+        name: entry.package.name.clone(),
+        content: instructions.ok_or("This catalog skill is missing its instructions.")?,
+    };
+    let existing = recipe
+        .skills
+        .iter()
+        .find(|existing| existing.name == skill.name);
+    if let Some(existing) = existing {
+        if existing == &skill && additions.iter().all(|file| recipe.files.contains(file)) {
+            return Ok(());
+        }
+        return Err("A different skill already uses this name in the workspace recipe.".into());
+    }
+    if additions.iter().any(|file| {
+        recipe
+            .files
+            .iter()
+            .any(|existing| existing.path.trim_start_matches("./") == file.path)
+    }) {
+        return Err("A workspace recipe file already uses a path from this skill.".into());
+    }
+    let mut updated = recipe.clone();
+    updated.skills.push(skill);
+    updated.files.extend(additions);
+    updated
+        .validate()
+        .map_err(|_| "This skill exceeds the workspace recipe’s remaining capacity.".to_owned())?;
+    *recipe = updated;
+    Ok(())
+}
+
 async fn fetch_file(
     client: &reqwest::Client,
     entry: CatalogEntry,

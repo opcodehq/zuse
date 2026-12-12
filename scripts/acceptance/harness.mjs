@@ -15,11 +15,15 @@ export function artifact(name, value) {
 }
 export function rpc(socket) {
   let next = 1;
+  let profileBinding;
   const pending = new Map();
   socket.addEventListener('message', event => {
     const frame = JSON.parse(event.data);
     const call = pending.get(frame.id);
     if (!call) return;
+    if (['EngineInfo','LocalDevice','SelectOrg'].includes(call.method) && frame.ok) {
+      profileBinding = frame.ok.profileBinding ?? frame.ok.capabilities?.find(cap=>cap.startsWith('workspace-runtime-binding:'))?.slice('workspace-runtime-binding:'.length) ?? profileBinding;
+    }
     if (frame.err || Object.hasOwn(frame, 'ok') || Object.hasOwn(frame, 'item')) {
       pending.delete(frame.id); clearTimeout(call.timer);
       if (frame.err) call.reject(new Error(String(frame.err)));
@@ -36,8 +40,9 @@ export function rpc(socket) {
   return (method, params = {}) => new Promise((resolve, reject) => {
     const id = next++;
     const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} timed out`)); }, 30000);
-    pending.set(id, {resolve, reject, timer});
-    socket.send(JSON.stringify({id, method, params}));
+    pending.set(id, {resolve, reject, timer, method});
+    const scoped = profileBinding && !['EngineInfo','LocalDevice'].includes(method) ? {...params,_zuseProfile:profileBinding} : params;
+    socket.send(JSON.stringify({id, method, params:scoped}));
   });
 }
 export async function engine(prefix, options = {}) {

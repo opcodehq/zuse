@@ -32,6 +32,7 @@ for _, kind in
 		"toggle",
 		"slider",
 		"link",
+		"image",
 	}
 do
 	ui[kind] = constructor(kind)

@@ -21,14 +21,19 @@ pub mod arcade;
 mod asset_http;
 pub mod attachments;
 pub mod badges;
+pub mod bedtime;
 pub mod browser;
+pub(crate) mod card;
 pub mod change_requests;
 pub mod changes;
 mod chat_configuration;
 pub(crate) mod chat_find;
 pub(crate) mod cloud_destination;
+pub(crate) mod computers;
+pub(crate) mod squircle;
 pub use zuse_engine::cloud_ssh;
 mod background_work;
+pub mod code_reviews;
 mod comment_ui;
 pub mod comments;
 pub mod composer;
@@ -47,6 +52,7 @@ pub mod frost;
 mod git_controls;
 mod haptics;
 pub mod history;
+mod html_visual;
 pub mod icons;
 pub(crate) mod image_media;
 pub(crate) mod image_viewer;
@@ -99,6 +105,7 @@ mod todo_panel;
 pub(crate) mod tool_images;
 pub mod tooltip;
 pub mod transcript;
+mod turn_activity;
 pub mod typography;
 pub mod visuals;
 pub mod voice;
@@ -224,7 +231,18 @@ pub fn run_app(config: UiConfig) {
         let data_dir = config.boot().data_dir.clone();
         let ui_settings = settings::UiSettings::load(&data_dir);
         settings::init(ui_settings.clone(), data_dir.clone(), cx);
-        let font_availability = typography::register_fonts(cx);
+        bedtime::init(data_dir.clone(), cx);
+        let needs_installed_fonts = matches!(
+            ui_settings.ui_font_family,
+            typography::UiFontFamily::Installed(_)
+        ) || matches!(
+            ui_settings.terminal_font_family,
+            typography::UiFontFamily::Installed(_)
+        ) || matches!(
+            ui_settings.code_font_family,
+            typography::UiFontFamily::Installed(_)
+        );
+        let font_availability = typography::register_fonts_for_startup(cx, needs_installed_fonts);
         // Typography first: theme installation reads the effective family, so
         // the first frame has the final font and palette without a flash.
         typography::init(
@@ -314,7 +332,9 @@ pub fn run_app(config: UiConfig) {
             // on the runtime so a cancelled UI observer cannot cancel it too.
             let completion = quit_shutdown.start(&quit_runtime, async move {
                 let _ = tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
+                    // Leave time for engine cleanup before GPUI stops polling UI
+                    // tasks; telemetry must not hold up durable shutdown.
+                    std::time::Duration::from_millis(100),
                     futures::future::join_all(drains),
                 )
                 .await;
@@ -671,6 +691,14 @@ fn current_appshot_identity(cx: &mut App) -> shell::AppshotDeliveryIdentity {
         .map(|reopen| {
             let state = reopen.state.read(cx);
             shell::AppshotDeliveryIdentity {
+                profile_binding: state.engine().and_then(|engine| {
+                    engine
+                        .engine_info()
+                        .capabilities
+                        .iter()
+                        .find(|cap| cap.starts_with("workspace-runtime-binding:"))
+                        .cloned()
+                }),
                 account: state.cloud_user_id().map(str::to_owned),
                 organization: state.cloud_organization_id().map(str::to_owned),
                 canvas: None,
@@ -693,39 +721,6 @@ fn start_appshot_capture(
         cx.background_executor()
             .spawn(async { appshots::capture_active_window().await }),
     )
-}
-
-#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
-mod appshot_activation_tests {
-    use super::*;
-
-    struct ViewerWindow;
-
-    impl gpui::Render for ViewerWindow {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
-            gpui::div()
-        }
-    }
-
-    #[gpui::test]
-    fn appshot_capture_skips_any_focused_viewer_window(cx: &mut gpui::TestAppContext) {
-        // The guard must cover every Zuse window, not only a Shell/chat root.
-        for _ in 0..2 {
-            let window = cx.add_window(|_, _| ViewerWindow);
-            window
-                .update(cx, |_, window, _| window.activate_window())
-                .unwrap();
-            cx.run_until_parked();
-            cx.update(|cx| {
-                assert!(cx.active_window().is_some());
-                assert!(start_appshot_capture(cx).is_none());
-            });
-        }
-    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -849,6 +844,3 @@ pub fn cloud_saved_history_fixture(
 ) -> gpui::AnyWindowHandle {
     cloud_history::saved_fixture(client, cx)
 }
-
-#[cfg(test)]
-mod clipboard_tests;

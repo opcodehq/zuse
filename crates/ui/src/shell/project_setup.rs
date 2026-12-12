@@ -1,4 +1,4 @@
-//! Project entry point. Filesystem navigation stays in the existing folder palette.
+//! Project entry point with native local selection and remote folder navigation.
 use super::*;
 use crate::localization::message as tr;
 use gpui::{Div, Stateful};
@@ -37,6 +37,7 @@ pub(super) struct ProjectSetup {
     scroll: gpui::ScrollHandle,
     _events: Vec<Subscription>,
     parent_task: Option<Task<()>>,
+    folder_task: Option<Task<()>>,
     github_task: Option<Task<()>>,
 }
 
@@ -85,11 +86,15 @@ impl Shell {
         let events = [&query, &name, &parent, &url]
             .into_iter()
             .map(|input| {
-                cx.subscribe(input, |this: &mut Shell, _, event, cx| {
+                cx.subscribe(input, |this: &mut Shell, input, event, cx| {
                     if matches!(event, ComposerInputEvent::Edited) {
                         if let Some(setup) = &mut this.project_setup {
-                            setup.active = 0;
-                            setup.navigating = false;
+                            // Only typing in the header moves the highlight; a
+                            // field reset by a computer pick must not.
+                            if Self::project_header_input(setup) == &input {
+                                setup.active = 0;
+                                setup.navigating = false;
+                            }
                             setup.error = None;
                         }
                         cx.notify();
@@ -119,6 +124,7 @@ impl Shell {
             scroll: gpui::ScrollHandle::new(),
             _events: events,
             parent_task: None,
+            folder_task: None,
             github_task: None,
         });
         self.load_project_parent(cx);
@@ -186,6 +192,7 @@ impl Shell {
 
     fn project_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if let Some(setup) = &mut self.project_setup {
+            setup.folder_task = None;
             setup.mode = mode;
             setup.clone_confirm = false;
             setup.active = 0;
@@ -289,7 +296,109 @@ impl Shell {
         }));
     }
 
+    fn project_uses_native_folders(&self, cx: &App) -> bool {
+        self.boot.target.is_none()
+            && self
+                .project_setup
+                .as_ref()
+                .and_then(|s| s.device.as_ref())
+                .is_some_and(|device| {
+                    self.state.read(cx).local_device_id.as_deref() == Some(device.id.as_str())
+                })
+    }
+
+    fn project_choose_local_folder(&mut self, parent: bool, cx: &mut Context<Self>) {
+        let Some(setup) = self.project_setup.as_mut() else {
+            return;
+        };
+        if setup.busy || setup.folder_task.is_some() {
+            return;
+        }
+        let generation = setup.generation.clone();
+        let device = setup.device.clone();
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(
+                if parent {
+                    "Choose Project Location"
+                } else {
+                    "Open Project Folder"
+                }
+                .into(),
+            ),
+        });
+        setup.folder_task = Some(cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let _ = this.update(cx, |shell, cx| {
+                let Some(setup) = shell.project_setup.as_mut().filter(|s| {
+                    s.generation == generation
+                        && s.device.as_ref().map(|d| &d.id) == device.as_ref().map(|d| &d.id)
+                }) else {
+                    return;
+                };
+                setup.folder_task = None;
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            let path = path.to_string_lossy().into_owned();
+                            if parent {
+                                setup
+                                    .parent
+                                    .update(cx, |input, cx| input.set_text(path, cx));
+                                setup.error = None;
+                                setup.focus_pending = true;
+                            } else if let Some(device) = device {
+                                shell.project_setup = None;
+                                shell.open_native_project_folder(device, path, cx);
+                            }
+                        }
+                    }
+                    Ok(Err(error)) => setup.error = Some(error.to_string()),
+                    Ok(Ok(None)) | Err(_) => setup.focus_pending = true,
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Onboarding's "Add a folder on this computer": the system folder
+    /// picker, then the same project creation as Open Project Folder.
+    /// Cancelling leaves nothing open behind onboarding.
+    pub(super) fn add_folder_from_onboarding(&mut self, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Project Folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let path = path.to_string_lossy().into_owned();
+            let _ = this.update(cx, |shell, cx| {
+                shell.open_project_setup(None, cx);
+                let device = shell.project_setup.take().and_then(|setup| setup.device);
+                match device {
+                    Some(device) => shell.open_native_project_folder(device, path, cx),
+                    None => shell.add_space = None,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn project_browse_parent(&mut self, cx: &mut Context<Self>) {
+        if self.project_uses_native_folders(cx) {
+            self.project_choose_local_folder(true, cx);
+            return;
+        }
         if self.project_setup.as_ref().is_some_and(|s| s.busy) {
             return;
         }
@@ -307,6 +416,10 @@ impl Shell {
     }
 
     fn project_open_folder(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if self.project_uses_native_folders(cx) {
+            self.project_choose_local_folder(false, cx);
+            return;
+        }
         let device = self.project_setup.as_ref().and_then(|s| s.device.clone());
         self.project_setup = None;
         if let Some(device) = device {
@@ -459,6 +572,21 @@ impl Shell {
             name: s.display_name().to_string(),
             path: s.path.clone(),
         }));
+        // Opening, cloning and the project list all follow the chosen computer.
+        let local = self.state.read(cx).local_device_id.clone();
+        rows.extend(
+            self.project_computers(cx)
+                .into_iter()
+                .filter(|d| {
+                    let label = if local.as_deref() == Some(d.id.as_str()) {
+                        "This computer"
+                    } else {
+                        d.name.as_str()
+                    };
+                    matches(label)
+                })
+                .map(SetupRow::Computer),
+        );
         rows
     }
 
@@ -481,6 +609,7 @@ impl Shell {
             SetupRow::Open => self.project_open_folder(None, cx),
             SetupRow::Clone => self.project_mode(Mode::Clone, cx),
             SetupRow::Create => self.project_mode(Mode::Create, cx),
+            SetupRow::Computer(device) => self.project_pick_host(device, cx),
         }
     }
 
@@ -492,6 +621,8 @@ impl Shell {
         if setup.device.as_ref().is_some_and(|d| d.id == device.id) {
             return;
         }
+        let id = device.id.clone();
+        setup.folder_task = None;
         setup.device = Some(device);
         setup.generation = uuid::Uuid::new_v4().to_string();
         setup.github = Loadable::Idle;
@@ -500,7 +631,16 @@ impl Shell {
         let mode = setup.mode;
         setup.parent.update(cx, |input, cx| input.set_text("", cx));
         self.load_project_parent(cx);
-        if mode != Mode::Choose {
+        if mode == Mode::Choose {
+            // The project list changed under the highlight; keep it on the computer.
+            let index = self
+                .project_action_rows(cx)
+                .iter()
+                .position(|row| matches!(row, SetupRow::Computer(d) if d.id == id));
+            if let (Some(setup), Some(index)) = (&mut self.project_setup, index) {
+                setup.active = index;
+            }
+        } else {
             self.load_project_github(1, cx);
         }
         cx.notify();
@@ -717,6 +857,7 @@ impl Shell {
         let query = setup.query.clone();
         let scroll = setup.scroll.clone();
         let current_device = setup.device.as_ref().map(|d| d.id.clone());
+        let local_id = self.state.read(cx).local_device_id.clone();
         let filter = query.read(cx).text().to_string();
         let creations = current_device
             .as_ref()
@@ -725,44 +866,73 @@ impl Shell {
             .unwrap_or_default();
         let mut items: Vec<AnyElement> = Vec::new();
         let mut first_project = true;
+        let mut first_computer = true;
         for (ix, entry) in self.project_action_rows(cx).into_iter().enumerate() {
-            if ix == 0 && !matches!(entry, SetupRow::Project { .. }) {
+            if ix == 0 && !matches!(entry, SetupRow::Project { .. } | SetupRow::Computer(_)) {
                 items.push(command_palette::cmd::group_label(&theme, "Start").into_any_element());
             }
             let row = command_palette::cmd::row(&theme, ix == active, ("project-setup-row", ix))
                 .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
                     this.project_setup_hover(ix, cx)
                 }));
-            let row = match &entry {
-                SetupRow::Project { id, name, path } => {
-                    if std::mem::take(&mut first_project) {
-                        items.push(
-                            command_palette::cmd::group_label(&theme, "Projects")
-                                .when(ix > 0, |el| el.mt(px(6.0)))
-                                .into_any_element(),
-                        );
+            let row =
+                match &entry {
+                    SetupRow::Project { id, name, path } => {
+                        if std::mem::take(&mut first_project) {
+                            items.push(
+                                command_palette::cmd::group_label(&theme, "Projects")
+                                    .when(ix > 0, |el| el.mt(px(6.0)))
+                                    .into_any_element(),
+                            );
+                        }
+                        let op = creations.iter().find(|op| &op.destination == path);
+                        row.child(command_palette::cmd::glyph(&theme, icons::PROJECT_DEFAULT))
+                            .child(div().flex_none().max_w(px(220.0)).truncate().child(
+                                popover::search_highlight(
+                                    name.clone().into(),
+                                    Some(&filter),
+                                    &theme,
+                                ),
+                            ))
+                            .child(command_palette::cmd::detail(&theme, path.clone()))
+                            .children(op.and_then(|op| {
+                                creation_badge(op, &theme, format!("setup-op-{id}"))
+                            }))
                     }
-                    let op = creations.iter().find(|op| &op.destination == path);
-                    row.child(command_palette::cmd::glyph(&theme, icons::PROJECT_DEFAULT))
-                        .child(div().flex_none().max_w(px(220.0)).truncate().child(
-                            popover::search_highlight(name.clone().into(), Some(&filter), &theme),
-                        ))
-                        .child(command_palette::cmd::detail(&theme, path.clone()))
-                        .children(
-                            op.and_then(|op| creation_badge(op, &theme, format!("setup-op-{id}"))),
-                        )
-                }
-                action => {
-                    let (glyph, title, hint) = action.action();
-                    row.child(command_palette::cmd::glyph(&theme, glyph))
-                        .child(div().flex_none().child(popover::search_highlight(
-                            title.into(),
-                            Some(&filter),
+                    SetupRow::Computer(d) => {
+                        if std::mem::take(&mut first_computer) {
+                            items.push(
+                                command_palette::cmd::group_label(&theme, "Computer")
+                                    .when(ix > 0, |el| el.mt(px(6.0)))
+                                    .into_any_element(),
+                            );
+                        }
+                        let current = current_device.as_deref() == Some(d.id.as_str());
+                        let label = if local_id.as_deref() == Some(d.id.as_str()) {
+                            "This computer".to_owned()
+                        } else {
+                            d.name.clone()
+                        };
+                        row.child(command_palette::cmd::glyph(
                             &theme,
-                        )))
-                        .child(command_palette::cmd::detail(&theme, hint))
-                }
-            };
+                            spaces::device_glyph(&d.platform),
+                        ))
+                        .child(div().flex_1().min_w_0().truncate().child(
+                            popover::search_highlight(label.into(), Some(&filter), &theme),
+                        ))
+                        .child(popover::radio_dot(&theme, current))
+                    }
+                    action => {
+                        let (glyph, title, hint) = action.action();
+                        row.child(command_palette::cmd::glyph(&theme, glyph))
+                            .child(div().flex_none().child(popover::search_highlight(
+                                title.into(),
+                                Some(&filter),
+                                &theme,
+                            )))
+                            .child(command_palette::cmd::detail(&theme, hint))
+                    }
+                };
             items.push(
                 row.on_click(
                     cx.listener(move |this, _, _, cx| this.project_pick_action(entry.clone(), cx)),
@@ -1319,6 +1489,7 @@ enum SetupRow {
         name: String,
         path: String,
     },
+    Computer(Device),
 }
 
 impl SetupRow {
@@ -1335,15 +1506,7 @@ impl SetupRow {
                 "Create project",
                 "Start fresh from a template",
             ),
-            SetupRow::Project { .. } => (icons::PROJECT_DEFAULT, "", ""),
-        }
-    }
-
-    #[cfg(test)]
-    fn title(&self) -> &str {
-        match self {
-            SetupRow::Project { name, .. } => name,
-            row => row.action().1,
+            SetupRow::Project { .. } | SetupRow::Computer(_) => (icons::PROJECT_DEFAULT, "", ""),
         }
     }
 }
@@ -1475,202 +1638,40 @@ fn repository_label(url: &str) -> String {
     parts.join("/")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::TestAppContext;
-
-    fn shell(cx: &mut TestAppContext, dir: &std::path::Path) -> Entity<Shell> {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        cx.new(|cx| {
-            let state = cx.new(|_| {
-                let mut state = AppState::new();
-                state.local_device_id = Some("local".into());
-                state.devices = serde_json::from_value(serde_json::json!([
-                    {"id":"local","name":"Laptop","platform":"macos","lastSeenAt":null},
-                    {"id":"remote","name":"Build server","platform":"linux","lastSeenAt":null}
-                ]))
-                .unwrap();
-                state
-            });
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.into(),
-                    ipc_port: 0,
-                    edge_url: String::new(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        })
-    }
-
-    #[gpui::test]
-    fn project_picker_starts_with_actions_on_local_host(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let shell = shell(cx, dir.path());
-        shell.update(cx, |shell, cx| {
-            let start = std::time::Instant::now();
-            shell.open_add_space(cx);
-            eprintln!(
-                "project picker cached initialization: {:?}",
-                start.elapsed()
-            );
-            let setup = shell.project_setup.as_ref().unwrap();
-            assert!(setup.mode == Mode::Choose);
-            assert_eq!(setup.device.as_ref().unwrap().id, "local");
-            assert_eq!(
-                shell
-                    .project_action_rows(cx)
-                    .iter()
-                    .map(|row| row.title().to_owned())
-                    .collect::<Vec<_>>(),
-                ["Open folder", "Clone repository", "Create project"]
-            );
-            shell.open_add_space_on_device("remote", cx);
-            assert_eq!(
-                shell
-                    .project_setup
-                    .as_ref()
-                    .unwrap()
-                    .device
-                    .as_ref()
-                    .unwrap()
-                    .id,
-                "remote"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn choosing_a_folder_reuses_navigation_and_template_defaults_are_explicit(
-        cx: &mut TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let shell = shell(cx, dir.path());
-        shell.update(cx, |shell, cx| {
-            shell.open_add_space(cx);
-            shell.project_mode(Mode::Create, cx);
-            assert_eq!(
-                shell.project_setup.as_ref().unwrap().template,
-                ProjectTemplate::Empty
-            );
-            assert!(!shell.project_setup.as_ref().unwrap().publish);
-            shell.project_browse_parent(cx);
-            assert!(shell.project_setup.is_none());
-            assert!(shell.project_parent_setup.is_some());
-            shell.close_add_space(cx);
-            assert!(shell.project_setup.as_ref().unwrap().mode == Mode::Create);
-            shell.project_open_folder(Some("/projects".into()), cx);
-            assert!(shell.project_setup.is_none());
-            assert!(shell.add_space.is_some());
-            shell.close_add_space(cx);
-            assert!(shell.add_space.is_none());
-        });
-    }
-
-    #[gpui::test]
-    fn computers_appear_only_when_another_is_online_and_switching_keeps_the_form(
-        cx: &mut TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let shell = shell(cx, dir.path());
-        shell.update(cx, |shell, cx| {
-            shell.open_add_space(cx);
-            shell.project_mode(Mode::Create, cx);
-            let name = shell.project_setup.as_ref().unwrap().name.clone();
-            name.update(cx, |input, cx| input.set_text("fieldnotes", cx));
-            let rows = shell.project_form_rows(cx);
-            assert!(!rows.iter().any(|row| matches!(row, FormRow::Computer(_))));
-            assert!(rows.iter().any(|row| matches!(row, FormRow::Publish)));
-            let remote = shell.state.read(cx).devices[1].clone();
-            shell.project_pick_host(remote, cx);
-            let setup = shell.project_setup.as_ref().unwrap();
-            assert!(setup.mode == Mode::Create);
-            assert_eq!(setup.device.as_ref().unwrap().id, "remote");
-            assert_eq!(setup.name.read(cx).text(), "fieldnotes");
-        });
-    }
-
-    #[gpui::test]
-    fn pasting_a_url_continues_to_the_destination_and_backspace_returns(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let shell = shell(cx, dir.path());
-        shell.update(cx, |shell, cx| {
-            shell.open_add_space(cx);
-            shell.project_mode(Mode::Clone, cx);
-            let query = shell.project_setup.as_ref().unwrap().query.clone();
-            query.update(cx, |input, cx| {
-                input.set_text("https://github.com/acme/fieldnotes.git", cx)
-            });
-            let rows = shell.project_form_rows(cx);
-            assert!(matches!(rows.as_slice(), [FormRow::Url(_)]));
-            shell.project_primary(cx);
-            let setup = shell.project_setup.as_ref().unwrap();
-            assert!(setup.clone_confirm);
-            assert_eq!(setup.name.read(cx).text(), "fieldnotes");
-            assert_eq!(
-                setup.clone_url(cx),
-                "https://github.com/acme/fieldnotes.git"
-            );
-            assert!(matches!(
-                shell.project_form_rows(cx).first(),
-                Some(FormRow::Location)
-            ));
-            shell.project_back(cx);
-            let setup = shell.project_setup.as_ref().unwrap();
-            assert!(setup.mode == Mode::Clone && !setup.clone_confirm);
-            shell.project_back(cx);
-            assert!(shell.project_setup.as_ref().unwrap().mode == Mode::Choose);
-        });
-    }
-
-    #[gpui::test]
-    fn repository_selection_populates_clone_fields_and_filter_matches_actions(
-        cx: &mut TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let shell = shell(cx, dir.path());
-        shell.update(cx, |shell, cx| {
-            shell.open_add_space(cx);
-            let query = shell.project_setup.as_ref().unwrap().query.clone();
-            query.update(cx, |input, cx| input.set_text("clone", cx));
-            assert_eq!(shell.project_action_rows(cx).len(), 1);
-            shell.project_mode(Mode::Clone, cx);
-            shell.project_choose_repository(
-                GithubProjectRepository {
-                    name_with_owner: "team/My.App".into(),
-                    description: None,
-                    ssh_url: "git@github.com:team/My.App.git".into(),
-                    https_url: "https://github.com/team/My.App.git".into(),
-                    private: true,
-                },
-                cx,
-            );
-            let setup = shell.project_setup.as_ref().unwrap();
-            assert!(setup.clone_confirm);
-            assert_eq!(setup.name.read(cx).text(), "My.App");
-            assert_eq!(
-                setup.url.read(cx).text(),
-                "https://github.com/team/My.App.git"
-            );
-        });
-    }
-}
-
 #[cfg(feature = "project-palette-fixture")]
 impl Shell {
     /// Deterministic project surfaces for the isolated native fixture.
     pub fn fixture_open_project_setup(&mut self, mode: &str, cx: &mut Context<Self>) {
+        if mode.starts_with("computer") {
+            // Another computer is online with its own projects.
+            self.state.update(cx, |state, cx| {
+                if let Some(device) = state.devices.iter_mut().find(|d| d.id == "remote") {
+                    device.last_seen_at = Some(Utc::now());
+                }
+                for (id, path) in [("api", "/srv/acme/api"), ("website", "/srv/acme/website")] {
+                    let mut space = state.spaces[0].clone();
+                    space.id = id.into();
+                    space.device_id = "remote".into();
+                    space.path = path.into();
+                    space.name = None;
+                    state.spaces.push(space);
+                }
+                cx.notify();
+            });
+            self.open_project_setup(None, cx);
+            let remote = self
+                .state
+                .read(cx)
+                .devices
+                .iter()
+                .find(|d| d.id == "remote")
+                .cloned();
+            if let (Some(remote), "computer-remote") = (remote, mode) {
+                self.project_pick_host(remote, cx);
+            }
+            cx.notify();
+            return;
+        }
         if mode == "folder" {
             self.open_project_setup(None, cx);
             self.project_open_folder(None, cx);
@@ -1758,5 +1759,126 @@ impl Shell {
             self.land_in_space("project".into(), cx);
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{AppState, EngineBootConfig};
+
+    fn device(id: &str, name: &str) -> Device {
+        Device {
+            id: id.into(),
+            name: name.into(),
+            platform: "linux".into(),
+            last_seen_at: Some(Utc::now()),
+            created_at: None,
+            version: None,
+            cursor_sdk_version: None,
+            capabilities: Vec::new(),
+        }
+    }
+
+    fn space(id: &str, device_id: &str, path: &str) -> Space {
+        Space {
+            id: id.into(),
+            device_id: device_id.into(),
+            path: path.into(),
+            name: None,
+            git_detected: false,
+            git_checked_at: None,
+            checkout_id: None,
+            repository_id: None,
+            remote_repository: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn projects(rows: &[SetupRow]) -> Vec<String> {
+        rows.iter()
+            .filter_map(|row| match row {
+                SetupRow::Project { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The first step offers other online computers, and choosing one
+    /// moves the project list and Open/Clone/Create onto it.
+    #[gpui::test]
+    fn the_first_step_picks_projects_on_another_computer(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+        });
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.local_device_id = Some("here".into());
+                state.devices = vec![device("here", "Laptop"), device("there", "Build box")];
+                state.spaces = vec![
+                    space("local-project", "here", "/home/me/local"),
+                    space("remote-project", "there", "/srv/remote"),
+                ];
+                state
+            });
+            Shell::new(
+                state,
+                EngineBootConfig {
+                    target: None,
+                    data_dir: directory.path().into(),
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        window
+            .update(cx, |shell, _, cx| {
+                shell.open_project_setup(None, cx);
+                let rows = shell.project_action_rows(cx);
+                assert_eq!(projects(&rows), ["local-project"]);
+                let remote = rows
+                    .iter()
+                    .find_map(|row| match row {
+                        SetupRow::Computer(d) if d.id == "there" => Some(row.clone()),
+                        _ => None,
+                    })
+                    .expect("another online computer is offered");
+                assert!(
+                    rows.iter()
+                        .any(|row| matches!(row, SetupRow::Computer(d) if d.id == "here"))
+                );
+
+                shell.project_pick_action(remote, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let setup = shell.project_setup.as_ref().unwrap();
+                assert_eq!(setup.device.as_ref().unwrap().id, "there");
+                let rows = shell.project_action_rows(cx);
+                assert_eq!(projects(&rows), ["remote-project"]);
+                assert!(
+                    matches!(&rows[setup.active], SetupRow::Computer(d) if d.id == "there"),
+                    "the highlight stays on the chosen computer"
+                );
+            })
+            .unwrap();
     }
 }

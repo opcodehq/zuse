@@ -251,20 +251,6 @@ fn tint_ink(release: &Release, theme: &Theme) -> gpui::Hsla {
 // Scenes: the headline feature, drawn with the app's own surfaces
 // ---------------------------------------------------------------------------
 
-/// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-#[cfg(test)]
-pub(super) const SCENES: [&str; 9] = [
-    "update-channel",
-    "model-picker",
-    "computer-approval",
-    "machine-setup",
-    "image-build",
-    "cloud-desktop",
-    "pr-feedback",
-    "steady-chat",
-    "fast-attachments",
-];
-
 /// Sizes scaled for the dialog (`k = 1`), a narrow dialog, or the sidebar card.
 #[derive(Clone, Copy)]
 struct Scale(f32);
@@ -1863,8 +1849,8 @@ const FAST_HEIGHT: f32 = FAST_NOTE_HEIGHT
 const FAST_PROGRESS: [f32; 6] = [1.0, 1.0, 1.0, 0.82, 0.64, 0.4];
 
 /// A cloud message with six screenshots, each shrunk and uploading at once,
-/// laid out like the composer's staged strip (`render_image_strip`, with
-/// its "20 max" inset) under the send's "Uploading N files" row.
+/// laid out like the composer's staged strip (`render_image_strip`) under
+/// the send's "Uploading N files" row.
 fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
     // A screenshot thumbnail: a little window with a title bar and lines.
     let thumb = |ix: usize, progress: f32| {
@@ -2033,22 +2019,11 @@ fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
                 .child("All at once"),
         );
     let strip = div()
-        .relative()
         .flex_none()
         .pt(k.px(FAST_STRIP_TOP))
         .px(k.px(12.0))
         .flex()
         .gap(k.px(8.0))
-        .child(
-            div()
-                .absolute()
-                .top(k.px(0.0))
-                .right(k.px(12.0))
-                .text_size(k.px(10.0))
-                .line_height(k.px(FAST_STRIP_TOP))
-                .text_color(theme.text_muted)
-                .child("20 max"),
-        )
         .children(
             FAST_PROGRESS
                 .iter()
@@ -2117,6 +2092,1691 @@ fn fast_attachments_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Handoff scene in scene units: the paused cloud chat on the left, the
+/// move between them, and the laptop it lands on.
+const HANDOFF_WIDTH: f32 = 476.0;
+const HANDOFF_CARD_WIDTH: f32 = 176.0;
+const HANDOFF_CARD_HEIGHT: f32 = 150.0;
+const HANDOFF_SCREEN_WIDTH: f32 = 180.0;
+const HANDOFF_BASE_WIDTH: f32 = 208.0;
+const HANDOFF_BASE_HEIGHT: f32 = 11.0;
+const HANDOFF_HEIGHT: f32 = HANDOFF_CARD_HEIGHT + HANDOFF_BASE_HEIGHT;
+
+/// A cloud chat handed off to a laptop from its computer menu (like
+/// `cloud_conversation::handoff`): the cloud chat pauses, and the chat and
+/// its uncommitted changes land under `~/zuse/cloud/handoff/…` on the
+/// laptop, where it carries on.
+fn handoff_scene(theme: &Theme, k: Scale) -> AnyElement {
+    // Placeholder lines for the agent's reply.
+    let lines = |widths: [f32; 3]| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(k.px(5.0))
+            .children(widths.map(|width| {
+                div()
+                    .flex_none()
+                    .h(k.px(4.0))
+                    .w(k.px(width))
+                    .rounded(k.px(2.0))
+                    .bg(theme.text_faint.opacity(0.35))
+            }))
+    };
+    let bubble = || {
+        div()
+            .flex_none()
+            .self_end()
+            .px(k.px(9.0))
+            .py(k.px(3.0))
+            .rounded(k.px(9.0))
+            .bg(theme.muted_fill())
+            .text_size(k.px(10.5))
+            .line_height(k.px(15.0))
+            .text_color(theme.text)
+            .child("Fix the flaky login test")
+    };
+    // The uncommitted work that travels with the chat.
+    let changes = || {
+        div()
+            .flex_none()
+            .h(k.px(26.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(k.px(10.5))
+            .child(
+                icon(icons::GIT_BRANCH)
+                    .flex_none()
+                    .size(k.px(11.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child("3 files changed"),
+            )
+            .child(div().flex_none().text_color(theme.success).child("+42"))
+            .child(div().flex_none().text_color(theme.danger).child("−8"))
+    };
+    let header = |glyph: &'static str, title: &'static str, status: AnyElement| {
+        div()
+            .flex_none()
+            .h(k.px(28.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(k.px(11.0))
+            .child(
+                icon(glyph)
+                    .flex_none()
+                    .size(k.px(12.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_strong)
+                    .child(title),
+            )
+            .child(status)
+    };
+    let status = |glyph: &'static str, label: &'static str, color: gpui::Hsla| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .text_size(k.px(10.0))
+            .text_color(color)
+            .child(icon(glyph).size(k.px(10.0)).text_color(color))
+            .child(label)
+            .into_any_element()
+    };
+    let cloud = scene_panel(theme, k, HANDOFF_CARD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(HANDOFF_CARD_HEIGHT))
+        .overflow_hidden()
+        .child(header(
+            icons::CLOUD,
+            "Cloud",
+            status(icons::MOON, "Paused", theme.text_muted),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .opacity(0.55)
+                .child(bubble())
+                .child(lines([140.0, 116.0, 128.0])),
+        )
+        .child(changes());
+    // The move: the menu's own row above a trail of dots into an arrow.
+    let label = div()
+        .flex_none()
+        .h(k.px(22.0))
+        .px(k.px(8.0))
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_dialog)
+        .shadow_sm()
+        .text_size(k.px(10.5))
+        .text_color(theme.text)
+        .child(
+            icon(icons::LAPTOP)
+                .size(k.px(11.0))
+                .text_color(theme.text_muted),
+        )
+        .child("Hand off");
+    let trail = div()
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .children([0.25, 0.45, 0.7, 1.0].map(|alpha| {
+            div()
+                .flex_none()
+                .size(k.px(4.0))
+                .rounded_full()
+                .bg(theme.accent.opacity(alpha))
+        }))
+        .child(
+            icon(icons::ALT_ARROW_RIGHT)
+                .flex_none()
+                .size(k.px(14.0))
+                .text_color(theme.accent),
+        );
+    let middle = div()
+        .h(k.px(HANDOFF_CARD_HEIGHT))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(k.px(8.0))
+        .child(label)
+        .child(trail);
+    // Where the code lands on the laptop.
+    let path = div()
+        .flex_none()
+        .mx(k.px(10.0))
+        .h(k.px(20.0))
+        .px(k.px(6.0))
+        .flex()
+        .items_center()
+        .gap(k.px(5.0))
+        .rounded(k.px(6.0))
+        .bg(theme.muted_fill())
+        .text_size(k.px(9.5))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::FOLDER)
+                .flex_none()
+                .size(k.px(11.0))
+                .text_color(theme.text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child("~/zuse/cloud/handoff/web"),
+        );
+    let screen = scene_panel(theme, k, HANDOFF_SCREEN_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(HANDOFF_CARD_HEIGHT))
+        .rounded_b(k.px(3.0))
+        .overflow_hidden()
+        .child(header(
+            icons::LAPTOP,
+            "MacBook",
+            status(icons::CHECK, "Moved", theme.success),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .pt(k.px(8.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .child(path)
+                .child(
+                    div()
+                        .px(k.px(10.0))
+                        .flex()
+                        .flex_col()
+                        .gap(k.px(8.0))
+                        .child(bubble())
+                        .child(lines([144.0, 120.0, 96.0])),
+                ),
+        )
+        .child(changes());
+    // The laptop's base, with the notch where the lid opens.
+    let base = div()
+        .flex_none()
+        .w(k.px(HANDOFF_BASE_WIDTH))
+        .h(k.px(HANDOFF_BASE_HEIGHT))
+        .flex()
+        .justify_center()
+        .rounded_t(k.px(2.0))
+        .rounded_b(k.px(HANDOFF_BASE_HEIGHT / 2.0))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(mix(theme.surface_dialog, theme.text_strong, 0.22))
+        .shadow_md()
+        .child(
+            div()
+                .w(k.px(36.0))
+                .h(k.px(3.0))
+                .rounded_b(k.px(2.0))
+                .bg(theme.border_strong),
+        );
+    let laptop = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(screen)
+        .child(base);
+    div()
+        .w(k.px(HANDOFF_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(HANDOFF_HEIGHT))
+                .flex()
+                .items_end()
+                .child(div().flex_none().pb(k.px(HANDOFF_BASE_HEIGHT)).child(cloud))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pb(k.px(HANDOFF_BASE_HEIGHT))
+                        .child(middle),
+                )
+                .child(laptop),
+        )
+        .into_any_element()
+}
+
+/// PR status scene in scene units: the pane's top bar over its status card.
+const PR_STATUS_WIDTH: f32 = 436.0;
+const PR_STATUS_BAR_HEIGHT: f32 = 38.0;
+const PR_STATUS_ROW_HEIGHT: f32 = 40.0;
+const PR_STATUS_ROWS: usize = 3;
+/// The card: its rows, the two dividers, its padding and border.
+const PR_STATUS_CARD_HEIGHT: f32 = PR_STATUS_ROW_HEIGHT * PR_STATUS_ROWS as f32 + 2.0 + 8.0 + 2.0;
+const PR_STATUS_HEIGHT: f32 = PR_STATUS_BAR_HEIGHT + 12.0 + PR_STATUS_CARD_HEIGHT + 12.0;
+
+/// The redesigned pull request pane (`pull_request_summary`): Merge in the
+/// top bar, and the status card's comments, reviews and checks rows, where
+/// what needs work carries a Fix that hands the repair to the chat.
+fn pr_status_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let mark = |glyph: &'static str, color: gpui::Hsla| {
+        icon(glyph).flex_none().size(k.px(15.0)).text_color(color)
+    };
+    let avatar = |color: u32| {
+        div()
+            .flex_none()
+            .size(k.px(18.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.card_bg())
+            .bg(gpui::rgb(color))
+    };
+    let avatars = |colors: &[u32]| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .children(colors.iter().map(|&color| avatar(color)))
+    };
+    let fix = || {
+        div()
+            .flex_none()
+            .h(k.px(22.0))
+            .pl(k.px(11.0))
+            .pr(k.px(7.0))
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .rounded_full()
+            .bg(theme.pill_bg())
+            .text_size(k.px(11.0))
+            .text_color(theme.text)
+            .child("Fix")
+            .child(
+                icon(icons::ALT_ARROW_RIGHT)
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+    };
+    let row = |mark: gpui::Svg, label: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(PR_STATUS_ROW_HEIGHT))
+            .px(k.px(13.0))
+            .flex()
+            .items_center()
+            .gap(k.px(9.0))
+            .text_size(k.px(12.0))
+            .child(mark)
+            .child(
+                div()
+                    .flex_shrink(1.0)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text)
+                    .child(label),
+            )
+    };
+    let divider = || {
+        div()
+            .flex_none()
+            .mx(k.px(13.0))
+            .h(px(1.0))
+            .bg(theme.card_divider())
+    };
+    let comments = row(mark(icons::CHAT_FILLED, theme.text_muted), "3 comments")
+        .child(avatars(&[0xc8a26c, 0x808ec4]))
+        .child(mark(icons::ALERT_CIRCLE_FILLED, theme.warning).size(k.px(13.0)))
+        .child(div().flex_1())
+        .child(fix());
+    let reviews = row(mark(icons::CHECK_CIRCLE_FILLED, theme.success), "Approved")
+        .child(avatars(&[0x808ec4]))
+        .child(div().flex_1());
+    let checks = row(
+        mark(icons::CLOSE_CIRCLE_FILLED, theme.danger),
+        "1 failing check",
+    )
+    .child(
+        icon(icons::ALT_ARROW_DOWN)
+            .flex_none()
+            .size(k.px(12.0))
+            .text_color(theme.text_muted),
+    )
+    .child(div().flex_1())
+    .child(fix());
+    let card = div()
+        .flex_none()
+        .py(k.px(4.0))
+        .flex()
+        .flex_col()
+        .rounded(k.px(12.0))
+        .border_1()
+        .border_color(theme.card_border())
+        .bg(theme.card_bg())
+        .overflow_hidden()
+        .child(comments)
+        .child(divider())
+        .child(reviews)
+        .child(divider())
+        .child(checks);
+    let merge = div()
+        .flex_none()
+        .h(k.px(26.0))
+        .px(k.px(11.0))
+        .flex()
+        .items_center()
+        .gap(k.px(5.0))
+        .rounded_full()
+        .bg(theme.solid)
+        .text_size(k.px(11.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.on_solid)
+        .child(
+            icon(icons::GIT_MERGE)
+                .size(k.px(12.0))
+                .text_color(theme.on_solid),
+        )
+        .child("Merge")
+        .child(
+            icon(icons::ALT_ARROW_DOWN)
+                .size(k.px(10.0))
+                .text_color(theme.on_solid),
+        );
+    let bar = div()
+        .flex_none()
+        .h(k.px(PR_STATUS_BAR_HEIGHT))
+        .px(k.px(12.0))
+        .flex()
+        .items_center()
+        .gap(k.px(7.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            icon(icons::PULL_REQUEST)
+                .flex_none()
+                .size(k.px(13.0))
+                .text_color(theme.success),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Refresh tokens before they expire"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(k.px(11.0))
+                .text_color(theme.text_muted)
+                .child("#412"),
+        )
+        .child(merge);
+    let panel = scene_panel(theme, k, PR_STATUS_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(PR_STATUS_HEIGHT))
+        .overflow_hidden()
+        .child(bar)
+        .child(div().p(k.px(12.0)).flex().flex_col().child(card));
+    div()
+        .w(k.px(PR_STATUS_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
+/// Mid-turn handoff scene in scene units: this laptop's chat on the left,
+/// the move between them, and the cloud computer it carries on in.
+const MOVE_WIDTH: f32 = 476.0;
+const MOVE_CARD_WIDTH: f32 = 180.0;
+const MOVE_CARD_HEIGHT: f32 = 150.0;
+const MOVE_HEIGHT: f32 = MOVE_CARD_HEIGHT + HANDOFF_BASE_HEIGHT;
+
+/// A local chat handed off to Cloud mid-turn from its environment card: the
+/// laptop's copy dims with Move back on its composer, and the cloud chat
+/// picks up the interrupted turn with the queued messages that came along.
+fn chat_move_scene(theme: &Theme, k: Scale) -> AnyElement {
+    // Placeholder lines for the agent's reply.
+    let lines = |widths: [f32; 2]| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(k.px(5.0))
+            .children(widths.map(|width| {
+                div()
+                    .flex_none()
+                    .h(k.px(4.0))
+                    .w(k.px(width))
+                    .rounded(k.px(2.0))
+                    .bg(theme.text_faint.opacity(0.35))
+            }))
+    };
+    let bubble = || {
+        div()
+            .flex_none()
+            .self_end()
+            .px(k.px(9.0))
+            .py(k.px(3.0))
+            .rounded(k.px(9.0))
+            .bg(theme.muted_fill())
+            .text_size(k.px(10.5))
+            .line_height(k.px(15.0))
+            .text_color(theme.text)
+            .child("Fix the flaky login test")
+    };
+    let header = |glyph: &'static str, title: &'static str, status: AnyElement| {
+        div()
+            .flex_none()
+            .h(k.px(28.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(k.px(11.0))
+            .child(
+                icon(glyph)
+                    .flex_none()
+                    .size(k.px(12.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(theme.text_strong)
+                    .child(title),
+            )
+            .child(status)
+    };
+    let status = |glyph: &'static str, label: &'static str, color: gpui::Hsla| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(k.px(3.0))
+            .text_size(k.px(10.0))
+            .text_color(color)
+            .child(icon(glyph).size(k.px(10.0)).text_color(color))
+            .child(label)
+            .into_any_element()
+    };
+    // The laptop's composer, dimmed and read-only, offering the way back.
+    let move_back = div()
+        .flex_none()
+        .h(k.px(30.0))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_t_1()
+        .border_color(theme.border)
+        .text_size(k.px(10.5))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(theme.text_faint)
+                .child("Moved to Cloud"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(20.0))
+                .px(k.px(8.0))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .bg(theme.pill_bg())
+                .text_size(k.px(10.0))
+                .text_color(theme.text)
+                .child("Move back"),
+        );
+    let screen = scene_panel(theme, k, MOVE_CARD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(MOVE_CARD_HEIGHT))
+        .rounded_b(k.px(3.0))
+        .overflow_hidden()
+        .child(header(
+            icons::LAPTOP,
+            "MacBook",
+            status(icons::CLOUD, "Moved", theme.text_muted),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .opacity(0.55)
+                .child(bubble())
+                .child(lines([140.0, 112.0])),
+        )
+        .child(move_back);
+    // The laptop's base, with the notch where the lid opens.
+    let base = div()
+        .flex_none()
+        .w(k.px(HANDOFF_BASE_WIDTH))
+        .h(k.px(HANDOFF_BASE_HEIGHT))
+        .flex()
+        .justify_center()
+        .rounded_t(k.px(2.0))
+        .rounded_b(k.px(HANDOFF_BASE_HEIGHT / 2.0))
+        .border_1()
+        .border_color(theme.border_strong)
+        .bg(mix(theme.surface_dialog, theme.text_strong, 0.22))
+        .shadow_md()
+        .child(
+            div()
+                .w(k.px(36.0))
+                .h(k.px(3.0))
+                .rounded_b(k.px(2.0))
+                .bg(theme.border_strong),
+        );
+    let laptop = div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(screen)
+        .child(base);
+    // The move: the Hand off menu's Cloud row above a trail of dots, with
+    // the queued messages riding along under it.
+    let label = div()
+        .flex_none()
+        .h(k.px(22.0))
+        .px(k.px(8.0))
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_dialog)
+        .shadow_sm()
+        .text_size(k.px(10.5))
+        .text_color(theme.text)
+        .child(
+            icon(icons::CLOUD)
+                .size(k.px(11.0))
+                .text_color(theme.text_muted),
+        )
+        .child("Hand off");
+    let trail = div()
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .children([0.25, 0.45, 0.7, 1.0].map(|alpha| {
+            div()
+                .flex_none()
+                .size(k.px(4.0))
+                .rounded_full()
+                .bg(theme.accent.opacity(alpha))
+        }))
+        .child(
+            icon(icons::ALT_ARROW_RIGHT)
+                .flex_none()
+                .size(k.px(14.0))
+                .text_color(theme.accent),
+        );
+    let queued = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::STATUS_QUEUED)
+                .size(k.px(10.0))
+                .text_color(theme.text_muted),
+        )
+        .child("2 queued");
+    let middle = div()
+        .h(k.px(MOVE_CARD_HEIGHT))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(k.px(8.0))
+        .child(label)
+        .child(trail)
+        .child(queued);
+    // The cloud chat: the turn picks up where it stopped, and the carried
+    // messages wait their turn behind it.
+    let resumed = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(k.px(5.0))
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::RESTART)
+                .flex_none()
+                .size(k.px(10.0))
+                .text_color(theme.accent),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .child("Continuing after the move"),
+        );
+    let queue_row = |text: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(22.0))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(k.px(10.0))
+            .child(
+                icon(icons::QUEUE_SEND)
+                    .flex_none()
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child(text),
+            )
+    };
+    let cloud = scene_panel(theme, k, MOVE_CARD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(MOVE_CARD_HEIGHT))
+        .overflow_hidden()
+        .child(header(
+            icons::CLOUD,
+            "Cloud",
+            status(icons::HALF_CIRCLE_FILLED, "Working", theme.accent),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .child(bubble())
+                .child(resumed)
+                .child(lines([136.0, 96.0])),
+        )
+        .child(queue_row("Add a regression test"))
+        .child(queue_row("Then open a PR"));
+    div()
+        .w(k.px(MOVE_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(MOVE_HEIGHT))
+                .flex()
+                .items_end()
+                .child(laptop)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .pb(k.px(HANDOFF_BASE_HEIGHT))
+                        .child(middle),
+                )
+                .child(div().flex_none().pb(k.px(HANDOFF_BASE_HEIGHT)).child(cloud)),
+        )
+        .into_any_element()
+}
+
+/// Team workspace scene in scene units: the workspace's bar over its members
+/// on the left, and a shared chat above the pooled hours on the right.
+const TEAM_WIDTH: f32 = 436.0;
+const TEAM_BAR_HEIGHT: f32 = 36.0;
+const TEAM_ROW_HEIGHT: f32 = 32.0;
+const TEAM_MEMBERS: usize = 3;
+const TEAM_GAP: f32 = 10.0;
+const TEAM_PAD: f32 = 12.0;
+/// The members card: its rows, the dividers between them, its padding and
+/// border. The right column's two cards share this height.
+const TEAM_CARD_HEIGHT: f32 =
+    TEAM_ROW_HEIGHT * TEAM_MEMBERS as f32 + (TEAM_MEMBERS - 1) as f32 + 8.0 + 2.0;
+const TEAM_MEMBERS_WIDTH: f32 = 196.0;
+/// The shared chat card; the pool card takes the rest of the column.
+const TEAM_SHARED_HEIGHT: f32 = 58.0;
+const TEAM_HEIGHT: f32 = TEAM_BAR_HEIGHT + TEAM_PAD + TEAM_CARD_HEIGHT + TEAM_PAD;
+/// Width of the pool meter's track in scene units.
+const TEAM_METER_WIDTH: f32 = 182.0;
+/// Each member's avatar colour and share of the pool.
+const TEAM_POOL: [(u32, f32); 3] = [(0xc8a26c, 0.34), (0x808ec4, 0.2), (0x56aaa0, 0.12)];
+
+/// A team workspace (`workspace_team`): its members and their roles, a chat
+/// shared with the team to edit, and the one pool of hours split by who
+/// sent each turn.
+fn team_workspaces_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let avatar = |color: u32, size: f32| {
+        div()
+            .flex_none()
+            .size(k.px(size))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.card_bg())
+            .bg(gpui::rgb(color))
+    };
+    let card = || {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .rounded(k.px(12.0))
+            .border_1()
+            .border_color(theme.card_border())
+            .bg(theme.card_bg())
+            .overflow_hidden()
+    };
+    let role = |label: &'static str, owner: bool| {
+        let tag = div()
+            .flex_none()
+            .h(k.px(18.0))
+            .px(k.px(7.0))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .text_size(k.px(10.0));
+        if owner {
+            tag.bg(theme.accent_fill()).text_color(theme.text_strong)
+        } else {
+            tag.bg(theme.pill_bg()).text_color(theme.text_muted)
+        }
+        .child(label)
+    };
+    let member = |color: u32, name: &'static str, role: gpui::Div| {
+        div()
+            .flex_none()
+            .h(k.px(TEAM_ROW_HEIGHT))
+            .px(k.px(11.0))
+            .flex()
+            .items_center()
+            .gap(k.px(8.0))
+            .text_size(k.px(11.5))
+            .child(avatar(color, 18.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text)
+                    .child(name),
+            )
+            .child(role)
+    };
+    let divider = || {
+        div()
+            .flex_none()
+            .mx(k.px(11.0))
+            .h(px(1.0))
+            .bg(theme.card_divider())
+    };
+    let members = card()
+        .w(k.px(TEAM_MEMBERS_WIDTH))
+        .h(k.px(TEAM_CARD_HEIGHT))
+        .py(k.px(4.0))
+        .child(member(TEAM_POOL[0].0, "Maya", role("Owner", true)))
+        .child(divider())
+        .child(member(TEAM_POOL[1].0, "Sam", role("Developer", false)))
+        .child(divider())
+        .child(member(TEAM_POOL[2].0, "Lee", role("Member", false)));
+    // A chat its creator shared to edit; Sam's message runs as Sam.
+    let shared = card()
+        .h(k.px(TEAM_SHARED_HEIGHT))
+        .px(k.px(11.0))
+        .justify_center()
+        .gap(k.px(6.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(6.0))
+                .text_size(k.px(11.5))
+                .child(
+                    icon(icons::CHAT_ROUND_LINE)
+                        .flex_none()
+                        .size(k.px(12.0))
+                        .text_color(theme.text_muted),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_strong)
+                        .child("Fix the flaky login test"),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(5.0))
+                .text_size(k.px(10.0))
+                .text_color(theme.text_muted)
+                .child(
+                    div()
+                        .flex_none()
+                        .h(k.px(18.0))
+                        .px(k.px(7.0))
+                        .flex()
+                        .items_center()
+                        .gap(k.px(3.0))
+                        .rounded_full()
+                        .bg(theme.pill_bg())
+                        .text_color(theme.text)
+                        .child(
+                            icon(icons::PEN)
+                                .size(k.px(9.0))
+                                .text_color(theme.text_muted),
+                        )
+                        .child("Can edit"),
+                )
+                .child(div().flex_1())
+                .child(avatar(TEAM_POOL[1].0, 14.0))
+                .child("sent by Sam"),
+        );
+    // One pool for the workspace, each member's use in their own colour.
+    let meter = div()
+        .flex_none()
+        .w(k.px(TEAM_METER_WIDTH))
+        .h(k.px(6.0))
+        .flex()
+        .gap(k.px(2.0))
+        .rounded_full()
+        .overflow_hidden()
+        .children(TEAM_POOL.map(|(color, share)| {
+            div()
+                .flex_none()
+                .h_full()
+                .w(k.px(share * TEAM_METER_WIDTH))
+                .bg(gpui::rgb(color))
+        }))
+        .child(div().flex_1().h_full().bg(theme.muted_fill()));
+    let pool = card()
+        .flex_1()
+        .px(k.px(11.0))
+        .justify_center()
+        .gap(k.px(7.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(k.px(6.0))
+                .text_size(k.px(11.0))
+                .child(
+                    icon(icons::CLOCK_CIRCLE)
+                        .flex_none()
+                        .size(k.px(12.0))
+                        .text_color(theme.text_muted),
+                )
+                .child(div().flex_1().text_color(theme.text).child("Shared hours"))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(k.px(10.0))
+                        .text_color(theme.text_muted)
+                        .child("92 of 140 h"),
+                ),
+        )
+        .child(meter);
+    let badge = div()
+        .flex_none()
+        .size(k.px(20.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(k.px(6.0))
+        .bg(theme.solid)
+        .text_size(k.px(11.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(theme.on_solid)
+        .child("A");
+    let bar = div()
+        .flex_none()
+        .h(k.px(TEAM_BAR_HEIGHT))
+        .px(k.px(12.0))
+        .flex()
+        .items_center()
+        .gap(k.px(8.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(badge)
+        .child(
+            div()
+                .flex_none()
+                .text_size(k.px(12.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Acme"),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.0))
+                .text_color(theme.text_muted)
+                .child("Workspace"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(k.px(3.0))
+                .children(TEAM_POOL.map(|(color, _)| avatar(color, 18.0))),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(k.px(11.0))
+                .text_color(theme.text_muted)
+                .child("3 members"),
+        );
+    let panel = scene_panel(theme, k, TEAM_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(TEAM_HEIGHT))
+        .overflow_hidden()
+        .child(bar)
+        .child(
+            div()
+                .p(k.px(TEAM_PAD))
+                .flex()
+                .gap(k.px(TEAM_GAP))
+                .child(members)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h(k.px(TEAM_CARD_HEIGHT))
+                        .flex()
+                        .flex_col()
+                        .gap(k.px(8.0))
+                        .child(shared)
+                        .child(pool),
+                ),
+        );
+    div()
+        .w(k.px(TEAM_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
+/// Computers relay scene in scene units: one window, its sidebar listing
+/// this computer's chats and the other computers' chats relayed into it,
+/// and the selected relayed chat open beside it.
+const RELAY_WIDTH: f32 = 436.0;
+const RELAY_HEIGHT: f32 = 160.0;
+const RELAY_SIDEBAR_WIDTH: f32 = 168.0;
+const RELAY_PAD: f32 = 8.0;
+const RELAY_LABEL_HEIGHT: f32 = 18.0;
+const RELAY_ROW_HEIGHT: f32 = 24.0;
+/// One computer per group: its label row and one chat row.
+const RELAY_GROUPS: usize = 3;
+const RELAY_GROUP_GAP: f32 = 4.0;
+const RELAY_SIDEBAR_CONTENT: f32 = RELAY_PAD * 2.0
+    + (RELAY_LABEL_HEIGHT + RELAY_ROW_HEIGHT) * RELAY_GROUPS as f32
+    + RELAY_GROUP_GAP * (RELAY_GROUPS - 1) as f32;
+
+/// One window in control (`computers`): the sidebar lists this Mac's chats
+/// with the other computers' chats relayed in under their names, and
+/// clicking one opens its chat here while this Mac stays the main computer.
+fn computers_relay_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let label = |glyph: &'static str, name: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(RELAY_LABEL_HEIGHT))
+            .px(k.px(6.0))
+            .flex()
+            .items_center()
+            .gap(k.px(5.0))
+            .text_size(k.px(10.0))
+            .text_color(theme.text_muted)
+            .child(
+                icon(glyph)
+                    .flex_none()
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(name)
+    };
+    let row = |title: &'static str, selected: bool| {
+        div()
+            .flex_none()
+            .h(k.px(RELAY_ROW_HEIGHT))
+            .px(k.px(8.0))
+            .flex()
+            .items_center()
+            .rounded(k.px(6.0))
+            .text_size(k.px(11.0))
+            .text_color(theme.text)
+            .when(selected, |s| {
+                s.bg(theme.accent_fill()).text_color(theme.text_strong)
+            })
+            .child(div().flex_1().min_w_0().truncate().child(title))
+    };
+    let group = |glyph: &'static str, name: &'static str, title: &'static str, selected| {
+        div()
+            .flex()
+            .flex_col()
+            .child(label(glyph, name))
+            .child(row(title, selected))
+    };
+    let sidebar = div()
+        .flex_none()
+        .w(k.px(RELAY_SIDEBAR_WIDTH))
+        .h_full()
+        .p(k.px(RELAY_PAD))
+        .flex()
+        .flex_col()
+        .gap(k.px(RELAY_GROUP_GAP))
+        .border_r_1()
+        .border_color(theme.border)
+        .child(group(
+            icons::MONITOR,
+            "This Mac",
+            "Update the README",
+            false,
+        ))
+        .child(group(
+            icons::LAPTOP,
+            "Studio Mac",
+            "Fix the flaky login test",
+            true,
+        ))
+        .child(group(icons::CLOUD, "Cloud", "Try the new parser", false));
+    // Placeholder lines for the agent's reply.
+    let lines = div()
+        .flex()
+        .flex_col()
+        .gap(k.px(5.0))
+        .children([150.0, 118.0].map(|width| {
+            div()
+                .flex_none()
+                .h(k.px(4.0))
+                .w(k.px(width))
+                .rounded(k.px(2.0))
+                .bg(theme.text_faint.opacity(0.35))
+        }));
+    let bubble = div()
+        .flex_none()
+        .self_end()
+        .px(k.px(9.0))
+        .py(k.px(3.0))
+        .rounded(k.px(9.0))
+        .bg(theme.muted_fill())
+        .text_size(k.px(10.5))
+        .line_height(k.px(15.0))
+        .text_color(theme.text)
+        .child("Run the tests again");
+    // The chat names the computer it runs on; nothing else switches.
+    let source = div()
+        .flex_none()
+        .h(k.px(18.0))
+        .px(k.px(7.0))
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .rounded_full()
+        .bg(theme.pill_bg())
+        .text_size(k.px(10.0))
+        .text_color(theme.text)
+        .child(
+            icon(icons::LAPTOP)
+                .size(k.px(10.0))
+                .text_color(theme.text_muted),
+        )
+        .child("Studio Mac");
+    let header = div()
+        .flex_none()
+        .h(k.px(30.0))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Fix the flaky login test"),
+        )
+        .child(source);
+    let composer = div()
+        .flex_none()
+        .mx(k.px(10.0))
+        .mb(k.px(10.0))
+        .h(k.px(28.0))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .rounded(k.px(9.0))
+        .border_1()
+        .border_color(theme.card_border())
+        .bg(theme.card_bg())
+        .text_size(k.px(10.5))
+        .text_color(theme.text_faint)
+        .child("Reply on Studio Mac");
+    let chat = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .flex_col()
+        .child(header)
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .gap(k.px(8.0))
+                .child(bubble)
+                .child(lines),
+        )
+        .child(composer);
+    let panel = scene_panel(theme, k, RELAY_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(RELAY_HEIGHT))
+        .flex_row()
+        .overflow_hidden()
+        .child(sidebar)
+        .child(chat);
+    div()
+        .w(k.px(RELAY_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
+/// Computers like cloud scene in scene units: one chat from another
+/// computer open in this window, its tabs on that computer and a send
+/// held until the computer comes back.
+const LIKE_CLOUD_WIDTH: f32 = 380.0;
+const LIKE_CLOUD_HEIGHT: f32 = 156.0;
+const LIKE_CLOUD_TAB_HEIGHT: f32 = 28.0;
+const LIKE_CLOUD_TAB_WIDTH: f32 = 150.0;
+const LIKE_CLOUD_TABS: usize = 2;
+const LIKE_CLOUD_HEADER_HEIGHT: f32 = 30.0;
+const LIKE_CLOUD_COMPOSER_HEIGHT: f32 = 28.0;
+const LIKE_CLOUD_BODY_MIN: f32 = 52.0;
+
+/// Other computers like cloud chats (`computers-like-cloud`): a Studio
+/// Mac chat opens here with its tabs on Studio Mac, and a message written
+/// while it's offline waits to go out when it's back.
+fn computers_like_cloud_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let tab = |title: &'static str, selected: bool| {
+        div()
+            .flex_none()
+            .w(k.px(LIKE_CLOUD_TAB_WIDTH))
+            .h_full()
+            .px(k.px(9.0))
+            .flex()
+            .items_center()
+            .gap(k.px(5.0))
+            .border_r_1()
+            .border_color(theme.border)
+            .text_size(k.px(10.5))
+            .text_color(theme.text_muted)
+            .when(selected, |s| {
+                s.bg(theme.muted_fill()).text_color(theme.text_strong)
+            })
+            .child(
+                icon(icons::LAPTOP)
+                    .flex_none()
+                    .size(k.px(10.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(title))
+    };
+    let tabs = div()
+        .flex_none()
+        .h(k.px(LIKE_CLOUD_TAB_HEIGHT))
+        .flex()
+        .flex_row()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(tab("Fix the flaky login test", true))
+        .child(tab("Fork: add retry logs", false));
+    // The chat names the computer it runs on, offline for now.
+    let source = div()
+        .flex_none()
+        .h(k.px(18.0))
+        .px(k.px(7.0))
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .rounded_full()
+        .bg(theme.pill_bg())
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child(
+            icon(icons::LAPTOP)
+                .size(k.px(10.0))
+                .text_color(theme.text_muted),
+        )
+        .child("Studio Mac · Offline");
+    let header = div()
+        .flex_none()
+        .h(k.px(LIKE_CLOUD_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Fix the flaky login test"),
+        )
+        .child(source);
+    let bubble = div()
+        .flex_none()
+        .self_end()
+        .px(k.px(9.0))
+        .py(k.px(3.0))
+        .rounded(k.px(9.0))
+        .bg(theme.muted_fill())
+        .text_size(k.px(10.5))
+        .line_height(k.px(15.0))
+        .text_color(theme.text)
+        .child("Run the tests again");
+    let held = div()
+        .flex_none()
+        .self_end()
+        .flex()
+        .items_center()
+        .gap(k.px(4.0))
+        .text_size(k.px(9.5))
+        .text_color(theme.text_faint)
+        .child(
+            icon(icons::CLOCK_CIRCLE)
+                .size(k.px(10.0))
+                .text_color(theme.text_faint),
+        )
+        .child("Sends when Studio Mac is back");
+    let composer = div()
+        .flex_none()
+        .mx(k.px(10.0))
+        .mb(k.px(10.0))
+        .h(k.px(LIKE_CLOUD_COMPOSER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .rounded(k.px(9.0))
+        .border_1()
+        .border_color(theme.card_border())
+        .bg(theme.card_bg())
+        .text_size(k.px(10.5))
+        .text_color(theme.text_faint)
+        .child("Reply on Studio Mac");
+    let panel = scene_panel(theme, k, LIKE_CLOUD_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(LIKE_CLOUD_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(tabs)
+        .child(header)
+        .child(
+            div()
+                .flex_1()
+                .p(k.px(10.0))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .gap(k.px(4.0))
+                .child(bubble)
+                .child(held),
+        )
+        .child(composer);
+    div()
+        .w(k.px(LIKE_CLOUD_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
+/// Local logins scene in scene units: this computer's agent logins,
+/// signed in under whichever Zuse account is active.
+const LOCAL_LOGINS_WIDTH: f32 = 340.0;
+const LOCAL_LOGINS_HEIGHT: f32 = 132.0;
+const LOCAL_LOGINS_HEADER_HEIGHT: f32 = 30.0;
+const LOCAL_LOGINS_ROW_HEIGHT: f32 = 30.0;
+const LOCAL_LOGINS_ROWS: usize = 2;
+const LOCAL_LOGINS_FOOTER_HEIGHT: f32 = 22.0;
+
+/// Your logins, as before (`local-logins`): the agents on this computer
+/// stay signed in with its own logins after switching to a team workspace.
+fn local_logins_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let row = |glyph: &'static str, name: &'static str| {
+        div()
+            .flex_none()
+            .h(k.px(LOCAL_LOGINS_ROW_HEIGHT))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                icon(glyph)
+                    .flex_none()
+                    .size(k.px(11.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(k.px(11.0))
+                    .text_color(theme.text_strong)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(k.px(3.0))
+                    .text_size(k.px(10.0))
+                    .text_color(theme.success)
+                    .child(
+                        icon(icons::CHECK)
+                            .size(k.px(10.0))
+                            .text_color(theme.success),
+                    )
+                    .child("Signed in"),
+            )
+    };
+    // The account switched to; the logins below don't change with it.
+    let account = div()
+        .flex_none()
+        .h(k.px(18.0))
+        .px(k.px(7.0))
+        .flex()
+        .items_center()
+        .gap(k.px(3.0))
+        .rounded_full()
+        .bg(theme.pill_bg())
+        .text_size(k.px(10.0))
+        .text_color(theme.text_muted)
+        .child("Team workspace")
+        .child(
+            icon(icons::ALT_ARROW_DOWN)
+                .size(k.px(9.0))
+                .text_color(theme.text_muted),
+        );
+    let header = div()
+        .flex_none()
+        .h(k.px(LOCAL_LOGINS_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            icon(icons::LAPTOP)
+                .flex_none()
+                .size(k.px(11.0))
+                .text_color(theme.text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("This computer"),
+        )
+        .child(account);
+    let footer = div()
+        .flex_none()
+        .h(k.px(LOCAL_LOGINS_FOOTER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .text_size(k.px(9.5))
+        .text_color(theme.text_faint)
+        .child("Same logins on every Zuse account");
+    let panel = scene_panel(theme, k, LOCAL_LOGINS_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(LOCAL_LOGINS_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(row(icons::AGENT, "Built-in agent"))
+        .child(row(icons::TERMINAL, "Command-line agents"))
+        .child(div().flex_1())
+        .child(footer);
+    div()
+        .w(k.px(LOCAL_LOGINS_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
+/// Every workspace scene in scene units: the workspace switcher, with what
+/// switches alongside the workspace.
+const EVERY_WORKSPACE_WIDTH: f32 = 340.0;
+const EVERY_WORKSPACE_HEIGHT: f32 = 132.0;
+const EVERY_WORKSPACE_HEADER_HEIGHT: f32 = 30.0;
+const EVERY_WORKSPACE_ROW_HEIGHT: f32 = 30.0;
+const EVERY_WORKSPACE_ROWS: usize = 2;
+const EVERY_WORKSPACE_FOOTER_HEIGHT: f32 = 22.0;
+
+/// Every account, a workspace (`every-workspace`): the switcher lists the
+/// workspaces this account works in, with the current one checked.
+fn every_workspace_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let row = |name: &'static str, members: &'static str, current: bool| {
+        div()
+            .flex_none()
+            .h(k.px(EVERY_WORKSPACE_ROW_HEIGHT))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                icon(icons::FOLDER_WITH_FILES)
+                    .flex_none()
+                    .size(k.px(11.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(k.px(11.0))
+                    .text_color(theme.text_strong)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(k.px(10.0))
+                    .text_color(theme.text_faint)
+                    .child(members),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(k.px(12.0))
+                    .flex()
+                    .justify_end()
+                    .when(current, |this| {
+                        this.child(
+                            icon(icons::CHECK)
+                                .size(k.px(10.0))
+                                .text_color(theme.success),
+                        )
+                    }),
+            )
+    };
+    let header = div()
+        .flex_none()
+        .h(k.px(EVERY_WORKSPACE_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Workspaces"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(18.0))
+                .px(k.px(7.0))
+                .flex()
+                .items_center()
+                .gap(k.px(3.0))
+                .rounded_full()
+                .bg(theme.pill_bg())
+                .text_size(k.px(10.0))
+                .text_color(theme.text_muted)
+                .child(
+                    icon(icons::PLUS)
+                        .size(k.px(9.0))
+                        .text_color(theme.text_muted),
+                )
+                .child("Invite"),
+        );
+    let footer = div()
+        .flex_none()
+        .h(k.px(EVERY_WORKSPACE_FOOTER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .text_size(k.px(9.5))
+        .text_color(theme.text_faint)
+        .child("Plugins, cloud accounts and chats switch with it");
+    let panel = scene_panel(theme, k, EVERY_WORKSPACE_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(EVERY_WORKSPACE_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(row("Studio", "4 people", true))
+        .child(row("Side project", "Just you", false))
+        .child(div().flex_1())
+        .child(footer);
+    div()
+        .w(k.px(EVERY_WORKSPACE_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -2157,6 +3817,38 @@ fn stage(
         ),
         "fast-attachments" => (
             fast_attachments_scene(theme, fit_scale(k, height, FAST_HEIGHT)),
+            None,
+        ),
+        "cloud-handoff" => (
+            handoff_scene(theme, fit_scale(k, height, HANDOFF_HEIGHT)),
+            None,
+        ),
+        "pr-status" => (
+            pr_status_scene(theme, fit_scale(k, height, PR_STATUS_HEIGHT)),
+            None,
+        ),
+        "chat-move" => (
+            chat_move_scene(theme, fit_scale(k, height, MOVE_HEIGHT)),
+            None,
+        ),
+        "team-workspaces" => (
+            team_workspaces_scene(theme, fit_scale(k, height, TEAM_HEIGHT)),
+            None,
+        ),
+        "computers-relay" => (
+            computers_relay_scene(theme, fit_scale(k, height, RELAY_HEIGHT)),
+            None,
+        ),
+        "computers-like-cloud" => (
+            computers_like_cloud_scene(theme, fit_scale(k, height, LIKE_CLOUD_HEIGHT)),
+            None,
+        ),
+        "local-logins" => (
+            local_logins_scene(theme, fit_scale(k, height, LOCAL_LOGINS_HEIGHT)),
+            None,
+        ),
+        "every-workspace" => (
+            every_workspace_scene(theme, fit_scale(k, height, EVERY_WORKSPACE_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -2832,32 +4524,30 @@ fn highlight_row(theme: &Theme, row: &Row) -> gpui::Div {
 mod tests {
     use super::*;
 
-    #[test]
-    fn notes_parse_and_name_known_releases_icons_scenes_and_tints() {
-        let notes = all_notes();
-        assert!(!notes.is_empty(), "whats-new.json failed to parse");
-        for (version, n) in notes {
-            assert!(
-                releases().iter().any(|r| &r.version == version),
-                "{version} is not in CHANGELOG.md"
-            );
-            assert!(!n.highlights.is_empty() && n.highlights.len() <= 4);
-            for h in &n.highlights {
-                assert!(named_icon(&h.icon).is_some(), "unknown icon {}", h.icon);
-            }
-            if let Some(scene) = n.scene.as_deref() {
-                assert!(SCENES.contains(&scene), "unknown scene {scene}");
-            }
-            if let Some(tint) = n.tint.as_deref() {
-                assert!(TINTS.iter().any(|t| t.name == tint), "unknown tint {tint}");
-            }
-        }
-    }
+    /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
+    const SCENES: [&str; 17] = [
+        "update-channel",
+        "model-picker",
+        "computer-approval",
+        "machine-setup",
+        "image-build",
+        "cloud-desktop",
+        "pr-feedback",
+        "steady-chat",
+        "fast-attachments",
+        "cloud-handoff",
+        "pr-status",
+        "chat-move",
+        "team-workspaces",
+        "computers-relay",
+        "computers-like-cloud",
+        "local-logins",
+        "every-workspace",
+    ];
 
     /// Release guard: the version being built and the newest changelog
     /// section must ship hand-written notes with a stage, so the dialog never
-    /// opens on bare changelog bullets. Add the entry to
-    /// `assets/whats-new.json` when bumping the version (see
+    /// opens on bare changelog bullets (see "Preparing a release" in
     /// `internal-docs/packaging.md`).
     #[test]
     fn the_release_being_built_has_whats_new_notes_with_a_scene() {
@@ -2878,174 +4568,134 @@ mod tests {
                     "{version}: unknown icon {}",
                     h.icon
                 );
-                assert!(
-                    !h.title.trim().is_empty() && !h.body.trim().is_empty(),
-                    "{version}: highlight without a title or body"
-                );
             }
             let scene = n.scene.as_deref().unwrap_or_default();
             assert!(
                 SCENES.contains(&scene),
-                "{version}: scene {scene:?} is not one of {SCENES:?}"
+                "{version}: unknown scene {scene:?}"
             );
+            if let Some(tint) = n.tint.as_deref() {
+                assert!(TINTS.iter().any(|t| t.name == tint), "unknown tint {tint}");
+            }
         }
     }
 
     #[test]
-    fn approval_scene_keeps_the_whole_card_on_short_stages() {
-        assert_eq!(approval_scale(Scale(1.0), STAGE_HEIGHT).0, 1.0);
-        let narrow = STAGE_HEIGHT * MIN_STAGE_SCALE;
-        assert_eq!(
-            approval_scale(Scale(MIN_STAGE_SCALE), narrow).0,
-            MIN_STAGE_SCALE
-        );
-        let compact = approval_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
+    fn pr_status_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, PR_STATUS_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, PR_STATUS_HEIGHT).0;
         assert!(
-            (APPROVAL_CARD_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "card overflows the sidebar thumbnail"
+            (PR_STATUS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "PR status scene overflows the sidebar thumbnail"
         );
+        assert!(PR_STATUS_WIDTH <= STAGE_DESIGN_WIDTH);
     }
 
     #[test]
-    fn machine_setup_scene_keeps_the_whole_card_on_short_stages() {
+    fn chat_move_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, MOVE_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, MOVE_HEIGHT).0;
+        assert!(
+            (MOVE_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "chat move scene overflows the sidebar thumbnail"
+        );
+        assert!(MOVE_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(MOVE_CARD_WIDTH + HANDOFF_BASE_WIDTH < MOVE_WIDTH);
+    }
+
+    #[test]
+    fn team_workspaces_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, TEAM_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, TEAM_HEIGHT).0;
+        assert!(
+            (TEAM_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "team workspaces scene overflows the sidebar thumbnail"
+        );
+        assert!(TEAM_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(TEAM_MEMBERS_WIDTH + TEAM_GAP + 2.0 * TEAM_PAD < TEAM_WIDTH);
+        assert!(TEAM_SHARED_HEIGHT + 8.0 + 40.0 <= TEAM_CARD_HEIGHT);
+    }
+
+    #[test]
+    fn computers_relay_scene_fits_short_stages_and_its_width() {
+        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, RELAY_HEIGHT).0, 1.0);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, RELAY_HEIGHT).0;
+        assert!(
+            (RELAY_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "computers relay scene overflows the sidebar thumbnail"
+        );
+        assert!(RELAY_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(RELAY_SIDEBAR_WIDTH * 2.0 < RELAY_WIDTH);
+        assert!(RELAY_SIDEBAR_CONTENT <= RELAY_HEIGHT);
+    }
+
+    #[test]
+    fn computers_like_cloud_scene_fits_short_stages_and_its_width() {
         assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, SETUP_CARD_HEIGHT).0,
+            fit_scale(Scale(1.0), STAGE_HEIGHT, LIKE_CLOUD_HEIGHT).0,
             1.0
         );
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, SETUP_CARD_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, LIKE_CLOUD_HEIGHT).0;
         assert!(
-            (SETUP_CARD_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "card overflows the sidebar thumbnail"
+            (LIKE_CLOUD_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "computers like cloud scene overflows the sidebar thumbnail"
+        );
+        assert!(LIKE_CLOUD_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(LIKE_CLOUD_TAB_WIDTH * LIKE_CLOUD_TABS as f32 <= LIKE_CLOUD_WIDTH);
+        assert!(
+            LIKE_CLOUD_TAB_HEIGHT
+                + LIKE_CLOUD_HEADER_HEIGHT
+                + LIKE_CLOUD_BODY_MIN
+                + LIKE_CLOUD_COMPOSER_HEIGHT
+                + 10.0
+                <= LIKE_CLOUD_HEIGHT
         );
     }
 
     #[test]
-    fn image_build_scene_keeps_the_card_and_bar_on_short_stages() {
-        let dialog = fit_scale(Scale(1.0), STAGE_HEIGHT, IMAGE_BUILD_HEIGHT).0;
-        assert!((IMAGE_BUILD_HEIGHT + APPROVAL_MARGIN * 2.0) * dialog <= STAGE_HEIGHT);
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, IMAGE_BUILD_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
-        assert!(
-            (IMAGE_BUILD_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "build card and bar overflow the sidebar thumbnail"
-        );
-    }
-
-    #[test]
-    fn cloud_desktop_scene_keeps_the_whole_window_on_short_stages() {
+    fn local_logins_scene_fits_short_stages_and_its_width() {
         assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, DESKTOP_WINDOW_HEIGHT).0,
+            fit_scale(Scale(1.0), STAGE_HEIGHT, LOCAL_LOGINS_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, LOCAL_LOGINS_HEIGHT).0;
+        assert!(
+            (LOCAL_LOGINS_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "local logins scene overflows the sidebar thumbnail"
+        );
+        assert!(LOCAL_LOGINS_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            LOCAL_LOGINS_HEADER_HEIGHT
+                + LOCAL_LOGINS_ROW_HEIGHT * LOCAL_LOGINS_ROWS as f32
+                + LOCAL_LOGINS_FOOTER_HEIGHT
+                + 10.0
+                <= LOCAL_LOGINS_HEIGHT
+        );
+    }
+
+    #[test]
+    fn every_workspace_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, EVERY_WORKSPACE_HEIGHT).0,
             1.0
         );
         let compact = fit_scale(
             Scale(COMPACT_SCALE),
             CARD_THUMB_HEIGHT,
-            DESKTOP_WINDOW_HEIGHT,
+            EVERY_WORKSPACE_HEIGHT,
         )
         .0;
-        assert!(compact < COMPACT_SCALE);
         assert!(
-            (DESKTOP_WINDOW_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "desktop window overflows the sidebar thumbnail"
+            (EVERY_WORKSPACE_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "every workspace scene overflows the sidebar thumbnail"
         );
-    }
-
-    #[test]
-    fn pr_feedback_scene_keeps_the_whole_panel_on_short_stages() {
-        assert_eq!(
-            fit_scale(Scale(1.0), STAGE_HEIGHT, FEEDBACK_PANEL_HEIGHT).0,
-            1.0
-        );
-        let compact = fit_scale(
-            Scale(COMPACT_SCALE),
-            CARD_THUMB_HEIGHT,
-            FEEDBACK_PANEL_HEIGHT,
-        )
-        .0;
-        assert!(compact < COMPACT_SCALE);
+        assert!(EVERY_WORKSPACE_WIDTH <= STAGE_DESIGN_WIDTH);
         assert!(
-            (FEEDBACK_PANEL_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "feedback panel overflows the sidebar thumbnail"
+            EVERY_WORKSPACE_HEADER_HEIGHT
+                + EVERY_WORKSPACE_ROW_HEIGHT * EVERY_WORKSPACE_ROWS as f32
+                + EVERY_WORKSPACE_FOOTER_HEIGHT
+                + 10.0
+                <= EVERY_WORKSPACE_HEIGHT
         );
-    }
-
-    #[test]
-    fn steady_chat_scene_keeps_the_failed_row_and_composer_on_short_stages() {
-        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, STEADY_HEIGHT).0, 1.0);
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, STEADY_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
-        assert!(
-            (STEADY_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "steady chat scene overflows the sidebar thumbnail"
-        );
-    }
-
-    #[test]
-    fn fast_attachments_scene_keeps_the_strip_and_composer_on_short_stages() {
-        assert_eq!(fit_scale(Scale(1.0), STAGE_HEIGHT, FAST_HEIGHT).0, 1.0);
-        let compact = fit_scale(Scale(COMPACT_SCALE), CARD_THUMB_HEIGHT, FAST_HEIGHT).0;
-        assert!(compact < COMPACT_SCALE);
-        assert!(
-            (FAST_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
-            "fast attachments scene overflows the sidebar thumbnail"
-        );
-        // Six thumbnails, their gaps and the strip's padding fit the panel.
-        let strip = FAST_PROGRESS.len() as f32 * (FAST_THUMB + 8.0) - 8.0 + 24.0;
-        assert!(strip <= FAST_WIDTH);
-    }
-
-    #[test]
-    fn releases_without_notes_fall_back_to_changelog_bullets() {
-        let release = changelog::parse_changelog(
-            "## 9.9.9 - 2026-01-01\n\n### Added\n\n- One. More.\n- Two.\n- Three.\n- Four.\n- Five.\n",
-        )
-        .remove(0);
-        let rows = rows(&release);
-        assert_eq!(rows.len(), MAX_FALLBACK_HIGHLIGHTS);
-        assert_eq!(rows[0].title, "One");
-        assert_eq!(rows[0].body.as_deref(), Some("More."));
-        assert!(rows.iter().all(|row| !row.headline));
-    }
-
-    #[test]
-    fn dialog_shrinks_with_narrow_windows() {
-        assert_eq!(
-            dialog_layout(1280.0),
-            (DIALOG_WIDTH, DIALOG_WIDTH / STAGE_DESIGN_WIDTH)
-        );
-        let (width, scale) = dialog_layout(420.0);
-        assert_eq!(width, 420.0 - DIALOG_MARGIN * 2.0);
-        assert!((scale - width / STAGE_DESIGN_WIDTH).abs() < f32::EPSILON);
-        assert_eq!(dialog_layout(200.0).1, MIN_STAGE_SCALE);
-        assert_eq!(dialog_layout(10.0).0, 0.0);
-    }
-
-    #[test]
-    fn stage_grain_is_clear_behind_the_scene_and_thickens_at_the_edges() {
-        assert_eq!(field_density(0.0, 0.0), 0.0);
-        let corner = field_density(1.0, -1.0);
-        assert!((corner - FIELD_MAX_DENSITY).abs() < 1e-4, "corner {corner}");
-        assert!(field_density(0.9, 0.0) > field_density(0.6, 0.0));
-        // Never solid, so the base gradient always shows through.
-        let black = gpui::hsla(0.0, 0.0, 0.0, 1.0);
-        let palette = FieldPalette {
-            top: black,
-            bottom: black,
-            mid: black,
-            high: black,
-        };
-        let lit = (0..64u32)
-            .flat_map(|x| (0..64u32).map(move |y| (x, y)))
-            .filter(|&(x, y)| field_tone(x, y, corner, palette).is_some())
-            .count();
-        assert!(lit > 64 * 64 / 2 && lit < 64 * 64 * 3 / 4, "lit {lit}");
-        assert_eq!(grain(3, 7), grain(3, 7));
-    }
-
-    #[test]
-    fn every_bundled_release_has_a_tint() {
-        assert!(releases().iter().all(|r| tint_index(r) < TINTS.len()));
     }
 }

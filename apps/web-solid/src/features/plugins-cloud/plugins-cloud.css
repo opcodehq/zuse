@@ -274,6 +274,7 @@
 .pc-installed-head .pc-segmented { width: auto; }
 .pc-installed-row .pc-reveal { opacity: 0; }
 .pc-installed-row:hover .pc-reveal, .pc-installed-row:focus-within .pc-reveal { opacity: 1; }
+@media (hover: none), (pointer: coarse) { .pc-installed-row .pc-reveal { opacity: 1; } }
 .pc-installed-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 32px 16px; text-align: center; color: var(--text-muted); font-size: var(--text-xs); }
 .pc-installed-empty strong { color: var(--text); font-size: var(--text-sm); font-weight: 500; }
 .pc-installed-empty-actions { display: flex; gap: 8px; margin-top: 8px; }
@@ -303,6 +304,8 @@
 }
 .pc-cap-field:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--border-strong)); }
 .pc-cap-field input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: var(--text-sm); }
+.pc-phone-key { width: 180px; }
+.pc-phone-reason { color: var(--pc-warn); }
 /* Dithered meters and columns (cloud/Dither.tsx): 2px cells painted on a canvas sized to the box. */
 .pc-dither { position: relative; width: 100%; flex: none; }
 .pc-dither > canvas { position: absolute; inset: 0; display: block; image-rendering: pixelated; }

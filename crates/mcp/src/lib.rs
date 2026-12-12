@@ -19,14 +19,18 @@
 //! originating chat, and a chat can never message itself.
 
 pub mod automation_cli;
+mod cloud_agent;
 mod computer_wait;
 mod jsonrpc;
 mod machine_setup;
+mod publications;
 mod tools;
 mod transcript;
 mod zuse;
 
+pub use jsonrpc::handle_request;
 pub use jsonrpc::serve_stdio;
+pub use tools::{EXTERNAL_READ_TOOLS, EXTERNAL_WRITE_TOOLS};
 pub use tools::{ToolDef, Tools};
 pub use transcript::{RenderOptions, RenderedMessage, render_entries};
 pub use zuse::{Origin, Zuse};

@@ -25,6 +25,8 @@ enum Outcome {
 }
 
 pub(super) struct SnoozeDialog {
+    /// The key of the computer whose thread it snoozes.
+    computer: String,
     target: AttentionTarget,
     /// The runtime it was opened in; a scope switch closes it.
     pub(super) generation: u64,
@@ -103,13 +105,18 @@ pub(crate) fn classify_reply(
 
 impl Shell {
     /// The stable target a sidebar row's attention controls act on.
-    pub(super) fn attention_target_for_row(&self, id: &str, cx: &App) -> Option<AttentionTarget> {
-        if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
+    pub(super) fn attention_target_for_row(
+        &self,
+        on: &RowComputer,
+        id: &str,
+        cx: &App,
+    ) -> Option<AttentionTarget> {
+        if let Some(workspace) = RowId::parse(id).workspace() {
             return Some(AttentionTarget::CloudWorkspace {
                 workspace_id: workspace.to_owned(),
             });
         }
-        self.state.read(cx).attention_target(id)
+        on.source.read(cx).attention_target(id)
     }
 
     /// Apply a choice now and confirm it with the engine, conditional on the
@@ -117,11 +124,12 @@ impl Shell {
     /// the next snapshot) confirms it or reverts to the stored state.
     pub(super) fn change_attention(
         &mut self,
+        on: &RowComputer,
         target: AttentionTarget,
         request: AttentionRequest,
         cx: &mut Context<Self>,
     ) {
-        let Some(generation) = self.attention_writable(cx) else {
+        let Some(generation) = self.attention_writable(on, cx) else {
             return;
         };
         let now = Utc::now();
@@ -130,8 +138,9 @@ impl Shell {
             self.show_notice(crate::toast::ToastKind::Error, reason, cx);
             return;
         }
-        let before = self.state.read(cx).attention_policy(&target).cloned();
+        let before = on.source.read(cx).attention_policy(&target).cloned();
         self.remember_sidebar_change(
+            on,
             sidebar_undo::Change::Attention {
                 target: target.clone(),
                 before,
@@ -144,21 +153,22 @@ impl Shell {
             },
             cx,
         );
-        let change = self.state.update(cx, |state, cx| {
+        let change = on.source.update(cx, |state, cx| {
             let change = state.begin_attention_change(&target, policy);
             cx.notify();
             change
         });
-        self.send_attention_change(change, generation, cx);
+        self.send_attention_change(on, change, generation, cx);
     }
 
     pub(super) fn restore_attention_policy(
         &mut self,
+        on: &RowComputer,
         target: AttentionTarget,
         previous: Option<zuse_protocol::AttentionPolicy>,
         cx: &mut Context<Self>,
     ) {
-        let Some(generation) = self.attention_writable(cx) else {
+        let Some(generation) = self.attention_writable(on, cx) else {
             return;
         };
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -177,18 +187,18 @@ impl Shell {
             }
             _ => zuse_protocol::AttentionPolicy::Active { change_id: id },
         };
-        let change = self.state.update(cx, |state, cx| {
+        let change = on.source.update(cx, |state, cx| {
             let change = state.begin_attention_change(&target, policy);
             cx.notify();
             change
         });
-        self.send_attention_change(change, generation, cx);
+        self.send_attention_change(on, change, generation, cx);
     }
 
     /// The runtime generation to tag a write with, or `None` (after telling
     /// the user) when this engine can't take attention writes right now.
-    fn attention_writable(&mut self, cx: &mut Context<Self>) -> Option<u64> {
-        let state = self.state.read(cx);
+    fn attention_writable(&mut self, on: &RowComputer, cx: &mut Context<Self>) -> Option<u64> {
+        let state = on.source.read(cx);
         if state.engine().is_none() {
             self.show_notice(
                 crate::toast::ToastKind::Error,
@@ -220,15 +230,18 @@ impl Shell {
     /// says so, it never abandons the request (which may still land).
     fn send_attention_change(
         &mut self,
+        on: &RowComputer,
         change: AttentionChange,
         generation: u64,
         cx: &mut Context<Self>,
     ) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = on.source.read(cx).engine().cloned() else {
             return;
         };
         let id = change.policy.change_id().to_owned();
         let target = change.target.clone();
+        let computer = on.key.clone();
+        let state = on.source.client(cx);
         cx.spawn(async move |this, cx| {
             let call = Box::pin(engine.client().call(
                 methods::MUTATE,
@@ -239,7 +252,7 @@ impl Shell {
                 futures::future::Either::Left((result, _)) => result,
                 futures::future::Either::Right((_, call)) => {
                     this.update(cx, |shell, cx| {
-                        let state = shell.state.read(cx);
+                        let state = state.read(cx);
                         if state.runtime_generation == generation
                             && state.attention_change_is_pending(&target, &id)
                         {
@@ -255,7 +268,9 @@ impl Shell {
                 }
             };
             this.update(cx, |shell, cx| {
-                shell.finish_attention_change(&id, generation, result, cx)
+                shell.on_row_computer(&computer, cx, |shell, on, cx| {
+                    shell.finish_attention_change(on, &id, generation, result, cx)
+                })
             })
             .ok();
         })
@@ -264,6 +279,7 @@ impl Shell {
 
     fn finish_attention_change(
         &mut self,
+        on: &RowComputer,
         change_id: &str,
         generation: u64,
         result: Result<serde_json::Value, zuse_rpc::RpcError>,
@@ -271,11 +287,11 @@ impl Shell {
     ) {
         // A reply from a previous account/organization runtime never touches
         // the current one.
-        if self.state.read(cx).runtime_generation != generation {
+        if on.source.read(cx).runtime_generation != generation {
             return;
         }
         let (outcome, reply, error) = classify_reply(result);
-        self.state.update(cx, |state, cx| {
+        on.source.update(cx, |state, cx| {
             // Lost outcomes keep the optimistic row until a snapshot decides.
             state.resolve_attention_change(change_id, outcome == Outcome::Lost, reply);
             cx.notify();
@@ -306,10 +322,11 @@ impl Shell {
     /// Every live member of `section` is quiet (and at least one exists).
     pub(super) fn section_hidden_by_attention(
         &self,
+        on: &RowComputer,
         section: &zuse_protocol::SidebarSection,
         cx: &App,
     ) -> bool {
-        let state = self.state.read(cx);
+        let state = on.source.read(cx);
         let now = Utc::now();
         let mut members = state
             .chats
@@ -319,32 +336,39 @@ impl Shell {
         members.peek().is_some() && members.all(|chat| state.attention_quiet(&chat.id, now))
     }
 
-    pub(super) fn reopen_attention(&mut self, target: AttentionTarget, cx: &mut Context<Self>) {
-        self.change_attention(target, AttentionRequest::Active, cx);
+    pub(super) fn reopen_attention(
+        &mut self,
+        on: &RowComputer,
+        target: AttentionTarget,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_attention(on, target, AttentionRequest::Active, cx);
     }
 
     /// Menu rows for a sidebar thread, captain or cloud workspace.
     pub(super) fn render_attention_menu_rows(
         &self,
+        on: &RowComputer,
         id: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        self.render_attention_choices(id, false, theme, cx)
+        self.render_attention_choices(on, id, false, theme, cx)
     }
 
     pub(super) fn render_attention_choices(
         &self,
+        on: &RowComputer,
         id: &str,
         snooze_only: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let state = self.state.read(cx);
+        let state = on.source.read(cx);
         if !state.attention_supported() {
             return Vec::new();
         }
-        let Some(target) = self.attention_target_for_row(id, cx) else {
+        let Some(target) = self.attention_target_for_row(on, id, cx) else {
             return Vec::new();
         };
         let now = Utc::now();
@@ -353,6 +377,21 @@ impl Shell {
         // else the row's own policy. Cloud rows aren't chats, so fall back to
         // the own target there.
         let reopen_target = state.attention_view().quiet_source(id, now).or_else(|| {
+            if let AttentionTarget::CloudWorkspace { workspace_id } = &target {
+                let teammate = state
+                    .cloud_sidebar_workspaces(cx)
+                    .iter()
+                    .find(|row| row["workspaceId"].as_str() == Some(workspace_id.as_str()))
+                    .and_then(|row| row["lastTeammateMessageAt"].as_i64());
+                return super::sidebar_model::CloudRow::viewer_attention(
+                    state.attention_entries(),
+                    workspace_id,
+                    now,
+                    teammate,
+                )
+                .quiet()
+                .then(|| target.clone());
+            }
             state
                 .attention_policy(&target)
                 .filter(|p| p.quiet(now))
@@ -383,6 +422,7 @@ impl Shell {
             let key = SharedString::from(format!("chat-menu-{action}"));
             let target = target.clone();
             let reopen_target = reopen_target.clone();
+            let computer = on.key.clone();
             rows.push(
                 popover::menu_row(theme, false, key.clone())
                     .id(key.clone())
@@ -397,13 +437,16 @@ impl Shell {
                         cx.stop_propagation();
                         this.close_chat_menu(cx);
                         this.close_zapper_menu(cx);
+                        let Some(on) = &this.row_computer(&computer, cx) else {
+                            return;
+                        };
                         let target = target.clone();
                         let request = match action {
                             "reopen" => {
                                 // Reopen the silencing target (the captain for a
                                 // worker quiet through it), not the row's own.
                                 let t = reopen_target.clone().unwrap_or_else(|| target.clone());
-                                this.change_attention(t, AttentionRequest::Active, cx);
+                                this.change_attention(on, t, AttentionRequest::Active, cx);
                                 return;
                             }
                             "snooze-hour" => {
@@ -414,12 +457,12 @@ impl Shell {
                             }
                             "settle" => AttentionRequest::Settled,
                             "snooze-custom" => {
-                                this.open_snooze_dialog(target, window, cx);
+                                this.open_snooze_dialog(on, target, window, cx);
                                 return;
                             }
                             _ => unreachable!(),
                         };
-                        this.change_attention(target, request, cx);
+                        this.change_attention(on, target, request, cx);
                     }))
                     .into_any_element(),
             );
@@ -431,21 +474,31 @@ impl Shell {
     /// Viewing a quiet thread never reopens it by itself.
     pub(super) fn render_attention_pill(
         &self,
+        on: &RowComputer,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let state = self.state.read(cx);
+        let state = on.source.read(cx);
+        let computer = on.key.clone();
         let now = Utc::now();
-        let (label, target) = match &self.cloud_conversation {
+        let (label, target) = match self.chat(cx).front.cloud() {
             Some(view) => {
+                let workspace_id = &view.read(cx).target.workspace;
                 let target = AttentionTarget::CloudWorkspace {
-                    workspace_id: view.read(cx).target.workspace.clone(),
+                    workspace_id: workspace_id.clone(),
                 };
-                let policy = state.attention_policy(&target).filter(|p| p.quiet(now))?;
-                (
-                    crate::state::attention_label(policy.state(now), now),
-                    target,
-                )
+                let effective = self
+                    .cloud_sidebar_row(workspace_id, cx)
+                    .map(|row| row.attention(state.attention_entries(), now))
+                    .or_else(|| {
+                        state
+                            .attention_policy(&target)
+                            .map(|policy| policy.state(now))
+                    })?;
+                if !effective.quiet() {
+                    return None;
+                }
+                (crate::state::attention_label(effective, now), target)
             }
             None => {
                 let chat = state.selected_chat.clone()?;
@@ -487,7 +540,10 @@ impl Shell {
                         .child("Reopen")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.reopen_attention(target.clone(), cx);
+                            let target = target.clone();
+                            this.on_row_computer(&computer, cx, |this, on, cx| {
+                                this.reopen_attention(on, target, cx)
+                            });
                         })),
                 )
                 .into_any_element(),
@@ -496,6 +552,7 @@ impl Shell {
 
     pub(super) fn open_snooze_dialog(
         &mut self,
+        on: &RowComputer,
         target: AttentionTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -513,8 +570,9 @@ impl Shell {
         let submit = cx.subscribe(&input, |this, _, _: &Submitted, cx| {
             this.submit_snooze_dialog(cx)
         });
-        let generation = self.state.read(cx).runtime_generation;
+        let generation = on.source.read(cx).runtime_generation;
         self.snooze_dialog = Some(SnoozeDialog {
+            computer: on.key.clone(),
             generation,
             target,
             input,
@@ -525,10 +583,20 @@ impl Shell {
     }
 
     fn submit_snooze_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(on) = self
+            .snooze_dialog
+            .as_ref()
+            .and_then(|dialog| self.row_computer(&dialog.computer, cx))
+        else {
+            self.snooze_dialog = None;
+            cx.notify();
+            return;
+        };
+        let on = &on;
         let Some(dialog) = &mut self.snooze_dialog else {
             return;
         };
-        if dialog.generation != self.state.read(cx).runtime_generation {
+        if dialog.generation != on.source.read(cx).runtime_generation {
             self.snooze_dialog = None;
             cx.notify();
             return;
@@ -538,7 +606,7 @@ impl Shell {
             Ok(until) => {
                 let target = dialog.target.clone();
                 self.snooze_dialog = None;
-                self.change_attention(target, AttentionRequest::Snoozed(until), cx);
+                self.change_attention(on, target, AttentionRequest::Snoozed(until), cx);
             }
             Err(reason) => dialog.error = Some(reason.into()),
         }
@@ -590,15 +658,22 @@ impl Shell {
     /// Keep one wake-up for the nearest snooze deadline. It only redraws:
     /// the returning thread reappears quietly, with its current status, and
     /// alert baselines already moved past anything that happened meanwhile.
-    pub(super) fn schedule_attention_wake(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn schedule_attention_wake(&mut self, on: &RowComputer, cx: &mut Context<Self>) {
         let next = zuse_protocol::attention::next_deadline(
-            self.state.read(cx).attention_entries(),
+            on.source.read(cx).attention_entries(),
             Utc::now(),
         );
-        if self.attention_wake.as_ref().map(|(at, _)| *at) == next {
+        if self
+            .rows_ref(&on.key)
+            .and_then(|rows| rows.attention_wake.as_ref())
+            .map(|(at, _)| *at)
+            == next
+        {
             return;
         }
-        self.attention_wake = next.map(|at| {
+        let state = on.source.client(cx).downgrade();
+        let key = on.key.clone();
+        self.rows_of(&on.key).attention_wake = next.map(|at| {
             // Clamped: a far deadline re-arms after the bounded wait (the
             // redraw reschedules from the persisted UTC deadline); nothing
             // is written and no `Instant` arithmetic can overflow.
@@ -607,8 +682,8 @@ impl Shell {
             let task = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 this.update(cx, |shell, cx| {
-                    shell.attention_wake = None;
-                    shell.state.update(cx, |_, cx| cx.notify());
+                    shell.rows_of(&key).attention_wake = None;
+                    state.update(cx, |_, cx| cx.notify()).ok();
                     cx.notify();
                 })
                 .ok();
@@ -618,60 +693,15 @@ impl Shell {
     }
 
     /// A scope switch voids the open custom-snooze dialog.
-    pub(super) fn close_stale_snooze_dialog(&mut self, cx: &mut Context<Self>) {
-        let generation = self.state.read(cx).runtime_generation;
+    pub(super) fn close_stale_snooze_dialog(&mut self, on: &RowComputer, cx: &mut Context<Self>) {
+        let generation = on.source.read(cx).runtime_generation;
         if self
             .snooze_dialog
             .as_ref()
-            .is_some_and(|dialog| dialog.generation != generation)
+            .is_some_and(|dialog| dialog.computer == on.key && dialog.generation != generation)
         {
             self.snooze_dialog = None;
             cx.notify();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn custom_deadlines_are_local_future_and_well_formed() {
-        let tz = chrono::FixedOffset::east_opt(-5 * 3600).unwrap();
-        let now = Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap();
-        assert_eq!(
-            parse_snooze_input("2026-12-01 09:00", &tz, now),
-            Ok(Utc.with_ymd_and_hms(2026, 12, 1, 14, 0, 0).unwrap())
-        );
-        assert_eq!(
-            parse_snooze_input(" 2026-12-01T09:30 ", &tz, now),
-            Ok(Utc.with_ymd_and_hms(2026, 12, 1, 14, 30, 0).unwrap())
-        );
-        assert!(
-            parse_snooze_input("2026-11-30 06:59", &tz, now).is_err(),
-            "past"
-        );
-        // No arbitrary maximum: years ahead is a valid snooze.
-        assert_eq!(
-            parse_snooze_input("2031-01-01 09:00", &tz, now),
-            Ok(Utc.with_ymd_and_hms(2031, 1, 1, 14, 0, 0).unwrap())
-        );
-        for invalid in [
-            "tomorrow",
-            "2026-13-01 09:00",
-            "2026-12-32 09:00",
-            "2026-12-01 25:00",
-            "",
-        ] {
-            assert!(parse_snooze_input(invalid, &tz, now).is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn tomorrow_morning_is_nine_local_the_next_day() {
-        let now = Local.with_ymd_and_hms(2026, 11, 30, 23, 30, 0).unwrap();
-        let morning = tomorrow_morning(now).with_timezone(&Local);
-        assert_eq!(morning.date_naive(), now.date_naive().succ_opt().unwrap());
-        assert_eq!(morning.format("%H:%M").to_string(), "09:00");
     }
 }

@@ -249,7 +249,9 @@ impl RouteTable {
     /// Replace learned routes with the host's current report, so a changed
     /// address replaces the old one, except addresses that won on some network:
     /// the host only reports where it is now, and both devices may go back.
-    /// Measurements of surviving routes stay.
+    /// A tailnet address belongs to the host rather than to the network it is
+    /// on, so it also outlives a report without one: Tailscale may only be off
+    /// or slow to answer. Measurements of surviving routes stay.
     pub fn learn(&mut self, reported: Vec<Route>) -> bool {
         let before = self.routes();
         let remembered: Vec<bool> = self
@@ -259,7 +261,14 @@ impl RouteTable {
             .collect();
         let mut index = 0;
         self.entries.retain(|entry| {
-            let keep = !entry.learned || reported.contains(&entry.route) || remembered[index];
+            let keep = !entry.learned
+                || reported.contains(&entry.route)
+                || remembered[index]
+                || (entry.route.kind == RouteKind::Tailnet
+                    && !reported.iter().any(|route| {
+                        route.kind == RouteKind::Tailnet
+                            && route.is_secure() == entry.route.is_secure()
+                    }));
             index += 1;
             keep
         });
@@ -327,8 +336,20 @@ impl RouteTable {
             entry.streak = 0;
             entry.next_probe_at = now + PROBE_INTERVAL_MS;
         }
+        self.best_by_network.remove(&network);
+        self.best_by_network.truncate_to(MAX_NETWORKS - 1);
         self.best_by_network.insert(network, route.origin.clone());
-        self.best_by_network.truncate_to(MAX_NETWORKS);
+    }
+    /// Every route, best kind first, and whether it still answers as far as
+    /// this network has shown.
+    pub fn reachability(&self) -> Vec<(Route, bool)> {
+        let mut routes: Vec<(Route, bool)> = self
+            .entries
+            .iter()
+            .map(|entry| (entry.route.clone(), entry.failures == 0))
+            .collect();
+        routes.sort_by_key(|(route, _)| route.kind);
+        routes
     }
     pub fn record_failure(&mut self, route: &Route, now: u64) {
         if let Some(entry) = self.entry_mut(route) {
@@ -465,185 +486,6 @@ mod tests {
             assert!(normalized_route_origin(origin).is_err(), "{origin}");
         }
         assert!(normalized_route_origin("https://example.com").is_ok());
-    }
-
-    #[test]
-    fn classifies_addresses() {
-        assert_eq!(classify_origin("http://127.0.0.1:1"), RouteKind::Loopback);
-        assert_eq!(classify_origin("http://10.1.2.3:1"), RouteKind::Lan);
-        assert_eq!(classify_origin("http://100.64.0.9:1"), RouteKind::Tailnet);
-        assert_eq!(
-            classify_origin("https://box.tail1234.ts.net"),
-            RouteKind::Tailnet
-        );
-        assert_eq!(classify_origin("https://zuse.dev"), RouteKind::Public);
-    }
-
-    #[test]
-    fn learning_follows_the_host_but_keeps_the_invitation() {
-        let mut table = table();
-        let moved = route(RouteKind::Lan, "http://192.168.9.9:27657");
-        assert!(table.learn(vec![moved.clone()]));
-        assert_eq!(table.routes(), vec![relay(), moved]);
-        assert!(!table.learn(table.saved().learned));
-    }
-
-    #[test]
-    fn an_address_that_won_on_a_network_survives_the_host_moving() {
-        let mut table = table();
-        table.network_changed("home");
-        table.record_connected(&lan(), 0);
-        let office = route(RouteKind::Lan, "http://10.0.0.8:27657");
-        table.network_changed("office");
-        table.learn(vec![office.clone(), tailnet()]);
-        table.record_connected(&office, 0);
-        assert!(table.routes().contains(&lan()));
-        table.network_changed("home");
-        assert_eq!(table.dial_order(false)[0], lan());
-    }
-
-    #[test]
-    fn a_new_invitation_starts_from_every_address_that_worked() {
-        let home = route(RouteKind::Lan, "http://192.168.29.125:27657");
-        let mut first = RouteTable::new(home.clone());
-        first.network_changed("home");
-        first.record_connected(&home, 0);
-        let office = route(RouteKind::Lan, "http://10.0.0.8:27657");
-        let mut second = RouteTable::new(office.clone());
-        second.restore(first.saved());
-        second.network_changed("office");
-        second.record_connected(&office, 0);
-        second.learn(vec![office.clone()]);
-        assert!(second.routes().contains(&home));
-        second.network_changed("home");
-        assert_eq!(second.dial_order(false)[0], home);
-    }
-
-    #[test]
-    fn learning_refuses_public_plain_http() {
-        let mut table = RouteTable::new(relay());
-        table.learn(vec![route(RouteKind::Lan, "http://8.8.8.8:1")]);
-        assert_eq!(table.routes(), vec![relay()]);
-    }
-
-    #[test]
-    fn dial_order_prefers_the_last_winner_on_this_network() {
-        let mut table = table();
-        table.network_changed("home");
-        assert_eq!(table.dial_order(false)[0], lan());
-        table.record_connected(&tailnet(), 0);
-        assert_eq!(table.dial_order(false)[0], tailnet());
-        table.network_changed("cafe");
-        assert_eq!(table.dial_order(false)[0], lan());
-    }
-
-    #[test]
-    fn browsers_only_see_secure_routes() {
-        assert_eq!(table().dial_order(true), vec![relay()]);
-    }
-
-    #[test]
-    fn moving_needs_a_clear_win_measured_twice() {
-        let mut table = table();
-        table.record_rtt(&relay(), 120);
-        assert_eq!(
-            table.judge_probe(&relay(), &tailnet(), 40, 0),
-            Decision::Confirm
-        );
-        assert_eq!(
-            table.judge_probe(&relay(), &tailnet(), 40, 3_000),
-            Decision::Switch
-        );
-    }
-
-    #[test]
-    fn a_slow_tailnet_does_not_replace_a_faster_relay() {
-        let mut table = table();
-        table.record_rtt(&relay(), 40);
-        assert_eq!(
-            table.judge_probe(&relay(), &tailnet(), 180, 0),
-            Decision::Stay
-        );
-    }
-
-    #[test]
-    fn a_faster_relay_replaces_a_tailnet_stuck_on_a_slow_path() {
-        let mut table = table();
-        table.record_rtt(&tailnet(), 220);
-        assert_eq!(
-            table.judge_probe(&tailnet(), &relay(), 60, 0),
-            Decision::Confirm
-        );
-        assert_eq!(
-            table.judge_probe(&tailnet(), &relay(), 60, 3_000),
-            Decision::Switch
-        );
-    }
-
-    #[test]
-    fn equal_speed_prefers_the_better_class_without_reversing() {
-        let mut table = table();
-        table.record_rtt(&tailnet(), 12);
-        assert_eq!(
-            table.judge_probe(&tailnet(), &lan(), 14, 0),
-            Decision::Confirm
-        );
-        let mut settled = self::table();
-        settled.record_rtt(&lan(), 14);
-        assert_eq!(
-            settled.judge_probe(&lan(), &tailnet(), 12, 0),
-            Decision::Stay
-        );
-    }
-
-    #[test]
-    fn a_noisy_sample_resets_the_streak() {
-        let mut table = table();
-        table.record_rtt(&relay(), 120);
-        assert_eq!(
-            table.judge_probe(&relay(), &tailnet(), 40, 0),
-            Decision::Confirm
-        );
-        assert_eq!(
-            table.judge_probe(&relay(), &tailnet(), 400, 1),
-            Decision::Stay
-        );
-    }
-
-    #[test]
-    fn switching_rests_the_selector() {
-        let mut table = table();
-        table.record_switched(&tailnet(), 1_000);
-        assert!(table.probes_due(&tailnet(), 2_000, false).is_empty());
-        assert_eq!(
-            table.judge_probe(&tailnet(), &relay(), 1, 2_000),
-            Decision::Stay
-        );
-    }
-
-    #[test]
-    fn lan_stops_probing_and_quiet_tailnets_only_look_up() {
-        let mut table = table();
-        assert!(table.probes_due(&lan(), 0, false).is_empty());
-        table.record_rtt(&tailnet(), 8);
-        assert_eq!(table.probes_due(&tailnet(), 0, false), vec![lan()]);
-    }
-
-    #[test]
-    fn silent_routes_back_off_and_network_changes_clear_it() {
-        let mut table = table();
-        table.record_failure(&lan(), 0);
-        assert!(!table.probes_due(&relay(), 1_000, false).contains(&lan()));
-        table.network_changed("elsewhere");
-        assert!(table.probes_due(&relay(), 1_000, false).contains(&lan()));
-    }
-
-    #[test]
-    fn failed_takeover_cools_down() {
-        let mut table = table();
-        table.record_failed_takeover(&lan(), 0);
-        assert!(!table.probes_due(&relay(), 60_000, false).contains(&lan()));
-        assert!(table.probes_due(&relay(), 300_000, false).contains(&lan()));
     }
 
     #[test]

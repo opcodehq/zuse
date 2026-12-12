@@ -21,11 +21,16 @@ pub struct PreviewService {
     /// Process creation time, milliseconds since the Unix epoch.
     pub started_at: u64,
     pub zuse_owned: bool,
+    /// Protected HTTPS entry for a cloud service; absent for device-local previews.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 impl PreviewService {
     pub fn url(&self, proxy_port: u16) -> String {
-        format!("http://{}:{proxy_port}", self.hostname)
+        self.url
+            .clone()
+            .unwrap_or_else(|| format!("http://{}:{proxy_port}", self.hostname))
     }
 }
 

@@ -76,13 +76,10 @@ async fn main() -> Result<()> {
         .context("Quit GPUI before importing; its data must not have two writers")?;
     copy_tree(&target, &backup)
         .context("Could not finish the GPUI backup; import has not started")?;
-    let organization = argument("--organization")
-        .context("--organization must explicitly identify the destination workspace")?;
     let user =
         argument("--user").context("--user must explicitly identify the destination workspace")?;
-    let organization = organization.to_str().context("Invalid organization")?;
     let user = user.to_str().context("Invalid user")?;
-    let profile = EngineProfile::development(&target, organization, user);
+    let profile = EngineProfile::legacy_personal(&target, user);
     ensure!(
         profile.store_root().exists(),
         "The selected GPUI workspace does not exist; inspect the destination first"

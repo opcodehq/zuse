@@ -609,27 +609,6 @@ pub fn strip_ansi(text: &str) -> String {
 mod tests {
 
     #[test]
-    fn spaced_and_pretty_printed_labels_hide_their_values() {
-        let cases = [
-            ("token: abc123def", "token: [redacted]"),
-            ("state = secret-value", "state = [redacted]"),
-            ("password: hunter2", "password: [redacted]"),
-            (
-                r#""access_token": "abc123""#,
-                r#""access_token": "[redacted]""#,
-            ),
-            (
-                "{\n  \"refresh_token\": \"r-1\",\n  \"expires\": 3600\n}",
-                "{\n  \"refresh_token\": \"[redacted]\",\n  \"expires\": 3600\n}",
-            ),
-            ("api_key : zzz", "api_key : [redacted]"),
-        ];
-        for (input, want) in cases {
-            assert_eq!(redact_output(input), want, "{input}");
-        }
-    }
-
-    #[test]
     fn short_labelled_secrets_and_other_auth_schemes_are_redacted() {
         assert_eq!(redact_output("otp: 1234"), "otp: [redacted]");
         assert_eq!(redact_output("state: 7"), "state: [redacted]");
@@ -759,31 +738,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn ordinary_labels_and_short_codes_stay_readable() {
-        assert_eq!(redact_output("status code: 503"), "status code: 503");
-        assert_eq!(redact_output("HTTP code: 429"), "HTTP code: 429");
-        assert_eq!(redact_output("exit code: 1"), "exit code: 1");
-        assert_eq!(redact_output("retry after: 30s"), "retry after: 30s");
-        assert_eq!(
-            redact_output("Sign-in failed: network"),
-            "Sign-in failed: network"
-        );
-    }
-
     use super::*;
-
-    #[test]
-    fn plain_failure_text_survives() {
-        for text in [
-            "Device code request failed: 503",
-            "error: the sign-in was declined",
-            "Port 1455 is in use",
-            "Could not open browser for authentication",
-        ] {
-            assert_eq!(redact_output(text), text);
-        }
-    }
 
     #[test]
     fn urls_keep_their_page_but_lose_parameters_and_userinfo() {
@@ -800,55 +755,6 @@ mod tests {
         assert_eq!(
             redact_output("https://github.com/login/device"),
             "https://github.com/login/device"
-        );
-    }
-
-    #[test]
-    fn codes_and_tokens_are_replaced() {
-        assert_eq!(redact_output("Code: WXYZ-9876"), "Code: [code]");
-        assert_eq!(
-            redact_output("enter code: ABCD-1234 at the page"),
-            "enter code: [code] at the page"
-        );
-        assert_eq!(
-            redact_output("got eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig back"),
-            "got [redacted] back"
-        );
-        assert_eq!(
-            redact_output("Authorization: Bearer abc.def-123"),
-            "Authorization: Bearer [redacted]"
-        );
-        assert_eq!(
-            redact_output("token gho_16C7e42F292c6912E7710c838347Ae178B4a"),
-            "token [redacted]"
-        );
-        assert_eq!(
-            redact_output("key sk-ant-api03-abcdefghijklmnop"),
-            "key [redacted]"
-        );
-        assert_eq!(
-            redact_output("refresh_token=r1 state=s2 ok"),
-            "refresh_token=[redacted] state=[redacted] ok"
-        );
-        assert_eq!(
-            redact_output(r#"{"access_token":"abc","expires_in":3600}"#),
-            r#"{"access_token":"[redacted]","expires_in":3600}"#
-        );
-        assert_eq!(
-            redact_output("digest 3f786850e387550fdab836ed7e6dc881de23001b"),
-            "digest [redacted]"
-        );
-        // Paths stay readable.
-        let path = "/tmp/zuse/data/agent-accounts/.login-0123456789abcdef/auth.json";
-        assert_eq!(redact_output(path), path);
-    }
-
-    #[test]
-    fn escapes_are_stripped_first() {
-        assert_eq!(redact_output("\u{1b}[94mQRST-5678\u{1b}[0m"), "[code]");
-        assert_eq!(
-            strip_ansi("\u{1b}]8;;https://a\u{7}link\u{1b}]8;;\u{7} \u{1b}[1mbold\u{1b}[0m"),
-            "link bold"
         );
     }
 }

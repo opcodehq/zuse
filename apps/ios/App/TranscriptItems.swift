@@ -32,6 +32,8 @@ private enum TextSize {
 /// One transcript row: a message you sent, the agent's work or reply, or an event between them.
 struct TimelineItemView: View {
   let item: TimelineItem
+  /// Draws only the end of a long reply.
+  var tail: Int?
   let rpc: RPCClient?
   var respond: ((ChatMessage, String) async throws -> Void)?
   var resize: RowResize?
@@ -49,8 +51,9 @@ struct TimelineItemView: View {
   @ViewBuilder private var content: some View {
     switch item {
     case .user(let user): UserMessageView(user: user, rpc: rpc, resize: resize)
-    case .reply(let reply): ReplyView(reply: reply)
+    case .reply(let reply): ReplyView(reply: reply, tail: tail)
     case .activity(let activity): ActivityView(activity: activity, rpc: rpc, resize: resize)
+    case .agents(let agents): AgentsView(agents: agents, rpc: rpc, resize: resize)
     case .footer(let footer): TurnFooterView(footer: footer, openChanges: openChanges)
     case .notice(let notice): NoticeView(notice: notice)
     case .images(_, let attachments, let sessionID):
@@ -67,6 +70,10 @@ struct TimelineItemView: View {
       .padding(.vertical, 6)
     case .waiting(_, let since):
       LiveLine(title: "Thinking…", since: since).padding(.vertical, 6)
+    case .starting(.line(let title)):
+      LiveLine(title: title, since: nil).padding(.vertical, 6)
+    case .starting(.steps(let progress, let since)):
+      CloudStartupSteps(progress: progress, since: since).padding(.vertical, 8)
     }
   }
 }
@@ -77,6 +84,7 @@ private struct UserMessageView: View {
   let user: TimelineUser
   let rpc: RPCClient?
   var resize: RowResize?
+  @Environment(\.askedByAgent) private var askedByAgent
   @State private var showsAll = false
   /// Pasted logs and long prompts fold so one message can't fill the screen.
   private var folds: Bool { user.text.count > 900 || user.text.filter { $0 == "\n" }.count > 14 }
@@ -109,14 +117,22 @@ private struct UserMessageView: View {
             .buttonStyle(.plain)
           }
         }
-        .foregroundStyle(AppTheme.userBubbleText)
+        .foregroundStyle(askedByAgent ? Color.primary : AppTheme.userBubbleText)
         .tint(AppTheme.accent)
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background { UserBubbleBackground() }
+        .background {
+          if askedByAgent {
+            RoundedRectangle(cornerRadius: 18, style: .continuous).fill(AppTheme.bubble)
+          } else {
+            UserBubbleBackground()
+          }
+        }
         .contextMenu {
           Button("Copy", systemImage: "doc.on.doc") { NativePlatform.copy(user.text) }
           ShareLink(item: user.text)
         }
+        .opacity(user.sending ? 0.6 : 1)
+        .accessibilityValue(user.sending ? "Sending" : "")
       }
     }
     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -218,14 +234,20 @@ private struct WrappingRow: Layout {
 /// The answer itself: plain, well-set prose with no container.
 private struct ReplyView: View {
   let reply: TimelineReply
+  let tail: Int?
   var body: some View {
-    ChatMarkdown(text: reply.text, size: .reply)
+    let text = ChatMarkdown(text: reply.text, size: .reply, tail: tail)
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.top, 6).padding(.bottom, 2)
-      .contextMenu {
+    #if os(iOS)
+      // Holding down on the text selects it.
+      text
+    #else
+      text.contextMenu {
         Button("Copy", systemImage: "doc.on.doc") { NativePlatform.copy(reply.text) }
         ShareLink(item: reply.text)
       }
+    #endif
   }
 }
 
@@ -392,8 +414,100 @@ private struct LiveLine: View {
   }
 }
 
+/// A new cloud chat's machine and agent getting ready, where the reply will appear.
+private struct CloudStartupSteps: View {
+  let progress: CloudStartupProgress
+  let since: Date
+  @Environment(\.retryCloudStart) private var retry
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ForEach(progress.steps) { step in
+        HStack(spacing: 10) {
+          glyph(step.state).frame(width: 16)
+          if step.state == .active {
+            Text(step.title).font(.system(size: TextSize.meta, weight: .medium)).lineLimit(1)
+            Elapsed(since: since).foregroundStyle(.secondary).fixedSize()
+          } else {
+            Text(step.title).font(.system(size: TextSize.meta)).lineLimit(1)
+              .foregroundStyle(tone(step.state))
+          }
+          Spacer(minLength: 0)
+        }
+        .frame(minHeight: 30)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(step.title)
+        .accessibilityValue(label(step.state))
+      }
+      if let failure = progress.failure {
+        VStack(alignment: .leading, spacing: 10) {
+          Text(failure).font(.system(size: TextSize.meta)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+          if let retry, progress.retry != nil {
+            Button("Try again", action: retry)
+              .font(.system(size: TextSize.meta, weight: .semibold)).buttonStyle(.bordered)
+              .buttonBorderShape(.capsule).tint(.primary)
+              .accessibilityIdentifier("cloud-start-retry")
+          }
+        }
+        .padding(.top, 8)
+      } else {
+        // A slow start says it is safe to leave: the cloud carries on by itself.
+        TimelineView(.periodic(from: since, by: 5)) { context in
+          if context.date.timeIntervalSince(since) >= 45 {
+            Text("Taking a little longer. You can leave, and it will keep going.")
+              .font(.system(size: TextSize.meta)).foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+              .padding(.top, 8)
+          }
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .animation(.easeOut(duration: 0.25), value: progress)
+    .accessibilityIdentifier("cloud-starting")
+  }
+  @ViewBuilder private func glyph(_ state: CloudStartupProgress.StepState) -> some View {
+    switch state {
+    case .done:
+      Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+        .foregroundStyle(AppTheme.accent)
+    case .active: ProgressView().controlSize(.mini)
+    case .pending:
+      Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 1.5)
+        .frame(width: 11, height: 11)
+    case .failed:
+      Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13))
+        .foregroundStyle(AppTheme.removed)
+    }
+  }
+  private func tone(_ state: CloudStartupProgress.StepState) -> AnyShapeStyle {
+    switch state {
+    case .failed: AnyShapeStyle(.primary)
+    case .pending: AnyShapeStyle(.tertiary)
+    case .done, .active: AnyShapeStyle(.secondary)
+    }
+  }
+  private func label(_ state: CloudStartupProgress.StepState) -> String {
+    switch state {
+    case .done: "Done"
+    case .active: "In progress"
+    case .pending: "Waiting"
+    case .failed: "Failed"
+    }
+  }
+}
+
+extension EnvironmentValues {
+  /// Starts the open cloud chat's machine again after it failed.
+  @Entry var retryCloudStart: (() -> Void)?
+  /// The chat is between agents: what was asked in it didn't come from you.
+  @Entry var askedByAgent = false
+  /// The agent working in this chat ("claude-code", "codex").
+  @Entry var chatAgent = ""
+}
+
 /// Muted text with a band of light passing over it; still when motion is reduced.
-private struct ShimmerText: View {
+struct ShimmerText: View {
   let text: String
   let size: CGFloat
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -592,12 +706,33 @@ struct ActivityView: View {
 /// One step on the activity timeline: a glyph on a hairline rail, a verb and its target. Tool
 /// calls open onto their output; edits show their diff straight away.
 private struct StepRow: View {
-  let step: TimelineStep
+  init(
+    step: TimelineStep, first: Bool, last: Bool, rpc: RPCClient?, resize: RowResize? = nil
+  ) {
+    summary = step
+    self.first = first
+    self.last = last
+    self.rpc = rpc
+    self.resize = resize
+  }
+  private struct DetailRequest: Equatable {
+    let rpc: ObjectIdentifier?
+    let content: JSONValue
+  }
+  /// The step as the chat loaded it.
+  private let summary: TimelineStep
   let first: Bool
   let last: Bool
   let rpc: RPCClient?
   var resize: RowResize?
   @State private var expanded = TranscriptPreviewFlags.expandSteps
+  /// The rest of a step that loaded in short, once it has been opened.
+  @State private var detail: JSONValue?
+  @State private var detailError: String?
+  private var step: TimelineStep {
+    guard summary.summarized, let detail else { return summary }
+    return summary.detailed(detail)
+  }
   /// Where step text starts: past the glyph column.
   static let textInset: CGFloat = 26
   private static let glyph: CGFloat = 16
@@ -612,6 +747,8 @@ private struct StepRow: View {
     }
     .background(alignment: .topLeading) { rail }
     .overlay(alignment: .topLeading) { glyph }
+    // A step that changed (an agent given more to do) is read again.
+    .onChange(of: summary.message.content) { detail = nil }
   }
   /// A hairline joining the glyphs, broken around each one. Rows touch, so it runs unbroken
   /// from the first step to the last.
@@ -650,12 +787,7 @@ private struct StepRow: View {
     switch step.kind {
     case .thinking: "brain"
     case .narration: "text.bubble"
-    case .tool:
-      if let subagent = step.subagent {
-        subagent.status == .failed ? "xmark.circle" : "checkmark.circle"
-      } else {
-        step.tool.symbol
-      }
+    case .tool: step.tool.symbol
     }
   }
   @ViewBuilder private var content: some View {
@@ -690,19 +822,51 @@ private struct StepRow: View {
       .accessibilityIdentifier("activity-\(step.id)")
     case .tool:
       let tool = step.tool
-      if let subagent = step.subagent {
-        line(
-          label: tool.detail.isEmpty ? "Agent" : tool.detail,
-          detail: subagent.tail ?? status(subagent.status), mono: false)
-      } else {
-        line(label: tool.label, detail: shortPath(tool), mono: true)
-      }
+      line(label: tool.label, detail: shortPath(tool))
       if showsDiff {
         EditCard(step: step, rpc: rpc, resize: resize, open: expanded)
       } else if expanded {
-        ToolDetailView(step: step, rpc: rpc, resize: resize)
+        if step.summarized {
+          loadingDetail
+        } else {
+          ToolDetailView(step: step, rpc: rpc, resize: resize)
+        }
       }
     }
+  }
+  private var loadingDetail: some View {
+    Group {
+      if let detailError {
+        Text(detailError).font(.system(size: 12)).foregroundStyle(.secondary)
+      } else {
+        ProgressView().controlSize(.small)
+      }
+    }
+    .padding(12)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(AppTheme.codeBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .padding(.bottom, 4)
+    // Again on a new connection, for a step opened while there was none, and if it changes.
+    .task(id: DetailRequest(rpc: rpc.map(ObjectIdentifier.init), content: summary.message.content))
+    { await loadDetail() }
+  }
+  private func loadDetail() async {
+    guard let rpc else {
+      detailError = "Connect to your computer to see this step."
+      return
+    }
+    detailError = nil
+    do {
+      let part = try await MessagePart.read(summary.message, rpc: rpc)
+      guard !Task.isCancelled else { return }
+      change { detail = part }
+    } catch {
+      guard !Task.isCancelled else { return }
+      change { detailError = "Couldn’t load this step: \(error.localizedDescription)" }
+    }
+  }
+  private func change(_ update: () -> Void) {
+    if let resize { resize(update) } else { update() }
   }
   /// Edits show their change inline, like a code review.
   private var showsDiff: Bool {
@@ -712,7 +876,7 @@ private struct StepRow: View {
       && (step.diff != nil || (step.diffRef != nil && rpc != nil))
   }
   private func toggle() {
-    if let resize { resize { expanded.toggle() } } else { expanded.toggle() }
+    change { expanded.toggle() }
   }
   /// Absolute paths keep their last two parts in the row; the full path shows when expanded.
   private func shortPath(_ tool: ToolStep) -> String {
@@ -722,14 +886,7 @@ private struct StepRow: View {
     let parts = tool.detail.split(separator: "/")
     return parts.count > 2 ? parts.suffix(2).joined(separator: "/") : tool.detail
   }
-  private func status(_ status: TimelineSubagent.Status) -> String {
-    switch status {
-    case .running: "Running"
-    case .done: "Done"
-    case .failed: "Failed"
-    }
-  }
-  private func line(label: String, detail: String, mono: Bool) -> some View {
+  private func line(label: String, detail: String) -> some View {
     Button {
       toggle()
     } label: {
@@ -738,9 +895,9 @@ private struct StepRow: View {
           .lineLimit(1).layoutPriority(1)
         if !detail.isEmpty {
           Text(detail)
-            .font(mono ? .system(size: TextSize.mono, design: .monospaced) : .system(size: 13.5))
+            .font(.system(size: TextSize.mono, design: .monospaced))
             .foregroundStyle(.secondary.opacity(0.85))
-            .lineLimit(1).truncationMode(mono ? .middle : .tail)
+            .lineLimit(1).truncationMode(.middle)
         }
         if step.additions > 0 || step.deletions > 0 {
           LineCounts(additions: step.additions, deletions: step.deletions, size: 11.5)
@@ -924,9 +1081,6 @@ private struct ToolDetailView: View {
         }
         .padding(12)
       }
-      if let subagent = step.subagent, let tail = subagent.tail {
-        Text(tail).font(.system(size: 13)).foregroundStyle(.secondary).padding(12)
-      }
       if let result = step.result {
         if hasHeader { divider }
         ToolOutput(value: result.content["output"]).padding(12)
@@ -955,7 +1109,7 @@ private struct ToolDetailView: View {
   }
   /// Something sits above the output, so a rule separates them.
   private var hasHeader: Bool {
-    showsInvocation || step.plan != nil || !step.todos.isEmpty || step.subagent?.tail != nil
+    showsInvocation || step.plan != nil || !step.todos.isEmpty
   }
   private var divider: some View { Rectangle().fill(AppTheme.hairline).frame(height: 1) }
   private func outputText(_ text: String) -> some View {

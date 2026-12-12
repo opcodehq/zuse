@@ -31,6 +31,7 @@ pub struct CloudHistory {
     view: Entity<Transcript>,
     composer: Entity<crate::composer::Composer>,
     _composer_events: gpui::Subscription,
+    _history_events: gpui::Subscription,
     _state: Entity<AppState>,
     busy: bool,
     error: Option<String>,
@@ -67,6 +68,14 @@ impl CloudHistory {
                 });
             }
         });
+        let history_events = cx.subscribe(&view, |this: &mut Self, _, event, cx| {
+            if matches!(
+                event,
+                crate::transcript::TranscriptEvent::LoadEarlierHistory
+            ) {
+                this.load_older(cx);
+            }
+        });
         Self {
             root,
             owner,
@@ -75,6 +84,7 @@ impl CloudHistory {
             view,
             composer,
             _composer_events: events,
+            _history_events: history_events,
             _state: state,
             busy: false,
             error: None,
@@ -124,52 +134,62 @@ impl CloudHistory {
             .iter()
             .filter_map(|entry| entry["messageId"].as_str())
             .collect();
-        let mut unclaimed: Vec<String> = rows
+        let mut unclaimed: Vec<(i64, String)> = rows
             .iter()
             .filter(|m| {
                 m.role == zuse_model::MessageRole::User && !admitted_ids.contains(m.id.as_str())
             })
             .map(|m| {
-                m.parts
+                let text = m
+                    .parts
                     .iter()
                     .filter_map(|part| match part {
                         zuse_model::MessagePart::Text { text, .. } => Some(text.as_str()),
                         _ => None,
                     })
-                    .collect::<String>()
+                    .collect::<String>();
+                (m.created_at, text)
             })
             .collect();
-        for entry in admissions.iter().take(256) {
+        // Only messages that may be missing from the transcript show from the
+        // server's record. A finished one is in the transcript, maybe on an
+        // earlier page that isn't loaded; appending it here would put it,
+        // without its reply, after the latest turn.
+        let older_unloaded = head.older_message_sequence.is_some();
+        let first_loaded_at = rows.first().map(|row| row.created_at);
+        // Every sent message still claims its transcript copy, oldest first,
+        // so a later one with the same text isn't mistaken for it.
+        let mut ordered: Vec<_> = admissions.iter().take(256).collect();
+        ordered.sort_by_key(|entry| entry["createdAt"].as_i64().unwrap_or_default());
+        let mut echoes = Vec::new();
+        for entry in ordered {
             let Some(id) = entry["messageId"]
                 .as_str()
                 .filter(|id| !id.is_empty() && id.len() <= 512)
             else {
                 continue;
             };
-            // A reviewed unknown was discarded or retried as a new message.
-            if entry["executionState"] == "outcome-unknown" && entry["unknownReviewed"] == true {
-                continue;
-            }
-            // Refused by its computer before it ran: it went back to the
-            // draft, never a bubble in the chat.
-            if entry["executionState"] == "failed"
-                && entry["errorCode"].as_str().is_some_and(|code| {
-                    zuse_engine::cloud::task_commands::refusal_message(code).is_some()
-                })
-            {
-                continue;
-            }
             if !seen.insert(id.to_owned()) {
                 continue;
             }
             let Some(text) = entry["text"].as_str() else {
                 continue;
             };
-            if let Some(index) = unclaimed
-                .iter()
-                .position(|shown| shown.trim() == text.trim())
-            {
+            // The computer records a message after the server accepts it, so
+            // an earlier message with the same text never stands in for it
+            // (a minute allows for clock skew).
+            let sent_at = entry["createdAt"].as_i64().unwrap_or_default();
+            if let Some(index) = unclaimed.iter().position(|(at, shown)| {
+                at.saturating_add(60_000) >= sent_at && shown.trim() == text.trim()
+            }) {
                 unclaimed.swap_remove(index);
+                continue;
+            }
+            if !zuse_protocol::cloud_task_commands::admission_shown(
+                entry,
+                older_unloaded,
+                first_loaded_at,
+            ) {
                 continue;
             }
             let Ok(assets) = serde_json::from_value::<Vec<zuse_protocol::cloud_assets::Asset>>(
@@ -198,7 +218,7 @@ impl CloudHistory {
             if refs.len() != assets.len() {
                 continue;
             }
-            rows.push(zuse_model::SessionMessageEntry {
+            echoes.push(zuse_model::SessionMessageEntry {
                 id: id.into(),
                 role: zuse_model::MessageRole::User,
                 parts: vec![zuse_model::MessagePart::Text {
@@ -212,6 +232,12 @@ impl CloudHistory {
                 duration_ms: None,
             });
         }
+        echoes.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        rows.extend(echoes);
         rows
     }
     fn project_rows(&self, cx: &mut Context<Self>) {
@@ -384,6 +410,13 @@ impl Render for CloudHistory {
     fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(cx).clone();
         zuse_viewport::palette::set_light(theme.appearance.is_light());
+        let paging = self
+            .page_head
+            .older_message_sequence
+            .is_some()
+            .then_some(self.older_loading);
+        self.view
+            .update(cx, |view, cx| view.set_saved_history(paging, cx));
         let title = self
             ._state
             .read(cx)
@@ -442,23 +475,6 @@ impl Render for CloudHistory {
                 |this, id, _, cx| this.select_session(id, cx),
                 cx,
             ))
-            .when(self.page_head.older_message_sequence.is_some(), |v| {
-                v.child(
-                    div()
-                        .id("cloud-history-load-earlier")
-                        .flex_none()
-                        .px(px(16.))
-                        .py(px(6.))
-                        .text_size(px(12.))
-                        .cursor_pointer()
-                        .child(if self.older_loading {
-                            "Loading earlier messages…"
-                        } else {
-                            "Load earlier messages"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.load_older(cx))),
-                )
-            })
             .when_some(self.error.clone(), |v, error| {
                 v.child(
                     div()

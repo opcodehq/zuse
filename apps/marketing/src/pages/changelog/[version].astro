@@ -1,0 +1,90 @@
+---
+import ReleaseNotes from "@/components/changelog/ReleaseNotes.astro";
+import Base from "@/layouts/Base.astro";
+import { getReleases, type Release } from "@/lib/changelog";
+import { changelogPath, formatReleaseDate, releaseDescription } from "@/lib/changelog-routes";
+import { getSEO } from "@/lib/seo";
+import { RELEASES_URL } from "@/lib/site";
+import { createPageStructuredData } from "@/lib/structured-data/page-structured-data";
+
+export function getStaticPaths() {
+	const releases = getReleases();
+	return releases.map((release, index) => ({
+		params: { version: release.version },
+		props: { release, newer: releases[index - 1] ?? null, older: releases[index + 1] ?? null },
+	}));
+}
+
+interface Props {
+	release: Release;
+	newer: Release | null;
+	older: Release | null;
+}
+
+const { release, newer, older } = Astro.props;
+const path = changelogPath(release.version);
+const name = `Zuse ${release.version}`;
+const description = releaseDescription(release);
+const seo = getSEO({ title: name, description, path });
+const structuredData = [createPageStructuredData({ type: "WebPage", path, name: `${name} | Zuse`, description })];
+const latest = getReleases()[0]?.version === release.version;
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<nav aria-label="Breadcrumb" class="text-muted text-sm">
+			<a href="/changelog" class="hover:text-ink transition-colors">Changelog</a>
+			<span aria-hidden="true" class="mx-1.5">/</span>
+			<span class="text-ink-2">{release.version}</span>
+		</nav>
+
+		<div class="mt-6 grid gap-6 md:grid-cols-[1fr_auto] md:items-end">
+			<div>
+				<h1 class="text-5xl md:text-[72px]">{name}</h1>
+				<p class="text-ink-2 mt-4 flex flex-wrap items-center gap-3 text-lg">
+					<time datetime={release.date ?? undefined}>{formatReleaseDate(release.date)}</time>
+					{latest && <span class="bg-accent text-accent-ink rounded-md px-2 py-0.5 text-xs font-medium">Latest</span>}
+				</p>
+			</div>
+			<a href={RELEASES_URL} target="_blank" rel="noopener noreferrer" class="btn btn-secondary w-fit">
+				All downloads on GitHub
+			</a>
+		</div>
+
+		<section class="border-line mt-16 grid gap-6 border-t py-12 md:grid-cols-[220px_minmax(0,1fr)] md:gap-12">
+			<div>
+				<p class="text-muted text-sm md:sticky md:top-24">
+					{release.sections.reduce((n, s) => n + s.items.length, 0)} changes
+				</p>
+			</div>
+			<ReleaseNotes release={release} />
+		</section>
+
+		<nav aria-label="More releases" class="border-line grid gap-4 border-t pt-8 sm:grid-cols-2">
+			<div>
+				{
+					older && (
+						<a href={changelogPath(older.version)} class="group block">
+							<span class="text-muted text-sm">Previous release</span>
+							<span class="text-ink mt-1 block text-xl font-medium tracking-tight group-hover:underline group-hover:underline-offset-4">
+								← {older.version}
+							</span>
+						</a>
+					)
+				}
+			</div>
+			<div class="sm:text-right">
+				{
+					newer && (
+						<a href={changelogPath(newer.version)} class="group block">
+							<span class="text-muted text-sm">Next release</span>
+							<span class="text-ink mt-1 block text-xl font-medium tracking-tight group-hover:underline group-hover:underline-offset-4">
+								{newer.version} →
+							</span>
+						</a>
+					)
+				}
+			</div>
+		</nav>
+	</main>
+</Base>

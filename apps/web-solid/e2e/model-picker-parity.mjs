@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 import { openBrowser } from './harness.mjs';
 const root=new URL('..',import.meta.url).pathname;
-const server=await createServer({root,configFile:`${root}/vite.config.ts`,server:{host:'127.0.0.1',port:0,hmr:{overlay:false}}});
+const server=await createServer({root,configFile:`${root}/vite.config.ts`,server:{host:'127.0.0.1',port:0,hmr:{overlay:false},watch:{usePolling:true,interval:2000}}});
 await server.listen();
 let page;
 try {
@@ -24,7 +24,7 @@ try {
  await page.key('ArrowRight','ArrowRight',39);
  await page.waitFor("document.querySelector('.cmp-detail-context button[aria-checked=true]')?.textContent === '1M'");
  await page.click('.cmp-model-detail [aria-label="Fast mode"]');
- await page.waitFor("document.querySelector('.cmp-model-detail [aria-label=\"Fast mode\"]')?.getAttribute('aria-pressed') === 'true'");
+ await page.waitFor("document.querySelector('.cmp-model-detail [aria-label=\"Fast mode\"]')?.getAttribute('aria-checked') === 'true'");
  await page.click('.cmp-model-detail [aria-label="Favorite"]');
  await page.waitFor("parity.pickerState().defaults.favorites.includes('claude-code|claude-opus-4-6') && document.querySelector('.cmp-models-list')?.textContent.includes('Favorites')");
  await page.click('.cmp-model-detail [aria-label="Default model"]');
@@ -34,14 +34,11 @@ try {
  await page.eval("document.querySelector('.cmp-model-detail [role=slider]').focus()");
  await page.key('Home','Home',36);
  await page.waitFor("parity.pickerState().draft.reasoning === 'low'");
- const geometry = await page.eval("(() => { const slider=document.querySelector('.cmp-effort');const size=selector=>{const rect=slider.querySelector(selector).getBoundingClientRect();return [rect.width,rect.height]};return {height:slider.getBoundingClientRect().height,track:size('.cmp-effort-track'),knob:size('.cmp-effort-thumb'),fill:size('.cmp-effort-fill'),dots:[...slider.querySelectorAll('.cmp-effort-stops > span')].filter(dot=>getComputedStyle(dot).visibility==='visible').length,texture:!!slider.querySelector('.cmp-effort-texture rect')};})()");
- assert.equal(geometry.height,24);
- assert.equal(geometry.track[1],20);
- assert.deepEqual(geometry.knob,[22,14]);
- assert.equal(geometry.fill[0],23);
- assert.equal(geometry.dots,2);
- assert.equal(geometry.texture,true);
+ const geometry = await page.eval("(() => {const slider=document.querySelector('.cmp-preview');return {images:slider.querySelectorAll('img').length,ticks:slider.querySelectorAll('.cmp-preview-ticks i').length,height:slider.getBoundingClientRect().height};})()");
+ assert.equal(geometry.images,0);
+ assert.equal(geometry.ticks,9);
+ assert.equal(geometry.height,66);
  await page.key('End','End',35);
  await page.waitFor("parity.pickerState().draft.reasoning === 'high'");
- console.log('PASS desktop model detail width, hovered model settings, catalog-only context, fast/favorite/default toggles, default clearing and reasoning keyboard control');
+ console.log('PASS desktop model detail width, hovered model settings, catalog-only context, fast switch, favorite action, default selection, default clearing and reasoning keyboard control');
 } finally {await page?.close(); await server.close();}

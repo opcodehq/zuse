@@ -1,4 +1,4 @@
-//! GitHub description media is opt-in; transcript Markdown keeps its existing policy.
+//! Images in pull request text load inline; transcript Markdown keeps its existing policy.
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{AnyElement, IntoElement, SharedString, div, prelude::*, px};
@@ -14,6 +14,26 @@ use crate::{
 struct DescriptionHtml {
     text: RefCell<String>,
     hidden: RefCell<Option<String>>,
+    /// A `<details>` opened and its `<summary>` hasn't come yet.
+    awaiting_summary: std::cell::Cell<bool>,
+    /// Inside `<picture>`: the source its dark appearance uses.
+    dark_source: RefCell<Option<String>>,
+    /// Where the last image's Markdown ended, to tell whether the output
+    /// ends with one (with or without hints).
+    image_end: std::cell::Cell<Option<usize>>,
+}
+
+/// Starts an image title carrying HTML hints: `width;height;dark source`.
+/// [`apply_image_hints`] moves them onto the image after parsing.
+const IMAGE_HINT: char = '\u{F8F2}';
+
+impl DescriptionHtml {
+    /// A `<details>` without a `<summary>` reads "Details", as on GitHub.
+    fn settle_summary(&self, out: &mut String) {
+        if self.awaiting_summary.replace(false) {
+            out.push_str("Details\n\n");
+        }
+    }
 }
 
 impl TokenSink for DescriptionHtml {
@@ -34,28 +54,88 @@ impl TokenSink for DescriptionHtml {
                         (tag.kind == TagKind::StartTag).then(|| name.to_owned());
                     return TokenSinkResult::Continue;
                 }
-                if name == "img" && tag.kind == TagKind::StartTag {
-                    let attr = |key: &str| {
-                        tag.attrs
-                            .iter()
-                            .find(|a| a.name.local.as_ref() == key)
-                            .map(|a| a.value.as_ref())
-                            .unwrap_or("")
-                    };
+                if name == "details" {
+                    // Markers the Markdown parse folds into a collapsible
+                    // section (`fold_details`).
+                    self.settle_summary(&mut out);
+                    if tag.kind == TagKind::StartTag {
+                        out.push_str(&format!("\n\n{} ", markdown::parser::DETAILS_OPEN));
+                        self.awaiting_summary.set(true);
+                    } else {
+                        out.push_str(&format!("\n\n{}\n\n", markdown::parser::DETAILS_CLOSE));
+                    }
+                    return TokenSinkResult::Continue;
+                }
+                if name == "summary" {
+                    // Marked, so the summary stays with its section even
+                    // when blank lines split it off.
+                    if tag.kind == TagKind::StartTag {
+                        self.awaiting_summary.set(false);
+                        out.push(markdown::parser::DETAILS_SUMMARY_START);
+                    } else {
+                        out.push(markdown::parser::DETAILS_SUMMARY_END);
+                        out.push_str("\n\n");
+                    }
+                    return TokenSinkResult::Continue;
+                }
+                self.settle_summary(&mut out);
+                let attr = |key: &str| {
+                    tag.attrs
+                        .iter()
+                        .find(|a| a.name.local.as_ref() == key)
+                        .map(|a| a.value.as_ref())
+                        .unwrap_or("")
+                };
+                if name == "picture" && tag.kind == TagKind::EndTag {
+                    *self.dark_source.borrow_mut() = None;
+                } else if name == "source" && tag.kind == TagKind::StartTag {
+                    // `<source media="(prefers-color-scheme: dark)" srcset="…">`
+                    if attr("media").contains("dark") {
+                        let first = attr("srcset").split([' ', ',']).next().unwrap_or("");
+                        if !first.is_empty() {
+                            *self.dark_source.borrow_mut() = Some(first.to_owned());
+                        }
+                    }
+                } else if name == "img" && tag.kind == TagKind::StartTag {
                     let src = attr("src").replace('<', "%3C").replace('>', "%3E");
                     let alt = attr("alt")
                         .replace('\\', "\\\\")
                         .replace('[', "\\[")
                         .replace(']', "\\]")
                         .replace(['\r', '\n'], " ");
+                    let size = |key: &str| {
+                        attr(key)
+                            .trim_end_matches("px")
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|n| (1..=4096).contains(n))
+                    };
+                    let (width, height) = (size("width"), size("height"));
+                    let dark = self.dark_source.borrow().clone().unwrap_or_default();
+                    let hint = if width.is_some() || height.is_some() || !dark.is_empty() {
+                        format!(
+                            " \"{IMAGE_HINT}{};{};{}\"",
+                            width.map(|n| n.to_string()).unwrap_or_default(),
+                            height.map(|n| n.to_string()).unwrap_or_default(),
+                            dark.replace(['"', '\\'], "")
+                        )
+                    } else {
+                        String::new()
+                    };
                     if !src.is_empty() {
-                        out.push_str(&format!("![{alt}](<{src}>)"));
+                        out.push_str(&format!("![{alt}](<{src}>{hint})"));
+                        self.image_end.set(Some(out.len()));
                     }
-                } else if matches!(name, "details" | "summary" | "p" | "div" | "br") {
+                } else if matches!(name, "p" | "div" | "br") {
                     out.push_str("\n\n");
                 }
             }
-            Token::CharacterTokens(text) if self.hidden.borrow().is_none() => out.push_str(&text),
+            Token::CharacterTokens(text) if self.hidden.borrow().is_none() => {
+                if !text.trim().is_empty() {
+                    self.settle_summary(&mut out);
+                }
+                out.push_str(&text)
+            }
             _ => {}
         }
         TokenSinkResult::Continue
@@ -88,7 +168,8 @@ fn description_markdown(source: &str) -> String {
         result.push_str(&converted);
         // An image renders as its own block, so the line break after it
         // would otherwise open the next line with a space.
-        if converted.ends_with(">)") && source[range.end..].starts_with(['\r', '\n']) {
+        let ends_with_image = tokenizer.sink.image_end.get() == Some(converted.len());
+        if ends_with_image && source[range.end..].starts_with(['\r', '\n']) {
             result.push_str("\n\n");
         }
         end = range.end;
@@ -98,7 +179,66 @@ fn description_markdown(source: &str) -> String {
 }
 
 pub(super) fn parse_description(source: &str) -> BlockTree {
-    markdown::parse_full(&description_markdown(source))
+    let mut tree =
+        markdown::parser::fold_details(markdown::parse_full(&description_markdown(source)));
+    apply_image_hints(&mut tree);
+    tree
+}
+
+/// Move the HTML hints [`DescriptionHtml`] wrote into image titles onto the
+/// images: display size and the dark appearance's source.
+fn apply_image_hints(tree: &mut BlockTree) {
+    use markdown::parser::{Block, InlineRun};
+    fn runs(runs: &mut [InlineRun]) {
+        for run in runs {
+            let Some(image) = run.style.image.as_mut() else {
+                continue;
+            };
+            let Some(hint) = image.title.strip_prefix(IMAGE_HINT) else {
+                continue;
+            };
+            let mut parts = hint.splitn(3, ';');
+            image.width = parts.next().and_then(|n| n.parse().ok());
+            image.height = parts.next().and_then(|n| n.parse().ok());
+            image.dark_source = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+            image.title.clear();
+        }
+    }
+    fn visit(block: &mut Block) {
+        match block {
+            Block::Paragraph { runs: r } | Block::Heading { runs: r, .. } => runs(r),
+            Block::Table { header, rows, .. } => {
+                header.iter_mut().for_each(|cell| runs(cell));
+                rows.iter_mut().flatten().for_each(|cell| runs(cell));
+            }
+            Block::BlockQuote { children } | Block::Callout { children, .. } => {
+                children.iter_mut().for_each(visit)
+            }
+            Block::Details {
+                summary, children, ..
+            } => {
+                runs(summary);
+                children.iter_mut().for_each(visit)
+            }
+            Block::List { items, .. } => items.iter_mut().flatten().for_each(visit),
+            Block::CodeBlock { .. } | Block::Rule => {}
+        }
+    }
+    // A fresh parse owns its blocks, so this never copies.
+    for top in &mut tree.blocks {
+        visit(&mut std::sync::Arc::make_mut(top).block);
+    }
+}
+
+/// The URL an image draws from: a `<picture>`'s dark variant in dark
+/// appearances, falling back to the default image when that can't load.
+fn shown_image_url(image: &InlineImage, dark: bool, pr_url: &str) -> Option<url::Url> {
+    image
+        .dark_source
+        .as_deref()
+        .filter(|_| dark)
+        .and_then(|source| image_url(source, pr_url))
+        .or_else(|| image_url(&image.source, pr_url))
 }
 
 fn image_url(source: &str, pr_url: &str) -> Option<url::Url> {
@@ -125,16 +265,6 @@ fn image_url(source: &str, pr_url: &str) -> Option<url::Url> {
         }
     }
     Some(url)
-}
-
-/// GitHub serves the image itself. Anything else is another party's server,
-/// which would learn who opened the pull request and when.
-fn github_hosted(url: &url::Url) -> bool {
-    url.host_str().is_some_and(|host| {
-        host == "github.com"
-            || host.ends_with(".githubusercontent.com")
-            || host.ends_with(".githubassets.com")
-    })
 }
 
 fn placeholder(label: String, theme: &Theme) -> AnyElement {
@@ -177,9 +307,53 @@ fn pr_image_mime(content_type: Option<&str>, bytes: &[u8]) -> &'static str {
     }
 }
 
+/// A loaded PR image: the bounded still, and its frames when it's an
+/// animation that fits the budget.
+#[derive(Clone)]
+struct PrImage {
+    media: crate::image_media::MediaImage,
+    animation: Option<std::sync::Arc<gpui::RenderImage>>,
+}
+
+/// Most frames and pixels (all frames together) an animation may decode to:
+/// about 48 MiB as BGRA. Anything larger shows its first frame.
+const ANIMATION_MAX_FRAMES: usize = 240;
+const ANIMATION_MAX_PIXELS: u64 = 12 * 1024 * 1024;
+
+/// A GIF's frames for GPUI, within the budget above; `None` for a still,
+/// or one too large to animate.
+fn gif_animation(bytes: &[u8]) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    use image::AnimationDecoder as _;
+    if image::guess_format(bytes).ok()? != image::ImageFormat::Gif {
+        return None;
+    }
+    let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    image::ImageDecoder::set_limits(&mut decoder, limits).ok()?;
+    let mut frames = Vec::new();
+    let mut pixels = 0u64;
+    for frame in decoder.into_frames().take(ANIMATION_MAX_FRAMES + 1) {
+        let mut frame = frame.ok()?;
+        let buffer = frame.buffer();
+        pixels += u64::from(buffer.width()) * u64::from(buffer.height());
+        if frames.len() == ANIMATION_MAX_FRAMES || pixels > ANIMATION_MAX_PIXELS {
+            return None;
+        }
+        // GPUI paints BGRA.
+        for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        frames.push(frame);
+    }
+    (frames.len() > 1).then(|| std::sync::Arc::new(gpui::RenderImage::new(frames)))
+}
+
 impl gpui::Asset for PrImageLoader {
     type Source = SharedString;
-    type Output = Result<crate::image_media::MediaImage, SharedString>;
+    type Output = Result<PrImage, SharedString>;
 
     fn load(
         source: Self::Source,
@@ -192,10 +366,9 @@ impl gpui::Asset for PrImageLoader {
                 .acquire()
                 .await
                 .map_err(|_| SharedString::from("image loading stopped"))?;
-            let mut response = client
-                .get(source.as_ref(), ().into(), true)
+            let mut response = fetch_pr_image(client, source.as_ref())
                 .await
-                .map_err(|error| SharedString::from(error.to_string()))?;
+                .map_err(SharedString::from)?;
             if !response.status().is_success() {
                 return Err(format!("image request failed: {}", response.status()).into());
             }
@@ -215,7 +388,10 @@ impl gpui::Asset for PrImageLoader {
                 return Err("image is too large to preview".into());
             }
             let mime = pr_image_mime(content_type.as_deref(), &bytes);
-            crate::image_media::decode_image(mime, bytes).map_err(SharedString::from)
+            let animation = gif_animation(&bytes);
+            let media =
+                crate::image_media::decode_image(mime, bytes).map_err(SharedString::from)?;
+            Ok(PrImage { media, animation })
         }
     }
 }
@@ -227,6 +403,8 @@ struct PreviewImage {
     id: SharedString,
     alt: String,
     theme: Theme,
+    /// The size the HTML asked for, kept within the column.
+    declared: Option<gpui::Size<gpui::Pixels>>,
 }
 
 impl IntoElement for PreviewImage {
@@ -237,7 +415,7 @@ impl IntoElement for PreviewImage {
 }
 
 impl gpui::Element for PreviewImage {
-    type RequestLayoutState = Option<Result<crate::image_media::MediaImage, SharedString>>;
+    type RequestLayoutState = Option<Result<PrImage, SharedString>>;
     type PrepaintState = AnyElement;
 
     fn id(&self) -> Option<gpui::ElementId> {
@@ -255,10 +433,30 @@ impl gpui::Element for PreviewImage {
         cx: &mut gpui::App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
         let data = window.use_asset::<PrImageLoader>(&self.source, cx);
-        let natural = data
+        let loaded = data
             .as_ref()
             .and_then(|result| result.as_ref().ok())
-            .map(|image| gpui::size(px(image.width), px(image.height)));
+            .map(|image| gpui::size(px(image.media.width), px(image.media.height)));
+        // A declared size wins; one side declared keeps the image's shape.
+        let natural = match (self.declared, loaded) {
+            (Some(declared), Some(loaded)) if declared.width == px(0.0) => Some(gpui::size(
+                loaded.width * (declared.height / loaded.height.max(px(1.0))),
+                declared.height,
+            )),
+            (Some(declared), Some(loaded)) if declared.height == px(0.0) => Some(gpui::size(
+                declared.width,
+                loaded.height * (declared.width / loaded.width.max(px(1.0))),
+            )),
+            (Some(declared), _) if declared.width > px(0.0) && declared.height > px(0.0) => {
+                Some(declared)
+            }
+            // Until it loads, a one-sided size holds a square.
+            (Some(declared), None) => {
+                let side = declared.width.max(declared.height);
+                Some(gpui::size(side, side))
+            }
+            (_, loaded) => loaded,
+        };
         let mut style = gpui::Style::default();
         style.size.width = gpui::relative(1.0).into();
         style.min_size.width = px(0.0).into();
@@ -292,17 +490,20 @@ impl gpui::Element for PreviewImage {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> AnyElement {
+        // Icons and badges sit bare; pictures get a frame.
+        let framed = self.declared.is_none_or(|size| size.height > px(48.0));
         let mut child = match data {
-            Some(Ok(image)) => gpui::img(image.image.clone())
-                .id(self.id.clone())
-                .debug_selector(|| "pr-description-image".into())
-                .w(bounds.size.width)
-                .h(bounds.size.height)
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(crate::theme::hairline(0.1))
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element(),
+            Some(Ok(image)) => match &image.animation {
+                Some(frames) => gpui::img(frames.clone()),
+                None => gpui::img(image.media.image.clone()),
+            }
+            .id(self.id.clone())
+            .debug_selector(|| "pr-description-image".into())
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .when(framed, |el| el.rounded(px(10.0)))
+            .object_fit(gpui::ObjectFit::Contain)
+            .into_any_element(),
             Some(Err(_)) => div()
                 .debug_selector(|| "pr-description-image-error".into())
                 .w(bounds.size.width)
@@ -311,6 +512,7 @@ impl gpui::Element for PreviewImage {
                     &self.theme,
                 ))
                 .into_any_element(),
+            None if !framed => div().into_any_element(),
             None => placeholder("Loading image…".into(), &self.theme),
         };
         child.prepaint_as_root(
@@ -336,6 +538,42 @@ impl gpui::Element for PreviewImage {
     }
 }
 
+/// Most redirects an image request follows.
+const PR_IMAGE_MAX_REDIRECTS: usize = 5;
+
+/// GET an image shown inline in pull request text. Redirects are followed
+/// here rather than by the transport, so every hop is held to the same rule
+/// as the first request: HTTPS to a public address.
+pub(super) async fn fetch_pr_image(
+    client: std::sync::Arc<dyn gpui::http_client::HttpClient>,
+    source: &str,
+) -> Result<gpui::http_client::Response<gpui::http_client::AsyncBody>, String> {
+    let mut url = url::Url::parse(source).map_err(|error| error.to_string())?;
+    for _ in 0..=PR_IMAGE_MAX_REDIRECTS {
+        let response = client
+            .get(url.as_str(), ().into(), false)
+            .await
+            .map_err(|error| error.to_string())?;
+        if !response.status().is_redirection() {
+            return Ok(response);
+        }
+        let next = response
+            .headers()
+            .get("location")
+            .and_then(|location| location.to_str().ok())
+            .and_then(|location| url.join(location).ok())
+            .ok_or("image redirect without a destination")?;
+        if !crate::asset_http::public_https(&next) {
+            let host = next.host_str().unwrap_or_default();
+            return Err(format!(
+                "image redirects to {host}, which isn't a public HTTPS address"
+            ));
+        }
+        url = next;
+    }
+    Err("too many image redirects".into())
+}
+
 pub(super) fn media(
     pr_url: &str,
     open: Rc<dyn Fn(&str, &mut gpui::Window, &mut gpui::App)>,
@@ -344,7 +582,7 @@ pub(super) fn media(
     MediaUi {
         diagram: None,
         image: image_renderer(move |image, id, theme| {
-            let Some(source) = image_url(&image.source, &pr_url) else {
+            let Some(source) = shown_image_url(image, theme.appearance.is_dark(), &pr_url) else {
                 return placeholder(
                     "Image unavailable here. Open the pull request in your browser to see it."
                         .into(),
@@ -356,17 +594,25 @@ pub(super) fn media(
             } else {
                 image.alt.clone()
             };
-            let inline = github_hosted(&source);
-            let host = source.host_str().unwrap_or_default().to_owned();
+            let declared = (image.width.is_some() || image.height.is_some()).then(|| {
+                gpui::size(
+                    px(image.width.unwrap_or(0) as f32),
+                    px(image.height.unwrap_or(0) as f32),
+                )
+            });
+            // Icons and badges: drawn at their size, inline with text.
+            let small = declared.is_some_and(|size| {
+                size.height.max(size.width) <= px(48.0) && size.height <= px(48.0)
+            });
             let source = String::from(source);
             let tile_selector = format!("pr-image-tile-{id}");
-            let tile = div()
+            div()
                 .id(id.clone())
                 .debug_selector(move || tile_selector.clone())
-                .w_full()
-                .min_w_0()
-                .my(px(8.0))
-                .rounded(px(8.0))
+                .when(small, |el| el.flex_none())
+                .when(!small, |el| {
+                    el.w_full().min_w_0().my(px(8.0)).rounded(px(10.0))
+                })
                 .flex()
                 .justify_start()
                 .overflow_hidden()
@@ -374,6 +620,7 @@ pub(super) fn media(
                 .tab_index(0)
                 .focus_visible(|style| style.border_2().border_color(theme.accent))
                 .cursor_pointer()
+                .aria_label(format!("Open image: {alt}"))
                 .on_click({
                     let source = source.clone();
                     let open = open.clone();
@@ -392,25 +639,15 @@ pub(super) fn media(
                             open(&source, window, cx);
                         }
                     }
-                });
-            if inline {
-                tile.aria_label(format!("Open image: {alt}"))
-                    .child(PreviewImage {
-                        source: source.into(),
-                        id: format!("{id}-image").into(),
-                        alt,
-                        theme: theme.clone(),
-                    })
-                    .into_any_element()
-            } else {
-                // Loaded only when asked for.
-                tile.aria_label(format!("Load image from {host}: {alt}"))
-                    .child(placeholder(
-                        format!("{alt} · hosted on {host} · Click to load"),
-                        theme,
-                    ))
-                    .into_any_element()
-            }
+                })
+                .child(PreviewImage {
+                    source: source.into(),
+                    id: format!("{id}-image").into(),
+                    alt,
+                    theme: theme.clone(),
+                    declared,
+                })
+                .into_any_element()
         }),
     }
 }
@@ -456,26 +693,6 @@ fn compact_images(runs: &mut Vec<markdown::parser::InlineRun>) {
         }
         true
     });
-}
-
-pub(super) fn feedback_preview(body: &BlockTree) -> BlockTree {
-    use markdown::parser::Block;
-    let mut preview = BlockTree {
-        blocks: body.blocks.iter().take(2).cloned().collect(),
-    };
-    for block in &mut preview.blocks {
-        match &mut std::sync::Arc::make_mut(block).block {
-            Block::Paragraph { runs } | Block::Heading { runs, .. } => compact_images(runs),
-            Block::Table { header, rows, .. } => {
-                rows.truncate(2);
-                for cell in header.iter_mut().chain(rows.iter_mut().flatten()) {
-                    compact_images(cell);
-                }
-            }
-            _ => {}
-        }
-    }
-    preview
 }
 
 /// Screenshot tables become wrapping media cards instead of tall table cells.
@@ -639,7 +856,17 @@ pub(super) fn avatar_with_url(
             .child(initial.clone())
             .into_any_element()
     };
-    let Some(url) = avatar_url.and_then(trusted_avatar_url) else {
+    // A picture GitHub gave for this account anywhere (the board, a
+    // comment) serves wherever it comes without one, so the same person
+    // looks the same across the page.
+    let trusted = avatar_url.and_then(trusted_avatar_url);
+    if let Some(url) = &trusted {
+        remember_avatar(login, url);
+    }
+    let Some(url) = trusted
+        .or_else(|| known_avatar(login))
+        .or_else(|| login_avatar_url(login))
+    else {
         return fallback();
     };
     div()
@@ -658,6 +885,53 @@ pub(super) fn avatar_with_url(
                 .with_fallback(fallback),
         )
         .into_any_element()
+}
+
+thread_local! {
+    /// Avatar URLs GitHub reported, by account (see [`avatar_key`]).
+    static KNOWN_AVATARS: std::cell::RefCell<std::collections::HashMap<String, String>> =
+        Default::default();
+}
+
+/// One key for an account however it's spelled: "app/name", "name[bot]"
+/// and "name" are the same app.
+fn avatar_key(login: &str) -> String {
+    // `app/name` and `name[bot]` are the same GitHub App account; a bare
+    // `name` may be a person, so it keeps its own entry.
+    match login.strip_prefix("app/") {
+        Some(app) => format!("{app}[bot]"),
+        None => login.to_owned(),
+    }
+    .to_ascii_lowercase()
+}
+
+/// Note the avatar GitHub gave for `login`, for its appearances without one.
+pub(crate) fn remember_avatar(login: &str, url: &str) {
+    let key = avatar_key(login);
+    if key.is_empty() {
+        return;
+    }
+    KNOWN_AVATARS.with(|known| {
+        let mut known = known.borrow_mut();
+        if known.get(&key).map(String::as_str) != Some(url) {
+            known.insert(key, url.to_owned());
+        }
+    });
+}
+
+fn known_avatar(login: &str) -> Option<String> {
+    KNOWN_AVATARS.with(|known| known.borrow().get(&avatar_key(login)).cloned())
+}
+
+/// The avatar GitHub serves for a person's `login`. Apps and bots are left
+/// out: their accounts' pictures live under ids, and the same name can be
+/// another account's.
+fn login_avatar_url(login: &str) -> Option<String> {
+    if login.starts_with("app/") || login.ends_with("[bot]") {
+        return None;
+    }
+    let valid = !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    valid.then(|| format!("https://avatars.githubusercontent.com/{login}?s=64"))
 }
 
 fn trusted_avatar_url(value: &str) -> Option<String> {
@@ -684,7 +958,6 @@ fn trusted_avatar_url(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pull_request_test_support as fixture;
 
     #[test]
     fn avatar_urls_only_allow_github_avatar_hosts() {
@@ -700,97 +973,6 @@ mod tests {
         ] {
             assert!(trusted_avatar_url(url).is_none(), "{url}");
         }
-    }
-
-    #[test]
-    fn mixed_image_tables_keep_cells_and_link_destinations() {
-        use markdown::parser::Block;
-        let body = parse_description(
-            "| Project | Deployment | Actions | Updated |\n| --- | --- | --- | --- |\n| ![](https://vercel.com/icon.png) [portfolio](https://example.com/project) | [![Ready](https://vercel.com/status.png)](https://example.com/deploy) | [Preview](https://example.com/preview) | Nov 13 |",
-        );
-        let Block::Table { rows, .. } = &body.blocks[0].block else {
-            panic!("expected table");
-        };
-        assert!(!image_only_table(rows));
-        let preview = feedback_preview(&body);
-        let Block::Table { rows, .. } = &preview.blocks[0].block else {
-            panic!("expected table");
-        };
-        let project = &rows[0][0];
-        assert!(project.iter().all(|run| run.style.image.is_none()));
-        assert!(project.iter().any(|run| run.text == "portfolio"
-            && run.style.link.as_deref() == Some("https://example.com/project")));
-        assert!(rows[0][1].iter().any(|run| run.text == "Ready"
-            && run.style.link.as_deref() == Some("https://example.com/deploy")));
-        assert!(
-            rows[0][2]
-                .iter()
-                .any(|run| run.style.link.as_deref() == Some("https://example.com/preview"))
-        );
-    }
-
-    #[test]
-    fn feedback_preview_limits_blocks_and_table_rows_without_clipping() {
-        use markdown::parser::Block;
-        let body = parse_description(
-            "Intro\n\n| Name |\n| --- |\n| one |\n| two |\n| three |\n\nMore details",
-        );
-        let preview = feedback_preview(&body);
-        assert_eq!(preview.blocks.len(), 2);
-        assert!(matches!(&preview.blocks[1].block, Block::Table { rows, .. } if rows.len() == 2));
-        assert!(matches!(&body.blocks[1].block, Block::Table { rows, .. } if rows.len() == 3));
-        assert_eq!(body.blocks.len(), 3);
-    }
-
-    #[test]
-    fn screenshot_gallery_excludes_linked_images() {
-        use markdown::parser::Block;
-        let screenshots = parse_description(
-            "| Before | After |\n| --- | --- |\n| ![before](https://example.com/a.png) | ![after](https://example.com/b.png) |",
-        );
-        assert!(
-            matches!(&screenshots.blocks[0].block, Block::Table { rows, .. } if image_only_table(rows))
-        );
-        let linked = parse_description(
-            "| Status |\n| --- |\n| [![Ready](https://example.com/icon.png)](https://example.com/deployment) |",
-        );
-        assert!(
-            matches!(&linked.blocks[0].block, Block::Table { rows, .. } if !image_only_table(rows))
-        );
-    }
-
-    #[test]
-    fn pull_request_html_images_handle_multiline_attributes_and_entities() {
-        let text = "Before\n\n<img width=900\nalt='A &amp; B' src='https://example.com/a.png?x=1&amp;y=2'/>\n\nAfter";
-        let converted = description_markdown(text);
-        assert!(
-            converted.contains("![A & B](<https://example.com/a.png?x=1&y=2>)"),
-            "{converted}"
-        );
-        let tree = parse_description(text);
-        assert!(tree.blocks.iter().any(|b| matches!(&b.block, markdown::parser::Block::Paragraph { runs } if runs.iter().any(|r| r.style.image.is_some()))));
-    }
-
-    #[test]
-    fn pull_request_html_preserves_code_and_description_content() {
-        let code = "`<img src='code.png'>`\n\n```html\n<img src='example.png'>\n```";
-        assert_eq!(description_markdown(code), code);
-        let converted = description_markdown(
-            "<details>\n<summary>Screenshots</summary>\n\n![shot](https://example.com/a.png)\n\n</details>",
-        );
-        assert!(converted.contains("Screenshots"));
-        assert!(converted.contains("![shot]"));
-        assert!(!converted.contains("<details>"));
-        assert!(!description_markdown("<script><img src=x></script>").contains("!["));
-        // Text on the line after an image starts a paragraph, not " text".
-        let tree =
-            parse_description("Look\r\n<img src=\"https://example.com/a.png\" />\r\nthen this");
-        let last = tree.blocks.last().map(|block| &block.block);
-        assert!(
-            matches!(last, Some(markdown::parser::Block::Paragraph { runs }) if runs[0].text == "then this"),
-            "{:?}",
-            tree.blocks
-        );
     }
 
     #[test]
@@ -820,184 +1002,49 @@ mod tests {
             assert!(image_url(source, pr).is_none(), "{source}");
         }
     }
-    struct MediaFixture {
-        description: String,
-    }
 
-    impl gpui::Render for MediaFixture {
-        fn render(
-            &mut self,
-            window: &mut gpui::Window,
-            cx: &mut gpui::Context<Self>,
-        ) -> impl IntoElement {
-            let options = markdown::render::RenderOptions {
-                media: Some(media(
-                    "https://github.com/a/b/pull/1",
-                    Rc::new(|_, _, _| {}),
-                )),
-                ..markdown::render::RenderOptions::settled("media-test".into())
-            };
-            div().size_full().p(px(24.0)).child(render_description(
-                &parse_description(&self.description),
-                &options,
-                Theme::of(cx),
-                window,
-                true,
-            ))
-        }
-    }
-
-    #[gpui::test]
-    fn pull_request_description_fetches_images_and_shows_load_failures(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    /// A redirect is held to the first request's rule: a public HTTPS host
+    /// is followed, a private address or plain HTTP is never asked.
+    #[test]
+    fn image_redirects_stop_at_private_or_insecure_destinations() {
         use gpui::http_client::{FakeHttpClient, Response};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        let raster = image::RgbaImage::from_pixel(2400, 1200, image::Rgba([120, 160, 210, 255]));
-        let mut png = std::io::Cursor::new(Vec::new());
-        raster.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let bytes = png.into_inner();
-        let portrait = image::RgbaImage::from_pixel(1200, 2600, image::Rgba([120, 160, 210, 255]));
-        let mut png = std::io::Cursor::new(Vec::new());
-        portrait
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let portrait_bytes = png.into_inner();
-        let requests = Arc::new(AtomicUsize::new(0));
-        let seen = requests.clone();
+        use std::sync::{Arc, Mutex};
+        let requested = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = requested.clone();
         let client = FakeHttpClient::create(move |request| {
-            seen.fetch_add(1, Ordering::SeqCst);
-            let bytes = if request.uri().path() == "/portrait.png" {
-                portrait_bytes.clone()
-            } else {
-                bytes.clone()
+            log.lock().unwrap().push(request.uri().to_string());
+            let location = match request.uri().path() {
+                "/local" => Some("https://127.0.0.1/pixel.png"),
+                "/insecure" => Some("http://cdn.example/a.png"),
+                "/mirror" => Some("https://cdn.example/a.png"),
+                "/attachment" => Some("https://private-user-images.githubusercontent.com/a.png"),
+                _ => None,
             };
             async move {
-                if request.uri().path() == "/missing.png" {
-                    Ok(Response::builder()
-                        .status(404)
-                        .body(Default::default())
-                        .unwrap())
-                } else {
-                    Ok(Response::builder()
-                        .status(200)
-                        .header("content-type", "image/png")
-                        .body(bytes.into())
-                        .unwrap())
-                }
+                Ok(match location {
+                    Some(location) => Response::builder()
+                        .status(302)
+                        .header("location", location)
+                        .body(Default::default())?,
+                    None => Response::builder().status(200).body(Default::default())?,
+                })
             }
         });
-        fixture::init(cx);
-        cx.update(|cx| {
-            cx.set_http_client(client);
-        });
-        let (view, cx) = cx.add_window_view(|_, _| MediaFixture {
-            description: "<img src='https://private-user-images.githubusercontent.com/image.png' alt='Screenshot'/>".into(),
-        });
-        cx.simulate_resize(gpui::size(px(400.0), px(600.0)));
-        cx.run_until_parked();
-        assert_eq!(requests.load(Ordering::SeqCst), 1);
-        let bounds = cx
-            .debug_bounds("pr-description-image")
-            .expect("rendered image");
+        let fetch = |source: &str| {
+            futures::executor::block_on(fetch_pr_image(client.clone(), source)).map(|r| r.status())
+        };
+        let refused = fetch("https://images.example/local").unwrap_err();
+        assert!(refused.contains("127.0.0.1"), "{refused}");
+        assert!(fetch("https://images.example/insecure").is_err());
         assert!(
-            (f32::from(bounds.size.width) / f32::from(bounds.size.height) - 2.0).abs() < 0.05,
-            "image must retain its natural aspect ratio: {bounds:?}"
+            !requested
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|uri| uri.contains("127.0.0.1") || uri.starts_with("http:")),
+            "a refused destination is never asked"
         );
-        assert!(
-            bounds.size.height <= px(420.0),
-            "preview height: {bounds:?}"
-        );
-        assert!(
-            bounds.left() >= px(24.0) && bounds.right() <= px(376.0),
-            "{bounds:?}"
-        );
-        assert!(cx.debug_bounds("pr-description-image-error").is_none());
-        view.update(cx, |view, cx| {
-            view.description = "| Before | After |\n| --- | --- |\n| ![a](https://private-user-images.githubusercontent.com/image.png) | ![b](https://private-user-images.githubusercontent.com/image.png) |".into();
-            cx.notify();
-        });
-        for width in [800.0, 320.0] {
-            cx.simulate_resize(gpui::size(px(width), px(900.0)));
-            cx.run_until_parked();
-            let first = cx
-                .debug_bounds("pr-image-tile-media-test-gallery-0-0-1")
-                .unwrap();
-            let second = cx
-                .debug_bounds("pr-image-tile-media-test-gallery-0-1-1")
-                .unwrap();
-            assert!(
-                first.size.height < first.size.width,
-                "thumbnail must be landscape: {first:?}"
-            );
-            assert!(first.right() <= px(width - 24.0));
-            if width > 600.0 {
-                assert_eq!(first.top(), second.top());
-            } else {
-                assert!(second.top() >= first.bottom());
-            }
-        }
-        view.update(cx, |view, cx| {
-            view.description =
-                "![portrait](https://private-user-images.githubusercontent.com/portrait.png)"
-                    .into();
-            cx.notify();
-        });
-        for width in [320.0, 1200.0] {
-            cx.simulate_resize(gpui::size(px(width), px(900.0)));
-            cx.run_until_parked();
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-            let image = cx.debug_bounds("pr-description-image").unwrap();
-            let tile = cx
-                .debug_bounds("pr-image-tile-media-test-image-0-0")
-                .unwrap();
-            assert!(
-                (image.size.width - px(width - 48.0)).abs() < px(1.0),
-                "{image:?}"
-            );
-            assert!((image.left() - px(24.0)).abs() < px(1.0), "{image:?}");
-            assert!(
-                (f32::from(image.size.width) / f32::from(image.size.height) - 1200.0 / 2600.0)
-                    .abs()
-                    < 0.01,
-                "{image:?}"
-            );
-            assert_eq!(
-                tile.size.height, image.size.height,
-                "tile must not reserve source pixel height"
-            );
-            assert!(image.left() >= px(24.0) && image.right() <= px(width - 24.0));
-        }
-        view.update(cx, |view, cx| {
-            view.description =
-                "![missing](https://private-user-images.githubusercontent.com/missing.png)".into();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        // Asset completion invalidates the host on the next UI frame.
-        cx.update(|window, _| window.refresh());
-        cx.cx.run_until_parked();
-        assert_eq!(requests.load(Ordering::SeqCst), 3);
-        let error = cx.debug_bounds("pr-description-image-error");
-        let image = cx.debug_bounds("pr-description-image");
-        assert!(error.is_some(), "image bounds: {image:?}");
-        // Another party's server is contacted only on request.
-        view.update(cx, |view, cx| {
-            view.description = "![chart](https://example.com/chart.png)".into();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        assert_eq!(requests.load(Ordering::SeqCst), 3, "nothing is fetched");
-        assert!(cx.debug_bounds("pr-description-image").is_none());
-        assert!(
-            cx.debug_bounds("pr-image-tile-media-test-image-0-0")
-                .is_some()
-        );
+        assert_eq!(fetch("https://images.example/mirror").unwrap(), 200);
+        assert_eq!(fetch("https://github.com/attachment").unwrap(), 200);
     }
 }

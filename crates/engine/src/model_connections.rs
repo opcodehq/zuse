@@ -13,7 +13,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{Mutex, OnceCell, RwLock};
+use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use zuse_model_accounts::{
     Connection, Credential, Error, ModelAccounts, Provider, SignInEvent,
@@ -25,7 +25,7 @@ pub struct ModelConnections(Arc<Inner>);
 struct Inner {
     root: PathBuf,
     identity: Account,
-    local: OnceCell<ModelAccounts>,
+    local: Mutex<Option<ModelAccounts>>,
     account: Mutex<Option<(String, ModelAccounts)>>,
     retired: AtomicBool,
     lifecycle: RwLock<()>,
@@ -52,27 +52,37 @@ fn provider(id: &str) -> Provider {
     }
 }
 impl ModelConnections {
+    pub(crate) fn workspace_models(&self) -> Option<crate::workspace_models::WorkspaceModels> {
+        crate::workspace_models::WorkspaceModels::new(self.0.identity.clone())
+    }
     pub fn new(root: PathBuf, identity: Account) -> Self {
         Self(Arc::new(Inner {
             root,
             identity,
-            local: OnceCell::new(),
+            local: Mutex::new(None),
             account: Mutex::new(None),
             retired: AtomicBool::new(false),
             lifecycle: RwLock::new(()),
         }))
     }
+    /// This computer's model connections, whichever Zuse account is signed
+    /// in. Shared account connections live in [`Self::account`].
     async fn local(&self) -> Result<ModelAccounts, Error> {
         if self.0.retired.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
-        self.0
-            .local
-            .get_or_try_init(|| async { ModelAccounts::new(Vault::local(&self.0.root)?) })
-            .await
-            .cloned()
+        let mut slot = self.0.local.lock().await;
+        if let Some(manager) = &*slot {
+            return Ok(manager.clone());
+        }
+        let manager = ModelAccounts::new(Vault::local(&self.0.root)?)?;
+        *slot = Some(manager.clone());
+        Ok(manager)
     }
     async fn account(&self) -> Result<Option<(String, ModelAccounts)>, Error> {
+        if !self.0.identity.actor_binding_current() {
+            return Err(Error::Changed);
+        }
         if self.0.retired.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
@@ -186,6 +196,7 @@ impl ModelConnections {
         token
     }
     pub async fn credential(&self, id: &str) -> Result<Credential, Error> {
+        let admitted = self.0.identity.status().user.map(|u| u.id);
         let _operation = self.0.lifecycle.read().await;
         if self.0.retired.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
@@ -193,6 +204,9 @@ impl ModelConnections {
 
         let (manager, raw, subject) = self.owner(id).await?;
         let mut credential = manager.credential(provider(&raw), &raw).await?;
+        if self.0.identity.status().user.map(|u| u.id) != admitted {
+            return Err(Error::Changed);
+        }
         if self.0.retired.load(Ordering::Acquire) {
             return Err(Error::Cancelled);
         }
@@ -321,7 +335,7 @@ impl ModelConnections {
     pub async fn retire(&self) {
         self.0.retired.store(true, Ordering::Release);
         let _closing = self.0.lifecycle.write().await;
-        if let Some(local) = self.0.local.get() {
+        if let Some(local) = self.0.local.lock().await.take() {
             local.shutdown().await;
         }
         let mut account = self.0.account.lock().await;
@@ -402,6 +416,19 @@ impl AccountTransport for AccountStore {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn local_model_connections_stay_on_this_computer_across_sign_ins() {
+        let root = tempfile::tempdir().unwrap();
+        let identity =
+            Account::fixture_signed_in(root.path(), "http://127.0.0.1:1".into(), "alice");
+        let service = ModelConnections::new(root.path().to_path_buf(), identity.clone());
+        let alice = service.local().await.unwrap().vault().host_id().to_owned();
+        identity.fixture_install("bob");
+        assert_eq!(service.local().await.unwrap().vault().host_id(), alice);
+        identity.sign_out().unwrap();
+        assert_eq!(service.local().await.unwrap().vault().host_id(), alice);
+        assert!(!root.path().join("users").exists());
+    }
+    #[tokio::test]
     async fn retirement_waits_for_admitted_local_initialization_and_retires_its_manager() {
         let directory = tempfile::tempdir().unwrap();
         let identity = Account::open(directory.path()).unwrap();
@@ -414,16 +441,12 @@ mod tests {
         let root = directory.path().to_path_buf();
         let initializer = tokio::spawn(async move {
             let _operation = source.0.lifecycle.read().await;
-            source
-                .0
-                .local
-                .get_or_try_init(|| async {
-                    entered.notify_one();
-                    resume.notified().await;
-                    Ok::<_, Error>(ModelAccounts::new(Vault::local(&root)?)?)
-                })
-                .await
-                .cloned()
+            let mut slot = source.0.local.lock().await;
+            entered.notify_one();
+            resume.notified().await;
+            let manager = ModelAccounts::new(Vault::local(&root)?)?;
+            *slot = Some(manager.clone());
+            Ok::<_, Error>(manager)
         });
         started.notified().await;
         let source = service.clone();

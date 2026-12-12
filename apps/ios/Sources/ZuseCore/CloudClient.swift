@@ -1,5 +1,11 @@
 import Foundation
 
+#if canImport(CryptoKit)
+  import CryptoKit
+#else
+  import Crypto
+#endif
+
 #if canImport(FoundationNetworking)
   import FoundationNetworking
 #endif
@@ -38,6 +44,111 @@ public struct CloudChat: Codable, Identifiable, Sendable {
   public static let unknownRepository = "Cloud"
 }
 
+protocol CloudScopedCacheKey: Hashable {
+  var sessionID: ObjectIdentifier { get }
+  var origin: String { get }
+  var organizationID: String? { get }
+}
+
+final class CloudScopedCache<Key: CloudScopedCacheKey, Entry>: @unchecked Sendable {
+  private let lock = NSLock()
+  private let maxEntries: Int
+  private var entries: [Key: Entry] = [:]
+  private var order: [Key] = []
+
+  init(maxEntries: Int) { self.maxEntries = maxEntries }
+
+  func entry(for key: Key) -> Entry? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let hit = entries[key] else { return nil }
+    if let index = order.firstIndex(of: key) {
+      order.remove(at: index)
+      order.append(key)
+    }
+    return hit
+  }
+
+  func store(_ entry: Entry, for key: Key) {
+    lock.lock()
+    defer { lock.unlock() }
+    if let index = order.firstIndex(of: key) {
+      order.remove(at: index)
+    }
+    entries[key] = entry
+    order.append(key)
+    while order.count > maxEntries {
+      let evicted = order.removeFirst()
+      entries.removeValue(forKey: evicted)
+    }
+  }
+
+  func remove(for key: Key) {
+    lock.lock()
+    defer { lock.unlock() }
+    entries.removeValue(forKey: key)
+    order.removeAll { $0 == key }
+  }
+
+  func invalidate(sessionID: ObjectIdentifier, origin: String, organizationID: String?) {
+    lock.lock()
+    defer { lock.unlock() }
+    order.removeAll { key in
+      let match =
+        key.sessionID == sessionID && key.origin == origin
+        && key.organizationID == organizationID
+      if match { entries.removeValue(forKey: key) }
+      return match
+    }
+  }
+}
+
+/// Remembers ETag-tagged GET responses in memory so an unchanged revalidation costs a 304 with no
+/// body. The server marks every response `no-store` (no disk or shared caches) and opts a route in
+/// by sending an ETag, matching the engine's cloud client. Entries are scoped to the session,
+/// origin, workspace and bearer token, and any mutation or 401/403 in that scope drops them.
+private enum CloudETagCache {
+  static let shared = CloudScopedCache<Key, Entry>(maxEntries: 64)
+  static let maxCachedBodyBytes = 4 * 1024 * 1024
+
+  struct Key: CloudScopedCacheKey {
+    let sessionID: ObjectIdentifier
+    let origin: String
+    let organizationID: String?
+    let tokenDigest: String
+    let url: String
+  }
+
+  struct Entry {
+    let etag: String
+    let value: JSONValue
+  }
+
+  static func tokenDigest(_ token: String) -> String {
+    SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+}
+
+/// Bounded in-memory cache of runtime `CloudHistory` heads keyed by cursor (`generation`, `epoch`,
+/// `version`) so reopening an unchanged cloud chat returns `"source": "not-modified"` cleanly.
+enum CloudHistoryCache {
+  static let shared = CloudScopedCache<Key, Entry>(maxEntries: 32)
+
+  struct Key: CloudScopedCacheKey {
+    let sessionID: ObjectIdentifier
+    let origin: String
+    let organizationID: String?
+    let tokenDigest: String
+    let workspaceID: String
+    let chatSessionID: String
+  }
+
+  struct Entry {
+    let cursor: CloudHistory.Cursor
+    let messages: [ChatMessage]
+  }
+}
+
 public struct CloudClient: Sendable {
   private static let defaultSession = URLSession(
     configuration: .ephemeral, delegate: PairingHTTPDelegate(), delegateQueue: nil)
@@ -55,9 +166,33 @@ public struct CloudClient: Sendable {
     self.session = session ?? Self.defaultSession
     self.token = token
   }
+  var cacheOriginKey: String {
+    "\(baseURL.scheme ?? "")://\(baseURL.host ?? ""):\(baseURL.port ?? -1)"
+  }
+  func resolvedToken() async throws -> String {
+    try await token()
+  }
+  static func tokenDigest(_ token: String) -> String {
+    CloudETagCache.tokenDigest(token)
+  }
+  private func invalidateScopedCaches(originKey: String) {
+    let sessionID = ObjectIdentifier(session)
+    CloudETagCache.shared.invalidate(
+      sessionID: sessionID, origin: originKey, organizationID: organizationID)
+    CloudHistoryCache.shared.invalidate(
+      sessionID: sessionID, origin: originKey, organizationID: organizationID)
+  }
   public func request(
     _ path: String, method: String = "GET", body: JSONValue? = nil, proof: DeviceProof? = nil,
     deviceToken: String? = nil
+  ) async throws -> JSONValue {
+    try await request(
+      path, method: method, body: body, proof: proof, deviceToken: deviceToken,
+      precomputedBearer: nil)
+  }
+  func request(
+    _ path: String, method: String = "GET", body: JSONValue? = nil, proof: DeviceProof? = nil,
+    deviceToken: String? = nil, precomputedBearer: String?
   ) async throws
     -> JSONValue
   {
@@ -69,14 +204,25 @@ public struct CloudClient: Sendable {
     var request = URLRequest(url: url)
     request.httpMethod = method
     request.timeoutInterval = 30
+    let bearerToken: String?
     if let deviceToken {
+      bearerToken = nil
       request.setValue("DPoP \(deviceToken)", forHTTPHeaderField: "Authorization")
     } else {
-      request.setValue("Bearer \(try await token())", forHTTPHeaderField: "Authorization")
+      let resolved: String
+      if let precomputedBearer {
+        resolved = precomputedBearer
+      } else {
+        resolved = try await token()
+      }
+      bearerToken = resolved
+      request.setValue("Bearer \(resolved)", forHTTPHeaderField: "Authorization")
     }
     // Cloud routes act in the scope header's workspace (personal when absent); personal
     // computer and device routes refuse an organization scope.
-    if let organizationID, deviceToken == nil, url.path.hasPrefix("/v1/cloud/") {
+    if let organizationID, deviceToken == nil,
+      url.path.hasPrefix("/v1/cloud/") || url.path.hasPrefix("/v1/workspace/")
+    {
       request.setValue("organization:" + organizationID, forHTTPHeaderField: "x-zuse-workspace")
     }
     if let proof {
@@ -87,6 +233,27 @@ public struct CloudClient: Sendable {
     if let body {
       request.httpBody = try JSONEncoder().encode(body)
       request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    let sessionID = ObjectIdentifier(session)
+    let originKey = cacheOriginKey
+    let cacheKey: CloudETagCache.Key? =
+      if method == "GET", deviceToken == nil, proof == nil, let bearerToken {
+        CloudETagCache.Key(
+          sessionID: sessionID,
+          origin: originKey,
+          organizationID: organizationID,
+          tokenDigest: CloudETagCache.tokenDigest(bearerToken),
+          url: url.absoluteString
+        )
+      } else {
+        nil
+      }
+    let cachedEntry = cacheKey.flatMap { CloudETagCache.shared.entry(for: $0) }
+    if let cachedEntry {
+      request.setValue(cachedEntry.etag, forHTTPHeaderField: "If-None-Match")
+    }
+    if method != "GET" {
+      invalidateScopedCaches(originKey: originKey)
     }
     try Task.checkCancellation()
     let started = ContinuousClock.now
@@ -103,10 +270,19 @@ public struct CloudClient: Sendable {
     guard let response = response as? HTTPURLResponse else {
       throw ClientError("Invalid cloud response.")
     }
+    if method != "GET" {
+      invalidateScopedCaches(originKey: originKey)
+    }
     ZuseTrace.log(
       "cloud-http",
       "\(method) \(url.path) → \(response.statusCode) \(ZuseTrace.ms(since: started))ms")
+    if response.statusCode == 304, let cachedEntry {
+      return cachedEntry.value
+    }
     guard (200..<300).contains(response.statusCode) else {
+      if response.statusCode == 401 || response.statusCode == 403 {
+        invalidateScopedCaches(originKey: originKey)
+      }
       if response.statusCode == 401 {
         throw ClientError("Your session expired. Sign in again.", code: "authentication-required")
       }
@@ -121,7 +297,30 @@ public struct CloudClient: Sendable {
       )
     }
     if data.isEmpty { return .null }
-    return try JSONDecoder().decode(JSONValue.self, from: data)
+    let decoded = try JSONDecoder().decode(JSONValue.self, from: data)
+    if let cacheKey,
+      data.count <= CloudETagCache.maxCachedBodyBytes,
+      let etag = response.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(
+        in: .whitespacesAndNewlines),
+      !etag.isEmpty
+    {
+      CloudETagCache.shared.store(
+        CloudETagCache.Entry(etag: etag, value: decoded), for: cacheKey)
+    }
+    return decoded
+  }
+  /// Asks for the signed-in account and everything in it to be permanently deleted. Returning
+  /// means the server accepted; clearing the account's computers carries on there.
+  public func deleteAccount() async throws {
+    _ = try await request("/v1/account", method: "DELETE")
+  }
+  public func accountDeletionWorkspaces() async throws -> [AccountDeletionWorkspace] {
+    let result = try await request("/v1/account")
+    return try JSONDecoder().decode(
+      [AccountDeletionWorkspace].self, from: JSONEncoder().encode(result["workspaces"]))
+  }
+  public func inWorkspace(_ id: String) -> CloudClient {
+    CloudClient(baseURL: baseURL, organizationID: id, session: session, token: token)
   }
   /// The account's cloud chats. `/v1/cloud/workspaces` rows only carry a `projectId`, so the
   /// projects list is fetched alongside to name each chat's repository; when that fails the
@@ -263,4 +462,10 @@ public struct CloudClient: Sendable {
       workspace = try await request("/v1/cloud/workspaces/\(id)")
     }
   }
+}
+
+public struct AccountDeletionWorkspace: Codable, Identifiable, Sendable {
+  public let id: String
+  public let blocksDeletion: Bool
+  public let canDeleteWorkspace: Bool
 }

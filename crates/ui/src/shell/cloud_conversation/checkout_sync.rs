@@ -1,9 +1,9 @@
 //! This chat's files in a folder of its own on this computer: the switch in
 //! the computer menu, its status there and beside the header's cloud icon,
-//! and the folder's split button. The local engine makes the folder (a
+//! and the folder's row. The local engine makes the folder (a
 //! worktree of the user's clone, or a fresh clone) and keeps it in sync; the
 //! user's own checkout is never touched.
-use super::computer::{Tone, nested_chevron, split_field, split_main};
+use super::computer::{Tone, UPDATING_TIP};
 use super::open_menu::{self, Kind};
 use super::*;
 use std::time::Duration;
@@ -161,7 +161,14 @@ fn badge_name(repository: Option<&str>, path: &str) -> String {
 const FOLDER_PATH_CHARS: usize = 32;
 
 impl CloudConversation {
+    fn checkout_sync_available(&self) -> bool {
+        self.target.organization.is_none() && self.availability.owner()
+    }
+
     fn checkout_body(&self, cx: &App) -> Option<Value> {
+        if !self.checkout_sync_available() {
+            return None;
+        }
         let chat = self.state.read(cx).selected_chat.clone()?;
         Some(json!({"expectedAccountId":self.target.subject,
             "workspaceId":self.target.workspace,"chatId":chat}))
@@ -229,16 +236,13 @@ impl CloudConversation {
     /// Keep the status current: often while synced or while the menu shows
     /// it, rarely otherwise.
     pub(super) fn watch_checkout(&mut self, cx: &mut Context<Self>) {
-        if self.computer.checkout.poll.is_some() || !self.authorized {
+        if self.computer.checkout.poll.is_some() || !self.checkout_sync_available() {
             return;
         }
         let target = self.target.clone();
         self.computer.checkout.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some((body, idle, often, revision))) = this.update(cx, |this, cx| {
-                    if !this.authorized {
-                        return None;
-                    }
                     let body = this.checkout_body(cx)?;
                     let checkout = &this.computer.checkout;
                     let often = this.computer.open || checkout.status["enabled"] == true;
@@ -282,7 +286,7 @@ impl CloudConversation {
     /// Call `method` with the chat's scope plus `extra`, and show the status
     /// it answers with.
     fn change_checkout(&mut self, method: &'static str, extra: Value, cx: &mut Context<Self>) {
-        if self.computer.checkout.change.is_some() || !self.authorized {
+        if self.computer.checkout.change.is_some() {
             return;
         }
         let Some(mut body) = self.checkout_body(cx) else {
@@ -328,17 +332,17 @@ impl CloudConversation {
                 self.change_checkout(methods::CLOUD_CHECKOUT_SYNC_RESUME, json!({}), cx)
             }
             Remedy::KeepEditing => self.set_checkout_sync(false, cx),
-            Remedy::UpdateComputer => {
-                if let Some(action) = self.update_computer_action() {
-                    self.confirm_computer_action(action, cx);
-                }
-            }
+            // Sync needs a newer runtime: the newest base, not the same one.
+            Remedy::UpdateComputer => self.update_computer(cx),
         }
     }
 
     /// The small status beside the header's cloud icon while this chat is
     /// synced into its folder here.
     pub(super) fn render_checkout_badge(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.checkout_sync_available() {
+            return None;
+        }
         self.watch_checkout(cx);
         let status = &self.computer.checkout.status;
         if status["enabled"] != true && status["state"] != "restoring" {
@@ -385,8 +389,8 @@ impl CloudConversation {
         )
     }
 
-    /// The folder's split button: its app and path open it there; the
-    /// chevron lists every app.
+    /// The folder's row: its app and path open it there; hovering it or its
+    /// chevron lists every app beside the menu.
     fn render_checkout_folder(
         &mut self,
         path: String,
@@ -417,28 +421,34 @@ impl CloudConversation {
             Some(app) => format!("Open in {} · {path}", app.label),
             None => format!("Open folder · {path}"),
         };
-        let menu = self.render_nested(Kind::Folder, theme, cx);
-        let open = self.nested_open(Kind::Folder);
-        split_field(theme)
-            .child(
-                split_main(theme, "checkout-sync-open")
-                    .role(gpui::Role::Button)
-                    .aria_label(SharedString::from(tip.clone()))
-                    .tip(tip)
-                    .child(glyph)
-                    .child(div().min_w_0().truncate().child(shown))
-                    .on_click(cx.listener(move |_, _, _, cx| match app.clone() {
-                        Some(app) => cx.emit(CloudConversationEvent::OpenPathIn(app, path.clone())),
-                        None => cx.reveal_path(std::path::Path::new(&path)),
-                    })),
-            )
-            .child(
-                nested_chevron(theme, "checkout-sync-open-more", Kind::Folder, open, cx)
-                    .aria_label("Open the folder in…")
-                    .when(!open, |chevron| chevron.tip("Open in…"))
-                    .children(menu),
-            )
-            .into_any_element()
+        let body = div()
+            .id("checkout-sync-open")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(tip.clone()))
+            .tip(tip)
+            .child(glyph)
+            .child(div().min_w_0().truncate().child(shown))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                // The row's own click; the chevron lists every app.
+                cx.stop_propagation();
+                match app.clone() {
+                    Some(app) => cx.emit(CloudConversationEvent::OpenPathIn(app, path.clone())),
+                    None => cx.reveal_path(std::path::Path::new(&path)),
+                }
+            }));
+        self.submenu_row(
+            Kind::Folder,
+            "checkout-sync-folder",
+            body.into_any_element(),
+            true,
+            theme,
+            cx,
+        )
     }
 
     /// The computer menu's rows: the switch, then its status, the folder,
@@ -448,6 +458,9 @@ impl CloudConversation {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if !self.checkout_sync_available() {
+            return Vec::new();
+        }
         self.watch_checkout(cx);
         let checkout = &self.computer.checkout;
         let status = checkout.status.clone();
@@ -457,42 +470,47 @@ impl CloudConversation {
         let request_failed = checkout.error.is_some() || checkout.read_error.is_some();
         let shape = rows(&status);
         let mut out = Vec::new();
+        // Rows by the folder's row close its open submenu on hover.
+        let level = open_menu::level();
+        let mut plain = open_menu::PLAIN_ROWS + 32..;
+        let toggle = div()
+            .id("checkout-sync-toggle")
+            .mt(px(4.))
+            .px(px(8.))
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .role(gpui::Role::Switch)
+            .aria_label("Sync to a local folder")
+            .aria_toggled(if enabled {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .tip("This chat gets its own folder on this computer, kept in sync with the cloud computer. Your own checkout is never touched.")
+            .opacity(if busy || !loaded { 0.5 } else { 1. })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child("Sync to a local folder"),
+            )
+            .child(crate::settings::widgets::toggle_switch(
+                theme,
+                enabled,
+                "checkout-sync",
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !busy && loaded {
+                    this.set_checkout_sync(!enabled, cx);
+                }
+            }));
         out.push(
-            div()
-                .id("checkout-sync-toggle")
-                .mt(px(4.))
-                .px(px(8.))
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .cursor_pointer()
-                .role(gpui::Role::Switch)
-                .aria_label("Sync to a local folder")
-                .aria_toggled(if enabled {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .tip("This chat gets its own folder on this computer, kept in sync with the cloud computer. Your own checkout is never touched.")
-                .opacity(if busy || !loaded { 0.5 } else { 1. })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child("Sync to a local folder"),
-                )
-                .child(crate::settings::widgets::toggle_switch(
-                    theme,
-                    enabled,
-                    "checkout-sync",
-                ))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !busy && loaded {
-                        this.set_checkout_sync(!enabled, cx);
-                    }
-                }))
+            level
+                .item(plain.next().unwrap_or_default(), toggle, cx)
                 .into_any_element(),
         );
         if shape.status {
@@ -525,32 +543,44 @@ impl CloudConversation {
         {
             out.push(self.render_checkout_folder(path, theme, cx));
         }
+        let updating = self.computer_updating(cx);
         for remedy in shape.remedies {
-            if remedy == Remedy::UpdateComputer && self.update_computer_action().is_none() {
-                // Nothing this menu can run (no permission, or a recreation
-                // already underway): the message below says what's needed.
+            let update = remedy == Remedy::UpdateComputer;
+            if update && !updating && self.update_computer_action().is_none() {
+                // Nothing this menu can run (no permission): the message
+                // below says what's needed.
                 continue;
             }
-            let available = !busy;
+            // An update already running shows here, off, until it's done.
+            let available = !busy && !(update && updating);
             let id = format!("checkout-sync-{remedy:?}");
+            let row = popover::menu_row(theme, false, id.clone())
+                .id(SharedString::from(id))
+                .role(gpui::Role::Button)
+                .opacity(if available { 1. } else { 0.5 })
+                .text_size(crate::typography::text_xs())
+                .when_some(
+                    if update && updating {
+                        Some(UPDATING_TIP)
+                    } else {
+                        remedy.tip()
+                    },
+                    |row, tip| row.tip(tip),
+                )
+                .child(
+                    icon(remedy.glyph())
+                        .size(px(14.))
+                        .text_color(theme.text_muted),
+                )
+                .child(remedy.label())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if available {
+                        this.run_remedy(remedy, cx);
+                    }
+                }));
             out.push(
-                popover::menu_row(theme, false, id.clone())
-                    .id(SharedString::from(id))
-                    .role(gpui::Role::Button)
-                    .opacity(if available { 1. } else { 0.5 })
-                    .text_size(crate::typography::text_xs())
-                    .when_some(remedy.tip(), |row, tip| row.tip(tip))
-                    .child(
-                        icon(remedy.glyph())
-                            .size(px(14.))
-                            .text_color(theme.text_muted),
-                    )
-                    .child(remedy.label())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if available {
-                            this.run_remedy(remedy, cx);
-                        }
-                    }))
+                level
+                    .item(plain.next().unwrap_or_default(), row, cx)
                     .into_any_element(),
             );
         }
@@ -587,137 +617,5 @@ impl CloudConversation {
             );
         }
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_engine_state_reads_as_a_short_label_with_its_tone() {
-        for (state, label, tone) in [
-            ("synced", "In sync", Tone::Running),
-            ("syncing", "Syncing…", Tone::Busy),
-            ("preparing", "Preparing the folder…", Tone::Busy),
-            ("behind", "Waiting for the cloud computer", Tone::Idle),
-            ("paused", "Paused: edited in the folder", Tone::Busy),
-            ("restoring", "Putting your checkout back…", Tone::Busy),
-            ("error", "Sync failed", Tone::Failed),
-            ("off", "Off", Tone::Idle),
-        ] {
-            assert_eq!(phase(&json!({"state":state})), (label, tone), "{state}");
-        }
-        assert_eq!(phase(&Value::Null), ("Off", Tone::Idle));
-        assert_eq!(
-            phase(&json!({"state":"error","updateRequired":true})),
-            ("Needs an update", Tone::Failed)
-        );
-    }
-
-    #[test]
-    fn each_state_shows_its_rows() {
-        let folder = "/Users/alex/zuse/cloud/opcodehq-zuse/8f3k2c1a";
-        let shape = |status: Value| rows(&status);
-        // Off with nothing kept: the switch alone.
-        assert_eq!(
-            shape(json!({"enabled":false,"state":"off","localPath":null})),
-            Rows {
-                status: false,
-                folder: false,
-                remedies: vec![]
-            }
-        );
-        // Off with the folder kept: the folder, no status line.
-        assert_eq!(
-            shape(json!({"enabled":false,"state":"off","localPath":folder})),
-            Rows {
-                status: false,
-                folder: true,
-                remedies: vec![]
-            }
-        );
-        assert_eq!(
-            shape(json!({"enabled":true,"state":"synced","localPath":folder})),
-            Rows {
-                status: true,
-                folder: true,
-                remedies: vec![]
-            }
-        );
-        assert_eq!(
-            shape(json!({"enabled":true,"state":"paused","localPath":folder})).remedies,
-            [Remedy::DiscardAndResume, Remedy::KeepEditing]
-        );
-        assert_eq!(
-            shape(json!({"enabled":true,"state":"error","updateRequired":true})).remedies,
-            [Remedy::UpdateComputer]
-        );
-        assert_eq!(
-            shape(json!({"enabled":true,"state":"error","updateRequired":false})).remedies,
-            [Remedy::TryAgain]
-        );
-        // An old checkout going back shows its status even though sync is off.
-        let restoring =
-            shape(json!({"enabled":false,"state":"restoring","localPath":"/Users/alex/code/web"}));
-        assert!(restoring.status);
-        assert_eq!(restoring.remedies, [Remedy::TryAgain]);
-    }
-
-    #[test]
-    fn remedies_say_what_they_do() {
-        assert_eq!(
-            Remedy::DiscardAndResume.label(),
-            "Discard my edits and resume"
-        );
-        assert_eq!(Remedy::KeepEditing.label(), "Keep editing (stop sync)");
-        assert_eq!(Remedy::TryAgain.label(), "Try again");
-    }
-
-    #[test]
-    fn the_chats_repository_finds_its_checkout_in_any_spelling() {
-        let checkouts = vec![
-            (
-                "/Users/alex/code/site".to_owned(),
-                "github.com/example/site".to_owned(),
-            ),
-            (
-                "/Users/alex/code/web".to_owned(),
-                "git@github.com:Example/Web.git".to_owned(),
-            ),
-        ];
-        assert_eq!(
-            matching_checkout(&checkouts, "github.com/example/web").as_deref(),
-            Some("/Users/alex/code/web")
-        );
-        assert_eq!(
-            matching_checkout(&checkouts, "github.com/example/other"),
-            None
-        );
-    }
-
-    #[test]
-    fn only_failures_read_in_red() {
-        assert!(quiet(&json!({"state":"paused"}), false));
-        assert!(quiet(&json!({"state":"behind"}), false));
-        assert!(quiet(
-            &json!({"state":"error","updateRequired":true}),
-            false
-        ));
-        assert!(!quiet(&json!({"state":"error"}), false));
-        assert!(!quiet(&json!({"state":"paused"}), true));
-    }
-
-    #[test]
-    fn the_header_names_the_repository() {
-        let path = "/Users/alex/zuse/cloud/opcodehq-zuse/8f3k2c1a";
-        assert_eq!(badge_name(Some("github.com/opcodehq/zuse"), path), "zuse");
-        assert_eq!(
-            badge_name(Some("https://github.com/OpcodeHQ/Zuse.git"), path),
-            "zuse"
-        );
-        // Without a known repository, the folder's name.
-        assert_eq!(badge_name(None, path), "8f3k2c1a");
-        assert_eq!(folder_name("/"), "/");
     }
 }

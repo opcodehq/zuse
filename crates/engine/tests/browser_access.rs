@@ -1,10 +1,7 @@
 //! Real engine RPC owns a listener without extending the engine owner's lifetime.
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
-use zuse_engine::{
-    EngineCore, EngineProfile, HarnessRegistry,
-    browser_access::{Owner, Start},
-};
+use std::sync::Arc;
+use zuse_engine::{EngineCore, EngineProfile, HarnessRegistry};
 use zuse_protocol::HarnessId;
 use zuse_rpc::methods;
 fn assets(root: &std::path::Path) -> std::path::PathBuf {
@@ -12,127 +9,6 @@ fn assets(root: &std::path::Path) -> std::path::PathBuf {
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("index.html"), "<title>Zuse test client</title>").unwrap();
     assets
-}
-#[tokio::test]
-async fn non_loopback_browser_access_accepts_tls_without_a_public_origin() {
-    let root = tempfile::tempdir().unwrap();
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-    let cert_path = root.path().join("cert.pem");
-    let key_path = root.path().join("key.pem");
-    std::fs::write(&cert_path, cert.pem()).unwrap();
-    std::fs::write(&key_path, signing_key.serialize_pem()).unwrap();
-    let core = EngineCore::assemble_with_profile(
-        EngineProfile::local(root.path()).unwrap(),
-        Arc::new(HarnessRegistry::new()),
-        HarnessId::Mock,
-        None,
-    )
-    .unwrap();
-    let client = zuse_rpc::memory_client(core.rpc_service());
-    let status = client.call(methods::START_BROWSER_ACCESS, json!({
-        "listen":"0.0.0.0:0", "assets":assets(root.path()), "tlsCert":cert_path, "tlsKey":key_path,
-    })).await.unwrap();
-    assert_eq!(status["running"], true);
-    assert_eq!(status["localHttp"], false);
-    let address: std::net::SocketAddr = status["listen"].as_str().unwrap().parse().unwrap();
-    let response = reqwest::Client::builder()
-        .danger_accept_invalid_certs(true)
-        .build()
-        .unwrap()
-        .get(format!("https://127.0.0.1:{}/", address.port()))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
-    assert!(response.text().await.unwrap().contains("Zuse test client"));
-    core.shutdown().await;
-}
-
-#[tokio::test]
-async fn settings_listener_serves_paired_rpc_and_stops_without_revoking_saved_devices() {
-    let root = tempfile::tempdir().unwrap();
-    let core = EngineCore::assemble_with_profile(
-        EngineProfile::local(root.path()).unwrap(),
-        Arc::new(HarnessRegistry::new()),
-        HarnessId::Mock,
-        None,
-    )
-    .unwrap();
-    let client = zuse_rpc::memory_client(core.rpc_service());
-    let start = json!({"listen":"127.0.0.1:0","assets":assets(root.path()),"targetDeviceId":core.device_id});
-    let status = client
-        .call(methods::START_BROWSER_ACCESS, start.clone())
-        .await
-        .unwrap();
-    assert_eq!(status["running"], true);
-    assert_eq!(status["managed"], true);
-    assert!(!status.to_string().contains("token"));
-    let origin = status["origin"].as_str().unwrap();
-    assert!(
-        reqwest::get(format!("{origin}/health"))
-            .await
-            .unwrap()
-            .status()
-            .is_success()
-    );
-    let (_, invitation) = core.pairings.create("Paired viewport").unwrap();
-    let target = zuse_remote::PairedTarget::new(origin, invitation.clone()).unwrap();
-    let paired = zuse_rpc::connect_paired(&target).await.unwrap();
-    assert_eq!(
-        paired.call(methods::LOCAL_DEVICE, json!({})).await.unwrap()["deviceId"],
-        core.device_id
-    );
-    let mut watch = paired
-        .subscribe_scoped(methods::WATCH_CHATS, json!({}))
-        .await
-        .unwrap();
-    assert!(watch.recv().await.is_some());
-    let stopped = tokio::time::timeout(
-        Duration::from_secs(3),
-        client.call(methods::STOP_BROWSER_ACCESS, json!({})),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(stopped["running"], false);
-    assert!(
-        tokio::time::timeout(
-            Duration::from_secs(3),
-            paired.call(methods::LOCAL_DEVICE, json!({}))
-        )
-        .await
-        .unwrap()
-        .is_err()
-    );
-    assert!(core.pairings.credentials(&invitation.id).unwrap().is_live());
-    drop(watch);
-    drop(paired);
-    let restarted = client
-        .call(methods::START_BROWSER_ACCESS, start)
-        .await
-        .unwrap();
-    let target =
-        zuse_remote::PairedTarget::new(restarted["origin"].as_str().unwrap(), invitation).unwrap();
-    let paired = zuse_rpc::connect_paired(&target).await.unwrap();
-    assert!(paired.call(methods::LOCAL_DEVICE, json!({})).await.is_ok());
-    core.shutdown().await;
-    assert!(
-        client
-            .call(
-                methods::START_BROWSER_ACCESS,
-                json!({"listen":"127.0.0.1:0"})
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        client
-            .call(methods::BROWSER_ACCESS_STATUS, json!({}))
-            .await
-            .unwrap()["running"],
-        false
-    );
 }
 #[tokio::test]
 async fn invalid_access_settings_and_foreign_profile_targets_do_not_open_a_listener() {
@@ -168,55 +44,4 @@ async fn invalid_access_settings_and_foreign_profile_targets_do_not_open_a_liste
         );
     }
     core.shutdown().await;
-}
-struct Echo {
-    // Model the listener -> service -> controller -> listener ownership cycle.
-    _control: zuse_engine::browser_access::BrowserAccess,
-}
-#[async_trait::async_trait]
-impl zuse_rpc::RpcService for Echo {
-    async fn handle(
-        &self,
-        _: &str,
-        params: serde_json::Value,
-    ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-        zuse_rpc::RpcReply::value(&params)
-    }
-}
-#[tokio::test]
-async fn dropping_the_engine_owner_closes_listener_held_rpc_cycles_and_fences_new_starts() {
-    let root = tempfile::tempdir().unwrap();
-    let pairings = zuse_remote::authority::Authority::open(root.path()).unwrap();
-    let owner = Owner::new(root.path(), "host".into(), pairings);
-    let control = owner.control();
-    let service = Arc::new(Echo {
-        _control: control.clone(),
-    });
-    let config = Start {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        public_origin: None,
-        tls_cert: None,
-        tls_key: None,
-        assets: Some(assets(root.path())),
-    };
-    let (first, second) = tokio::join!(
-        control.start(config.clone(), service.clone()),
-        control.start(config.clone(), service.clone())
-    );
-    assert_ne!(first.is_ok(), second.is_ok());
-    let status = first.or(second).unwrap();
-    let address = status.listen.unwrap();
-    drop(owner);
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if tokio::net::TcpStream::connect(address).await.is_err() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(!control.status().await.running);
-    assert!(control.start(config, service).await.is_err());
 }

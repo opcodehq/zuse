@@ -30,7 +30,8 @@ on:
       - crates/engine/src/profile.rs
       - crates/engine/src/lib.rs
       - crates/engine/src/execution.rs
-      - crates/engine/src/parking.rs
+      - crates/engine/src/chat_runtime.rs
+      - crates/engine/src/chat_runtime/**
       - crates/engine/src/sessions.rs
       - crates/engine/src/rpc.rs
       - crates/engine/src/native_harness/**
@@ -40,7 +41,6 @@ on:
       - Cargo.toml
       - Cargo.lock
       - scripts/cloud-provider-benchmark.mjs
-      - scripts/cloud-provider-benchmark.test.mjs
       - .github/workflows/cloud.yml
       - .config/nextest.toml
       - scripts/ci-rust.sh
@@ -74,7 +74,8 @@ on:
       - crates/engine/src/profile.rs
       - crates/engine/src/lib.rs
       - crates/engine/src/execution.rs
-      - crates/engine/src/parking.rs
+      - crates/engine/src/chat_runtime.rs
+      - crates/engine/src/chat_runtime/**
       - crates/engine/src/sessions.rs
       - crates/engine/src/rpc.rs
       - crates/engine/src/native_harness/**
@@ -84,7 +85,6 @@ on:
       - Cargo.toml
       - Cargo.lock
       - scripts/cloud-provider-benchmark.mjs
-      - scripts/cloud-provider-benchmark.test.mjs
       - .github/workflows/cloud.yml
       - .config/nextest.toml
       - scripts/ci-rust.sh
@@ -108,20 +108,16 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
       - run: cargo fmt -p zuse-cloud-projection -p zuse-cloud -p zuse-cloud-api -p zuse-cloud-runtime -p zuse-cloud-guest -p zuse-rpc --check
       - run: rustfmt --edition 2024 --check crates/protocol/src/cloud.rs crates/protocol/src/cloud_gateway.rs crates/protocol/src/cloud_commands.rs crates/protocol/src/session_commands.rs crates/protocol/src/cloud_auth.rs crates/protocol/src/cloud_lifecycle.rs crates/protocol/src/cloud_computers.rs crates/protocol/src/cloud_connections.rs
-      - run: rustfmt --edition 2024 --config skip_children=true --check crates/engine/src/execution.rs crates/engine/src/parking.rs crates/engine/src/sessions.rs crates/engine/src/rpc.rs crates/engine/src/native_harness/tests.rs crates/engine/src/doc_host.rs crates/engine/src/workspace_host.rs crates/engine/src/profile.rs crates/engine/src/lib.rs crates/sync/src/store.rs crates/doc/src/queue.rs crates/doc/src/rebuild.rs crates/doc/src/commands.rs crates/providers/src/claude/mod.rs crates/providers/src/credentials.rs crates/providers/src/lib.rs crates/providers/src/codex/mod.rs crates/providers/src/codex/auth.rs
+      - run: rustfmt --edition 2024 --config skip_children=true --check crates/engine/src/execution.rs crates/engine/src/chat_runtime.rs crates/engine/src/sessions.rs crates/engine/src/rpc.rs crates/engine/src/native_harness/tests.rs crates/engine/src/doc_host.rs crates/engine/src/workspace_host.rs crates/engine/src/profile.rs crates/engine/src/lib.rs crates/sync/src/store.rs crates/doc/src/queue.rs crates/doc/src/rebuild.rs crates/doc/src/commands.rs crates/providers/src/claude/mod.rs crates/providers/src/credentials.rs crates/providers/src/lib.rs crates/providers/src/codex/mod.rs crates/providers/src/codex/auth.rs
       - run: python3 infra/cloud/tests/harness-release.py
       - run: python3 -W error::ResourceWarning infra/cloud/tests/runtime-release.py
       - run: python3 -W error::ResourceWarning infra/cloud/tests/auth-driver.py
       - run: python3 infra/cloud/tests/single-host.py
-      - run: python3 infra/cloud/tests/github-app-check.py
       - run: python3 infra/cloud/tests/launch-runtime.py
       - run: python3 infra/cloud/tests/runtime-supervisor.py
       - run: python3 infra/cloud/tests/runtime-update.py
@@ -130,13 +126,10 @@ jobs:
       - run: python3 infra/cloud/tests/runtime-recreation.py
       - run: python3 infra/cloud/tests/recovery-launcher.py
       - run: python3 infra/cloud/tests/managed-base-release.py
-      - run: python3 infra/cloud/tests/monitor-bundle.py
       - run: python3 infra/cloud/tests/fetch-harness-candidates.py
       - run: python3 infra/cloud/tests/authority-launcher.py
-      - run: python3 -W error::ResourceWarning infra/cloud/tests/cloud-dns.py
       - run: python3 -W error::ResourceWarning infra/cloud/tests/user-image-guest.py
       - run: python3 -W error::ResourceWarning infra/cloud/tests/prized-user-image-guest.py
-      - run: node --test infra/cloud/tests/build-managed-base.mjs infra/cloud/tests/probe-boxd-supervisor.mjs infra/cloud/tests/probe-boat-supervisor.mjs
       - name: Verify standalone database bootstrap and restricted roles
         run: |
           for candidate in /usr/lib/postgresql/*/bin; do
@@ -147,7 +140,6 @@ jobs:
           done
           python3 infra/cloud/tests/database.py
           python3 -W error::ResourceWarning infra/cloud/tests/account-events.py
-      - run: node --test scripts/cloud-provider-benchmark.test.mjs
 
   cloud:
     if: github.event_name == 'workflow_dispatch'

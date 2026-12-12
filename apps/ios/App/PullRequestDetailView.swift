@@ -48,6 +48,15 @@ struct PullRequestDetailView: View {
     Group {
       if let detail = model.detail {
         page(detail)
+      } else if let error = model.error, store.offline, let url = URL(string: link.url) {
+        ContentUnavailableView {
+          Label("Computer offline", systemImage: "wifi.slash")
+        } description: {
+          Text(error)
+        } actions: {
+          Link("Open on GitHub", destination: url)
+            .environment(\.openURL, OpenURLAction { _ in .systemAction })
+        }
       } else if let error = model.error {
         PullRequestUnavailable(
           title: "Couldn’t open this pull request", message: error,
@@ -62,8 +71,9 @@ struct PullRequestDetailView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(AppTheme.surface)
     .modifier(PullRequestHeader(title: link.shortLabel, enabled: !embedded) { moreMenu })
-    .task { await model.load() }
-    .task { await model.watch() }
+    .task(id: store.connectionID) { await model.load() }
+    .task(id: store.connectionID) { await model.watch() }
+    .onChange(of: store.offline) { if store.offline { showsMerge = false } }
     .task(id: store.previewRevision) {
       if store.preview && store.previewRevision > 0 { await model.load() }
     }
@@ -119,7 +129,10 @@ struct PullRequestDetailView: View {
     }
     .overlay(alignment: .bottom) { bottomBar(detail) }
     .onPreferenceChange(PullRequestBarHeight.self) { barHeight = $0 }
-    .task(id: "\(tab)|\(model.detail?.headRefOid ?? "")|\(model.detail?.baseRefOid ?? "")") {
+    .task(
+      id:
+        "\(store.connectionID)|\(tab)|\(model.detail?.headRefOid ?? "")|\(model.detail?.baseRefOid ?? "")"
+    ) {
       if tab == .files { await model.loadFiles() }
     }
   }
@@ -270,11 +283,19 @@ struct PullRequestDetailView: View {
 
   private func bottomBar(_ detail: PullRequestDetail) -> some View {
     VStack(spacing: 10) {
-      if tab == .conversation { composer(detail) }
+      if store.offline {
+        Label(
+          model.saved || !store.usesGitHub ? "Computer offline · Saved copy" : "GitHub · Read only",
+          systemImage: model.saved || !store.usesGitHub ? "wifi.slash" : "cloud"
+        )
+        .font(.footnote).foregroundStyle(.secondary)
+      } else if tab == .conversation {
+        composer(detail)
+      }
       HStack(spacing: 10) {
         tabs
         Spacer(minLength: 8)
-        mergeButton(detail)
+        if !store.offline { mergeButton(detail) }
       }
     }
     .frame(maxWidth: 760).frame(maxWidth: .infinity)
@@ -415,6 +436,7 @@ struct PullRequestDetailView: View {
     Menu {
       if let url = URL(string: link.url) {
         Link(destination: url) { Label("Open on GitHub", systemImage: "arrow.up.right.square") }
+          .environment(\.openURL, OpenURLAction { _ in .systemAction })
         Button("Copy link", systemImage: "link") { NativePlatform.copy(link.url) }
         ShareLink(item: url)
       }

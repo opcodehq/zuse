@@ -98,7 +98,7 @@ impl Shell {
                     this.usage_tasks.remove(id);
                 }
                 Event::Call { id, method, params } => {
-                    let Some(engine) = this.state.read(cx).engine().map(|e| e.controller()) else {
+                    let Some(engine) = crate::computers::local_engine(cx) else {
                         dashboard.update(cx, |dashboard, cx| {
                             dashboard.receive(
                                 *id,

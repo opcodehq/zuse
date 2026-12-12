@@ -1,0 +1,163 @@
+---
+title: "Run each agent chat in its own git worktree: Claude Code, Codex, or Zuse"
+description: "Claude Code and Codex can each put a session in its own git worktree; add Zuse when you run agents from more than one vendor on the same repo and want every chat you start in Worktree isolated and reviewed the same way."
+date: "2026-05-28"
+updated: "2026-12-07"
+category: "Guide"
+related: ["parallel-agents-without-collisions", "clean-up-agent-worktrees", "choose-where-agents-run"]
+timeToRead: "11 min read"
+authorName: "Zuse team"
+authorRole: "Product notes"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Git", hex: "#84CC16" },
+    { name: "Workflow", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "Can I move a chat into a worktree after it starts?"
+    a: "In Codex, yes: Handoff moves a chat between Local and Worktree. In Zuse, no: a chat's checkout is fixed once the chat exists, so use Fork into new thread or start a new chat."
+  - q: "Do worktrees stop merge conflicts?"
+    a: "No. Each agent works in its own checkout, and you still fetch, merge or rebase those branches yourself, so overlapping edits meet when you merge. Git also refuses to check out a branch that is already checked out in another worktree."
+  - q: "Do I need to gitignore anything?"
+    a: "For Claude Code, yes: by default its worktrees sit inside the repo under .claude/worktrees/, so add that folder to .gitignore or it shows up as untracked. By default, Codex and Zuse create their worktrees outside the repo."
+  - q: "Do tabs in one Zuse chat get their own worktree?"
+    a: "No. Conversation tabs and side chats in one chat share its checkout, which is what you want when a second agent should review the same files. Start a separate chat, or use Fork into new thread, when the work needs its own worktree."
+  - q: "What does it cost?"
+    a: "Claude Code requires a Pro, Max, Ultra, Team, Enterprise, or Console account, or a third-party API provider such as Amazon Bedrock; the free Claude plan doesn't include it. Codex lists worktrees for ChatGPT Plus at $20 a month and up. The Zuse desktop app is free during the beta and never charges for model tokens, but you still need the agent plans you already pay for."
+---
+
+If you only run Claude Code, start each task with `claude --worktree <name>` in its own terminal. Each session gets its own worktree and branch, and that is enough for parallel work with one vendor. If you only run Codex, pick **Worktree** under the composer in the ChatGPT desktop app, or start the CLI with `codex --worktree`. Codex can also move a running chat between your main folder and a worktree, which Zuse can't. Pick Zuse when one repo has agents from different vendors: each chat you start in **Worktree** gets its own worktree, and Claude Code, Codex and Grok share the same review flow. You can also hand a chat to another agent on the same branch. Worktrees keep agents apart while they work; you still merge each branch yourself. We make Zuse.
+
+## Which one to use
+
+| Situation | Pick | Why |
+| --- | --- | --- |
+| You only use Claude Code and live in the terminal | `claude --worktree <name>`, one terminal per task | Each run gets its own worktree and branch. A clean worktree is removed when an unnamed session exits; a named session asks first. |
+| You only use Codex and like the desktop app | **Worktree** in the ChatGPT desktop app, or `codex --worktree` in the CLI | Several Codex chats run in one project without interfering, and the diff pane commits, pushes and opens a pull request. |
+| You want to move a running chat between your main folder and a worktree | Codex | Handoff moves a chat between Local and Worktree. A Zuse chat's checkout is fixed once the chat exists. |
+| One task needs parallel Claude helpers | Claude Code subagents with worktree isolation | Subagents can each run in their own worktree. Agent teams don't isolate teammates in worktrees. |
+| You run Claude Code for one task and Codex or Grok for another on the same repo | Zuse | Each chat started in **Worktree** gets its own worktree, and every agent gets the same worktree and review flow. |
+| You want a second agent to review or take over the first one's work on the same branch | Zuse | Switch the agent from the model picker, or open another conversation tab with a different agent, on the same files and branch. |
+| You just need a second checkout, no agent tooling | Plain `git worktree add` | It is native git. On expressjs/express a worktree took 1.6 MB against 13 MB for a second clone. |
+
+## Claude Code, Codex and Zuse worktrees side by side
+
+| | Claude Code | Codex | Zuse |
+| --- | --- | --- | --- |
+| Start an isolated session | `claude --worktree <name>` (or `-w`); **Worktree** toggle in the desktop app, off by default | **Worktree** under the composer in the ChatGPT desktop app; `codex --worktree` or `/worktree` in the CLI | **Worktree** on the workspace chip before the first message; **Local** for the main folder; or a **Cloud** computer |
+| Which agents work in it | Claude sessions; other tools only as MCP servers | Codex chats | Claude Code, Codex, Grok and other built-in agents, switchable within one chat |
+| Branch you get | A new branch, `worktree-<name>` | Detached HEAD until you click **Create branch here** | Its own branch for each worktree chat |
+| Where the folder lives | By default, inside the repo under `.claude/worktrees/`; add it to `.gitignore` | By default, Codex's own folder, outside your repo | By default, outside your repo in your home folder |
+| Setup in a new worktree | Copies gitignored files such as `.env` only if they are listed in `.worktreeinclude` | Setup scripts run when a worktree is created | A project setup action can run when a worktree is created |
+| Review and commit | Desktop diff view, file by file, before a pull request | Diff pane: stage or revert chunks or files, commit, push, open a pull request | **Diff** for each chat, including **Latest turn**; Git panel to stage and **Commit**; never force-pushes |
+| Price to use it | Requires a Pro, Max, Ultra, Team, Enterprise, or Console account, or a third-party API provider; not on the free plan | Worktrees listed for Plus ($20/month) and up, and for API-key use | Desktop app free during the beta; bring your own agent plans; Zuse never charges for model tokens |
+
+## Claude Code's built-in worktrees, and where they stop
+
+Run `claude --worktree bugfix` (or `claude -w bugfix`) and Claude Code starts the session in its own git worktree ([Claude Code worktree docs](https://code.claude.com/docs/en/worktrees)). By default the folder is `.claude/worktrees/bugfix/` at the root of your repo, on a new branch named `worktree-bugfix`. For a second parallel task, run the same command with a different name in another terminal.
+
+In the [Claude desktop app](https://code.claude.com/docs/en/desktop), turn on **Worktree** before you start a session; it is off by default, so Claude works in the project folder unless you switch it on. The desktop diff view lets you review changes file by file before you create a pull request. If one task needs several Claude helpers, ask Claude to "use worktrees for your agents" or add `isolation: worktree` to a subagent, and each subagent runs in its own worktree. Agent teams are different: they don't isolate teammates in worktrees.
+
+The Claude Code CLI supports macOS 13.0+, Windows 10 1809+ or Windows Server 2019+, Ubuntu 20.04+, Debian 10+ and Alpine Linux 3.19+. The desktop app runs on macOS and Windows, with Linux in beta. Claude Code requires a Pro, Max, Ultra, Team, Enterprise, or Console account; the free Claude plan doesn't include it. You can also use it through a third-party API provider such as Amazon Bedrock, Google Cloud's Agent Platform or Microsoft Foundry. [Pro](https://claude.com/pricing) is $20 a month billed monthly, or $17 a month billed annually.
+
+Where it stops:
+
+- **By default, the worktrees live inside your repo.** Add `.claude/worktrees/` to `.gitignore`, or the main checkout lists them as untracked files.
+- **Each worktree is a fresh checkout.** Install dependencies there. Gitignored files such as `.env` are copied in only if you list them in a `.worktreeinclude` file.
+- **You can lose `.env` on exit.** When you leave an interactive worktree session, gitignored files don't count as work, so copy out anything you need first.
+- **Cleanup is automatic only sometimes.** For an unnamed session, Claude removes a clean worktree and its branch for you; a named session asks first.
+- **Some shell writes aren't caught.** Claude's edit tools can't write to the main checkout, but a shell command such as `cp` or a redirect that writes there isn't tracked.
+- **Every worker is a Claude session.** Another tool can join only as an MCP server, so a Codex or Grok task runs outside this setup.
+
+## Codex worktrees in the app and the CLI, and where they stop
+
+In a new chat, select **Worktree** under the composer, pick the branch to start from, and submit your prompt; Codex creates the worktree then ([Codex worktree docs](https://learn.chatgpt.com/docs/environments/git-worktrees)). Several chats can run in one project this way without interfering with each other.
+
+In the CLI, `codex --worktree` starts the session in a new managed worktree, and `codex exec --worktree` does the same for a scripted run; both need local execution ([Codex CLI commands](https://learn.chatgpt.com/docs/developer-commands?surface=cli)). Inside a session, `/worktree` starts a new chat in a worktree or moves the current conversation into one.
+
+Codex can also move a chat you already started. Handoff moves a chat between Local and Worktree, and Codex does the git work for the move. Setup scripts run automatically when Codex creates a worktree. The diff pane lets you stage or revert chunks or whole files, commit, push a branch and create a pull request without leaving the app.
+
+The ChatGPT desktop app runs on macOS and Windows, with Linux in preview. OpenAI's [Codex pricing](https://learn.chatgpt.com/docs/pricing) lists worktrees and the built-in Git tools for Plus, Pro, Business, Enterprise and API-key use. Plus is $20 a month.
+
+Where it stops:
+
+- **A new worktree has no branch.** Codex works in a detached HEAD until you click **Create branch here** in the chat header.
+- **Uncommitted changes come along.** If the branch you start from has uncommitted changes, Codex applies them to the new worktree too.
+- **Gitignored files stay behind on Handoff.** They move only if listed in `.worktreeinclude`.
+- **Old worktrees get pruned.** By default Codex keeps the 15 most recent Codex-managed worktrees and saves a snapshot before it deletes one.
+
+## Zuse: worktree chats for whichever agent you pick
+
+Zuse is a desktop app for macOS, Windows and Linux that runs Claude Code, Codex, Grok and other agents in one workspace. A chat owns one checkout, and every conversation in that chat works against it. You pick the checkout before the first message: open the workspace chip and choose **Worktree** (*Fresh isolated branch*) or **Local** (*Use the main checkout*), or run the chat on a **Cloud** computer. Zuse remembers your choice for the project. The chip appears only for Git projects in chats on your computer; Cloud chats always get a fresh branch on their cloud computer ([choosing where agents run](/blog/choose-where-agents-run)).
+
+Each worktree chat gets its own branch, in a folder outside your repo. With no starting point picked, Zuse starts the worktree from the freshly fetched remote default branch, not from whatever branch your project folder has checked out. **Create from…** starts a chat from an existing pull request, branch or issue instead. A project setup action can run when the worktree is created. Files, dependencies and build output are separate in each worktree. To try two approaches to the same bug, start two chats; each gets its own worktree and branch.
+
+What Zuse adds: the agent in a chat is your choice, and you can change it. Pick another agent in the conversation's model picker and send your next message; the new agent gets the earlier transcript as context, on the same files and branch ([switch coding agents mid-task](/blog/switch-coding-agents-mid-task)). The **+** beside the conversation tabs starts another agent session in the same checkout, for example to ask a second agent for a review. Every agent gets the same worktrees and review flow.
+
+The desktop app is free during the beta. [Cloud](https://www.zuse.sh/pricing) is $1 for the first week, then $20 a month, or $50 a month for Cloud Max. Zuse never charges for model tokens.
+
+Where it stops:
+
+- **A chat can't change its checkout.** Once a chat exists, its checkout is fixed. There is no Handoff equivalent: use **Fork into new thread** or start a new chat to get a new worktree.
+- **Tabs share a worktree.** Conversation tabs and side chats inside one chat use that chat's checkout, so separate work needs a separate chat.
+- **Only the transcript moves when you switch agents.** The previous agent's reasoning and internal state aren't passed on.
+- **You bring the agents.** Each agent must be installed and signed in, and Zuse doesn't bundle a subscription.
+- **Worktrees don't follow the base branch.** Zuse doesn't keep a worktree in sync with its base after creation; you fetch, merge or rebase yourself.
+
+## Review each chat's changes before you merge
+
+Claude Code and Codex both review their own agent's work: Claude's desktop diff view goes file by file, and Codex's diff pane can stage, commit, push and open a pull request. In Zuse, review works the same way whichever agent made the change.
+
+Open **Diff** for the chat. It always shows the active chat's checkout, so a worktree chat reviews its own branch. **Latest turn** shows only what the agent's most recent turn changed. Comments you leave on diff lines go into the **Annotations** tray and are sent with your next message. When it looks right, click **Source control and commit** to open the Git panel, check the files you want to stage, write a **Commit message** and click **Commit**; only staged files are committed. Pull only fast-forwards, and nothing force-pushes. To get a second opinion, use the **+** beside the conversation tabs to ask another agent to review the same branch.
+
+Worktrees don't make conflicts go away. Two agents that edited the same lines still meet when you merge their branches.
+
+## What the worktree flags actually create on disk
+
+We started both CLIs with their worktree flags on a small test repo, `demo`: one commit, and a `calc.py` with a deliberate bug (`return a - b`). Neither CLI was signed in, so no agent did any work, but both created their worktree first. Then we made the fix by hand in the `bugfix` worktree and looked at the other checkouts.
+
+```bash
+$ claude -p --worktree bugfix "reply with ok"
+$ git status --short                 # main checkout
+?? .claude/
+$ claude -p --worktree refactor "reply with ok"
+$ codex exec --skip-git-repo-check --worktree "reply with ok"
+$ git worktree list
+.../demo                              5e954e7 [main]
+~/.codex/worktrees/6e4b/demo          5e954e7 (detached HEAD)
+.../demo/.claude/worktrees/bugfix     5e954e7 [worktree-bugfix] locked
+.../demo/.claude/worktrees/refactor   5e954e7 [worktree-refactor] locked
+
+$ sed -i 's/a - b/a + b/' .claude/worktrees/bugfix/calc.py
+$ git -C .claude/worktrees/bugfix status --short
+ M calc.py
+$ git -C .claude/worktrees/refactor status --short
+$ cat calc.py                        # main checkout: still "return a - b"
+$ git checkout worktree-bugfix       # in the main checkout
+fatal: 'worktree-bugfix' is already used by worktree at '.../demo/.claude/worktrees/bugfix'
+```
+
+Isolation held: the edit showed up in `bugfix` only, while `refactor` and the main checkout were unchanged. Three things you'd hit in real use:
+
+1. **Claude's worktrees show up in your main checkout.** `git status` listed `.claude/` as untracked until you add `.claude/worktrees/` to `.gitignore`.
+2. **Codex's worktree is on no branch.** It sits in Codex's own folder in detached HEAD, so create a branch (**Create branch here** in the app) before you push.
+3. **A branch lives in one checkout at a time.** Git refused to check out `worktree-bugfix` in the main folder while the worktree had it. Review it inside the worktree, or remove the worktree first.
+
+For more on keeping parallel agents from colliding, see [parallel agents without collisions](/blog/parallel-agents-without-collisions).
+
+## Why a worktree instead of a second clone
+
+A worktree carries only the working files, not a second copy of the history ([git worktree](https://git-scm.com/docs/git-worktree)). On expressjs/express (216 tracked files), `git worktree add` took 0.016 s and 1.6 MB, while a full local clone with `git clone --no-local` took 0.45 s and 13 MB. That is one run each, timed with `time` and measured with `du -sh`, on one small repo.
+
+## Who should not pick Zuse
+
+1. **You only use Claude Code and you're happy in the terminal.** `claude --worktree <name>` in each terminal already isolates each session and handles cleanup on exit.
+2. **You only use Codex and like its app.** The ChatGPT desktop app already lets you start each chat in a worktree, and it has setup scripts and a diff pane that commits, pushes and opens pull requests.
+3. **You want to move a running chat between a worktree and your main folder.** Codex's Handoff does this. In Zuse a chat's checkout is fixed once it exists, so use **Fork into new thread** or start a new chat.
+
+## When you merge, clean up
+
+In Zuse, **Archive** the chat when its branch is merged: the conversation and the branch stay, the working files are checkpointed, and Zuse removes the worktree it created unless another active chat uses it. Claude Code removes clean unnamed worktrees on exit, and Codex keeps its 15 most recent; for everything else, follow [clean up coding agent worktrees](/blog/clean-up-agent-worktrees).
+
+Next step: [download Zuse](https://zuse.sh/download) if you don't have it, then in Zuse open a Git project, choose **Worktree** on the workspace chip, and start two chats with a different agent in each. Open **Toggle environment summary** in each chat: the branch rows should differ, and a change made in one chat should appear only in that chat's **Diff** ([run tasks in parallel with worktrees](https://docs.zuse.sh/how-to/local-parallel-worktrees)).

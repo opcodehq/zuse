@@ -30,216 +30,49 @@ class CloudClientTests {
         } finally { server.shutdown() }
     }
     @Test
-    fun `Rust cloud workspace wakes and negotiates canonical gateway without legacy handshake`() =
-        runBlocking {
-            val certificate =
-                HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
-            val tls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
-            val trust =
-                HandshakeCertificates.Builder()
-                    .addTrustedCertificate(certificate.certificate)
-                    .build()
-            val server = MockWebServer()
-            server.useHttps(tls.sslSocketFactory(), false)
-            server.start()
-            val ticket =
-                obj(
-                    "workspaceId" to "workspace".json(),
-                    "wsUrl" to
-                        server
-                            .url("/v1/cloud/workspaces/workspace/gateway")
-                            .toString()
-                            .replaceFirst("https://", "wss://")
-                            .json(),
-                    "protocol" to CloudGateway.RUST.json(),
-                    "rpcProtocol" to CloudGateway.RPC.json(),
-                    "credential" to "private-ticket".json(),
-                    "generation" to 1.json(),
-                    "gatewayEpoch" to 1.json(),
-                    "expiresAt" to (System.currentTimeMillis() + 60_000).json(),
-                )
-            server.enqueue(
-                MockResponse()
-                    .setBody(
-                        obj(
-                                "rpcProtocol" to CloudGateway.RPC.json(),
-                                "state" to "paused".json(),
-                                "desiredState" to "paused".json(),
-                            )
-                            .toString()
-                    )
-            )
-            server.enqueue(MockResponse().setBody("""{"workspaceId":"workspace"}"""))
-            server.enqueue(MockResponse().setBody(ticket.toString()))
-            server.enqueue(
-                MockResponse()
-                    .setHeader("Sec-WebSocket-Protocol", CloudGateway.RUST)
-                    .withWebSocketUpgrade(
-                        object : WebSocketListener() {
-                            override fun onOpen(webSocket: WebSocket, response: Response) {
-                                webSocket.send(
-                                    obj(
-                                            "_zuseGateway" to "availability".json(),
-                                            "state" to "available".json(),
-                                            "reset" to false.json(),
-                                        )
-                                        .toString()
-                                )
-                            }
-
-                            override fun onMessage(webSocket: WebSocket, text: String) {
-                                val frame = WireJson.parseToJsonElement(text)
-                                assertEquals("EngineInfo", frame.text("method"))
-                                webSocket.send(
-                                    obj(
-                                            "id" to frame.field("id"),
-                                            "ok" to obj("deviceId" to "guest".json()),
-                                        )
-                                        .toString()
-                                )
-                            }
-                        }
-                    )
-            )
-            val http =
-                RpcClient.defaultHttp()
-                    .newBuilder()
-                    .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
-                    .build()
-            val cloud = CloudClient(server.url("/").toString(), { "account" }, http)
-            try {
-                val rpc = cloud.connect("workspace")
-                try {
-                    assertTrue(rpc.canonical)
-                    assertEquals("/v1/cloud/workspaces/workspace", server.takeRequest().path)
-                    val wake = server.takeRequest()
-                    assertEquals("/v1/cloud/workspaces/workspace/resume", wake.path)
-                    assertEquals(
-                        "workspace",
-                        WireJson.parseToJsonElement(wake.body.readUtf8()).text("workspaceId"),
-                    )
-                    val request = server.takeRequest()
-                    val body = WireJson.parseToJsonElement(request.body.readUtf8())
-                    assertEquals(CloudGateway.RUST, body.text("protocol"))
-                    assertEquals(CloudGateway.RPC, body.text("rpcProtocol"))
-                    val upgrade = server.takeRequest()
-                    assertNull(upgrade.requestUrl!!.query)
-                    assertEquals(
-                        "${CloudGateway.RUST}, private-ticket",
-                        upgrade.getHeader("Sec-WebSocket-Protocol"),
-                    )
-                } finally {
-                    rpc.close()
-                }
-            } finally {
-                server.shutdown()
+    fun `an organization scope goes on cloud routes only`(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.dispatcher =
+            object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: RecordedRequest) =
+                    MockResponse().setBody("{\"workspaces\":[],\"environments\":[],\"projects\":[]}")
             }
-        }
-
+        server.start()
+        try {
+            val origin = "http://127.0.0.1:${server.port}"
+            val team = CloudClient(origin, { "account" }, allowLoopbackHttp = true, organizationId = "org_team")
+            team.chats()
+            team.request("/v1/cloud/projects")
+            team.environments()
+            val scopes = List(3) { server.takeRequest().let { it.path to it.getHeader("x-zuse-workspace") } }
+            assertEquals("organization:org_team", scopes.single { it.first == "/v1/cloud/workspaces" }.second)
+            assertEquals("organization:org_team", scopes.single { it.first == "/v1/cloud/projects" }.second)
+            // Personal computers refuse an organization scope.
+            assertNull(scopes.single { it.first == "/v1/environments" }.second)
+            CloudClient(origin, { "account" }, allowLoopbackHttp = true, organizationId = "").chats()
+            assertNull(server.takeRequest().getHeader("x-zuse-workspace"))
+            CloudClient(origin, { "account" }, allowLoopbackHttp = true).chats()
+            assertNull(server.takeRequest().getHeader("x-zuse-workspace"))
+        } finally { server.shutdown() }
+    }
     @Test
-    fun `managed computer flow registers bound device and uses canonical account socket`() =
-        runBlocking {
-            val certificate =
-                HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
-            val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
-            val trusted =
-                HandshakeCertificates.Builder()
-                    .addTrustedCertificate(certificate.certificate)
-                    .build()
-            val server = MockWebServer()
-            server.useHttps(serverTls.sslSocketFactory(), false)
-            server.start()
-            val expiry = System.currentTimeMillis() + 60_000
-            server.enqueue(MockResponse().setBody("""{"accessToken":"device-access"}"""))
-            server.enqueue(MockResponse().setBody("{}"))
-            val origin = server.url("/").toString().replaceFirst("https://", "wss://")
-            server.enqueue(
-                MockResponse()
-                    .setBody(
-                        obj(
-                                "endpoint" to obj("wsBaseUrl" to origin.json()),
-                                "connectToken" to "host-grant".json(),
-                                "expiresAt" to expiry.json(),
-                            )
-                            .toString()
-                    )
-            )
-            server.enqueue(
-                MockResponse()
-                    .withWebSocketUpgrade(
-                        object : WebSocketListener() {
-                            override fun onMessage(webSocket: WebSocket, text: String) {
-                                val frame = WireJson.parseToJsonElement(text)
-                                if (frame.text("protocol") != null) {
-                                    assertEquals("host-grant", frame.text("connectToken"))
-                                    webSocket.send(
-                                        obj(
-                                                "protocol" to AccountSocket.PROTOCOL.json(),
-                                                "authenticated" to true.json(),
-                                                "deviceId" to "host".json(),
-                                                "expiresAt" to expiry.json(),
-                                            )
-                                            .toString()
-                                    )
-                                } else
-                                    webSocket.send(
-                                        obj(
-                                                "id" to frame.field("id"),
-                                                "ok" to obj("deviceId" to "host".json()),
-                                            )
-                                            .toString()
-                                    )
-                            }
-                        }
-                    )
-            )
-            val proofs = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String?>>()
-            val http =
-                RpcClient.defaultHttp()
-                    .newBuilder()
-                    .sslSocketFactory(trusted.sslSocketFactory(), trusted.trustManager)
-                    .build()
-            val cloud = CloudClient(server.url("/").toString(), { "account" }, http)
-            val header =
-                java.util.Base64.getUrlEncoder()
-                    .withoutPadding()
-                    .encodeToString(
-                        """{"jwk":{"kty":"EC","crv":"P-256","x":"x","y":"y"}}""".toByteArray()
-                    )
-            try {
-                val rpc =
-                    cloud.connectEnvironment(
-                        "host",
-                        { _, address, access ->
-                            proofs.add(address to access)
-                            "$header.payload.signature"
-                        },
-                        canonicalAccount = true,
-                    )
-                try {
-                    assertTrue(rpc.canonical)
-                    val token = server.takeRequest()
-                    assertEquals("/v1/client/dpop-token", token.path)
-                    assertEquals("Bearer account", token.getHeader("Authorization"))
-                    val register = server.takeRequest()
-                    assertEquals("/v1/mobile/devices", register.path)
-                    assertEquals("DPoP device-access", register.getHeader("Authorization"))
-                    val connect = server.takeRequest()
-                    assertEquals("/v1/environments/host/connect", connect.path)
-                    val body = WireJson.parseToJsonElement(connect.body.readUtf8())
-                    assertTrue(body.flag("requireManaged"))
-                    assertEquals(1L, body.long("wireProtocolVersion"))
-                    assertEquals("/api/account-rpc", server.takeRequest().path)
-                    assertNull(proofs.first().second)
-                    assertTrue(proofs.drop(1).all { it.second == "device-access" })
-                } finally {
-                    rpc.close()
-                }
-            } finally {
-                server.shutdown()
-            }
-        }
-
+    fun `deleting the account sends an empty DELETE and surfaces refusals`(): Unit = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(202).setBody("{\"cleanupPending\":true}"))
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.start()
+        try {
+            val cloud =
+                CloudClient("http://127.0.0.1:${server.port}", { "account" }, allowLoopbackHttp = true)
+            cloud.deleteAccount()
+            val request = server.takeRequest()
+            assertEquals("DELETE", request.method)
+            assertEquals("/v1/account", request.path)
+            assertEquals(0L, request.bodySize)
+            assertEquals("Bearer account", request.getHeader("Authorization"))
+            assertFailsWith<HttpRequestFailure> { cloud.deleteAccount() }
+        } finally { server.shutdown() }
+    }
     @Test
     fun `cloud requests keep bearer tokens on the configured secure origin and reject redirects`() =
         runBlocking {

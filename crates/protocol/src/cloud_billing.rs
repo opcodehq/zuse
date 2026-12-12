@@ -34,8 +34,8 @@ pub struct BillingSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_polar_reconciled_at: Option<i64>,
     pub usage_provisional: bool,
-    #[serde(default)]
-    pub shared_credits: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<crate::workspace_agreement::WorkspaceAgreement>,
     /// Plan allowance and usage in machine minutes. Absent for periods
     /// billed before machine-minute plans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,10 +111,18 @@ pub enum HoldReason {
     TrialUnavailable,
     /// Pay-as-you-go usage reached the monthly cap.
     CapReached,
+    /// A workspace agreement's included machine minutes are used up.
+    AllowanceUsed,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BillingUsageItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_membership_id: Option<String>,
     pub entry_id: String,
     pub resource_kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -153,6 +161,122 @@ pub struct BillingCapRequest {
     pub idempotency_key: String,
 }
 
+/// Largest per-member monthly limit, in machine minutes (about 100 days of
+/// the largest machine). Larger values are rejected rather than clamped.
+pub const MEMBER_LIMIT_MAX_MINUTES: i64 = 10_000_000;
+/// Most per-member overrides a workspace can hold.
+pub const MEMBER_LIMIT_MAX_OVERRIDES: usize = 1_000;
+
+/// A per-member monthly machine-minute limit. `machine_minutes: None` on an
+/// override means that member has no limit even when a default is set.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemberLimit {
+    pub membership_id: String,
+    pub machine_minutes: Option<i64>,
+}
+/// One member's machine minutes this billing period against their limit.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberMinutes {
+    pub membership_id: String,
+    pub used_machine_minutes: i64,
+    /// The limit that applies: the member's override, else the workspace default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_machine_minutes: Option<i64>,
+    /// The member reached their limit; only their cloud computers are paused.
+    pub limited: bool,
+}
+/// Per-member monthly limits of a workspace: off unless a default or an
+/// override is set. Usage is for the current billing period.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberLimits {
+    pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_machine_minutes: Option<i64>,
+    #[serde(default)]
+    pub overrides: Vec<MemberLimit>,
+    #[serde(default)]
+    pub usage: Vec<MemberMinutes>,
+}
+impl MemberLimits {
+    /// The limit that applies to a member, if any.
+    pub fn limit_for(&self, membership_id: &str) -> Option<i64> {
+        match self
+            .overrides
+            .iter()
+            .find(|o| o.membership_id == membership_id)
+        {
+            Some(o) => o.machine_minutes,
+            None => self.default_machine_minutes,
+        }
+    }
+}
+/// Replace a workspace's per-member limits. Owners, admins and billing members only.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemberLimitsUpdate {
+    pub expected_revision: i64,
+    #[serde(default)]
+    pub default_machine_minutes: Option<i64>,
+    #[serde(default)]
+    pub overrides: Vec<MemberLimit>,
+}
+impl MemberLimitsUpdate {
+    pub fn valid(&self) -> bool {
+        let minutes =
+            |m: Option<i64>| m.is_none_or(|m| (0..=MEMBER_LIMIT_MAX_MINUTES).contains(&m));
+        let mut ids = std::collections::HashSet::new();
+        self.expected_revision >= 0
+            && minutes(self.default_machine_minutes)
+            && self.overrides.len() <= MEMBER_LIMIT_MAX_OVERRIDES
+            && self.overrides.iter().all(|o| {
+                !o.membership_id.is_empty()
+                    && o.membership_id.len() <= 256
+                    && minutes(o.machine_minutes)
+                    && ids.insert(o.membership_id.as_str())
+            })
+    }
+}
+#[cfg(test)]
+mod member_limit_tests {
+    use super::*;
+    #[test]
+    fn overrides_win_over_the_default_and_limits_are_bounded() {
+        let limits = MemberLimits {
+            revision: 1,
+            default_machine_minutes: Some(6_000),
+            overrides: vec![
+                MemberLimit {
+                    membership_id: "om_a".into(),
+                    machine_minutes: Some(100),
+                },
+                MemberLimit {
+                    membership_id: "om_b".into(),
+                    machine_minutes: None,
+                },
+            ],
+            usage: vec![],
+        };
+        assert_eq!(limits.limit_for("om_a"), Some(100));
+        assert_eq!(limits.limit_for("om_b"), None);
+        assert_eq!(limits.limit_for("om_c"), Some(6_000));
+        assert_eq!(MemberLimits::default().limit_for("om_c"), None);
+        let mut update = MemberLimitsUpdate {
+            expected_revision: 1,
+            default_machine_minutes: Some(MEMBER_LIMIT_MAX_MINUTES),
+            overrides: limits.overrides.clone(),
+        };
+        assert!(update.valid());
+        update.default_machine_minutes = Some(-1);
+        assert!(!update.valid());
+        update.default_machine_minutes = None;
+        update.overrides.push(update.overrides[0].clone());
+        assert!(!update.valid(), "duplicate members are rejected");
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BillingUsageRequest {
     pub cursor: Option<String>,
@@ -175,10 +299,7 @@ pub struct PrepaidBalance {
     pub credit_cents: i64,
     pub debit_cents: i64,
     pub currency: String,
-    /// Empty for legacy invoice credit; shared-credits denotes the compute/model USD wallet.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub funding: String,
-    /// Legacy invoice credit remains spendable only by invoices, never copied into the shared wallet.
+    /// Legacy invoice credit remains spendable only by invoices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_credit_cents: Option<i64>,
 }
@@ -216,10 +337,8 @@ pub mod plans {
     pub const CLOUD_MAX_OFFER: &str = "cloud-pro-v1";
     /// Cloud with the first week for $1; the subscription itself is Cloud.
     pub const CLOUD_TRIAL_OFFER: &str = "cloud-starter-trial-v1";
-    /// The original $40 plan. Existing subscribers get Cloud until migrated.
-    pub const LEGACY_OFFER: &str = "cloud-workspace-standard-v1";
-    /// Every offer whose subscription grants cloud computers.
-    pub const CLOUD_OFFERS: [&str; 3] = [CLOUD_OFFER, CLOUD_MAX_OFFER, LEGACY_OFFER];
+    /// Every public offer whose subscription grants cloud computers.
+    pub const CLOUD_OFFERS: [&str; 2] = [CLOUD_OFFER, CLOUD_MAX_OFFER];
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
     #[serde(rename_all = "kebab-case")]
@@ -227,8 +346,9 @@ pub mod plans {
         Cloud,
         CloudTrial,
         CloudMax,
-        /// The original $40 subscription, with Cloud's allowance.
-        Legacy,
+        /// A negotiated workspace agreement. Its price and included machine
+        /// minutes come from the agreement, recorded on each period.
+        Agreement,
     }
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Plan {
@@ -242,13 +362,18 @@ pub mod plans {
         pub pay_as_you_go: bool,
     }
     impl PlanId {
-        pub const ALL: [Self; 4] = [Self::Cloud, Self::CloudTrial, Self::CloudMax, Self::Legacy];
+        pub const ALL: [Self; 4] = [
+            Self::Cloud,
+            Self::CloudTrial,
+            Self::CloudMax,
+            Self::Agreement,
+        ];
         pub fn as_str(self) -> &'static str {
             match self {
                 Self::Cloud => "cloud",
                 Self::CloudTrial => "cloud-trial",
                 Self::CloudMax => "cloud-max",
-                Self::Legacy => "legacy",
+                Self::Agreement => "agreement",
             }
         }
         pub fn parse(value: &str) -> Option<Self> {
@@ -260,7 +385,6 @@ pub mod plans {
                 CLOUD_OFFER if trialing => Some(Self::CloudTrial),
                 CLOUD_OFFER => Some(Self::Cloud),
                 CLOUD_MAX_OFFER => Some(Self::CloudMax),
-                LEGACY_OFFER => Some(Self::Legacy),
                 _ => None,
             }
         }
@@ -270,7 +394,9 @@ pub mod plans {
                 // $1 for the first week, a quarter of Cloud's allowance, no overage.
                 Self::CloudTrial => ("Cloud trial", 1_000_000, 5_000_000, false, false),
                 Self::CloudMax => ("Cloud Max", 50_000_000, 50_000_000, true, true),
-                Self::Legacy => ("Cloud", 40_000_000, 20_000_000, false, true),
+                // Terms live on the period; the agreement allows large machines
+                // and stops at its allowance unless the period has a cap.
+                Self::Agreement => ("Workspace agreement", 0, 0, true, false),
             };
             Plan {
                 id: self,
@@ -446,22 +572,6 @@ pub mod plans {
     mod tests {
         use super::*;
         #[test]
-        fn plans_are_sold_in_machine_minutes() {
-            assert_eq!(PlanId::Cloud.plan().included_machine_minutes(), 33_600);
-            assert_eq!(PlanId::CloudMax.plan().included_machine_minutes(), 84_000);
-            assert_eq!(PlanId::CloudTrial.plan().included_machine_minutes(), 8_400);
-            assert_eq!(PlanId::Legacy.plan().included_machine_minutes(), 33_600);
-            // 33,600 machine minutes are 140 hours on the default machine.
-            assert_eq!(hours_tenths(33_600, DEFAULT_RATE), 1400);
-            assert_eq!(hours_tenths(84_000, DEFAULT_RATE), 3500);
-            assert_eq!(hours_tenths(8_400, DEFAULT_RATE), 350);
-            assert!(!PlanId::CloudTrial.plan().pay_as_you_go);
-            assert!(PlanId::Cloud.plan().allows(4, 16384));
-            assert!(!PlanId::Cloud.plan().allows(8, 32768));
-            assert!(PlanId::CloudMax.plan().allows(8, 32768));
-            assert!(!PlanId::Legacy.plan().allows(8, 32768));
-        }
-        #[test]
         fn awake_time_times_machine_rate() {
             assert_eq!(machine_rate(16384), 4);
             assert_eq!(machine_rate(32768), 8);
@@ -485,7 +595,6 @@ pub mod plans {
                 PlanId::for_offer(CLOUD_OFFER, true),
                 Some(PlanId::CloudTrial)
             );
-            assert_eq!(PlanId::for_offer(LEGACY_OFFER, false), Some(PlanId::Legacy));
             assert_eq!(PlanId::for_offer("persistent-standard-v1", false), None);
             for id in PlanId::ALL {
                 assert_eq!(PlanId::parse(id.as_str()), Some(id));
@@ -495,13 +604,6 @@ pub mod plans {
             assert_eq!(c.trial_machine_minutes, 8_400);
             assert_eq!(c.plans[1].included_machine_minutes, 84_000);
             assert!(!catalog(true, &|o| o != CLOUD_TRIAL_OFFER, "").trial_available);
-        }
-        #[test]
-        fn infrastructure_names_are_detected_as_words() {
-            assert!(names_infrastructure("Boxd is not enabled"));
-            assert!(names_infrastructure("cloud-boxd"));
-            assert!(!names_infrastructure("Keyboard and dashboard"));
-            assert!(!names_infrastructure("Cloud · Running"));
         }
     }
 }

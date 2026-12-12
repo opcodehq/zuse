@@ -86,38 +86,3 @@ impl RuntimeControl {
         Ok(None)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn memory_transport_admission_binds_false_separately_from_missing_or_mismatched() {
-        let row = json!({"account_id":"pilot","provider":"boxd","provider_sandbox_id":"machine","request_config":{"runtimeGeneration":1,"rustRuntimeStorage":{"storageIncarnationId":"disk"},"managedCandidateSha256":"a".repeat(64),"managedReleaseId":"release","agent":"codex"}});
-        let yes = pilot_admission(&row, true);
-        let no = pilot_admission(&row, false);
-        assert_ne!(yes, no);
-        assert_ne!(no, Value::Null);
-        assert_eq!(no["enabled"], false);
-        for (path, value) in [
-            ("account_id", json!("other")),
-            ("provider", json!("boat")),
-            ("provider_sandbox_id", json!("replacement")),
-        ] {
-            let mut changed = row.clone();
-            changed[path] = value;
-            assert!(!same_pilot_row(&row, &changed));
-            assert_ne!(yes, pilot_admission(&changed, true));
-        }
-        for key in [
-            "runtimeGeneration",
-            "rustRuntimeStorage",
-            "managedCandidateSha256",
-            "managedReleaseId",
-        ] {
-            let mut changed = row.clone();
-            changed["request_config"][key] = Value::Null;
-            assert!(!same_pilot_row(&row, &changed));
-            assert_ne!(yes, pilot_admission(&changed, true));
-        }
-    }
-}

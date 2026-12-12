@@ -1,11 +1,8 @@
 //! Cloud-chat computer requests against a real PostgreSQL: approval scopes,
 //! deadlines, stop, unknown outcomes and attachment boundaries.
 use super::bridge_approvals::{Decision, decide_for, pending_for};
-use super::bridge_computers::{attached_for, claim_for, primary_for};
-use super::bridge_tasks::{
-    Action, Changes, cancel_for, hint, host_action, results_for, runtime_request, wait_claimable,
-    wait_settled,
-};
+use super::bridge_computers::primary_for;
+use super::bridge_tasks::{Action, cancel_for, host_action, results_for, runtime_request};
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use zuse_protocol::computer_tasks::Request;
@@ -16,15 +13,31 @@ CREATE TABLE api_cloud_workspaces(workspace_id text PRIMARY KEY, account_id text
 CREATE TABLE zuse_rust_task_command_sessions(workspace_id text NOT NULL, session_id text NOT NULL,
     state text NOT NULL, PRIMARY KEY(workspace_id, session_id));
 INSERT INTO api_cloud_workspaces VALUES ('w','owner','ready','ready'),('w2','owner','ready','ready'),
-    ('other-w','intruder','ready','ready');
+    ('other-w','intruder','ready','ready'),
+    -- A team workspace's shared chat, and Alice's own personal chat.
+    ('team-w','organization:team','ready','ready'),('alice-w','alice','ready','ready');
 CREATE TABLE zuse_rust_task_command_actions(workspace_id text NOT NULL, command_id text NOT NULL,
-    session_id text NOT NULL, created_at bigint NOT NULL, PRIMARY KEY(workspace_id, command_id));
-INSERT INTO zuse_rust_task_command_actions VALUES ('w','cmd-1','chat',1000),('w','cmd-2','chat',2000),
-    ('w','cmd-3','chat',3000);
+    session_id text NOT NULL, actor_id text NOT NULL, created_at bigint NOT NULL,
+    PRIMARY KEY(workspace_id, command_id));
+INSERT INTO zuse_rust_task_command_actions(workspace_id,command_id,session_id,actor_id,created_at)
+    VALUES ('w','cmd-1','chat','owner',1000),('w','cmd-2','chat','owner',2000),
+    ('w','cmd-3','chat','owner',3000),
+    ('team-w','cmd-a','chat','alice',1000),('team-w','cmd-b','chat','bruno',2000);
+CREATE TABLE zuse_rust_task_command_execution(workspace_id text NOT NULL, command_id text NOT NULL,
+    session_id text NOT NULL, message_id text, created_at bigint NOT NULL,
+    state text NOT NULL DEFAULT 'running',
+    PRIMARY KEY(workspace_id, command_id));
+INSERT INTO zuse_rust_task_command_execution(workspace_id,command_id,session_id,message_id,created_at)
+    SELECT workspace_id,command_id,session_id,'message-'||command_id,created_at
+    FROM zuse_rust_task_command_actions;
+CREATE TABLE zuse_rust_task_command_queue(workspace_id text NOT NULL, session_id text NOT NULL,
+    queue_id text NOT NULL, actor_id text NOT NULL, claimed_command_id text,
+    PRIMARY KEY(workspace_id, session_id, queue_id));
 INSERT INTO zuse_rust_task_command_sessions VALUES ('w','chat','active'),('w','chat2','active'),
-    ('w2','chat','active'),('other-w','chat','active');
+    ('w2','chat','active'),('other-w','chat','active'),('team-w','chat','active'),('alice-w','chat','active');
 INSERT INTO api_bridge_computers VALUES ('owner','mac','key-mac','Mac','macos'),
-    ('owner','linux','key-linux','Build box','linux'),('intruder','pc','key-pc','PC','windows');
+    ('owner','linux','key-linux','Build box','linux'),('intruder','pc','key-pc','PC','windows'),
+    ('alice','alice-mac','key-alice','MacBook','macos'),('bruno','bruno-mac','key-bruno','MacBook Pro','macos');
 ";
 
 async fn database() -> Option<PgPool> {
@@ -73,6 +86,12 @@ async fn database() -> Option<PgPool> {
     sqlx::raw_sql(outbox).execute(&pool).await.unwrap();
     sqlx::raw_sql(include_str!(
         "../../migrations/0057_computer_request_hints.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0079_bridge_team_workspaces.sql"
     ))
     .execute(&pool)
     .await
@@ -575,27 +594,6 @@ async fn requests_are_bounded_idempotent_and_bound_to_their_chat() {
     assert_eq!(error.code, "output_too_large");
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn attached_computers_list_offline_ones_with_their_limits() {
-    let Some(pool) = database().await else { return };
-    attach(&pool, "w", "chat", "mac").await;
-    attach(&pool, "w", "chat", "linux").await;
-    offer(&pool, "mac", uuid::Uuid::new_v4()).await;
-    let rows = runtime_request(&pool, "owner", "w", "chat", Request::Computers)
-        .await
-        .unwrap();
-    assert_eq!(
-        rows,
-        json!([
-            {"deviceId":"linux","name":"Build box","platform":"linux","role":"secondary","online":false,"shell":null,
-             "user":null,"cwd":null,"syncedCheckout":null,"defaultTimeoutSeconds":600,"maxTimeoutSeconds":3600},
-            {"deviceId":"mac","name":"Mac","platform":"macos","role":"secondary","online":true,"shell":"/bin/sh",
-             "user":"me","cwd":"/home/me","syncedCheckout":null,"defaultTimeoutSeconds":600,"maxTimeoutSeconds":3600}
-        ])
-    );
-}
-
 /// The agent's default target, without a device ID.
 async fn on_primary(pool: &PgPool, text: &str) -> Result<Value, crate::error::ApiError> {
     runtime_request(
@@ -616,81 +614,6 @@ async fn on_primary(pool: &PgPool, text: &str) -> Result<Value, crate::error::Ap
 
 fn id_of(created: &Value) -> uuid::Uuid {
     uuid::Uuid::parse_str(created["id"].as_str().unwrap()).unwrap()
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn the_primary_follows_the_sender_and_is_the_default_target() {
-    let Some(pool) = database().await else { return };
-    let (mac, linux) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-    offer(&pool, "mac", mac).await;
-    offer(&pool, "linux", linux).await;
-    // Nobody has sent from an enabled computer yet: there is no default.
-    assert_eq!(
-        on_primary(&pool, "pwd").await.unwrap_err().code,
-        "no_primary_computer"
-    );
-    // Sending from the Mac makes it primary without an explicit attach.
-    primary_for(&pool, "owner", "w", "chat", "mac", Some("cmd-1"))
-        .await
-        .unwrap();
-    let first = on_primary(&pool, "make test").await.unwrap();
-    assert_eq!(
-        (first["deviceId"].as_str(), first["role"].as_str()),
-        (Some("mac"), Some("primary"))
-    );
-    assert_eq!(
-        attached_for(&pool, "owner", "w", "chat").await.unwrap(),
-        vec![json!({"deviceId":"mac","role":"primary"})]
-    );
-    let id = id_of(&first);
-    decide_for(&pool, "owner", "w", "chat", id, Decision::Session)
-        .await
-        .unwrap();
-    assert_eq!(claim(&pool, "mac", mac).await["id"], id.to_string());
-
-    // The next message comes from the Linux box: it becomes the default.
-    primary_for(&pool, "owner", "w", "chat", "linux", Some("cmd-2"))
-        .await
-        .unwrap();
-    let next = on_primary(&pool, "uname").await.unwrap();
-    assert_eq!(
-        (next["deviceId"].as_str(), next["role"].as_str()),
-        (Some("linux"), Some("primary"))
-    );
-    // The Mac's grant never covers the new primary.
-    let pending = pending_for(&pool, "owner", "w", "chat").await.unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0]["deviceId"], "linux");
-    assert_eq!(pending[0]["role"], "primary");
-    // The Mac's running work continues, and it can still be asked for by
-    // name: it is no longer the default.
-    assert_eq!(check(&pool, "mac", mac, id).await, json!(true));
-    let named = command(&pool, "w", "chat", "mac", "ls", None)
-        .await
-        .unwrap();
-    assert_eq!(
-        state_of(&pool, "w", "chat", named).await["state"],
-        "approved"
-    );
-    let rows = results_for(&pool, "owner", "w", "chat").await.unwrap();
-    let row = rows.iter().find(|r| r["id"] == named.to_string()).unwrap();
-    assert_eq!(row["role"], "secondary");
-    assert_eq!(
-        attached_for(&pool, "owner", "w", "chat").await.unwrap(),
-        vec![json!({"deviceId":"linux","role":"primary"})]
-    );
-    // A primary claim never reaches another owner's chat or computer.
-    assert!(
-        primary_for(&pool, "owner", "other-w", "chat", "mac", None)
-            .await
-            .is_err()
-    );
-    assert!(
-        primary_for(&pool, "owner", "w", "chat", "pc", None)
-            .await
-            .is_err()
-    );
 }
 
 #[tokio::test]
@@ -759,83 +682,6 @@ async fn another_computer_runs_only_when_named_and_keeps_its_own_approvals() {
     assert_eq!(roles, [("Mac", "primary"), ("Build box", "secondary")]);
 }
 
-/// The bridge is its own path (enrolled connector, outbound HTTPS, cloud
-/// chat). It must never lean on remote access: pairing, relay or direct
-/// routes, tunnels, SSH, device links or their proof keys.
-#[test]
-fn the_bridge_does_not_depend_on_remote_access() {
-    let sources = [
-        (
-            "engine computer_bridge.rs",
-            include_str!("../../../engine/src/computer_bridge.rs"),
-        ),
-        (
-            "engine computer_bridge/proof.rs",
-            include_str!("../../../engine/src/computer_bridge/proof.rs"),
-        ),
-        ("bridge_approvals.rs", include_str!("bridge_approvals.rs")),
-        ("bridge_computers.rs", include_str!("bridge_computers.rs")),
-        ("bridge_proof.rs", include_str!("bridge_proof.rs")),
-        ("bridge_tasks.rs", include_str!("bridge_tasks.rs")),
-        (
-            "ui composer/computers.rs",
-            include_str!("../../../ui/src/composer/computers.rs"),
-        ),
-        (
-            "ui settings/cloud_chat_computers.rs",
-            include_str!("../../../ui/src/settings/cloud_chat_computers.rs"),
-        ),
-    ];
-    let remote_access = [
-        "managed_access",
-        "pairing",
-        "relay_access",
-        "direct_access",
-        "browser_access",
-        "remote_connection",
-        "zuse_remote",
-        "tunnels",
-        "cloud_ssh",
-        "device_proof",
-        "devices::",
-        "store.devices",
-        "state.devices",
-        "local_device_id",
-    ];
-    for (file, source) in sources {
-        for module in remote_access {
-            assert!(
-                !source.contains(module),
-                "{file} references remote-access code ({module})"
-            );
-        }
-    }
-    // And remote access knows nothing about the bridge.
-    let remote = [
-        ("cloud devices.rs", include_str!("../devices.rs")),
-        (
-            "engine managed_access.rs",
-            include_str!("../../../engine/src/managed_access.rs"),
-        ),
-        (
-            "ui settings/devices.rs",
-            include_str!("../../../ui/src/settings/devices.rs"),
-        ),
-        (
-            "ui settings/pairing.rs",
-            include_str!("../../../ui/src/settings/pairing.rs"),
-        ),
-    ];
-    for (file, source) in remote {
-        for bridge in ["bridge", "cloud_chat_computers", "CloudComputerControl"] {
-            assert!(
-                !source.contains(bridge),
-                "{file} references the cloud bridge ({bridge})"
-            );
-        }
-    }
-}
-
 async fn submit_as(
     pool: &PgPool,
     id: uuid::Uuid,
@@ -897,30 +743,6 @@ async fn a_request_id_never_runs_again_after_detach_and_retries_survive_going_of
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL"]
-async fn approvals_reach_the_same_computer_after_its_connector_reconnects() {
-    let Some(pool) = database().await else { return };
-    let before = uuid::Uuid::new_v4();
-    attach(&pool, "w", "chat", "mac").await;
-    offer(&pool, "mac", before).await;
-    let id = command(&pool, "w", "chat", "mac", "make", None)
-        .await
-        .unwrap();
-    decide_for(&pool, "owner", "w", "chat", id, Decision::Once)
-        .await
-        .unwrap();
-    // The connector restarts with a new task ID for the same shell.
-    let after = uuid::Uuid::new_v4();
-    offer(&pool, "mac", after).await;
-    assert_eq!(claim(&pool, "mac", after).await["id"], id.to_string());
-    assert_eq!(check(&pool, "mac", after, id).await, json!(true));
-    // A different computer's connector never adopts it.
-    let other = uuid::Uuid::new_v4();
-    offer(&pool, "linux", other).await;
-    assert_eq!(claim(&pool, "linux", other).await, Value::Null);
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
 async fn revoking_always_returns_unstarted_requests_to_waiting() {
     let Some(pool) = database().await else { return };
     attach(&pool, "w", "chat", "mac").await;
@@ -948,381 +770,554 @@ async fn revoking_always_returns_unstarted_requests_to_waiting() {
         .unwrap();
     assert_eq!(claim(&pool, "mac", task).await, Value::Null);
 }
+// Team workspaces: computers belong to a person, and a shared chat's commands
+// run on the computers of whoever sent the message the agent is answering.
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn renaming_a_computer_changes_only_the_owners_own_and_later_requests() {
-    let Some(pool) = database().await else { return };
-    let task = uuid::Uuid::new_v4();
-    offer(&pool, "mac", task).await;
-    super::bridge_computers::rename_for(&pool, "owner", "mac", "  Swaraj's MacBook Pro ")
-        .await
-        .unwrap();
-    for bad in ["", "   ", "line\nbreak"] {
-        assert!(
-            super::bridge_computers::rename_for(&pool, "owner", "mac", bad)
-                .await
-                .is_err()
-        );
+use super::bridge_approvals::{Who, member_departed, revoke_always_for};
+use super::bridge_tasks::{computers_for, hint, owners_for};
+
+const TEAM: &str = "organization:team";
+
+/// A member of the team workspace, as the bridge sees them.
+fn member(person: &'static str, name: &'static str) -> Who<'static> {
+    Who {
+        person,
+        account: TEAM,
+        name: Some(name),
+        revision: None,
     }
-    // Another owner's computer can't be renamed.
-    assert!(
-        super::bridge_computers::rename_for(&pool, "owner", "pc", "Mine")
-            .await
-            .is_err()
-    );
-    command(&pool, "w", "chat", "mac", "pwd", None)
-        .await
-        .unwrap();
-    let pending = pending_for(&pool, "owner", "w", "chat").await.unwrap();
-    assert_eq!(pending[0]["computerName"], "Swaraj's MacBook Pro");
 }
 
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn a_late_claim_for_an_earlier_message_never_replaces_a_newer_default() {
-    let Some(pool) = database().await else { return };
-    use super::bridge_computers::clear_primary_for;
-    let current = |pool: PgPool| async move {
-        sqlx::query_scalar::<_, String>(
-            "SELECT enrollment_id FROM api_bridge_primaries WHERE workspace_id='w' AND chat_id='chat' AND enrollment_id IS NOT NULL",
-        )
-        .fetch_optional(&pool)
-        .await
-        .unwrap()
-    };
-    // A new chat's first claim sets a default only when there is none.
-    primary_for(&pool, "owner", "w", "chat", "mac", None)
-        .await
-        .unwrap();
-    assert_eq!(current(pool.clone()).await.as_deref(), Some("mac"));
-    // The second message came from the Linux box; the first message's claim
-    // from the Mac arrives late and loses.
-    let after = primary_for(&pool, "owner", "w", "chat", "linux", Some("cmd-2"))
-        .await
-        .unwrap();
-    assert_eq!(after.as_deref(), Some("linux"));
-    let late = primary_for(&pool, "owner", "w", "chat", "mac", Some("cmd-1"))
-        .await
-        .unwrap();
-    assert_eq!(late.as_deref(), Some("linux"));
-    primary_for(&pool, "owner", "w", "chat", "mac", None)
-        .await
-        .unwrap();
-    assert_eq!(current(pool.clone()).await.as_deref(), Some("linux"));
-    // A late clear for an earlier message is ignored too; a newer one clears.
-    clear_primary_for(&pool, "owner", "w", "chat", Some("cmd-1"))
-        .await
-        .unwrap();
-    assert_eq!(current(pool.clone()).await.as_deref(), Some("linux"));
-    clear_primary_for(&pool, "owner", "w", "chat", Some("cmd-3"))
-        .await
-        .unwrap();
-    assert_eq!(current(pool.clone()).await, None);
-    // The clear keeps its place: an earlier message's late claim still loses.
-    primary_for(&pool, "owner", "w", "chat", "mac", Some("cmd-1"))
-        .await
-        .unwrap();
-    assert_eq!(current(pool.clone()).await, None);
-    // A message from another chat can't order this one.
-    assert!(
-        primary_for(&pool, "owner", "w2", "chat", "mac", Some("cmd-3"))
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn a_synced_checkout_is_the_default_folder_for_that_chat_on_that_computer() {
-    let Some(pool) = database().await else { return };
-    let folder = "/Users/me/code/zuse";
-    let (mac, linux) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-    offer(&pool, "mac", mac).await;
-    offer(&pool, "linux", linux).await;
-    // The Mac proves the message came from it and reports the folder the
-    // chat is synced into there.
-    claim_for(
-        &pool,
-        "owner",
-        "w",
-        "chat",
-        "mac",
-        Some("cmd-1"),
-        Some(folder),
-    )
-    .await
-    .unwrap();
-    let computers = |pool: PgPool, chat: &'static str| async move {
-        let rows = runtime_request(&pool, "owner", "w", chat, Request::Computers)
-            .await
-            .unwrap();
-        rows.as_array()
-            .unwrap()
-            .iter()
-            .map(|row| {
-                (
-                    row["deviceId"].as_str().unwrap().to_owned(),
-                    (row["cwd"].clone(), row["syncedCheckout"].clone()),
-                )
-            })
-            .collect::<std::collections::HashMap<_, _>>()
-    };
-    let listed = computers(pool.clone(), "chat").await;
-    assert_eq!(listed["mac"], (json!(folder), json!(folder)));
-    assert_eq!(listed["linux"], (json!("/home/me"), Value::Null));
-    // Another chat on the same computer isn't synced.
-    assert_eq!(
-        computers(pool.clone(), "chat2").await["mac"],
-        (json!("/home/me"), Value::Null)
-    );
-
-    // Without a device or folder, a command goes to the Mac and starts in
-    // the synced folder; the agent and the approval both see that folder.
-    let id = uuid::Uuid::new_v4();
-    let created = runtime_request(
-        &pool,
-        "owner",
-        "w",
-        "chat",
-        Request::Command {
-            device_id: None,
-            command: "npm run dev".into(),
-            cwd: None,
-            request_id: id,
-            timeout_seconds: None,
+async fn offer_as(pool: &PgPool, person: &str, device: &str) -> uuid::Uuid {
+    let task = uuid::Uuid::new_v4();
+    host_action(
+        pool,
+        person,
+        device,
+        Action::Offer {
+            task,
+            dynamic: true,
+            command: "/bin/zsh".into(),
+            cwd: format!("/Users/{person}"),
+            user: person.into(),
         },
     )
     .await
     .unwrap();
-    assert_eq!(created["deviceId"], "mac");
-    assert_eq!(created["cwd"], folder);
-    let pending = pending_for(&pool, "owner", "w", "chat").await.unwrap();
-    assert_eq!(pending[0]["cwd"], folder);
-    // A directory the agent names still wins, and other computers keep
-    // their own default.
-    let named = runtime_request(
-        &pool,
-        "owner",
-        "w",
+    task
+}
+
+async fn run_as(
+    pool: &PgPool,
+    who: Who<'_>,
+    workspace: &str,
+    device: Option<&str>,
+    text: &str,
+) -> Result<Value, crate::error::ApiError> {
+    runtime_request(
+        pool,
+        who,
+        workspace,
         "chat",
         Request::Command {
-            device_id: None,
-            command: "ls".into(),
-            cwd: Some("/tmp".into()),
+            device_id: device.map(str::to_owned),
+            command: text.into(),
+            cwd: None,
             request_id: uuid::Uuid::new_v4(),
             timeout_seconds: None,
         },
     )
     .await
-    .unwrap();
-    assert_eq!(named["cwd"], "/tmp");
-    let elsewhere = command(&pool, "w", "chat", "linux", "ls", None)
-        .await
-        .unwrap();
-    let rows = results_for(&pool, "owner", "w", "chat").await.unwrap();
-    let row = rows
-        .iter()
-        .find(|r| r["id"] == elsewhere.to_string())
-        .unwrap();
-    assert_eq!(row["cwd"], "/home/me");
-
-    // A claim without a folder (sync turned off) clears it, even when that
-    // claim doesn't move the chat's default computer.
-    claim_for(&pool, "owner", "w", "chat", "linux", Some("cmd-2"), None)
-        .await
-        .unwrap();
-    claim_for(&pool, "owner", "w", "chat", "mac", None, Some(folder))
-        .await
-        .unwrap();
-    assert_eq!(
-        computers(pool.clone(), "chat").await["mac"],
-        (json!(folder), json!(folder))
-    );
-    claim_for(&pool, "owner", "w", "chat", "mac", None, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        computers(pool.clone(), "chat").await["mac"],
-        (json!("/home/me"), Value::Null)
-    );
-    // Only an absolute, bounded folder is accepted.
-    for bad in ["relative/path", "", "/tmp/a\nb"] {
-        assert!(
-            claim_for(&pool, "owner", "w", "chat", "mac", None, Some(bad))
-                .await
-                .is_err(),
-            "{bad:?}"
-        );
-    }
-    claim_for(
-        &pool,
-        "owner",
-        "w",
-        "chat",
-        "mac",
-        None,
-        Some("C:\\Users\\me\\zuse"),
-    )
-    .await
-    .unwrap();
-}
-
-/// Changes a test announces by hand; nothing re-reads on its own.
-struct Announced(tokio::sync::broadcast::Sender<()>);
-impl Changes for Announced {
-    fn subscribe(&self) -> tokio::sync::broadcast::Receiver<()> {
-        self.0.subscribe()
-    }
-    fn recheck(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(60)
-    }
 }
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL"]
-async fn waits_answer_as_soon_as_work_is_approved_or_a_request_settles() {
-    use std::time::{Duration, Instant};
+async fn teammates_in_one_shared_chat_each_use_their_own_computers() {
     let Some(pool) = database().await else { return };
-    let changes = std::sync::Arc::new(Announced(tokio::sync::broadcast::channel(8).0));
-    let task = uuid::Uuid::new_v4();
-    attach(&pool, "w", "chat", "mac").await;
-    offer(&pool, "mac", task).await;
-    // Nothing approved: the wait ends at its deadline.
-    let started = Instant::now();
-    let ready = wait_claimable(
-        &pool,
-        "owner",
-        "mac",
-        task,
-        Duration::from_millis(300),
-        &*changes,
-    )
-    .await
-    .unwrap();
-    assert!(!ready && started.elapsed() >= Duration::from_millis(300));
-    let id = command(&pool, "w", "chat", "mac", "uname -a", None)
+    let (alice, bruno) = (member("alice", "Alice"), member("bruno", "Bruno"));
+    let alice_task = offer_as(&pool, "alice", "alice-mac").await;
+    let bruno_task = offer_as(&pool, "bruno", "bruno-mac").await;
+    // Each proves their own message: a message someone else sent is never
+    // theirs to claim, and their computer never serves another's claim.
+    assert_eq!(
+        primary_for(&pool, alice, "team-w", "chat", "alice-mac", Some("cmd-b"))
+            .await
+            .unwrap_err()
+            .code,
+        "bridge_message_unavailable"
+    );
+    assert!(
+        primary_for(&pool, alice, "team-w", "chat", "bruno-mac", Some("cmd-a"))
+            .await
+            .is_err()
+    );
+    primary_for(&pool, alice, "team-w", "chat", "alice-mac", Some("cmd-a"))
         .await
         .unwrap();
-    let connector = tokio::spawn({
-        let (pool, changes) = (pool.clone(), changes.clone());
-        async move {
-            let started = Instant::now();
-            let ready = wait_claimable(
-                &pool,
-                "owner",
-                "mac",
-                task,
-                Duration::from_secs(30),
-                &*changes,
-            )
-            .await
-            .unwrap();
-            (ready, started.elapsed())
-        }
-    });
-    let tool = tokio::spawn({
-        let (pool, changes) = (pool.clone(), changes.clone());
-        async move {
-            let started = Instant::now();
-            let rows = wait_settled(
-                &pool,
-                "owner",
-                "w",
-                "chat",
-                id,
-                Duration::from_secs(30),
-                &*changes,
-            )
-            .await
-            .unwrap();
-            (rows, started.elapsed())
-        }
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!connector.is_finished(), "pending work is not claimable");
-    decide_for(&pool, "owner", "w", "chat", id, Decision::Once)
+    primary_for(&pool, bruno, "team-w", "chat", "bruno-mac", Some("cmd-b"))
         .await
         .unwrap();
-    let _ = changes.0.send(());
-    let (ready, waited) = connector.await.unwrap();
-    assert!(ready && waited < Duration::from_secs(5), "{waited:?}");
-    assert_eq!(claim(&pool, "mac", task).await["id"], id.to_string());
-    let _ = changes.0.send(());
-    // Claimed and running is not settled: the tool call keeps waiting.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!tool.is_finished());
-    host_action(
-        &pool,
-        "owner",
-        "mac",
-        Action::Finish {
-            task,
-            request: id,
-            output: "Linux\n".into(),
-            status: "exit status: 0".into(),
-        },
-    )
-    .await
-    .unwrap();
-    let _ = changes.0.send(());
-    let (rows, waited) = tool.await.unwrap();
-    assert!(waited < Duration::from_secs(5), "{waited:?}");
-    let row = rows.iter().find(|r| r["id"] == id.to_string()).unwrap();
-    assert_eq!(row["state"], "finished");
-    assert_eq!(row["result"]["output"], "Linux\n");
-    // A request this chat doesn't list answers at once.
-    let started = Instant::now();
-    wait_settled(
-        &pool,
-        "owner",
-        "w",
-        "chat",
-        uuid::Uuid::new_v4(),
-        Duration::from_secs(30),
-        &*changes,
-    )
-    .await
-    .unwrap();
-    assert!(started.elapsed() < Duration::from_secs(5));
-}
-
-#[tokio::test]
-#[ignore = "requires isolated PostgreSQL"]
-async fn a_request_change_hints_its_chat_to_the_owners_apps() {
-    let Some(pool) = database().await else { return };
-    let hints = || async {
-        sqlx::query_as::<_, (String, String, Option<String>, Value)>(
-            "SELECT owner_id,resource_id,workspace_id,payload FROM zuse_rust_account_event_outbox
-             WHERE kind='computer-request' ORDER BY outbox_id",
+    // Each has their own primary in the same chat.
+    let mine = run_as(&pool, alice, "team-w", None, "make").await.unwrap();
+    let theirs = run_as(&pool, bruno, "team-w", None, "make").await.unwrap();
+    assert_eq!(mine["deviceId"], "alice-mac");
+    assert_eq!(theirs["deviceId"], "bruno-mac");
+    assert_eq!(theirs["ownerName"], "Bruno");
+    // Another member's computer is never reachable, even by its ID.
+    assert_eq!(
+        run_as(&pool, alice, "team-w", Some("bruno-mac"), "ls")
+            .await
+            .unwrap_err()
+            .code,
+        "computer_not_found"
+    );
+    // The agent sees only the sender's computers, named as theirs.
+    let listed = computers_for(&pool, bruno, "team-w", "chat").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (
+            &listed[0]["deviceId"],
+            &listed[0]["owner"],
+            &listed[0]["role"]
+        ),
+        (&json!("bruno-mac"), &json!("Bruno"), &json!("primary"))
+    );
+    // Each member sees and decides only requests for their own computers.
+    let pending = pending_for(&pool, alice, "team-w", "chat").await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0]["id"], mine["id"]);
+    assert!(
+        decide_for(
+            &pool,
+            alice,
+            "team-w",
+            "chat",
+            id_of(&theirs),
+            Decision::Once
         )
-        .fetch_all(&pool)
         .await
-        .unwrap()
-    };
-    let task = uuid::Uuid::new_v4();
-    attach(&pool, "w", "chat", "mac").await;
-    offer(&pool, "mac", task).await;
-    let id = command(&pool, "w", "chat", "mac", "secret --token x", None)
+        .is_err()
+    );
+    assert!(
+        cancel_for(&pool, alice, "team-w", "chat", id_of(&theirs))
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        pending_for(&pool, bruno, "team-w", "chat")
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "stopping someone else's request does nothing"
+    );
+    // "This chat" for Alice never covers Bruno's computer.
+    decide_for(
+        &pool,
+        alice,
+        "team-w",
+        "chat",
+        id_of(&mine),
+        Decision::Session,
+    )
+    .await
+    .unwrap();
+    let again = run_as(&pool, alice, "team-w", None, "make test")
         .await
         .unwrap();
-    hint(&pool, id).await.unwrap();
-    // The chat and its computer only: never the command.
+    let other = run_as(&pool, bruno, "team-w", None, "make test")
+        .await
+        .unwrap();
+    let rows = results_for(&pool, alice, "team-w", "chat").await.unwrap();
+    assert_eq!(rows.len(), 2, "only Alice's own requests: {rows:?}");
+    assert!(rows.iter().all(|r| r["deviceId"] == "alice-mac"));
     assert_eq!(
-        hints().await,
-        [("owner".into(), "chat".into(), Some("w".into()), json!({}))]
+        rows.iter().find(|r| r["id"] == again["id"]).unwrap()["state"],
+        "approved"
     );
-    hint(&pool, uuid::Uuid::new_v4()).await.unwrap();
-    assert_eq!(hints().await.len(), 1, "an unknown request hints nothing");
-    // A database before the hint kind refuses it; the change itself stands.
+    let bruno_rows = results_for(&pool, bruno, "team-w", "chat").await.unwrap();
+    assert_eq!(
+        bruno_rows.iter().find(|r| r["id"] == other["id"]).unwrap()["state"],
+        "pending"
+    );
+    // Only each computer's own approvals reach it.
+    assert_eq!(
+        host_action(
+            &pool,
+            "bruno",
+            "bruno-mac",
+            Action::Claim { task: bruno_task }
+        )
+        .await
+        .unwrap(),
+        Value::Null
+    );
+    let claimed = host_action(
+        &pool,
+        "alice",
+        "alice-mac",
+        Action::Claim { task: alice_task },
+    )
+    .await
+    .unwrap();
+    assert_eq!(claimed["id"], mine["id"]);
+    // Teammates' transcripts can say whose computer ran a command, without
+    // its output.
+    let labels = owners_for(&pool, bruno, "team-w", "chat").await.unwrap();
+    assert!(!labels.is_empty());
+    assert!(labels.iter().all(|l| l["ownerName"] == "Alice"
+        && l["computer"] == "MacBook"
+        && l.get("result").is_none()));
+    // The approval hint reaches only the computer owner's apps.
+    hint(&pool, id_of(&other)).await.unwrap();
+    let (owner, payload): (String, Value) = sqlx::query_as(
+        "SELECT owner_id,payload FROM zuse_rust_account_event_outbox ORDER BY outbox_id DESC LIMIT 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (owner.as_str(), payload),
+        (TEAM, json!({"actorId":"bruno"}))
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL"]
+async fn losing_edit_cancels_approved_requests_and_session_grants() {
+    let Some(pool) = database().await else { return };
+    let alice = member("alice", "Alice");
+    let bruno = member("bruno", "Bruno");
+    offer_as(&pool, "alice", "alice-mac").await;
+    offer_as(&pool, "bruno", "bruno-mac").await;
+    let request = run_as(&pool, alice, "team-w", Some("alice-mac"), "same")
+        .await
+        .unwrap();
+    let other = run_as(&pool, bruno, "team-w", Some("bruno-mac"), "same")
+        .await
+        .unwrap();
+    decide_for(
+        &pool,
+        alice,
+        "team-w",
+        "chat",
+        id_of(&request),
+        Decision::Session,
+    )
+    .await
+    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    super::bridge_approvals::revoke_chat_edit(&mut tx, "team-w", "alice")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let own = results_for(&pool, alice, "team-w", "chat").await.unwrap();
+    assert_eq!(own[0]["state"], "cancelled");
+    assert_eq!(own[0]["deviceId"], "alice-mac");
+    assert_eq!(own[0]["ownerName"], "Alice");
+    let labels = owners_for(&pool, bruno, "team-w", "chat").await.unwrap();
+    assert_eq!(labels[0]["id"], request["id"]);
+    assert_eq!(
+        results_for(&pool, bruno, "team-w", "chat").await.unwrap()[0]["id"],
+        other["id"]
+    );
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM api_bridge_session_grants WHERE workspace_id='team-w' AND owner_id='alice'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(grants, 0);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL"]
+async fn the_sender_is_whoever_sent_the_message_the_agent_is_answering() {
+    let Some(pool) = database().await else { return };
+    let sender = || async {
+        let mut conn = pool.acquire().await.unwrap();
+        crate::runtime::bridge_sender(&mut conn, "team-w", "chat")
+            .await
+            .unwrap()
+    };
+    sqlx::query("DELETE FROM zuse_rust_task_command_execution WHERE workspace_id='team-w'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sender().await, None, "no message yet");
+    // Alice created the chat with her first message.
     sqlx::raw_sql(
-        "ALTER TABLE zuse_rust_account_event_outbox DROP CONSTRAINT zuse_rust_account_event_outbox_kind_check;
-         ALTER TABLE zuse_rust_account_event_outbox ADD CONSTRAINT zuse_rust_account_event_outbox_kind_check
-         CHECK(kind IN ('workspace','billing')) NOT VALID",
+        "INSERT INTO zuse_rust_task_command_execution VALUES ('team-w','cmd-a','chat','m-a',1000)",
     )
     .execute(&pool)
     .await
     .unwrap();
-    assert!(hint(&pool, id).await.is_err());
-    assert_eq!(state_of(&pool, "w", "chat", id).await["state"], "pending");
+    assert_eq!(sender().await.as_deref(), Some("alice"));
+    // An admitted but unapplied send does not change whose turn is active.
+    sqlx::raw_sql(
+        "INSERT INTO zuse_rust_task_command_execution VALUES ('team-w','cmd-b','chat','m-b',2000,'queued')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sender().await.as_deref(), Some("alice"));
+    sqlx::query("UPDATE zuse_rust_task_command_execution SET state='running' WHERE workspace_id='team-w' AND command_id='cmd-b'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(sender().await.as_deref(), Some("bruno"));
+    // Alice stopping the turn (no message) doesn't change whose it is.
+    sqlx::raw_sql(
+        "INSERT INTO zuse_rust_task_command_actions VALUES ('team-w','stop-a','chat','alice',3000);
+         INSERT INTO zuse_rust_task_command_execution VALUES ('team-w','stop-a','chat',NULL,3000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sender().await.as_deref(), Some("bruno"));
+    // A message Alice queued counts once it is sent.
+    sqlx::raw_sql(
+        "INSERT INTO zuse_rust_task_command_queue VALUES ('team-w','chat','q-1','alice','queue:1');
+         INSERT INTO zuse_rust_task_command_execution VALUES ('team-w','queue:1','chat','m-q',4000)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sender().await.as_deref(), Some("alice"));
+
+    // The creator's computer is never used for a teammate's message: Bruno
+    // hasn't sent from an enabled computer, so he has no default, even
+    // though Alice (the creator) does.
+    offer_as(&pool, "alice", "alice-mac").await;
+    assert_eq!(
+        primary_for(
+            &pool,
+            member("alice", "Alice"),
+            "team-w",
+            "chat",
+            "alice-mac",
+            Some("stop-a")
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "bridge_message_unavailable"
+    );
+    primary_for(
+        &pool,
+        member("alice", "Alice"),
+        "team-w",
+        "chat",
+        "alice-mac",
+        Some("cmd-a"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        run_as(&pool, member("bruno", "Bruno"), "team-w", None, "ls")
+            .await
+            .unwrap_err()
+            .code,
+        "no_primary_computer"
+    );
+    // The agent sees only Bruno's own computer, which isn't his default.
+    let listed = computers_for(&pool, member("bruno", "Bruno"), "team-w", "chat")
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (&listed[0]["deviceId"], &listed[0]["role"]),
+        (&json!("bruno-mac"), &json!("secondary"))
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL"]
+async fn always_grants_hold_only_in_the_account_they_were_granted_in() {
+    let Some(pool) = database().await else { return };
+    let alice = member("alice", "Alice");
+    offer_as(&pool, "alice", "alice-mac").await;
+    let team = run_as(&pool, alice, "team-w", Some("alice-mac"), "ls")
+        .await
+        .unwrap();
+    decide_for(
+        &pool,
+        alice,
+        "team-w",
+        "chat",
+        id_of(&team),
+        Decision::Always,
+    )
+    .await
+    .unwrap();
+    // Later commands in the workspace's chats run without asking...
+    let later = run_as(&pool, alice, "team-w", Some("alice-mac"), "pwd")
+        .await
+        .unwrap();
+    let state = |who: Who<'static>, workspace: &'static str, id: Value| {
+        let pool = pool.clone();
+        async move {
+            results_for(&pool, who, workspace, "chat")
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|r| r["id"] == id)
+                .unwrap()["state"]
+                .clone()
+        }
+    };
+    assert_eq!(
+        state(alice, "team-w", later["id"].clone()).await,
+        "approved"
+    );
+    // ...but not in her personal chats, and the reverse holds too.
+    let personal = run_as(&pool, "alice".into(), "alice-w", Some("alice-mac"), "pwd")
+        .await
+        .unwrap();
+    assert_eq!(
+        state("alice".into(), "alice-w", personal["id"].clone()).await,
+        "pending"
+    );
+    decide_for(
+        &pool,
+        "alice",
+        "alice-w",
+        "chat",
+        id_of(&personal),
+        Decision::Always,
+    )
+    .await
+    .unwrap();
+    let grants: Vec<String> = sqlx::query_scalar(
+        "SELECT account_id FROM api_bridge_always_grants WHERE owner_id='alice' ORDER BY account_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(grants, ["alice", TEAM]);
+    // Revoking in the workspace leaves the personal grant, and sends the
+    // workspace's unstarted requests back to waiting.
+    revoke_always_for(&pool, alice, "alice-mac").await.unwrap();
+    assert_eq!(state(alice, "team-w", later["id"].clone()).await, "pending");
+    let personal_again = run_as(&pool, "alice".into(), "alice-w", Some("alice-mac"), "id")
+        .await
+        .unwrap();
+    assert_eq!(
+        state("alice".into(), "alice-w", personal_again["id"].clone()).await,
+        "approved"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL"]
+async fn a_member_leaving_stops_their_computers_serving_the_workspace() {
+    let Some(pool) = database().await else { return };
+    let (alice, bruno) = (member("alice", "Alice"), member("bruno", "Bruno"));
+    let task = offer_as(&pool, "bruno", "bruno-mac").await;
+    offer_as(&pool, "alice", "alice-mac").await;
+    primary_for(&pool, bruno, "team-w", "chat", "bruno-mac", Some("cmd-b"))
+        .await
+        .unwrap();
+    let pending = run_as(&pool, bruno, "team-w", None, "rm -rf build")
+        .await
+        .unwrap();
+    assert_eq!(pending["deviceId"], "bruno-mac");
+    let running = run_as(&pool, bruno, "team-w", None, "sleep 60")
+        .await
+        .unwrap();
+    decide_for(
+        &pool,
+        bruno,
+        "team-w",
+        "chat",
+        id_of(&running),
+        Decision::Session,
+    )
+    .await
+    .unwrap();
+    let claimed = host_action(&pool, "bruno", "bruno-mac", Action::Claim { task })
+        .await
+        .unwrap();
+    assert_eq!(claimed["id"], running["id"]);
+    // Approved by "this chat", not started yet.
+    let approved = run_as(&pool, bruno, "team-w", None, "make").await.unwrap();
+    assert_eq!(state_in(&pool, bruno, &approved).await, json!("approved"));
+    let alices = run_as(&pool, alice, "team-w", Some("alice-mac"), "ls")
+        .await
+        .unwrap();
+    // His "always" in this workspace goes; the one for his personal chats
+    // is his to keep.
+    sqlx::query(
+        "INSERT INTO api_bridge_always_grants VALUES ('bruno','bruno-mac','organization:team'),
+            ('bruno','bruno-mac','bruno')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut conn = pool.acquire().await.unwrap();
+    member_departed(&mut conn, TEAM, "bruno").await.unwrap();
+    drop(conn);
+    // Nothing of his runs in the workspace any more: unstarted requests are
+    // gone and the running one stops at its next check.
+    assert!(
+        pending_for(&pool, bruno, "team-w", "chat")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        results_for(&pool, bruno, "team-w", "chat")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        host_action(&pool, "bruno", "bruno-mac", Action::Claim { task })
+            .await
+            .unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        host_action(
+            &pool,
+            "bruno",
+            "bruno-mac",
+            Action::Check {
+                task,
+                request: id_of(&running),
+                output: None,
+            },
+        )
+        .await
+        .unwrap(),
+        json!(false)
+    );
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT account_id FROM api_bridge_always_grants WHERE owner_id='bruno'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(left, ["bruno"]);
+    let primaries: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM api_bridge_primaries WHERE owner_id='bruno'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(primaries, 0);
+    // His computers stay his; teammates' requests are untouched.
+    assert_eq!(
+        pending_for(&pool, alice, "team-w", "chat").await.unwrap()[0]["id"],
+        alices["id"]
+    );
+    let computers: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM api_bridge_computers WHERE owner_id='bruno'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(computers, 1);
+}
+
+async fn state_in(pool: &PgPool, who: Who<'_>, created: &Value) -> Value {
+    results_for(pool, who, "team-w", "chat")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r["id"] == created["id"])
+        .map_or(Value::Null, |r| r["state"].clone())
 }

@@ -1,6 +1,9 @@
 //! Moving a cloud chat to a connected device. The app (owner-scoped) creates,
 //! claims, completes or fails a handoff; the computer (runtime credential)
 //! gets signed links for its checkpoint parts. Bodies are metadata only.
+//! A device's chat moving to a computer is the mirror: the app creates and
+//! commits (uploading through signed links), the computer claims and
+//! completes.
 use super::*;
 use zuse_protocol::cloud_handoff as wire;
 
@@ -16,6 +19,22 @@ pub(super) fn routes(app: Router<AppState>) -> Router<AppState> {
     .route(
         "/v1/cloud/workspaces/{id}/sessions/{session}/handoff",
         get(latest),
+    )
+    .route(
+        "/v1/cloud/workspaces/{id}/handoffs/to-cloud",
+        post(create_to_cloud).layer(DefaultBodyLimit::max(8192)),
+    )
+    .route(
+        "/v1/cloud/handoffs/{handoff}/commit",
+        post(commit).layer(DefaultBodyLimit::max(1024)),
+    )
+    .route(
+        "/v1/cloud/workspaces/{id}/runtime/handoffs/{handoff}/claim",
+        post(runtime_claim).layer(DefaultBodyLimit::max(1024)),
+    )
+    .route(
+        "/v1/cloud/workspaces/{id}/runtime/handoffs/{handoff}/complete",
+        post(runtime_complete).layer(DefaultBodyLimit::max(4096)),
     )
     .route("/v1/cloud/handoffs/{handoff}", get(status))
     .route(
@@ -54,6 +73,60 @@ async fn create(
     Ok(Json(
         runtime(&state)?
             .handoff_create(&id, &access, body, now())
+            .await?,
+    ))
+}
+
+async fn create_to_cloud(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<wire::CreateToCloud>,
+) -> Result<Json<wire::Started>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .handoff_create_to_cloud(&id, &access, body, now())
+            .await?,
+    ))
+}
+
+async fn commit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(handoff): Path<String>,
+) -> Result<Json<wire::Handoff>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .handoff_commit(&handoff, &access, now())
+            .await?,
+    ))
+}
+
+async fn runtime_claim(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, handoff)): Path<(String, String)>,
+) -> Result<Json<wire::Claimed>, ApiError> {
+    let credential = runtime_bearer(&headers)?;
+    Ok(Json(
+        runtime(&state)?
+            .runtime_handoff_claim(&id, credential, &handoff, now())
+            .await?,
+    ))
+}
+
+async fn runtime_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, handoff)): Path<(String, String)>,
+    Json(body): Json<wire::RuntimeComplete>,
+) -> Result<Json<wire::Handoff>, ApiError> {
+    let credential = runtime_bearer(&headers)?;
+    Ok(Json(
+        runtime(&state)?
+            .runtime_handoff_complete(&id, credential, &handoff, body, now())
             .await?,
     ))
 }

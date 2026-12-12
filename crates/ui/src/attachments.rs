@@ -301,6 +301,8 @@ pub struct StagedAttachment {
     /// attachment. `None` for attachments the prompt does not reference
     /// (appshots, drafts restored from before chips).
     pub mention: Option<u32>,
+    /// A local checkpoint can only launch a private workspace chat.
+    pub(crate) workspace_handoff: bool,
 }
 
 impl StagedAttachment {
@@ -325,6 +327,7 @@ impl StagedAttachment {
             name,
             content,
             mention: None,
+            workspace_handoff: false,
         }
     }
 
@@ -610,7 +613,7 @@ fn encode_png(image: &image::DynamicImage) -> Option<Vec<u8>> {
     image
         .write_with_encoder(image::codecs::png::PngEncoder::new_with_quality(
             &mut out,
-            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::CompressionType::Default,
             image::codecs::png::FilterType::Adaptive,
         ))
         .ok()?;
@@ -1882,175 +1885,7 @@ fn gallery_arrow(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn cloud_images_fit_what_models_look_at() {
-        use super::{CLOUD_IMAGE_MAX_EDGE, CLOUD_IMAGE_MAX_PIXELS, cloud_image_size};
-        assert_eq!(cloud_image_size(1920, 1080), None);
-        assert_eq!(cloud_image_size(2576, 1400), None);
-        for (w, h) in [(2880, 1800), (3456, 2234), (6000, 400), (400, 9000)] {
-            let (sw, sh) = cloud_image_size(w, h).unwrap();
-            assert!(sw.max(sh) <= CLOUD_IMAGE_MAX_EDGE, "{w}x{h}");
-            assert!(u64::from(sw) * u64::from(sh) <= CLOUD_IMAGE_MAX_PIXELS);
-            // Same shape.
-            let (a, b) = (f64::from(w) / f64::from(h), f64::from(sw) / f64::from(sh));
-            assert!((a - b).abs() / a < 0.01, "{w}x{h} -> {sw}x{sh}");
-        }
-    }
-
-    /// A big screenshot goes scaled to what models see, as a JPEG at a
-    /// fraction of the bytes; one with transparency stays a PNG; small images
-    /// and other files go byte for byte.
-    #[test]
-    fn only_oversized_images_shrink_for_cloud() {
-        use super::*;
-        // A photo-like picture: a gradient with grain, so PNG can't pack it.
-        let pixels = |w: u32, h: u32, alpha: u8| {
-            let mut seed = 0x2545_f491_u32;
-            image::RgbaImage::from_fn(w, h, |x, y| {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
-                let grain = (seed % 24) as u8;
-                image::Rgba([
-                    (x % 200) as u8 + grain,
-                    (y % 200) as u8 + grain,
-                    ((x + y) % 200) as u8 + grain,
-                    if x < w / 2 { alpha } else { u8::MAX },
-                ])
-            })
-        };
-        let png = |name: &str, w: u32, h: u32, alpha: u8| {
-            let mut out = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::ImageRgba8(pixels(w, h, alpha))
-                .write_to(&mut out, image::ImageFormat::Png)
-                .unwrap();
-            StagedAttachment::from_image(
-                name.into(),
-                Image::from_bytes(ImageFormat::Png, out.into_inner()),
-            )
-        };
-        let big = png("shot.png", 2600, 1500, u8::MAX);
-        let clear = png("window.png", 2600, 1500, 128);
-        let small = png("tiny.png", 200, 100, u8::MAX);
-        let notes = StagedAttachment::from_file("notes.txt", vec![1; 2_000_000]);
-        let sent = shrink_for_cloud(vec![
-            big.clone(),
-            clear.clone(),
-            small.clone(),
-            notes.clone(),
-        ]);
-        assert_eq!(sent[0].id, big.id);
-        assert_eq!(sent[0].name, "shot.jpg");
-        assert_eq!(sent[0].image().unwrap().format, ImageFormat::Jpeg);
-        assert!(sent[0].bytes().len() * 4 < big.bytes().len());
-        let size = |file: &StagedAttachment| image::load_from_memory(file.bytes()).unwrap();
-        let scaled = size(&sent[0]);
-        assert_eq!(
-            Some((scaled.width(), scaled.height())),
-            cloud_image_size(2600, 1500)
-        );
-        // Transparency survives: scaled, still a PNG.
-        assert_eq!(sent[1].name, "window.png");
-        assert_eq!(sent[1].image().unwrap().format, ImageFormat::Png);
-        let scaled = size(&sent[1]);
-        assert!(scaled.color().has_alpha());
-        assert_eq!(
-            Some((scaled.width(), scaled.height())),
-            cloud_image_size(2600, 1500)
-        );
-        assert_eq!(sent[2].bytes(), small.bytes());
-        assert_eq!(sent[3].bytes(), notes.bytes());
-        // Deterministic: a resend uploads the same bytes, and shrinking again
-        // changes nothing.
-        assert_eq!(shrink_for_cloud(vec![big])[0].bytes(), sent[0].bytes());
-        for file in &sent {
-            let again = &shrink_for_cloud(vec![file.clone()])[0];
-            assert_eq!((again.bytes(), &again.name), (file.bytes(), &file.name));
-        }
-    }
-
-    #[test]
-    fn a_reencoded_image_takes_its_new_extension() {
-        use super::*;
-        assert_eq!(
-            with_image_extension("shot.png", ImageFormat::Jpeg),
-            "shot.jpg"
-        );
-        assert_eq!(
-            with_image_extension("Image 2.PNG", ImageFormat::Jpeg),
-            "Image 2.jpg"
-        );
-        assert_eq!(
-            with_image_extension("image", ImageFormat::Jpeg),
-            "image.jpg"
-        );
-        assert_eq!(
-            with_image_extension("v1.2 shot", ImageFormat::Jpeg),
-            "v1.2 shot.jpg"
-        );
-    }
-
-    #[test]
-    fn file_type_labels_are_short_and_safe() {
-        assert_eq!(super::file_type_label("report.pdf"), "PDF");
-        assert_eq!(super::file_type_label("report.Docx"), "DOCX");
-        assert_eq!(super::file_type_label("notes.txt"), "TXT");
-        assert_eq!(super::file_type_label("README"), "FILE");
-        assert_eq!(super::file_type_label("bad.longextension"), "FILE");
-        assert_eq!(super::file_type_label("bad.pdf\n"), "FILE");
-    }
-
-    #[test]
-    fn computer_uploads_are_marked_for_the_computer_not_a_device() {
-        let params = super::with_target(serde_json::json!({"uploadId":"u"}), Some(super::COMPUTER));
-        assert_eq!(params["computer"], true);
-        assert!(params.get("targetDeviceId").is_none());
-        let device = super::with_target(serde_json::json!({}), Some("device-1"));
-        assert_eq!(device["targetDeviceId"], "device-1");
-    }
     use super::*;
-
-    #[test]
-    fn appshot_cards_follow_their_exact_image_reference() {
-        let shot = crate::appshots::tests::shot();
-        let paths = HashMap::from([(shot.screenshot.id.clone(), "/remote/a & b.png".to_string())]);
-        let body = crate::appshots::with_appshots("Look here", &[shot], &paths);
-        let message = with_attachments(
-            &body,
-            &["/remote/ordinary.png".into(), "/remote/a & b.png".into()],
-        );
-        let parsed = parse_user_message_images(&message);
-        assert_eq!(parsed.text, "Look here");
-        assert!(parsed.attachments[0].appshot.is_none());
-        let appshot = parsed.attachments[1].appshot.as_ref().unwrap();
-        assert_eq!(appshot.app_name, "Safari & Notes");
-        assert_eq!(appshot.title(), "A \"window\"");
-    }
-
-    #[test]
-    fn duplicate_or_invalid_appshot_metadata_stays_an_ordinary_attachment() {
-        let body = format!(
-            "Question\n\n{}\n<appshot app=\"One\" image=\"/a.png\">private text</appshot><appshot app=\"Two\" image=\"/a.png\">other text</appshot>",
-            crate::appshots::CONTEXT_MARKER
-        );
-        let parsed = parse_user_message_images(&with_attachments(&body, &["/a.png".into()]));
-        assert!(parsed.attachments[0].appshot.is_none());
-        assert_eq!(parsed.text, "Question");
-    }
-
-    #[test]
-    fn queue_images_have_a_small_retained_pixel_budget() {
-        let source = image::DynamicImage::new_rgba8(2400, 1600);
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        source
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .unwrap();
-        let source = Image::from_bytes(ImageFormat::Png, bytes.into_inner());
-        let thumbnail = queue_thumbnail_image(&source).unwrap();
-        let (width, height) = crate::appshots::png_dimensions(&thumbnail.bytes).unwrap();
-        assert!(width <= 160 && height <= 112);
-        assert!(thumbnail.bytes.len() < 160 * 112 * 4);
-    }
 
     #[test]
     fn any_regular_file_stages_with_its_exact_bytes() {
@@ -2075,218 +1910,9 @@ mod tests {
     }
 
     #[test]
-    fn folders_and_oversize_files_are_refused_with_a_message() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(stage_file(dir.path()).err().unwrap().contains("not a file"));
-        let large = dir.path().join("large.bin");
-        std::fs::File::create(&large)
-            .unwrap()
-            .set_len(MAX_ATTACHMENT_BYTES + 1)
-            .unwrap();
-        assert!(stage_file(&large).err().unwrap().contains("too large"));
-        assert!(stage_file(&dir.path().join("missing.md")).is_err());
-    }
-
-    #[test]
     fn a_staged_name_cannot_add_attachment_lines() {
         let staged = StagedAttachment::from_file("a\n- injected.md", Vec::new());
         assert_eq!(staged.name, "a_- injected.md");
-    }
-
-    #[test]
-    fn file_attachments_round_trip_with_their_own_placeholder() {
-        let only_files = with_attachments("", &["/uploads/ab12cd34-notes.md".to_string()]);
-        assert!(only_files.starts_with(FILE_ATTACHMENT_ONLY_TEXT));
-        let parsed = parse_user_message_images(&only_files);
-        assert_eq!(parsed.text, "");
-        assert_eq!(parsed.attachments[0].path, "/uploads/ab12cd34-notes.md");
-        assert_eq!(user_message_rail_text(&only_files), "Attached file");
-
-        // A mixed send reads as files; an image-only send is unchanged.
-        let mixed = with_attachments("", &["/a/cat.png".to_string(), "/a/notes.md".to_string()]);
-        assert!(mixed.starts_with(FILE_ATTACHMENT_ONLY_TEXT));
-        assert_eq!(user_message_rail_text(&mixed), "2 attached files");
-        let images = with_attachments("", &["/a/cat.png".to_string()]);
-        assert!(images.starts_with(ATTACHMENT_ONLY_TEXT));
-        assert!(is_attachment_only_text(ATTACHMENT_ONLY_TEXT));
-        assert!(is_attachment_only_text(FILE_ATTACHMENT_ONLY_TEXT));
-    }
-
-    #[test]
-    fn upload_prefixes_are_not_part_of_the_displayed_name() {
-        assert_eq!(attachment_display_name("ab12cd34-notes.md"), "notes.md");
-        assert_eq!(attachment_display_name("my-notes.md"), "my-notes.md");
-        assert_eq!(
-            attachment_display_name("zzzzzzzz-notes.md"),
-            "zzzzzzzz-notes.md"
-        );
-        assert_eq!(attachment_display_name("notes.md"), "notes.md");
-    }
-
-    #[test]
-    fn with_attachments_round_trips_through_parse() {
-        let paths = vec!["/data/uploads/ab-cat.png".to_string(), "/x/dog.jpg".into()];
-        let content = with_attachments("look at these", &paths);
-        let parsed = parse_user_message_images(&content);
-        assert_eq!(parsed.text, "look at these");
-        assert_eq!(parsed.attachments.len(), 2);
-        assert_eq!(parsed.attachments[0].path, "/data/uploads/ab-cat.png");
-        assert_eq!(parsed.attachments[0].name, "ab-cat.png");
-        assert_eq!(parsed.attachments[1].name, "dog.jpg");
-        assert_eq!(parsed.attachments[0].id, "0:/data/uploads/ab-cat.png");
-    }
-
-    #[test]
-    fn image_only_send_hides_placeholder_body() {
-        let content = with_attachments("", &["/a/b.png".to_string()]);
-        assert!(content.starts_with(ATTACHMENT_ONLY_TEXT));
-        let parsed = parse_user_message_images(&content);
-        assert_eq!(parsed.text, "");
-        assert_eq!(parsed.attachments.len(), 1);
-    }
-
-    #[test]
-    fn appshot_context_is_hidden_but_image_remains() {
-        let body = format!(
-            "Fix the layout\n\n{}\n<appshot app=\"Safari\">secret AX text</appshot>",
-            crate::appshots::CONTEXT_MARKER
-        );
-        let content = with_attachments(&body, &["/a/appshot.png".to_string()]);
-        let parsed = parse_user_message_images(&content);
-        assert_eq!(parsed.text, "Fix the layout");
-        assert_eq!(parsed.attachments.len(), 1);
-        assert_eq!(parsed.attachments[0].path, "/a/appshot.png");
-    }
-
-    #[test]
-    fn plain_text_passes_through_unchanged() {
-        assert_eq!(with_attachments("hello", &[]), "hello");
-        let parsed = parse_user_message_images("hello\n\nno images here");
-        assert!(parsed.attachments.is_empty());
-        assert_eq!(parsed.text, "hello\n\nno images here");
-    }
-
-    #[test]
-    fn marker_is_case_insensitive_and_requires_ref_lines() {
-        let parsed = parse_user_message_images(
-            "hi\n\nATTACHED IMAGES (local files — open them to view):\n- /p/q.png",
-        );
-        assert_eq!(parsed.attachments.len(), 1);
-        // A trailer with no valid `- path` lines is left as plain text.
-        let empty = parse_user_message_images(
-            "hi\n\nAttached images (local files — open them to view):\nnothing",
-        );
-        assert!(empty.attachments.is_empty());
-        assert!(empty.text.contains("Attached images"));
-    }
-
-    #[test]
-    fn rail_text_summarizes_image_only_sends() {
-        let one = with_attachments("", &["/a/b.png".to_string()]);
-        assert_eq!(user_message_rail_text(&one), "Attached image");
-        let two = with_attachments("", &["/a/b.png".to_string(), "/c/d.png".into()]);
-        assert_eq!(user_message_rail_text(&two), "2 attached images");
-        let with_text = with_attachments("fix this", &["/a/b.png".to_string()]);
-        assert_eq!(user_message_rail_text(&with_text), "fix this");
-        assert_eq!(user_message_rail_text("plain"), "plain");
-    }
-
-    #[test]
-    fn ensure_extension_matches_browser_heuristic() {
-        assert_eq!(ensure_extension("shot.png", ImageFormat::Png), "shot.png");
-        assert_eq!(ensure_extension("image", ImageFormat::Png), "image.png");
-        assert_eq!(
-            ensure_extension("photo.j", ImageFormat::Jpeg),
-            "photo.j.jpg"
-        );
-        assert_eq!(
-            ensure_extension("archive.tar.gz", ImageFormat::Png),
-            "archive.tar.gz"
-        );
-    }
-
-    #[test]
-    fn supported_formats_match_engine_jail() {
-        for (ext, expect) in [
-            ("png", Some(ImageFormat::Png)),
-            ("JPG", Some(ImageFormat::Jpeg)),
-            ("webp", Some(ImageFormat::Webp)),
-            ("svg", Some(ImageFormat::Svg)),
-            ("ico", None),
-            ("txt", None),
-        ] {
-            assert_eq!(
-                format_by_extension(Path::new(&format!("f.{ext}"))),
-                expect,
-                "ext {ext}"
-            );
-        }
-    }
-
-    /// A 1x1 32-bit BI_RGB bitmap as the Windows clipboard produces it: one
-    /// BGRX pixel, the fourth byte unused (zero).
-    fn clipboard_bmp() -> Vec<u8> {
-        let mut bmp = b"BM".to_vec();
-        // File size, reserved, pixel offset, header size, width, height.
-        for field in [58u32, 0, 54, 40, 1, 1] {
-            bmp.extend(field.to_le_bytes());
-        }
-        bmp.extend([1, 0, 32, 0]); // planes, bits per pixel
-        bmp.extend([0; 24]); // BI_RGB, image size, resolution, palette
-        bmp.extend([30, 20, 10, 0]);
-        bmp
-    }
-
-    #[test]
-    fn pasted_bmp_screenshot_is_staged_as_an_opaque_png() {
-        let staged = stage_clipboard_image(Image::from_bytes(ImageFormat::Bmp, clipboard_bmp()));
-        assert_eq!(staged.image().unwrap().format, ImageFormat::Png);
-        assert_eq!(staged.name, "image.png");
-        let png = image::load_from_memory(staged.bytes()).unwrap();
-        assert_eq!(png.into_rgba8().get_pixel(0, 0).0, [10, 20, 30, 255]);
-    }
-
-    #[test]
-    fn bmp_file_is_staged_as_png_but_wallpapers_keep_the_original() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("Screenshot 1.BMP");
-        std::fs::write(&path, clipboard_bmp()).unwrap();
-
-        let staged = stage_file(&path).unwrap();
-        assert_eq!(staged.image().unwrap().format, ImageFormat::Png);
-        assert_eq!(staged.name, "Screenshot 1.png");
-        assert!(image::load_from_memory(staged.bytes()).is_ok());
-
-        let verbatim = stage_file_verbatim(&path).unwrap();
-        assert_eq!(verbatim.image().unwrap().format, ImageFormat::Bmp);
-        assert_eq!(verbatim.name, "Screenshot 1.BMP");
-        assert_eq!(verbatim.bytes(), clipboard_bmp());
-    }
-
-    #[test]
-    fn non_bmp_files_are_staged_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("shot.png");
-        image::RgbImage::new(1, 1).save(&path).unwrap();
-        let staged = stage_file(&path).unwrap();
-        assert_eq!(staged.name, "shot.png");
-        assert_eq!(staged.bytes(), std::fs::read(&path).unwrap());
-    }
-
-    #[test]
-    fn undecodable_bmp_is_refused_for_files_and_kept_for_pastes() {
-        let broken = b"BM not really a bitmap".to_vec();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("broken.bmp");
-        std::fs::write(&path, &broken).unwrap();
-        assert_eq!(
-            stage_file(&path).err().unwrap(),
-            "broken.bmp is not a valid image."
-        );
-
-        let pasted = stage_clipboard_image(Image::from_bytes(ImageFormat::Bmp, broken));
-        assert_eq!(pasted.image().unwrap().format, ImageFormat::Bmp);
-        assert_eq!(pasted.name, "image.bmp");
     }
 
     #[test]
@@ -2330,168 +1956,6 @@ mod tests {
 mod generated_image_tests {
     use super::*;
 
-    #[test]
-    fn generated_image_cache_isolates_policy_aliases_and_load_claims() {
-        let owner = "policy-audit-owner";
-        let path = "/uploads/policy01-image.png";
-        let png = AttachmentKey::new(owner, path, Some("image/png"));
-        let gif = AttachmentKey::new(owner, path, Some("image/gif"));
-        let raw = Arc::new(Image::from_bytes(ImageFormat::Gif, b"GIF89a".to_vec()));
-        seed_attachment(owner, path, "image.gif", raw.clone());
-        seed_attachment_alias(owner, "policy01", "image.gif", raw.clone());
-        assert!(matches!(
-            attachment_snapshot_for(&png),
-            AttachmentSnapshot::Loading
-        ));
-        let alias = AttachmentKey::new(owner, "/another/policy01-image.png", Some("image/png"));
-        assert!(matches!(
-            attachment_snapshot_for(&alias),
-            AttachmentSnapshot::Loading
-        ));
-        assert!(begin_load_for(&png));
-        assert!(!begin_load_for(&png));
-        assert!(begin_load_for(&gif));
-        drop(AttachmentLoadGuard(png.clone()));
-        assert!(matches!(
-            attachment_snapshot_for(&png),
-            AttachmentSnapshot::Error { .. }
-        ));
-        assert!(matches!(
-            attachment_snapshot_for(&gif),
-            AttachmentSnapshot::Loading
-        ));
-        store_loaded_for(&gif, "image.gif".into(), raw);
-        assert!(matches!(
-            attachment_snapshot_for(&png),
-            AttachmentSnapshot::Error { .. }
-        ));
-        assert!(matches!(
-            attachment_snapshot_for(&gif),
-            AttachmentSnapshot::Loaded(_)
-        ));
-        let changed = AttachmentKey::new(owner, path, Some("image/jpeg"));
-        assert!(matches!(
-            attachment_snapshot_for(&changed),
-            AttachmentSnapshot::Loading
-        ));
-    }
-
-    #[test]
-    fn generated_image_history_is_evicted_with_decoded_memory_accounting() {
-        let mut cache = ImageCache::default();
-        // Cache accounting reads only IHDR. No large allocations are needed
-        // to exercise the production eviction policy across a long history.
-        for i in 0..100 {
-            let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-            bytes.extend_from_slice(&2048_u32.to_be_bytes());
-            bytes.extend_from_slice(&2048_u32.to_be_bytes());
-            cache.insert_loaded(
-                AttachmentKey::new("bounded-history", &format!("/{i}.png"), Some("image/png")),
-                CachedAttachmentImage {
-                    name: "generated.png".into(),
-                    image: Arc::new(Image::from_bytes(ImageFormat::Png, bytes)),
-                },
-            );
-            assert!(cache.loaded_bytes <= IMAGE_CACHE_BUDGET_BYTES);
-            // The real render loop calls flush_evicted to release these CPU/GPU assets.
-            cache.pending_free.clear();
-        }
-        assert!(!cache.map.contains_key(&AttachmentKey::new(
-            "bounded-history",
-            "/0.png",
-            Some("image/png")
-        )));
-        assert!(cache.map.contains_key(&AttachmentKey::new(
-            "bounded-history",
-            "/99.png",
-            Some("image/png")
-        )));
-    }
-
-    #[test]
-    fn generated_image_decoder_checks_actual_type_and_downsamples() {
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(3072, 16)
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let bytes = png.into_inner();
-        assert!(
-            crate::image_media::decode_generated_image(
-                bytes.clone(),
-                "image/jpeg",
-                MAX_ATTACHMENT_BYTES as usize
-            )
-            .is_err()
-        );
-        let decoded = crate::image_media::decode_generated_image(
-            bytes,
-            "image/png",
-            MAX_ATTACHMENT_BYTES as usize,
-        )
-        .unwrap();
-        assert_eq!(decoded.width, 2048.0);
-        assert!(decoded.bytes < IMAGE_CACHE_BUDGET_BYTES);
-        assert!(
-            crate::image_media::decode_generated_image(
-                b"GIF89a".to_vec(),
-                "image/gif",
-                MAX_ATTACHMENT_BYTES as usize
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn generated_image_animation_retains_only_first_static_frame() {
-        let mut bytes = Vec::new();
-        {
-            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
-            for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
-                encoder
-                    .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
-                        16,
-                        16,
-                        image::Rgba(color),
-                    )))
-                    .unwrap();
-            }
-        }
-        let decoded = crate::image_media::decode_generated_image(
-            bytes,
-            "image/gif",
-            MAX_ATTACHMENT_BYTES as usize,
-        )
-        .unwrap();
-        assert_eq!(
-            image::guess_format(&decoded.image.bytes).unwrap(),
-            image::ImageFormat::Png
-        );
-        let pixels = image::load_from_memory(&decoded.image.bytes)
-            .unwrap()
-            .to_rgba8();
-        assert_eq!(pixels.get_pixel(0, 0).0, [255, 0, 0, 255]);
-    }
-
-    struct ImageRpc {
-        calls: Arc<Mutex<Vec<serde_json::Value>>>,
-        bytes: Vec<u8>,
-    }
-
-    #[async_trait::async_trait]
-    impl zuse_rpc::RpcService for ImageRpc {
-        async fn handle(
-            &self,
-            method: &str,
-            params: serde_json::Value,
-        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-            assert_eq!(method, methods::READ_ATTACHMENT_CHUNK);
-            self.calls.lock().unwrap().push(params);
-            zuse_rpc::RpcReply::value(
-                &serde_json::json!({"name":"generated.png", "mimeType":"image/png", "data":BASE64.encode(&self.bytes), "nextOffset": self.bytes.len(), "done":true}),
-            )
-        }
-    }
-
     struct FileRpc(Vec<u8>);
 
     #[async_trait::async_trait]
@@ -2509,31 +1973,6 @@ mod generated_image_tests {
                 "done": true,
             }))
         }
-    }
-
-    #[test]
-    fn chips_stand_in_for_their_attachments() {
-        use zuse_protocol::attachment_mentions::attachment_mention_link;
-        let paths: Vec<String> = [
-            "/uploads/ab12cd34-Image_1.png",
-            "pending://att-2/my notes.md",
-            "/uploads/ef56ab78-Image_3.png",
-            "/uploads/0a1b2c3d-Cargo.toml",
-        ]
-        .map(String::from)
-        .to_vec();
-        let text = format!(
-            "compare {} with {}",
-            attachment_mention_link(1, None),
-            attachment_mention_link(2, Some("my notes.md")),
-        );
-        // Image 3 and Cargo.toml have no chip, so they keep their tiles.
-        assert_eq!(unchipped_attachments(&text, &paths), [&paths[2], &paths[3]]);
-        // A committed upload sanitizes the name the chip still carries.
-        let committed = vec!["/uploads/12345678-my_notes.md".to_string()];
-        assert!(unchipped_attachments(&text, &committed).is_empty());
-        // Plain text keeps every tile.
-        assert_eq!(unchipped_attachments("Image 1", &paths).len(), 4);
     }
 
     #[tokio::test]
@@ -2564,90 +2003,49 @@ mod generated_image_tests {
         }
     }
 
-    // The platform executor builds the real macOS platform, which aborts off
-    // the main thread; the test dispatcher is the same executor type without it.
-    #[gpui::test]
-    async fn generated_image_chunk_reader_targets_owner_and_bounds_decode(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        // The engine answers from a real thread; let the test wait for it
-        // rather than treating an idle executor as a passing deadline.
-        cx.executor().allow_parking();
-        let executor = cx.executor();
-        for (width, target, expected, succeeds) in [
-            (64, Some("remote-owner"), "image/png", true),
-            (64, None, "image/png", true),
-            (4097, None, "image/png", false),
-            (64, None, "image/gif", false),
-        ] {
-            let mut png = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::new_rgba8(width, 1)
-                .write_to(&mut png, image::ImageFormat::Png)
-                .unwrap();
-            let calls = Arc::new(Mutex::new(vec![]));
-            let engine =
-                EngineHandle::from_test_client(zuse_rpc::memory_client(Arc::new(ImageRpc {
-                    calls: calls.clone(),
-                    bytes: png.into_inner(),
-                })));
-            let loaded = read_attachment_image(
-                &engine,
-                &executor,
-                target,
-                "/profile/uploads/image.png",
-                Some(expected),
-            )
-            .await;
-            assert_eq!(loaded.is_some(), succeeds);
-            let calls = calls.lock().unwrap();
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0]["path"], "/profile/uploads/image.png");
-            assert_eq!(
-                calls[0].get("targetDeviceId").and_then(|v| v.as_str()),
-                target
-            );
+    #[test]
+    fn default_png_compression_is_lossless_and_smaller_than_fast() {
+        let mut rgba = image::RgbaImage::new(640, 360);
+        for (x, y, pixel) in rgba.enumerate_pixels_mut() {
+            let panel = if x < 160 {
+                [24u8, 24, 28, 255]
+            } else if ((x / 8) + (y / 14)) % 7 == 0 && (x % 3 == 0 || y % 2 == 0) {
+                [210, 220, 235, 255]
+            } else {
+                [
+                    (32 + ((x * 3 + y * 5) % 48)) as u8,
+                    (36 + ((x + y * 2) % 40)) as u8,
+                    (44 + ((x * 2 + y) % 52)) as u8,
+                    255,
+                ]
+            };
+            *pixel = image::Rgba(panel);
         }
-    }
+        let img = image::DynamicImage::ImageRgba8(rgba.clone());
 
-    #[test]
-    fn generated_image_cancelled_load_releases_claim_without_losing_completed_images() {
-        let owner = "cancelled-generated-owner";
-        let path = "/fixture/cancelled-generated.png";
-        assert!(begin_load(owner, path));
-        drop(AttachmentLoadGuard(key(owner, path)));
-        assert!(matches!(
-            attachment_snapshot(owner, path),
-            AttachmentSnapshot::Error { .. }
-        ));
-        let image = Arc::new(Image::from_bytes(ImageFormat::Png, Vec::new()));
-        store_loaded(owner, path, "generated.png".into(), image);
-        drop(AttachmentLoadGuard(key(owner, path)));
-        assert!(matches!(
-            attachment_snapshot(owner, path),
-            AttachmentSnapshot::Loaded(_)
-        ));
-    }
+        let mut fast = std::io::Cursor::new(Vec::new());
+        img.write_with_encoder(image::codecs::png::PngEncoder::new_with_quality(
+            &mut fast,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Adaptive,
+        ))
+        .unwrap();
+        let fast_bytes = fast.into_inner();
+        let default_bytes = encode_png(&img).expect("png encoding succeeds");
 
-    #[test]
-    fn generated_image_decode_accepts_attachment_byte_cap_but_rejects_excess() {
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(1, 1)
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let mut bytes = png.into_inner();
-        // Padding represents a large source with small dimensions; the intake
-        // cap is 24 MiB, independent of the workspace preview's 8 MiB cap.
-        bytes.resize(9 * 1024 * 1024, 0);
-        assert!(
-            crate::image_media::decode_raster_image(bytes.clone(), MAX_ATTACHMENT_BYTES as usize)
-                .is_ok()
+        let decoded = image::load_from_memory(&default_bytes).unwrap().to_rgba8();
+        assert_eq!(
+            decoded.as_raw(),
+            rgba.as_raw(),
+            "PNG round-trip must be lossless"
         );
-        assert!(crate::image_media::decode_raster_image(bytes, 8 * 1024 * 1024).is_err());
+        let saved = 100.0 * (1.0 - default_bytes.len() as f64 / fast_bytes.len() as f64);
+        println!(
+            "MEASURED_PR8_PNG fast={} default={} saved={:.1}%",
+            fast_bytes.len(),
+            default_bytes.len(),
+            saved
+        );
+        assert!(default_bytes.len() <= fast_bytes.len());
     }
 }

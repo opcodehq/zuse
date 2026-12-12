@@ -41,6 +41,18 @@ public enum CloudTaskCommands {
   }
 }
 
+extension CloudTaskCommands {
+  /// Adds a session to a cloud chat. Its computer needn't be awake; it learns of the session with
+  /// its first message.
+  public static func createSession(commandID: String, sessionID: String) -> JSONValue {
+    .object([
+      "commandId": .string(commandID), "sessionId": .string(sessionID),
+      "action": .object(["type": .string("create-session"), "title": JSONValue.null]),
+      "wake": .string("preserve-sleep"),
+    ])
+  }
+}
+
 extension CloudClient {
   /// Posts one admission request. It succeeds only once the server confirms it durably admitted
   /// this very command, so a lost response can be retried under the same command id.

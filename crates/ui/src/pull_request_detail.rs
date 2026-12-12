@@ -11,6 +11,8 @@ mod handoff;
 mod interactions;
 #[path = "pull_request_mermaid.rs"]
 mod mermaid;
+#[path = "pull_request_placement.rs"]
+mod placement;
 #[path = "pull_request_summary.rs"]
 mod summary;
 #[path = "pull_request_timeline.rs"]
@@ -26,7 +28,7 @@ use gpui::{
 };
 use std::time::Duration;
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
-pub(crate) use summary::property_row;
+pub(crate) use summary::status_card_fill;
 use zuse_protocol::change_request_assessment::{CiState, Facts, check_failed, check_status};
 use zuse_protocol::{ChangeRequestDetail, ChangeRequestListItem};
 use zuse_rpc::methods;
@@ -67,6 +69,12 @@ pub struct AddPullRequestProject(pub String);
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = shell, no_json)]
 pub struct AddPullRequestContext(pub String);
+
+/// Stage a pull request context item on the chat's composer as a removable
+/// chip above the draft, without sending it.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = shell, no_json)]
+pub struct StagePullRequestContext(pub crate::context_items::ContextItem);
 
 /// What went wrong and what to do, in words. Error codes and transport
 /// details never reach the reader.
@@ -120,15 +128,7 @@ pub(crate) async fn read_request(
 /// The canonical `https://github.com/owner/repo/pull/N` a link points into,
 /// e.g. from its Files tab or a review comment; `None` for anything else.
 pub(crate) fn pull_request_link(url: &str) -> Option<String> {
-    let url = url::Url::parse(url).ok()?;
-    if url.scheme() != "https"
-        || url.host_str() != Some("github.com")
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return None;
-    }
+    let url = zuse_protocol::github::https_url(url)?;
     let mut segments = url.path_segments()?;
     let (owner, repository) = (segments.next()?, segments.next()?);
     let number = (segments.next()? == "pull")
@@ -176,7 +176,7 @@ pub(crate) fn repair_prompt(
         PullRequestRepair::Conflicts => handoff::Handoff::ResolveConflicts,
         PullRequestRepair::Review => handoff::Handoff::Review,
     };
-    handoff::prompt(kind, detail, url, handoff::VerificationPlatform::Relevant)
+    handoff::prompt(kind, detail, url)
 }
 
 impl PullRequestRepair {
@@ -389,6 +389,8 @@ enum EditMode {
 }
 
 /// Navigation segments in display order: (tab, label, element id, glyph).
+/// Activity is a place in the Summary, where the conversation ends the page:
+/// choosing it scrolls there, and it lights while the page is scrolled there.
 const TABS: [(Tab, &str, &str, &str); 3] = [
     (
         Tab::Summary,
@@ -413,16 +415,19 @@ fn tab_slot(tab: Tab) -> f32 {
 }
 
 const NAV_PADDING: f32 = 2.0;
-/// Each segment's fill sits this far inside its slot, so a hovered segment
-/// and the thumb beside it keep a gap instead of touching.
-const NAV_SEGMENT_INSET: f32 = 2.0;
-const NAV_SEGMENT_HEIGHT: f32 = 26.0;
-/// Room above the window edge for the floating section navigation: its 16px
-/// inset, its height, and 16px of air. The diff and the comment dock end here.
-const NAV_CLEARANCE: f32 = 16.0 + NAV_HEIGHT + 16.0;
-/// The pill's outer height: segment, its inset and the tray's padding on
-/// both sides, and the composer-style 1px edge.
-const NAV_HEIGHT: f32 = NAV_SEGMENT_HEIGHT + 2.0 * (NAV_SEGMENT_INSET + NAV_PADDING) + 2.0;
+/// Between segments, so a hovered segment and the selected one beside it
+/// keep a gap instead of touching.
+const NAV_SEGMENT_GAP: f32 = 2.0;
+/// With the track's padding, the toolbar's compact control height.
+const NAV_SEGMENT_HEIGHT: f32 = TOOLBAR_CONTROL_HEIGHT - 2.0 * NAV_PADDING;
+/// Every control in the pane's toolbar row: tabs, icons and Merge.
+pub(super) const TOOLBAR_CONTROL_HEIGHT: f32 = 28.0;
+/// Air below the page's last row.
+const PAGE_END_PAD: f32 = 32.0;
+/// The track's squircle corner (circular-equivalent depth).
+const NAV_RADIUS: f32 = crate::card::PILL_SQUIRCLE;
+/// The selected segment's squircle corner, and its hover's radius.
+const NAV_SEGMENT_RADIUS: f32 = 6.0;
 /// Below this page width (a side pane at its narrowest) the content column
 /// tightens its gutters.
 const NARROW_PAGE: f32 = 480.0;
@@ -487,7 +492,11 @@ fn code_rows(
             kind: LineKind::Meta,
             spans: Vec::new(),
         });
-        for notice in crate::changes::file_notices(&file) {
+        // The file's card header already says added or deleted.
+        let notices = crate::changes::file_notices(&file)
+            .into_iter()
+            .filter(|notice| notice != "New file" && notice != "Deleted file");
+        for notice in notices {
             rows.push(CodeRow {
                 role: RowRole::Notice,
                 text: notice.into(),
@@ -598,6 +607,10 @@ pub(crate) struct PullRequestCache {
     viewed: std::collections::HashMap<(Option<String>, String), std::collections::HashSet<String>>,
     /// A post belongs to the window/profile, not to a particular detail view.
     submissions: std::collections::HashMap<(Option<String>, String), Entity<CommentSubmission>>,
+    /// The merge menu's comment, apart from the comment box's draft: kept
+    /// from the moment a merge goes out until the comment is posted, so a
+    /// failed post or a page closed mid-merge never loses it.
+    merge_comments: std::collections::HashMap<(Option<String>, String), String>,
 }
 
 struct CommentSubmission {
@@ -664,6 +677,10 @@ struct CodeReview {
     /// the last files can be too short to reach the top of the viewport.
     jumped: Option<usize>,
     tree_scroll: gpui::ScrollHandle,
+    /// Review threads placed in the stream, so a refresh only rebuilds when they move.
+    anchors: Vec<placement::ThreadAnchor>,
+    /// Lines highlighted after opening a review finding.
+    focus: Option<placement::Focus>,
 }
 
 impl Default for CodeReview {
@@ -678,6 +695,8 @@ impl Default for CodeReview {
             viewed: Default::default(),
             jumped: None,
             tree_scroll: gpui::ScrollHandle::new(),
+            anchors: Vec::new(),
+            focus: None,
         }
     }
 }
@@ -692,6 +711,9 @@ pub struct PullRequestDetailPage {
     /// Shown when the page is opened from a chat: whether this pull request
     /// is linked to it.
     link_control: Option<Entity<crate::pull_request_link::PullRequestLinkControl>>,
+    zuse_review: Option<Entity<crate::code_reviews::PullRequestReview>>,
+    /// A clicked review finding waiting for the diff to load.
+    pending_finding: bool,
     pub url: String,
     target: Option<String>,
     detail: Option<ChangeRequestDetail>,
@@ -710,6 +732,11 @@ pub struct PullRequestDetailPage {
     task: Option<Task<()>>,
     diff_task: Option<Task<()>>,
     more_open: bool,
+    /// The state chip's Draft / Open / Closed menu, the chip, and the menu's
+    /// focus while it's open.
+    state_menu_open: bool,
+    state_chip_focus: gpui::FocusHandle,
+    state_menu_focus: gpui::FocusHandle,
     edit_mode: Option<EditMode>,
     edit_title: Entity<crate::composer::ComposerInput>,
     edit_body: Entity<crate::composer::ComposerInput>,
@@ -728,7 +755,6 @@ pub struct PullRequestDetailPage {
     diagram_worker: Option<Task<()>>,
     /// The diagram behind the open lightbox, whose raster is released on close.
     diagram_zoom: Option<crate::image_media::MediaImage>,
-    agent_expanded: bool,
     description_expanded: bool,
     /// The last merge or ready-for-review outcome, kept until the next one.
     update_notice: Option<String>,
@@ -743,7 +769,15 @@ pub struct PullRequestDetailPage {
     diff_refresh_owed: bool,
     tab: Tab,
     checks_expanded: bool,
-    description_collapsed: bool,
+    /// The Summary's conversation top and the page viewport's top and
+    /// height, in window coordinates, from last frame.
+    activity_top: Option<f32>,
+    /// Activity was asked for before the Summary had laid out: jump to it
+    /// once its position is measured.
+    pending_activity_jump: bool,
+    viewport_bounds: Option<(f32, f32)>,
+    /// The Summary is scrolled down to its conversation: Activity lights.
+    activity_in_view: bool,
     tab_slide: crate::motion::IndicatorSlide,
     tab_focus: [gpui::FocusHandle; 4],
     /// The file tree is one Tab stop; arrow keys move between files.
@@ -754,23 +788,31 @@ pub struct PullRequestDetailPage {
     return_focus: Option<gpui::FocusHandle>,
     file_search: Entity<crate::composer::ComposerInput>,
     file_search_subscription: Option<Subscription>,
+    /// Redraws the reviewers menu's matches as the search changes.
+    reviewers_subscription: Option<Subscription>,
     file_query: String,
     files_expanded: bool,
+    /// The Code toolbar's commit menu is open.
+    commits_open: bool,
+    /// Where the press that last closed the commit menu from outside landed:
+    /// a click on the Commits button from that same press leaves it closed.
+    commits_closed_at: Option<gpui::Point<gpui::Pixels>>,
     /// The page's own width, measured after layout (a frame late).
     page_width: Option<f32>,
     scroll: widgets::PageScroll,
     comment_input: Entity<crate::composer::ComposerInput>,
+    /// The merge menu's optional comment, posted once a merge is accepted.
+    merge_comment: Entity<crate::composer::ComposerInput>,
+    /// That comment, held while its merge is in flight.
+    merge_comment_outbox: Option<String>,
+    merge_comment_subscription: Option<Subscription>,
     comment_subscription: Option<Subscription>,
     /// A comment is being posted.
     submission: Option<Entity<CommentSubmission>>,
     submission_subscription: Option<Subscription>,
     comment_error: Option<String>,
-    verification_platform: handoff::VerificationPlatform,
-    handoff_task: Option<Task<()>>,
-    handoff_error: Option<String>,
-    handoff_device: Option<String>,
     mention_token: Option<crate::composer::MentionToken>,
-    mention_choices: Vec<String>,
+    mention_choices: Vec<interactions::MentionChoice>,
     mention_index: usize,
     image_preview: Option<crate::attachments::PreviewImage>,
     image_focus: gpui::FocusHandle,
@@ -783,16 +825,11 @@ pub struct PullRequestDetailPage {
     image_failed: Option<String>,
 }
 
-#[cfg(test)]
-impl PullRequestDetailPage {
-    pub(crate) fn comment_input_for_test(&self) -> Entity<crate::composer::ComposerInput> {
-        self.comment_input.clone()
-    }
-}
-
 impl PullRequestDetailPage {
     pub(crate) fn has_unsent_edits(&self, cx: &App) -> bool {
-        self.edit_mode.is_some() || !self.comment_input.read(cx).is_empty()
+        self.edit_mode.is_some()
+            || !self.comment_input.read(cx).is_empty()
+            || !self.merge_comment.read(cx).is_empty()
     }
 
     pub(crate) fn new(
@@ -808,6 +845,8 @@ impl PullRequestDetailPage {
             watch_control: None,
             watch_chat: None,
             link_control: None,
+            zuse_review: None,
+            pending_finding: false,
             state,
             url,
             target,
@@ -826,6 +865,7 @@ impl PullRequestDetailPage {
             task: None,
             diff_task: None,
             more_open: false,
+            state_menu_open: false,
             edit_mode: None,
             edit_title: cx.new(|cx| {
                 crate::composer::ComposerInput::new("Pull request title", cx)
@@ -841,8 +881,15 @@ impl PullRequestDetailPage {
                     .with_tab_stop()
             }),
             edit_reviewers: cx.new(|cx| {
-                crate::composer::ComposerInput::new("GitHub usernames, separated by commas", cx)
-                    .with_tab_stop()
+                // Enter bubbles from a "PaletteSearch" input to the menu,
+                // which requests the typed reviewers.
+                crate::composer::ComposerInput::with_context(
+                    "Request review from…",
+                    "PaletteSearch",
+                    cx,
+                )
+                .with_single_line()
+                .with_tab_stop()
             }),
             updating_pr: false,
             _poll: None,
@@ -854,8 +901,8 @@ impl PullRequestDetailPage {
             diagrams: Rc::default(),
             diagram_worker: None,
             diagram_zoom: None,
-            agent_expanded: false,
-            description_expanded: false,
+            // A description reads in full until its reader folds it.
+            description_expanded: true,
             update_notice: None,
             feedback_collapsed: false,
             feedback_expanded: Default::default(),
@@ -865,8 +912,11 @@ impl PullRequestDetailPage {
             selected_commit: None,
             diff_refresh_owed: false,
             tab: Tab::Summary,
-            checks_expanded: true,
-            description_collapsed: false,
+            checks_expanded: false,
+            activity_top: None,
+            pending_activity_jump: false,
+            viewport_bounds: None,
+            activity_in_view: false,
             tab_slide: crate::motion::IndicatorSlide::at(tab_slot(Tab::Summary), Instant::now()),
             tab_focus: std::array::from_fn(|_| cx.focus_handle()),
             tree_focus: cx.focus_handle().tab_stop(true),
@@ -883,33 +933,43 @@ impl PullRequestDetailPage {
                 .with_tab_stop()
             }),
             file_search_subscription: None,
+            reviewers_subscription: None,
             file_query: String::new(),
             files_expanded: false,
+            commits_open: false,
+            commits_closed_at: None,
             page_width: None,
             scroll: widgets::PageScroll::default(),
             comment_input: cx.new(|cx| {
                 crate::composer::ComposerInput::with_context(
-                    "Write a comment… Type @ to mention someone",
+                    "Leave a comment · @ to mention someone",
                     crate::composer::MESSAGE_COMPOSER_CONTEXT,
                     cx,
                 )
                 .with_viewport_height(120.0)
                 .with_tab_stop()
             }),
+            merge_comment: cx.new(|cx| {
+                crate::composer::ComposerInput::new("Leave a comment (optional)", cx)
+                    .with_text_metrics(crate::typography::TEXT_XS, 16.0)
+                    .with_viewport_height(56.0)
+                    .with_enter_newline()
+                    .with_tab_stop()
+            }),
+            merge_comment_outbox: None,
+            merge_comment_subscription: None,
             comment_subscription: None,
             submission: None,
             submission_subscription: None,
             comment_error: None,
-            verification_platform: handoff::VerificationPlatform::Relevant,
-            handoff_task: None,
-            handoff_error: None,
-            handoff_device: None,
             mention_token: None,
             mention_choices: Vec::new(),
             mention_index: 0,
             image_preview: None,
             image_focus: cx.focus_handle(),
             content_focus: cx.focus_handle(),
+            state_chip_focus: cx.focus_handle(),
+            state_menu_focus: cx.focus_handle(),
             image_task: None,
             image_cached: None,
             image_previous_focus: None,
@@ -936,6 +996,14 @@ impl PullRequestDetailPage {
             crate::image_media::release_media(page.diagrams.borrow_mut().drain(), cx);
         })
         .detach();
+        page.reviewers_subscription = Some(cx.subscribe(
+            &page.edit_reviewers,
+            |_: &mut Self, _, event, cx| {
+                if matches!(event, crate::composer::ComposerInputEvent::Edited) {
+                    cx.notify();
+                }
+            },
+        ));
         page.file_search_subscription =
             Some(
                 cx.subscribe(&page.file_search, |page: &mut Self, input, event, cx| {
@@ -969,6 +1037,27 @@ impl PullRequestDetailPage {
         page.comment_subscription =
             Some(cx.subscribe(&page.comment_input, |page, _, event, cx| {
                 page.comment_event(event, cx)
+            }));
+        // The merge menu's comment comes back after a failed post or a
+        // reopen, and editing it keeps the kept copy current.
+        let key = (page.target.clone(), page.url.clone());
+        let kept = page.cache.borrow().merge_comments.get(&key).cloned();
+        if let Some(kept) = kept {
+            page.merge_comment
+                .update(cx, |input, cx| input.set_text(&kept, cx));
+        }
+        page.merge_comment_subscription =
+            Some(cx.subscribe(&page.merge_comment, |page, input, event, cx| {
+                if matches!(event, crate::composer::ComposerInputEvent::Edited) {
+                    let text = input.read(cx).text().trim().to_owned();
+                    let key = (page.target.clone(), page.url.clone());
+                    let mut cache = page.cache.borrow_mut();
+                    if text.is_empty() {
+                        cache.merge_comments.remove(&key);
+                    } else if cache.merge_comments.contains_key(&key) {
+                        cache.merge_comments.insert(key, text);
+                    }
+                }
             }));
         let cached = page.cache.borrow_mut().get(&page.target, &page.url);
         let stale = cached.as_ref().is_some_and(|snapshot| {
@@ -1125,22 +1214,14 @@ impl PullRequestDetailPage {
         }
     }
 
-    /// The pane's toolbar row: state and number on the left, the overflow
-    /// menu and Merge on the right. The title itself leads the page below.
+    /// The pane's toolbar row: the section tabs on the left; the link,
+    /// GitHub and overflow icons, then Merge, on the right. The title leads
+    /// the page below.
     pub(crate) fn toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let copy_url = self.url.clone();
         let external_url = copy_url.clone();
         let (number, title) = self.identity();
-        let state = self
-            .detail
-            .as_ref()
-            .map(|detail| (detail.state.clone(), detail.is_draft))
-            .or_else(|| {
-                self.preview
-                    .as_ref()
-                    .map(|preview| (format!("{:?}", preview.state), preview.is_draft))
-            });
         let star_url = self
             .detail
             .as_ref()
@@ -1152,50 +1233,129 @@ impl PullRequestDetailPage {
             .detail
             .clone()
             .and_then(|detail| self.merge_control(&detail, &theme, cx));
-        // Lines up with the title below; no rule separates the two.
-        let inset = if narrow { NARROW_PAD_X } else { DETAIL_PAD_X } + 8.0;
+        // Lines up with the page's column below; no rule separates the two.
+        let inset = if narrow { NARROW_PAD_X } else { DETAIL_PAD_X };
+        let column_max = self.content_column_max();
+        let navigation = self.navigation(&theme, cx);
+        // Link, GitHub and the overflow menu share one soft pill.
+        let icons = crate::card::pill(&theme)
+            .id("pr-toolbar-icons")
+            .debug_selector(|| "pr-toolbar-icons".into())
+            .h(px(TOOLBAR_CONTROL_HEIGHT))
+            .px(px(2.0))
+            .gap(px(2.0))
+            .children(self.link_control.clone())
+            .child(
+                action("pr-open-github", "Open on GitHub", &theme)
+                    .rounded_full()
+                    .on_click(move |_, _, cx| cx.open_url(&external_url)),
+            )
+            .child(self.overflow_menu(star_url, copy_url, &theme, cx));
         div()
             .w_full()
+            .h_full()
             .min_w_0()
-            .px(px(inset))
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .justify_center()
             .child(
                 div()
                     .id("pr-toolbar-title")
                     .debug_selector(|| "pr-toolbar-title".into())
-                    .role(gpui::Role::Heading)
+                    .role(gpui::Role::Toolbar)
                     .aria_label(match number {
                         Some(number) => format!("Pull request {number}: {title}"),
                         None => title.clone(),
                     })
-                    .flex_1()
+                    .w_full()
+                    .h_full()
+                    .relative()
+                    .when_some(column_max, |el, max| el.max_w(px(max)))
                     .min_w_0()
-                    .overflow_hidden()
+                    .px(px(inset))
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(crate::typography::text_sm())
-                    .whitespace_nowrap()
-                    .children(
-                        state.map(|(state, draft)| summary::state_mark(&state, draft, &theme)),
-                    )
-                    .children(number.map(|number| {
+                    // A hairline parts the header from the page: inset to
+                    // the controls' edges rather than running wall to wall.
+                    .child(
                         div()
-                            .flex_none()
-                            .text_color(theme.text_muted)
-                            .child(format!("#{number}"))
-                    })),
+                            .absolute()
+                            .bottom_0()
+                            .left(px(inset))
+                            .right(px(inset))
+                            .h(px(1.0))
+                            .bg(theme.separator()),
+                    )
+                    .child(navigation)
+                    .child(div().flex_1().min_w_0())
+                    .child(icons)
+                    .children(merge),
             )
-            .children(self.link_control.clone())
-            .children(merge)
-            .child(
-                action("pr-open-github", "Open on GitHub", &theme)
-                    .on_click(move |_, _, cx| cx.open_url(&external_url)),
-            )
-            .child(self.overflow_menu(star_url, copy_url, &theme, cx))
             .into_any_element()
+    }
+
+    /// Open the reviewers editor, from the overflow menu or the reviews row.
+    pub(super) fn begin_reviewers_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_mode.is_some() || self.updating_pr {
+            return;
+        }
+        self.edit_reviewers
+            .update(cx, |input, cx| input.set_text("", cx));
+        self.edit_mode = Some(EditMode::Reviewers);
+        self.more_open = false;
+        self.select_tab(Tab::Summary, cx);
+        window.focus(&self.edit_reviewers.read(cx).focus_handle(cx), cx);
+    }
+
+    /// The content column's widest extent, which the toolbar shares so the
+    /// two line up; the Code tab runs edge to edge.
+    pub(super) fn content_column_max(&self) -> Option<f32> {
+        match self.tab {
+            Tab::Code => None,
+            Tab::Summary if self.summary_is_wide() => Some(DETAIL_COLUMN_MAX + 32.0 + 320.0),
+            _ => Some(DETAIL_COLUMN_MAX),
+        }
+    }
+
+    /// Edit the description in place, from the overflow menu or the
+    /// description's hover pencil.
+    pub(super) fn begin_description_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_mode.is_some() || self.updating_pr {
+            return;
+        }
+        let Some(body) = self.detail.as_ref().map(|detail| detail.body.clone()) else {
+            return;
+        };
+        self.edit_body.update(cx, |input, cx| {
+            input.set_text(&body, cx);
+            input.move_cursor_to_start(cx);
+        });
+        self.edit_mode = Some(EditMode::Description);
+        self.update_notice = None;
+        self.more_open = false;
+        // The editor sits at the Summary's top: bring it into view even when
+        // the Summary is already showing, scrolled down to Activity.
+        self.select_section(Tab::Summary, cx);
+        window.focus(&self.edit_body.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Edit the title in place, from the overflow menu or the title's pencil.
+    pub(super) fn begin_title_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edit_mode.is_some() || self.updating_pr {
+            return;
+        }
+        let Some(title) = self.detail.as_ref().map(|detail| detail.title.clone()) else {
+            return;
+        };
+        self.edit_title
+            .update(cx, |input, cx| input.set_text(&title, cx));
+        self.edit_mode = Some(EditMode::Title);
+        self.update_notice = None;
+        self.more_open = false;
+        self.select_tab(Tab::Summary, cx);
+        window.focus(&self.edit_title.read(cx).focus_handle(cx), cx);
     }
 
     /// One comment's chat context, built when asked for: it copies the
@@ -1279,18 +1439,22 @@ impl PullRequestDetailPage {
                     .child(crate::popover::menu_separator())
                     .when(has_detail, |el| {
                         el.child(
+                            row("pr-edit-title", crate::icons::PEN, "Edit title").on_click(
+                                cx.listener(|page, _, window, cx| {
+                                    page.begin_title_edit(window, cx)
+                                }),
+                            ),
+                        )
+                        .child(
+                            row("pr-edit-description", crate::icons::PEN, "Edit description")
+                                .on_click(cx.listener(|page, _, window, cx| {
+                                    page.begin_description_edit(window, cx)
+                                })),
+                        )
+                        .child(
                             row("pr-add-reviewers", crate::icons::EYE, "Add reviewers").on_click(
                                 cx.listener(|page, _, window, cx| {
-                                    if page.edit_mode.is_some() || page.updating_pr {
-                                        return;
-                                    }
-                                    page.edit_reviewers
-                                        .update(cx, |input, cx| input.set_text("", cx));
-                                    page.edit_mode = Some(EditMode::Reviewers);
-                                    page.more_open = false;
-                                    page.select_tab(Tab::Summary, cx);
-                                    window
-                                        .focus(&page.edit_reviewers.read(cx).focus_handle(cx), cx);
+                                    page.begin_reviewers_edit(window, cx)
                                 }),
                             ),
                         )
@@ -1445,91 +1609,327 @@ impl PullRequestDetailPage {
             .into_any_element()
     }
 
-    /// Where an inline comment sits: its file and line, whether the thread
-    /// is resolved or outdated, and the lines it was left on.
-    fn inline_context(
+    /// One comment or review in Activity: the author line, then its text
+    /// set in under the name. No card: space and type carry the structure.
+    fn activity_message(
         &self,
-        review: &zuse_protocol::ChangeRequestReviewThread,
-        comment: &zuse_protocol::ChangeRequestComment,
         index: usize,
+        nested: bool,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let location = thread_location(review);
-        let link = url::Url::parse(&comment.url)
-            .ok()
-            .filter(|url| url.scheme() == "https" && url.host_str() == Some("github.com"));
-        let commented = match (
-            review.start_line.or(review.original_start_line),
-            review.line.or(review.original_line),
-        ) {
-            (Some(start), Some(end)) => end.saturating_sub(start) as usize + 1,
-            _ => 1,
+        let Some(comment) = self
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.activity_comments().nth(index))
+        else {
+            return gpui::Empty.into_any_element();
         };
-        // A reply shares its thread's diff; the first comment shows it.
-        let hunk = comment
-            .reply_to
-            .is_none()
-            .then(|| {
-                crate::pull_request_review_hunk::review_hunk(&comment.diff_hunk, commented, theme)
-            })
-            .flatten();
-        let (status, status_color) = if review.is_resolved {
-            ("Resolved", theme.success)
-        } else {
-            ("Unresolved", theme.warning)
-        };
+        let avatar = if nested { 16.0 } else { 20.0 };
+        let id = comment.id.clone();
+        let link = comment.url.clone();
         div()
-            .debug_selector(move || format!("pr-inline-thread-{index}"))
+            .id(SharedString::from(format!("pr-message-{index}")))
+            .debug_selector(move || format!("pr-message-{index}"))
             .min_w_0()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border)
-            .overflow_hidden()
+            .w_full()
+            // A card of its own; a reply inside a thread shares the thread's.
+            .when(!nested, |el| {
+                crate::card::card_surface(el.px(px(12.0)).py(px(10.0)), theme)
+            })
             .flex()
             .flex_col()
-            .text_size(crate::typography::text_xs())
+            .gap(px(6.0))
             .child(
                 div()
                     .min_w_0()
-                    .h(px(24.0))
-                    .px(px(8.0))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .bg(theme.ink(0.035))
+                    .child(super::pull_request_media::avatar_with_url(
+                        &comment.author.login,
+                        comment.author.avatar_url.as_deref(),
+                        format!("pr-actor-{index}").into(),
+                        avatar,
+                        theme,
+                    ))
                     .child(
                         div()
-                            .id(SharedString::from(format!("pr-inline-location-{index}")))
-                            .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family(theme.font_mono.clone())
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .tip(location.clone())
-                            .child(short_location(&location))
-                            .when_some(link, |el, url| {
-                                el.debug_selector(move || format!("pr-inline-link-{index}"))
-                                    .role(gpui::Role::Link)
-                                    .aria_label(tr(cx, msg::native::open_review_comment_on_github))
-                                    .tab_index(0)
-                                    .cursor_pointer()
-                                    .hover(|style| style.text_color(theme.text))
-                                    .on_click(move |_, _, cx| cx.open_url(url.as_str()))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(if comment.author.login.is_empty() {
+                                "Deleted account".to_owned()
+                            } else {
+                                comment.author.login.clone()
                             }),
                     )
-                    .when(review.is_outdated, |el| {
+                    .when(
+                        !comment.state.is_empty()
+                            && !comment.state.eq_ignore_ascii_case("COMMENTED"),
+                        |el| el.child(status_chip(&comment.state, theme)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(crate::typography::text_xs())
+                            .text_color(theme.text_muted)
+                            .child(activity_time(activity_time_of(comment))),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        action("pr-comment-add", "Add to chat", theme).on_click(cx.listener(
+                            move |page, _, window, cx| {
+                                if let Some(context) = page.feedback_context(index, &id) {
+                                    window.dispatch_action(
+                                        Box::new(AddPullRequestContext(context)),
+                                        cx,
+                                    );
+                                }
+                            },
+                        )),
+                    )
+                    .when(!link.is_empty(), |el| {
                         el.child(
-                            div()
-                                .flex_none()
-                                .text_color(theme.text_muted)
-                                .child("Outdated"),
+                            action("pr-comment-open", "Open on GitHub", theme)
+                                .on_click(move |_, _, cx| cx.open_url(&link)),
                         )
-                    })
-                    .child(div().flex_none().text_color(status_color).child(status)),
+                    }),
             )
-            .children(hunk.map(|hunk| div().border_t_1().border_color(theme.border).child(hunk)))
+            .children(
+                self.activity_bodies
+                    .get(index)
+                    .filter(|_| !comment.body.trim().is_empty())
+                    .map(|body| {
+                        div().pl(px(avatar + 8.0)).min_w_0().child(rich_text(
+                            body,
+                            format!("{}activity-{index}", self.selection_prefix),
+                            &self.url,
+                            theme,
+                            window,
+                            self.diagrams.clone(),
+                            cx.weak_entity(),
+                            false,
+                        ))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// A review, then the inline threads it posted, set in behind a rule.
+    fn activity_review(
+        &self,
+        index: usize,
+        threads: &[usize],
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(self.activity_message(index, false, theme, window, cx))
+            .when(!threads.is_empty(), |el| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .ml(px(9.0))
+                        .pl(px(19.0))
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .children(
+                            threads
+                                .iter()
+                                .map(|thread| self.activity_thread(*thread, theme, window, cx)),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// An inline thread: one line with its author, status and place, which
+    /// opens to the code it's about and the conversation. Resolved and
+    /// outdated threads start closed.
+    fn activity_thread(
+        &self,
+        thread_ix: usize,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(detail) = self.detail.as_ref() else {
+            return gpui::Empty.into_any_element();
+        };
+        let Some(thread) = detail.review_threads.iter().flatten().nth(thread_ix) else {
+            return gpui::Empty.into_any_element();
+        };
+        let Some(root) = thread.comments.first() else {
+            return gpui::Empty.into_any_element();
+        };
+        let base = thread_base(detail, thread_ix);
+        let key = (
+            if thread.id.is_empty() {
+                format!("thread-{thread_ix}")
+            } else {
+                format!("thread-{}", thread.id)
+            },
+            thread.is_resolved,
+        );
+        let expanded = self
+            .feedback_expanded
+            .get(&key)
+            .copied()
+            .unwrap_or(!(thread.is_resolved || thread.is_outdated));
+        let location = thread_location(thread);
+        let commented =
+            placement::thread_lines(thread).map_or(1, |(start, end)| (end - start) as usize + 1);
+        let header = div()
+            .id(SharedString::from(format!("pr-thread-{thread_ix}")))
+            .debug_selector(move || format!("pr-thread-{thread_ix}"))
+            .role(gpui::Role::Button)
+            .aria_expanded(expanded)
+            .tab_index(0)
+            .min_w_0()
+            .min_h(px(32.0))
+            .px(px(6.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.glass_hover()))
+            .child(super::pull_request_media::avatar_with_url(
+                &root.author.login,
+                root.author.avatar_url.as_deref(),
+                format!("pr-thread-avatar-{thread_ix}").into(),
+                16.0,
+                theme,
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .child(root.author.login.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(activity_time(activity_time_of(root))),
+            )
+            .when(thread.is_outdated, |el| {
+                el.child(crate::card::badge(
+                    "Outdated",
+                    crate::icons::ALERT_CIRCLE_FILLED,
+                    theme.warning,
+                    theme,
+                ))
+            })
+            .child(if thread.is_resolved {
+                crate::card::badge(
+                    "Resolved",
+                    crate::icons::CHECK_CIRCLE_FILLED,
+                    theme.success,
+                    theme,
+                )
+            } else {
+                crate::card::badge(
+                    "Unresolved",
+                    crate::icons::HALF_CIRCLE_FILLED,
+                    theme.text_muted,
+                    theme,
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme.font_mono.clone())
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(short_location(&location)),
+            )
+            .child(
+                crate::icons::icon(if expanded {
+                    crate::icons::ALT_ARROW_DOWN
+                } else {
+                    crate::icons::ALT_ARROW_RIGHT
+                })
+                .size(px(11.0))
+                .flex_none()
+                .text_color(theme.text_muted),
+            )
+            .on_click(cx.listener(move |page, _, _, cx| {
+                page.feedback_expanded.insert(key.clone(), !expanded);
+                cx.notify();
+            }));
+        let body = expanded.then(|| {
+            let hunk =
+                crate::pull_request_review_hunk::review_hunk(&root.diff_hunk, commented, theme);
+            div()
+                .min_w_0()
+                .pl(px(30.0))
+                .pr(px(6.0))
+                .pb(px(8.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .children(hunk.map(|hunk| {
+                    div()
+                        .min_w_0()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .overflow_hidden()
+                        .child(hunk)
+                }))
+                .children(thread.comments.iter().enumerate().map(|(k, comment)| {
+                    let index = base + k;
+                    let content = if k == 0 {
+                        // The header already names the first author.
+                        self.activity_bodies
+                            .get(index)
+                            .filter(|_| !comment.body.trim().is_empty())
+                            .map(|body| {
+                                rich_text(
+                                    body,
+                                    format!("{}activity-{index}", self.selection_prefix),
+                                    &self.url,
+                                    theme,
+                                    window,
+                                    self.diagrams.clone(),
+                                    cx.weak_entity(),
+                                    false,
+                                )
+                            })
+                            .unwrap_or_else(|| gpui::Empty.into_any_element())
+                    } else {
+                        self.activity_message(index, true, theme, window, cx)
+                    };
+                    div()
+                        .debug_selector(move || format!("pr-inline-thread-{index}"))
+                        .min_w_0()
+                        .child(content)
+                }))
+        });
+        div()
+            .min_w_0()
+            .w_full()
+            .p(px(4.0))
+            .map(|el| crate::card::card_surface(el, theme))
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(body)
             .into_any_element()
     }
 
@@ -1559,6 +1959,84 @@ impl PullRequestDetailPage {
 
     /// Drain a deferred revision after a read or comment finishes. The read
     /// may already have caught up, in which case no extra request is needed.
+    /// The conversation in time order: comments, reviews and inline threads,
+    /// or an empty state. The Activity view's body, and the end of Summary.
+    pub(super) fn activity_body(
+        &self,
+        detail: &ChangeRequestDetail,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let theme = theme.clone();
+        let no_activity = detail.activity_comments().next().is_none();
+        let mut thread = div().id("pr-activity-thread").debug_selector(|| "pr-activity-thread".into()).mt(px(24.0)).gap(px(10.0))
+                            // Authors line up with the title and metadata above;
+                            // your own replies stay flush with the composer.
+                            .pl(px(8.0))
+                            .flex()
+                            .flex_col()
+                            .when(detail.review_threads.is_none() && !no_activity, |thread| thread.child(
+                                div().mb(px(16.0)).text_color(theme.text_muted)
+                                    .child(tr(cx, msg::native::inline_review_threads_are_unavailable_refresh_or_open_this_pull_request_on_githu_857cf31e))));
+        if no_activity {
+            thread = thread
+                                .pl_0()
+                                .flex_1()
+                                .flex_shrink_0()
+                                .min_h(px(160.0))
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                div()
+                                    .id("pr-activity-empty")
+                                    .debug_selector(|| "pr-activity-empty".into())
+                                    .w_full()
+                                    .max_w(px(320.0))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .text_center()
+                                    .child(
+                                        div().mb(px(Theme::SPACE_LG)).child(
+                                            crate::icons::icon(crate::icons::CHAT_ROUND_LINE)
+                                                .size(px(24.0))
+                                                .text_color(theme.text_muted),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_size(crate::typography::text_lg())
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .child(if detail.review_threads.is_some() { "No activity yet" } else { "No conversation yet" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .mt(px(6.0))
+                                            .text_color(theme.text_muted)
+                                            .child(if detail.review_threads.is_some() { ("Comments and reviews will appear here. Start the conversation below.").to_string() } else { crate::localization::text("native-inline_review_threads_are_unavailable_refresh_or_open_this_pull_request_on_githu_857cf31e", cx) }),
+                                    ),
+                            );
+        }
+        for entry in activity_entries(detail) {
+            thread = thread.child(match entry {
+                ActivityEntry::Message(index) => {
+                    self.activity_message(index, false, &theme, window, cx)
+                }
+                ActivityEntry::Review(index, threads) => {
+                    self.activity_review(index, &threads, &theme, window, cx)
+                }
+                ActivityEntry::Thread(thread_ix) => {
+                    self.activity_thread(thread_ix, &theme, window, cx)
+                }
+            });
+        }
+        thread
+    }
+
     fn refresh_from_board(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.board_refresh_owed || self.loading || self.submission.is_some() {
             return false;
@@ -1751,6 +2229,8 @@ impl PullRequestDetailPage {
             }
             Err(error) => self.error = Some(error),
         }
+        // New or resolved review comments show up inline without reopening the diff.
+        self.sync_review_threads(cx);
         if !self.refresh_from_board(cx) && loaded && self.tab == Tab::Code && self.diff.is_none() {
             self.load_diff(false, cx);
         }
@@ -1835,6 +2315,7 @@ impl PullRequestDetailPage {
                                     page.loading = false;
                                     page.diff_task = None;
                                     page.detail = None;
+                                    page.state_menu_open = false;
                                     page.diff = None;
                                     page.selected_commit = None;
                                     page.body = None;
@@ -1957,7 +2438,8 @@ impl PullRequestDetailPage {
                                 page.loading = loading;
                                 if !loading
                                     && !page.discussion_loaded
-                                    && (page.tab == Tab::Activity || threads_stale)
+                                    && (matches!(page.tab, Tab::Summary | Tab::Activity)
+                                        || threads_stale)
                                 {
                                     page.load(true, cx);
                                 }
@@ -2088,6 +2570,27 @@ impl PullRequestDetailPage {
         self.diff = Some(diff);
         self.review.jumped = None;
         self.rebuild_stream(cx);
+        if std::mem::take(&mut self.pending_finding) {
+            self.jump_to_focus(cx);
+        }
+    }
+
+    /// A Zuse Review finding was clicked: show the PR's full diff at that line,
+    /// with the flagged lines highlighted on the finding's side (base or head)
+    /// and the review comment under them.
+    fn open_finding(&mut self, finding: &crate::code_reviews::OpenFinding, cx: &mut Context<Self>) {
+        if self.selected_commit.is_some() {
+            self.select_commit(None, cx);
+        }
+        self.review.focus = Some(placement::Focus::new(
+            finding.path.clone(),
+            finding.side,
+            finding.start,
+            finding.end,
+        ));
+        self.select_tab(Tab::Code, cx);
+        // Until the patch loads there's nothing to scroll; installing it jumps.
+        self.pending_finding = !self.jump_to_focus(cx) && self.diff.is_none();
     }
 
     /// Floating pill nav. One raised thumb glides between equal-width segments
@@ -2096,27 +2599,11 @@ impl PullRequestDetailPage {
     /// thumb's coverage. The pill sizes to its content and only shrinks when
     /// the window is narrower than that.
     fn navigation(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let slots = TABS.len() as f32;
         let compact = self
             .page_width
             .is_some_and(|width| width < COMPACT_NAV_PAGE);
         let show_counts = compact || self.page_width.is_none_or(|width| width >= 560.0);
         let position = self.tab_slide.value_at(Instant::now());
-        let thumb = div()
-            .debug_selector(|| "pr-detail-nav-thumb".into())
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(gpui::relative(position / slots))
-            .w(gpui::relative(1.0 / slots))
-            .p(px(NAV_SEGMENT_INSET))
-            .child(
-                div()
-                    .size_full()
-                    .rounded(px(5.0))
-                    .bg(theme.glass_hover())
-                    .shadow(crate::theme::card_selected_shadows()),
-            );
         let counts = self.detail.as_ref().map(|detail| {
             [
                 None,
@@ -2124,6 +2611,7 @@ impl PullRequestDetailPage {
                 Some(detail.activity_comments().count()),
             ]
         });
+        let shown = self.shown_tab();
         let segments = TABS
             .into_iter()
             .enumerate()
@@ -2137,7 +2625,7 @@ impl PullRequestDetailPage {
                 let hover_key = format!("pr-detail-{}-{id}", cx.entity_id());
                 let hover = crate::motion::hover_t(&hover_key);
                 let emphasis = covered.max(hover);
-                let selected = tab == self.tab;
+                let selected = tab == shown;
                 let count = counts
                     .and_then(|counts| counts[slot])
                     .filter(|count| *count > 0);
@@ -2152,30 +2640,47 @@ impl PullRequestDetailPage {
                     .aria_selected(selected)
                     .track_focus(&self.tab_focus[slot].clone().tab_stop(selected))
                     .tab_index(0)
-                    .min_w_0()
-                    .p(px(NAV_SEGMENT_INSET))
+                    .flex_none()
                     .cursor_pointer()
                     .on_hover(crate::motion::hover_listener(hover_key))
                     .child(
                         div()
                             .h(px(NAV_SEGMENT_HEIGHT))
-                            .px(px(8.0))
-                            .rounded(px(5.0))
+                            .px(px(if compact { 6.0 } else { 8.0 }))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(px(6.0))
+                            .gap(px(5.0))
                             .text_size(crate::typography::text_xs())
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(crate::motion::mix(theme.text_muted, theme.text, emphasis))
+                            // Each segment hugs its label; the selected fill
+                            // crossfades between them as the section changes.
                             .bg(crate::motion::mix(
-                                theme.glass_hover().opacity(0.0),
-                                theme.glass_hover(),
-                                hover * (1.0 - covered) * 0.6,
+                                crate::motion::mix(
+                                    theme.pill_bg(),
+                                    theme.glass_hover(),
+                                    hover * (1.0 - covered) * 0.6,
+                                ),
+                                theme.pill_selected(),
+                                covered,
                             ))
+                            .when(covered > 0.5 && !theme.appearance.is_dark(), |el| {
+                                el.shadow(crate::theme::card_selected_shadows())
+                            })
+                            // Carved against the track it sits on.
+                            .map(|el| {
+                                crate::card::squircle(
+                                    el,
+                                    NAV_SEGMENT_RADIUS,
+                                    theme.pill_bg(),
+                                    None,
+                                    theme,
+                                )
+                            })
                             .child(
                                 crate::icons::icon(glyph)
-                                    .size(px(14.0))
+                                    .size(px(13.0))
                                     .flex_none()
                                     .text_color(crate::motion::mix(
                                         theme.text_muted,
@@ -2203,9 +2708,9 @@ impl PullRequestDetailPage {
                                     })),
                             ),
                     )
-                    .rounded(px(5.0))
+                    .rounded(px(NAV_SEGMENT_RADIUS))
                     .when(compact, |el| el.tip(label))
-                    .on_click(cx.listener(move |page, _, _, cx| page.select_tab(tab, cx)))
+                    .on_click(cx.listener(move |page, _, _, cx| page.select_section(tab, cx)))
                     .on_key_down(cx.listener(
                         move |page, event: &gpui::KeyDownEvent, window, cx| {
                             let next = match event.keystroke.key.as_str() {
@@ -2216,12 +2721,14 @@ impl PullRequestDetailPage {
                                 _ => return,
                             };
                             cx.stop_propagation();
-                            page.select_tab(TABS[next].0, cx);
+                            page.select_section(TABS[next].0, cx);
                             window.focus(&page.tab_focus[next], cx);
                         },
                     ))
             });
-        let tabs = div()
+        // A segmented control at the head of the toolbar: a soft track with
+        // the selected section raised on it.
+        div()
             .id("pr-detail-nav")
             .debug_selector(|| "pr-detail-nav".into())
             .role(gpui::Role::TabList)
@@ -2230,41 +2737,15 @@ impl PullRequestDetailPage {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .p(px(NAV_PADDING))
-            .rounded(px(7.0))
-            // The composer's material, so the two floating controls read as
-            // one family.
-            .border_1()
-            .border_color(theme.border_strong)
-            .bg(theme
-                .panel_bg()
-                .blend(crate::theme::wash(0.07))
-                .opacity(0.96))
-            .when(!theme.is_frost(), |el| el.shadow_lg())
+            .bg(theme.pill_bg())
+            .map(|el| crate::card::squircle(el, NAV_RADIUS, theme.panel_bg(), None, &theme))
             .flex_none()
             .child(
                 div()
-                    .relative()
-                    .grid()
-                    .grid_cols(TABS.len() as u16)
-                    .when(self.tab != Tab::Timeline, |el| el.child(thumb))
+                    .flex()
+                    .items_center()
+                    .gap(px(NAV_SEGMENT_GAP))
                     .children(segments),
-            );
-        // Concentric: the pill radius is the segment radius plus the padding.
-        let radius = 7.0;
-        div()
-            .absolute()
-            .bottom(px(16.0))
-            .left_0()
-            .right_0()
-            .px(px(16.0))
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .max_w_full()
-                    .child(crate::frost::layered(crate::frost::backdrop(
-                        radius, 8.0, tabs,
-                    ))),
             )
             .into_any_element()
     }
@@ -2430,9 +2911,60 @@ impl PullRequestDetailPage {
         )
     }
 
+    /// The section the navigation lights: Activity while the Summary is
+    /// scrolled down to its conversation.
+    fn shown_tab(&self) -> Tab {
+        if self.tab == Tab::Summary && self.activity_in_view {
+            Tab::Activity
+        } else {
+            self.tab
+        }
+    }
+
+    /// Where the Summary's conversation sits against the page's viewport,
+    /// from last frame's layout; lights Activity once it reaches the upper
+    /// part of the view.
+    fn update_activity_spy(&mut self, cx: &mut Context<Self>) {
+        // A jump in flight keeps Activity lit until it lands.
+        if self.pending_activity_jump {
+            return;
+        }
+        let in_view = self.tab == Tab::Summary
+            && match (self.activity_top, self.viewport_bounds) {
+                (Some(top), Some((view_top, view_height))) => top - view_top <= view_height * 0.35,
+                _ => false,
+            };
+        if in_view != self.activity_in_view {
+            self.activity_in_view = in_view;
+            let slot = tab_slot(self.shown_tab());
+            self.tab_slide
+                .retarget(slot, crate::motion::reduced_motion(cx), Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// Navigation's choice: Activity scrolls the Summary to the conversation,
+    /// Summary back to its top.
+    fn select_section(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        match tab {
+            Tab::Activity => self.reveal_activity(cx),
+            Tab::Summary if self.tab == Tab::Summary => {
+                self.pending_activity_jump = false;
+                self.scroll.scroll.set_offset(gpui::Point::default());
+                cx.notify();
+            }
+            tab => self.select_tab(tab, cx),
+        }
+    }
+
     fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.more_open = false;
         self.merge_menu = summary::MergeMenu::Closed;
+        // Activity is shown inside the Summary.
+        if tab == Tab::Activity {
+            self.reveal_activity(cx);
+            return;
+        }
         if self.tab == tab {
             cx.notify();
             return;
@@ -2444,14 +2976,92 @@ impl PullRequestDetailPage {
         );
         crate::markdown::render::clear_selection_surface(&self.selection_prefix);
         self.tab = tab;
+        self.activity_in_view = false;
+        self.activity_top = None;
+        self.pending_activity_jump = false;
         self.scroll.scroll.set_offset(gpui::Point::default());
         if tab == Tab::Code && self.diff.is_none() && self.diff_task.is_none() {
             self.load_diff(false, cx);
         }
-        if tab == Tab::Activity && !self.loading && !self.discussion_loaded {
+        if matches!(tab, Tab::Summary | Tab::Activity) && !self.loading && !self.discussion_loaded {
             self.load(true, cx);
         }
         cx.notify();
+    }
+
+    /// Show the conversation: it ends the Summary, just above the composer.
+    pub(super) fn reveal_activity(&mut self, cx: &mut Context<Self>) {
+        self.more_open = false;
+        self.merge_menu = summary::MergeMenu::Closed;
+        // Asking for the conversation shows it, even if it was collapsed.
+        self.feedback_collapsed = false;
+        if self.tab != Tab::Summary {
+            self.select_tab(Tab::Summary, cx);
+            // Its layout lands next frame; until then, the end of the page.
+            self.activity_top = None;
+        }
+        match (self.activity_top, self.viewport_bounds) {
+            (Some(top), Some((view_top, _))) => {
+                self.pending_activity_jump = false;
+                self.scroll_to_activity(top, view_top);
+            }
+            _ => {
+                // Finished by `measure_activity` once the Summary lays out.
+                self.pending_activity_jump = true;
+                self.scroll.scroll.scroll_to_bottom();
+            }
+        }
+        if !self.loading && !self.discussion_loaded {
+            self.load(true, cx);
+        }
+        self.activity_in_view = true;
+        self.tab_slide.retarget(
+            tab_slot(Tab::Activity),
+            crate::motion::reduced_motion(cx),
+            Instant::now(),
+        );
+        cx.notify();
+    }
+
+    /// Scroll so the conversation's heading sits just under the page's top.
+    fn scroll_to_activity(&self, top: f32, view_top: f32) {
+        let offset = self.scroll.scroll.offset();
+        self.scroll.scroll.set_offset(gpui::point(
+            offset.x,
+            (offset.y - px(top - view_top - 8.0)).min(px(0.0)),
+        ));
+    }
+
+    /// Note where the Summary's conversation starts, in window coordinates.
+    /// A pending Activity jump completes here, once the position is known.
+    pub(super) fn measure_activity(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = cx.weak_entity();
+        gpui::canvas(
+            move |bounds, window, cx| {
+                let top = f32::from(bounds.origin.y);
+                window.defer(cx, move |_, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        if page.activity_top.is_none_or(|old| (old - top).abs() > 0.5) {
+                            page.activity_top = Some(top);
+                            page.update_activity_spy(cx);
+                        }
+                        if page.pending_activity_jump
+                            && page.tab == Tab::Summary
+                            && let Some((view_top, _)) = page.viewport_bounds
+                        {
+                            page.pending_activity_jump = false;
+                            page.scroll_to_activity(top, view_top);
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size(px(1.0))
     }
 
     fn select_commit(&mut self, oid: Option<String>, cx: &mut Context<Self>) {
@@ -2656,39 +3266,6 @@ pub(crate) fn fixture_seed_cache(cache: &Rc<RefCell<PullRequestCache>>) -> Strin
     url
 }
 
-/// Seed one offline pull request for the Zapper panel fixture: `ready`
-/// (approved, green), `blocked` (a failing check and conflicts) or `draft`.
-/// Nothing is fetched or written; the URL points at a fixture repository.
-/// Cache loaded details for `url` in GitHub `state` (`OPEN`, `MERGED`), so a
-/// test's page opens on them without an engine.
-#[cfg(test)]
-pub(crate) fn test_seed_pull_request(
-    cache: &Rc<RefCell<PullRequestCache>>,
-    target: Option<String>,
-    url: &str,
-    state: &str,
-) {
-    let detail = ChangeRequestDetail {
-        title: "Rename it".into(),
-        body: "Body".into(),
-        url: url.into(),
-        number: 315,
-        state: state.into(),
-        ..Default::default()
-    };
-    let snapshot = DetailSnapshot {
-        discussion_loaded: true,
-        body: super::pull_request_media::parse_description(&detail.body),
-        activity: Vec::new(),
-        detail,
-        fetched: Instant::now(),
-        detail_fetched: Some(Instant::now()),
-        diff: None,
-        diff_refresh_owed: false,
-    };
-    cache.borrow_mut().put(target, url.into(), snapshot);
-}
-
 #[cfg(feature = "appshots-fixture")]
 pub(crate) fn fixture_seed_zapper_pull_request(
     cache: &Rc<RefCell<PullRequestCache>>,
@@ -2829,10 +3406,83 @@ impl PullRequestDetailPage {
             self.checks_expanded = true;
         }
         match variant {
-            "summary-merge" => self.merge_menu = summary::MergeMenu::Now,
+            "summary-merge"
+            | "summary-merge-unknown"
+            | "summary-merge-blocked"
+            | "summary-merge-armed" => self.merge_menu = summary::MergeMenu::Now,
             "summary-merge-auto" => self.merge_menu = summary::MergeMenu::WhenReady,
             "summary-more" => self.more_open = true,
             _ => {}
+        }
+        // The seeded pull request is ready; these show the menu's other states.
+        if let Some(detail) = self.detail.as_mut() {
+            if variant == "summary-stack" {
+                let entry = |number: u64, title: &str, head: &str, base: &str| {
+                    zuse_protocol::ChangeRequestStackEntry {
+                        number,
+                        title: title.into(),
+                        url: format!("https://github.com/acme/fieldnotes/pull/{number}"),
+                        head_ref_name: head.into(),
+                        base_ref_name: base.into(),
+                        is_draft: number == 2945,
+                    }
+                };
+                detail.stack = vec![
+                    entry(
+                        2945,
+                        "Show signing progress in the handoff sheet",
+                        "swarajbachu/signing-progress",
+                        &detail.head_ref_name,
+                    ),
+                    entry(
+                        detail.number,
+                        &detail.title.clone(),
+                        &detail.head_ref_name.clone(),
+                        "swarajbachu/tax-form-base",
+                    ),
+                    entry(
+                        2940,
+                        "Split the tax form into steps",
+                        "swarajbachu/tax-form-base",
+                        &detail.base_ref_name.clone(),
+                    ),
+                ];
+            }
+            match variant {
+                "summary-merge-unknown" => {
+                    detail.mergeable = "UNKNOWN".into();
+                    for check in &mut detail.status_check_rollup {
+                        check.status = "COMPLETED".into();
+                        check.conclusion = "SUCCESS".into();
+                        if !check.state.is_empty() {
+                            check.state = "SUCCESS".into();
+                        }
+                    }
+                    detail.ci =
+                        zuse_protocol::change_request_assessment::ChangeRequestCi::from_checks(
+                            &detail.status_check_rollup,
+                        );
+                }
+                "summary-merge-blocked" | "summary-merge-auto" | "summary-merge-armed" => {
+                    for check in &mut detail.status_check_rollup {
+                        check.status = "IN_PROGRESS".into();
+                        check.conclusion = String::new();
+                        if !check.state.is_empty() {
+                            check.state = "PENDING".into();
+                        }
+                    }
+                    detail.ci =
+                        zuse_protocol::change_request_assessment::ChangeRequestCi::from_checks(
+                            &detail.status_check_rollup,
+                        );
+                    if variant == "summary-merge-armed" {
+                        detail.auto_merge_request = Some(zuse_protocol::ChangeRequestAutoMerge {
+                            merge_method: "SQUASH".into(),
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
         if variant == "code-open" {
             if let Some(path) = self
@@ -2858,6 +3508,28 @@ impl PullRequestDetailPage {
         self.select_tab(TABS[index.min(TABS.len() - 1)].0, cx);
     }
 
+    /// Click a Zuse Review finding, as its row in the Overview does.
+    pub fn fixture_open_finding(
+        &mut self,
+        path: &str,
+        start: u32,
+        end: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let finding = crate::code_reviews::OpenFinding {
+            path: path.to_owned(),
+            start,
+            end,
+            side: zuse_protocol::code_review::FindingSide::New,
+        };
+        self.open_finding(&finding, cx);
+    }
+
+    pub fn fixture_scroll_summary(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.scroll.scroll.set_offset(gpui::point(px(0.0), px(-y)));
+        cx.notify();
+    }
+
     pub fn fixture_select_file(&mut self, index: usize, cx: &mut Context<Self>) {
         self.select_code_file(index, cx);
     }
@@ -2867,6 +3539,22 @@ impl PullRequestDetailPage {
         self.review.list.scroll_by(px(distance));
         self.review.jumped = None;
         cx.notify();
+    }
+
+    /// Scroll the page (not the diff) this far down from the top.
+    pub fn fixture_scroll_page(&mut self, distance: f32, cx: &mut Context<Self>) {
+        self.scroll
+            .scroll
+            .set_offset(gpui::point(px(0.0), px(-distance)));
+        cx.notify();
+    }
+
+    /// Type into the comment box as if from the keyboard, e.g. "@" to open
+    /// the mention suggestions.
+    pub fn fixture_type_comment(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.comment_input
+            .update(cx, |input, cx| input.set_text(text, cx));
+        self.comment_event(&crate::composer::ComposerInputEvent::Edited, cx);
     }
 }
 
@@ -2983,6 +3671,8 @@ fn rich_text(
             }),
             copied_ix: None,
         }),
+        // Checklists read as checkboxes; they change on GitHub, not here.
+        tasks: Some(crate::markdown::render::TaskUi { toggle: None }),
         ..crate::markdown::render::RenderOptions::settled(key.into())
     };
     div()
@@ -2997,28 +3687,104 @@ fn rich_text(
         .into_any_element()
 }
 
-fn inline_thread(
-    detail: &ChangeRequestDetail,
-    index: usize,
-) -> Option<&zuse_protocol::ChangeRequestReviewThread> {
-    let mut index = index.checked_sub(detail.comments.len() + detail.reviews.len())?;
-    for thread in detail.review_threads.iter().flatten() {
-        if index < thread.comments.len() {
-            return Some(thread);
-        }
-        index -= thread.comments.len();
+/// One top-level item in Activity.
+enum ActivityEntry {
+    /// A comment or review by its activity index.
+    Message(usize),
+    /// A review and the inline threads it posted.
+    Review(usize, Vec<usize>),
+    /// An inline thread no review claims.
+    Thread(usize),
+}
+
+fn activity_time_of(comment: &zuse_protocol::ChangeRequestComment) -> &str {
+    if comment.created_at.is_empty() {
+        &comment.submitted_at
+    } else {
+        &comment.created_at
     }
-    None
+}
+
+/// Activity in time order: comments, reviews with the inline threads they
+/// posted, and threads no review claims. GitHub doesn't link a thread to
+/// its review here, so a thread joins its author's review submitted closest
+/// to it, within ten minutes. Empty reply reviews (GitHub files one per
+/// thread reply) add nothing and are left out.
+fn activity_entries(detail: &ChangeRequestDetail) -> Vec<ActivityEntry> {
+    let parse = |time: &str| chrono::DateTime::parse_from_rfc3339(time).ok();
+    let comments = detail.comments.len();
+    let mut claimed: Vec<Vec<usize>> = vec![Vec::new(); detail.reviews.len()];
+    let mut loose = Vec::new();
+    for (thread_ix, thread) in detail.review_threads.iter().flatten().enumerate() {
+        let Some(root) = thread.comments.first() else {
+            continue;
+        };
+        let at = parse(activity_time_of(root));
+        let review = detail
+            .reviews
+            .iter()
+            .enumerate()
+            .filter(|(_, review)| review.author.login == root.author.login)
+            .filter_map(|(ix, review)| {
+                let gap = (parse(activity_time_of(review))? - at?).num_seconds().abs();
+                (gap <= 600).then_some((ix, gap))
+            })
+            .min_by_key(|(_, gap)| *gap);
+        match review {
+            Some((ix, _)) => claimed[ix].push(thread_ix),
+            None => loose.push(thread_ix),
+        }
+    }
+    let mut entries: Vec<(&str, ActivityEntry)> = Vec::new();
+    for (ix, comment) in detail.comments.iter().enumerate() {
+        entries.push((activity_time_of(comment), ActivityEntry::Message(ix)));
+    }
+    for (ix, (review, threads)) in detail.reviews.iter().zip(claimed).enumerate() {
+        let empty_reply = review.body.trim().is_empty()
+            && threads.is_empty()
+            && (review.state.is_empty() || review.state.eq_ignore_ascii_case("COMMENTED"));
+        if !empty_reply {
+            entries.push((
+                activity_time_of(review),
+                ActivityEntry::Review(comments + ix, threads),
+            ));
+        }
+    }
+    for thread_ix in loose {
+        if let Some(root) = detail
+            .review_threads
+            .iter()
+            .flatten()
+            .nth(thread_ix)
+            .and_then(|thread| thread.comments.first())
+        {
+            entries.push((activity_time_of(root), ActivityEntry::Thread(thread_ix)));
+        }
+    }
+    // RFC 3339 times sort as text.
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// The activity index of a thread's first comment.
+fn thread_base(detail: &ChangeRequestDetail, thread_ix: usize) -> usize {
+    detail.comments.len()
+        + detail.reviews.len()
+        + detail
+            .review_threads
+            .iter()
+            .flatten()
+            .take(thread_ix)
+            .map(|thread| thread.comments.len())
+            .sum::<usize>()
 }
 
 /// `path:line`, or `path:first-last` for a comment on several lines.
 fn thread_location(thread: &zuse_protocol::ChangeRequestReviewThread) -> String {
-    let end = thread.line.or(thread.original_line);
-    let start = thread.start_line.or(thread.original_start_line);
-    match (start, end) {
-        (Some(start), Some(end)) if start != end => format!("{}:{start}-{end}", thread.path),
-        (_, Some(end)) => format!("{}:{end}", thread.path),
-        _ => thread.path.clone(),
+    match placement::thread_lines(thread) {
+        Some((start, end)) if start != end => format!("{}:{start}-{end}", thread.path),
+        Some((_, end)) => format!("{}:{end}", thread.path),
+        None => thread.path.clone(),
     }
 }
 
@@ -3057,13 +3823,12 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
             | "pr-review-open"
             | "pr-comment-open"
             | "pr-edit-details"
-            | "pr-edit-title"
     );
     let glyph = match id {
         "pr-split" => Some(crate::icons::SPLIT_COLUMNS),
         "pr-fold-all" => Some(crate::icons::FOLD_VERTICAL),
-        "pr-more" => Some(crate::icons::LIST),
-        "pr-edit-details" | "pr-edit-title" => Some(crate::icons::PEN),
+        "pr-more" => Some(crate::icons::MORE_HORIZONTAL),
+        "pr-edit-details" => Some(crate::icons::PEN),
         "pr-copy-patch" | "pr-copy-path" => Some(crate::icons::COPY),
         "pr-retry" | "pr-retry-diff" => Some(crate::icons::REFRESH),
         "pr-open-github" | "pr-review-open" | "pr-comment-open" => {
@@ -3097,7 +3862,7 @@ fn action(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Statefu
         })
         .children(glyph.map(|glyph| {
             crate::icons::icon(glyph)
-                .size(px(14.0))
+                .size(px(13.0))
                 .text_color(theme.text_muted)
         }))
         .when(!icon_only, |el| el.child(label))
@@ -3182,7 +3947,7 @@ fn status_chip(raw: &str, theme: &Theme) -> AnyElement {
         .text_color(match tone {
             StatusTone::Neutral => theme.text_muted,
             StatusTone::Positive => theme.success,
-            StatusTone::Warning => theme.warning,
+            StatusTone::Warning => theme.text,
             StatusTone::Negative => theme.danger,
             StatusTone::Merged => theme.code_text,
         })
@@ -3213,29 +3978,74 @@ impl Render for PullRequestDetailPage {
                 .detail
                 .as_ref()
                 .is_some_and(|detail| detail.activity_comments().next().is_none());
+        if self.tab == Tab::Summary && self.detail.is_some() {
+            if self.zuse_review.is_none() {
+                let review = cx.new(|cx| {
+                    crate::code_reviews::PullRequestReview::new(
+                        self.state.clone(),
+                        self.url.clone(),
+                        self.target.clone(),
+                        cx,
+                    )
+                });
+                // A posted review lands on GitHub; reload so Feedback and checks show it.
+                cx.subscribe(
+                    &review,
+                    |page, _, _: &crate::code_reviews::ReviewPosted, cx| page.refresh(cx),
+                )
+                .detach();
+                cx.subscribe(
+                    &review,
+                    |page, _, finding: &crate::code_reviews::OpenFinding, cx| {
+                        page.open_finding(finding, cx)
+                    },
+                )
+                .detach();
+                self.zuse_review = Some(review);
+            }
+            if let Some(review) = &self.zuse_review {
+                let head = self.detail.as_ref().map(|d| d.head_ref_oid.clone());
+                // The engine names each thread's finding; resolved threads resolve it here.
+                let resolved: std::collections::HashSet<String> = self
+                    .detail
+                    .iter()
+                    .flat_map(|d| d.review_threads.iter().flatten())
+                    .filter(|t| t.is_resolved)
+                    .filter_map(|t| t.zuse_finding.clone())
+                    .collect();
+                review.update(cx, |review, cx| {
+                    if review.head != head || review.resolved != resolved {
+                        review.head = head;
+                        review.resolved = resolved;
+                        cx.notify();
+                    }
+                });
+            }
+        }
+        // Comments can be left from the overview as well as the thread. The
+        // composer ends the page and scrolls with it; only the section bar
+        // floats.
+        let mut composer = matches!(self.tab, Tab::Summary | Tab::Activity)
+            .then(|| self.comment_composer(&theme, cx));
         let content = {
             let mut column = widgets::page_column()
                 .id("pr-content-column")
                 .debug_selector(|| "pr-content-column".into())
-                .max_w(px(DETAIL_COLUMN_MAX))
+                .max_w(px(self.content_column_max().unwrap_or(DETAIL_COLUMN_MAX)))
                 .px(px(if narrow { NARROW_PAD_X } else { DETAIL_PAD_X }))
                 .when(empty_activity, |el| el.min_h_full())
                 .when(self.tab == Tab::Code, |el| {
                     el.max_w_full().px_0().h_full().min_h_0()
                 })
+                // Air below the header's hairline.
                 .pt(px(match self.tab {
                     Tab::Code => 0.0,
-                    Tab::Activity => 8.0,
-                    Tab::Timeline => 8.0,
-                    Tab::Summary => 2.0,
+                    Tab::Activity | Tab::Timeline | Tab::Summary => 16.0,
                 }))
                 .pb(px(match self.tab {
-                    // The comment dock sits below the scroll, not over it.
-                    Tab::Activity => 32.0,
-                    Tab::Timeline => NAV_CLEARANCE,
-                    // The workspace reserves its own room for the navigation.
+                    Tab::Activity | Tab::Summary | Tab::Timeline => PAGE_END_PAD,
+                    // The diff's last row reserves its own room.
                     Tab::Code => 0.0,
-                    Tab::Summary => 76.0,
                 }))
                 .text_size(crate::typography::text_sm())
                 .text_color(theme.text);
@@ -3253,6 +4063,7 @@ impl Render for PullRequestDetailPage {
                 column = column.child(widgets::error_strip(&theme, notice.clone()));
             }
             if let Some(detail) = &self.detail {
+                column = column.children(self.merge_comment_recovery(detail, &theme, cx));
                 column = column.when(self.tab == Tab::Activity, |column| {
                     column.child(
                         summary::detail_header(self.header_facts(detail), &theme, cx)
@@ -3261,10 +4072,11 @@ impl Render for PullRequestDetailPage {
                 });
                 match self.tab {
                     Tab::Summary => {
-                        if self.edit_mode == Some(EditMode::Reviewers) {
-                            column = column.children(self.editor(&theme, cx));
-                        }
-                        column = column.child(self.summary_body(detail, &theme, window, cx));
+                        // Reviewers are asked from the status card's menu.
+                        // The composer ends the reading column.
+                        let composer = composer.take();
+                        column =
+                            column.child(self.summary_body(detail, &theme, composer, window, cx));
                     }
                     Tab::Code => {
                         if let Some(oid) = &self.selected_commit {
@@ -3304,210 +4116,27 @@ impl Render for PullRequestDetailPage {
                         column = column.child(self.timeline_body(detail, &theme, cx));
                     }
                     Tab::Activity => {
-                        let mut activity: Vec<_> = detail.activity_comments().enumerate().collect();
-                        activity.sort_by_key(|(_, comment)| {
-                            if comment.created_at.is_empty() {
-                                &comment.submitted_at
-                            } else {
-                                &comment.created_at
-                            }
-                        });
-                        let mut thread = div().id("pr-activity-thread").debug_selector(|| "pr-activity-thread".into()).mt(px(24.0))
-                            // Authors line up with the title and metadata above;
-                            // your own replies stay flush with the composer.
-                            .pl(px(8.0))
-                            .flex()
-                            .flex_col()
-                            .when(detail.review_threads.is_none() && !activity.is_empty(), |thread| thread.child(
-                                div().mb(px(16.0)).text_color(theme.text_muted)
-                                    .child(tr(cx, msg::native::inline_review_threads_are_unavailable_refresh_or_open_this_pull_request_on_githu_857cf31e))));
-                        if activity.is_empty() {
-                            thread = thread
-                                .pl_0()
-                                .flex_1()
-                                .flex_shrink_0()
-                                .min_h(px(160.0))
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                div()
-                                    .id("pr-activity-empty")
-                                    .debug_selector(|| "pr-activity-empty".into())
-                                    .w_full()
-                                    .max_w(px(320.0))
-                                    .flex_none()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .text_center()
-                                    .child(
-                                        div().mb(px(Theme::SPACE_LG)).child(
-                                            crate::icons::icon(crate::icons::CHAT_ROUND_LINE)
-                                                .size(px(24.0))
-                                                .text_color(theme.text_muted),
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .text_size(crate::typography::text_lg())
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .child(if detail.review_threads.is_some() { "No activity yet" } else { "No conversation yet" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .mt(px(6.0))
-                                            .text_color(theme.text_muted)
-                                            .child(if detail.review_threads.is_some() { ("Comments and reviews will appear here. Start the conversation below.").to_string() } else { crate::localization::text("native-inline_review_threads_are_unavailable_refresh_or_open_this_pull_request_on_githu_857cf31e", cx) }),
-                                    ),
-                            );
-                        }
-                        for (index, comment) in activity {
-                            thread = thread.child(
-                                div().w_full().flex().mb(px(14.0)).child(
-                                    div()
-                                        .id(SharedString::from(format!("pr-message-{index}")))
-                                        .debug_selector(move || format!("pr-message-{index}"))
-                                        .min_w_0()
-                                        .w_full()
-                                        .px(px(12.0))
-                                        .py(px(10.0))
-                                        .rounded(px(6.0))
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .bg(theme.panel_bg().blend(crate::theme::wash(0.025)))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(6.0))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .child(super::pull_request_media::avatar_with_url(
-                                                    &comment.author.login,
-                                                    comment.author.avatar_url.as_deref(),
-                                                    format!("pr-actor-{index}").into(),
-                                                    20.0,
-                                                    &theme,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                                        .child(
-                                                            if comment.author.login.is_empty() {
-                                                                "Deleted account".to_owned()
-                                                            } else {
-                                                                comment.author.login.clone()
-                                                            },
-                                                        ),
-                                                )
-                                                .when(
-                                                    !comment.state.is_empty()
-                                                        && !comment
-                                                            .state
-                                                            .eq_ignore_ascii_case("COMMENTED"),
-                                                    |el| {
-                                                        el.child(status_chip(
-                                                            &comment.state,
-                                                            &theme,
-                                                        ))
-                                                    },
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(crate::typography::text_xs())
-                                                        .text_color(theme.text_muted)
-                                                        .child(activity_time(
-                                                            if comment.created_at.is_empty() {
-                                                                &comment.submitted_at
-                                                            } else {
-                                                                &comment.created_at
-                                                            },
-                                                        )),
-                                                )
-                                                .child(div().flex_1())
-                                                .child({
-                                                    let id = comment.id.clone();
-                                                    action("pr-comment-add", "Add to chat", &theme)
-                                                        .on_click(cx.listener(
-                                                            move |page, _, window, cx| {
-                                                                if let Some(context) = page
-                                                                    .feedback_context(index, &id)
-                                                                {
-                                                                    window.dispatch_action(
-                                                                        Box::new(
-                                                                            AddPullRequestContext(
-                                                                                context,
-                                                                            ),
-                                                                        ),
-                                                                        cx,
-                                                                    );
-                                                                }
-                                                            },
-                                                        ))
-                                                })
-                                                .when(!comment.url.is_empty(), |el| {
-                                                    let link = comment.url.clone();
-                                                    el.child(
-                                                        action(
-                                                            "pr-comment-open",
-                                                            "Open on GitHub",
-                                                            &theme,
-                                                        )
-                                                        .on_click(move |_, _, cx| {
-                                                            cx.open_url(&link)
-                                                        }),
-                                                    )
-                                                }),
-                                        )
-                                        .children(inline_thread(detail, index).map(|review| {
-                                            self.inline_context(review, comment, index, &theme, cx)
-                                        }))
-                                        .children(self.activity_bodies.get(index).map(|body| {
-                                            div().child(rich_text(
-                                                body,
-                                                format!(
-                                                    "{}activity-{index}",
-                                                    self.selection_prefix
-                                                ),
-                                                &self.url,
-                                                &theme,
-                                                window,
-                                                self.diagrams.clone(),
-                                                cx.weak_entity(),
-                                                false,
-                                            ))
-                                        })),
-                                ),
-                            );
-                        }
-                        column = column.child(thread);
+                        column = column.child(self.activity_body(detail, &theme, window, cx));
                     }
                 }
             } else if self.loading {
                 // The loaded layout with placeholders, so nothing shifts when
-                // the pull request arrives. The board's row supplies the header.
-                if self.tab != Tab::Code {
+                // the pull request arrives. The board's row supplies the header;
+                // the Summary's skeleton draws its own, in the loaded shape.
+                if !matches!(self.tab, Tab::Code | Tab::Summary) {
                     column = column.child(match &self.preview {
                         Some(preview) => summary::detail_header(
                             summary::HeaderFacts {
                                 title: preview.title.clone(),
-                                title_reserve: self.title_reserve(
-                                    &format!("{:?}", preview.state),
-                                    preview.is_draft,
-                                ),
+                                reference: Some(summary::short_reference(
+                                    &self.url,
+                                    preview.number,
+                                )),
                                 author: preview.author.login.clone(),
                                 author_avatar_url: preview.author.avatar_url.clone(),
-                                age: Some(format!(
-                                    "updated {}",
-                                    crate::pull_requests::relative_time(
-                                        preview.updated_at,
-                                        chrono::Utc::now()
-                                    )
+                                age: Some(crate::pull_requests::short_relative_time(
+                                    preview.updated_at,
+                                    chrono::Utc::now(),
                                 )),
                                 checkout: None,
                                 refs: None,
@@ -3551,11 +4180,15 @@ impl Render for PullRequestDetailPage {
                     Tab::Code => {
                         crate::pull_request_skeleton::diff(false, cx.entity_id(), &theme, cx)
                     }
-                    Tab::Summary => {
-                        crate::pull_request_skeleton::summary(cx.entity_id(), &theme, cx)
-                    }
+                    Tab::Summary => crate::pull_request_skeleton::summary(
+                        self.preview.as_ref().map(|preview| preview.title.clone()),
+                        cx.entity_id(),
+                        &theme,
+                        cx,
+                    ),
                 });
             }
+            column = column.children(composer);
             let scroll = self.scroll.scroll.clone();
             let rail = crate::popover::rail(self, "pr-detail-scrollbar", &theme, cx);
             div()
@@ -3563,6 +4196,29 @@ impl Render for PullRequestDetailPage {
                 .flex_1()
                 .min_h_0()
                 .relative()
+                // The viewport the Summary's conversation is spied against.
+                .child({
+                    let page = cx.weak_entity();
+                    gpui::canvas(
+                        move |bounds, window, cx| {
+                            let view = (f32::from(bounds.origin.y), f32::from(bounds.size.height));
+                            window.defer(cx, move |_, cx| {
+                                let _ = page.update(cx, |page, cx| {
+                                    let changed = page.viewport_bounds.is_none_or(|old| {
+                                        (old.0 - view.0).abs() > 0.5 || (old.1 - view.1).abs() > 0.5
+                                    });
+                                    if changed {
+                                        page.viewport_bounds = Some(view);
+                                        page.update_activity_spy(cx);
+                                    }
+                                });
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                })
                 // Selecting text here leaves no input focused. Take focus on
                 // press so Cmd/Ctrl+C reaches the copy below; the comment
                 // composer is a sibling and keeps its own copy.
@@ -3607,11 +4263,9 @@ impl Render for PullRequestDetailPage {
                 .when(self.tab != Tab::Code, |el| el.children(rail))
                 .into_any_element()
         };
-        let navigation = self.navigation(&theme, cx);
         if self.tab_slide.animating_at(Instant::now()) {
             window.request_animation_frame();
         }
-        let composer = (self.tab == Tab::Activity).then(|| self.comment_composer(&theme, cx));
         // The pane sizes the page; layouts that depend on it read last
         // frame's width, like the Code tab's file tree.
         let measure = {
@@ -3653,22 +4307,7 @@ impl Render for PullRequestDetailPage {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(content)
-                    .children(composer)
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(88.0))
-                            .bg(gpui::linear_gradient(
-                                180.0,
-                                gpui::linear_color_stop(theme.panel_bg().opacity(0.0), 0.0),
-                                gpui::linear_color_stop(theme.panel_bg(), 1.0),
-                            )),
-                    )
-                    .child(navigation),
+                    .child(content),
             );
         self.ensure_diagram_worker(cx);
         if let Some(preview) = &self.image_preview {
@@ -3745,395 +4384,6 @@ mod tests {
             diff: None,
             diff_refresh_owed: false,
         }
-    }
-
-    #[gpui::test]
-    fn reopened_code_tab_restarts_its_diff_when_the_new_computer_connects(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let started = Arc::new(AtomicBool::new(false));
-        let old = ScriptedRpc::new({
-            let started = started.clone();
-            move |method, _| {
-                let started = started.clone();
-                async move {
-                    if method == methods::GET_CHANGE_REQUEST_DIFF {
-                        started.store(true, Ordering::SeqCst);
-                        futures::future::pending().await
-                    } else {
-                        Err(zuse_rpc::RpcError::UnknownMethod(method))
-                    }
-                }
-            }
-        });
-        let new = ScriptedRpc::new(|method, _| async move {
-            if method == methods::GET_CHANGE_REQUEST_DIFF {
-                zuse_rpc::RpcReply::value(&"new patch")
-            } else {
-                Err(zuse_rpc::RpcError::UnknownMethod(method))
-            }
-        });
-        let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-        let url = "https://github.com/example/project/pull/1";
-        cache
-            .borrow_mut()
-            .put(None, url.into(), snapshot("Reopened PR"));
-        let (page, cx) = cx.add_window_view(|window, cx| {
-            PullRequestDetailPage::new(
-                fixture::state(cx, Some(old.client())),
-                url.into(),
-                None,
-                cache.clone(),
-                None,
-                window,
-                cx,
-            )
-        });
-        page.update(cx, |page, cx| {
-            page.set_active(true, cx);
-            page.comment_input
-                .update(cx, |input, cx| input.set_text("Keep this draft", cx));
-            page.select_tab(Tab::Code, cx);
-        });
-        old.settle(cx, &runtime, |_| started.load(Ordering::SeqCst));
-        let state = cx.update(|_, cx| fixture::state(cx, None));
-        page.update(cx, |page, cx| page.rebind_state(state.clone(), cx));
-        state.update(cx, |state, cx| {
-            state.set_test_engine(crate::state::EngineHandle::from_test_client(new.client()));
-            cx.notify();
-        });
-        new.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| page.diff.is_some())
-        });
-        page.read_with(cx, |page, cx| {
-            assert_eq!(page.diff.as_ref().unwrap().patch, "new patch");
-            assert_eq!(page.comment_input.read(cx).text(), "Keep this draft");
-        });
-    }
-
-    #[gpui::test]
-    fn pull_request_selection_tracks_repaint_and_clears_on_leaving(cx: &mut gpui::TestAppContext) {
-        use crate::markdown::{render, selection};
-        let _selection = selection::test_state_lock();
-        fixture::init(cx);
-        let (page, cx) = cx.add_window_view(|window, cx| {
-            let state = fixture::state(cx, None);
-            let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-            let mut cached = snapshot("Selection");
-            cached.detail.body =
-                "First paragraph for selection.\n\nSecond paragraph stays separate.".into();
-            cached.body = crate::markdown::parse_full(&cached.detail.body);
-            let url = "https://github.com/a/b/pull/1";
-            cache.borrow_mut().put(None, url.into(), cached);
-            PullRequestDetailPage::new(state, url.into(), None, cache, None, window, cx)
-        });
-        cx.simulate_resize(gpui::size(px(900.0), px(1400.0)));
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear();
-        });
-        let prefix = page.read_with(cx, |page, _| page.selection_prefix.clone());
-        let key = format!("{prefix}description-block-0:0");
-        assert_eq!(render::selection_test_entry_count(&prefix), 2);
-        // Layout changes and extra paints must replace, not accumulate,
-        // geometry. Click + zero-distance move must remain an empty selection.
-        cx.simulate_resize(gpui::size(px(760.0), px(1400.0)));
-        for _ in 0..3 {
-            cx.update(|window, cx| {
-                window.refresh();
-                window.draw(cx).clear();
-            });
-        }
-        assert_eq!(render::selection_test_entry_count(&prefix), 2);
-        let position = render::selection_test_bounds(&key).origin + gpui::point(px(8.0), px(8.0));
-        cx.simulate_event(gpui::MouseDownEvent {
-            button: gpui::MouseButton::Left,
-            position,
-            click_count: 1,
-            ..Default::default()
-        });
-        cx.simulate_event(gpui::MouseMoveEvent {
-            position,
-            pressed_button: Some(gpui::MouseButton::Left),
-            ..Default::default()
-        });
-        assert!(selection::selected_text().is_none_or(|text| text.is_empty()));
-        selection::end_active_drag();
-        selection::begin_with_span(&key, "First paragraph", 0..5);
-        // Clicking the text focused the reading area, so Cmd+C copies it.
-        assert!(
-            cx.update(|window, cx| page.read(cx).content_focus.is_focused(window)),
-            "pressing the text focuses the reading area"
-        );
-        cx.simulate_keystrokes("cmd-c");
-        assert_eq!(
-            cx.read_from_clipboard()
-                .and_then(|item| item.text())
-                .as_deref(),
-            Some("First")
-        );
-        page.update(cx, |page, cx| page.select_tab(Tab::Activity, cx));
-        assert!(selection::selected_text().is_none());
-        assert_eq!(render::selection_test_entry_count(&prefix), 0);
-        // A different PR instance has a disjoint namespace, including when
-        // both pages coexist during navigation.
-        let other = cx.update(|window, cx| {
-            cx.new(|cx| {
-                PullRequestDetailPage::new(
-                    fixture::state(cx, None),
-                    "https://github.com/a/b/pull/2".into(),
-                    None,
-                    Default::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-        });
-        let other_prefix = other.read_with(cx, |page, _| page.selection_prefix.clone());
-        assert_ne!(prefix, other_prefix);
-        let other_key = format!("{other_prefix}description:0");
-        selection::begin_with_span(&other_key, "Other PR", 0..5);
-        drop(other);
-        cx.update(|_, _| {}); // GPUI releases dropped entities after an update.
-        cx.run_until_parked();
-        assert!(
-            selection::selected_text().is_none(),
-            "releasing the view clears its selection"
-        );
-    }
-
-    #[test]
-    fn pull_request_cache_is_bounded_and_separates_devices() {
-        let mut cache = PullRequestCache::default();
-        cache.put(None, "same".into(), snapshot("Local"));
-        cache.put(Some("remote".into()), "same".into(), snapshot("Remote"));
-        assert_eq!(cache.get(&None, "same").unwrap().detail.title, "Local");
-        assert_eq!(
-            cache
-                .get(&Some("remote".into()), "same")
-                .unwrap()
-                .detail
-                .title,
-            "Remote"
-        );
-        for index in 0..12 {
-            cache.put(None, format!("url-{index}"), snapshot("PR"));
-        }
-        assert_eq!(cache.entries.len(), 12);
-        assert!(cache.get(&None, "same").is_none());
-        cache.get(&None, "url-0");
-        cache.put(None, "new".into(), snapshot("New"));
-        assert!(cache.get(&None, "url-0").is_some());
-        assert!(cache.get(&None, "url-1").is_none());
-    }
-
-    #[gpui::test]
-    fn pull_request_reopening_uses_cached_content_without_a_network_request(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        fixture::init(cx);
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let state = fixture::state(cx, None);
-            let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-            let url = "https://github.com/a/b/pull/1";
-            let diff = ParsedDiff::new(
-                "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n".into(),
-            );
-            let reused = diff.clone();
-            let mut cached = snapshot("Already loaded");
-            cached.diff = Some(diff);
-            cached.fetched = Instant::now() - Duration::from_secs(3600);
-            cache.borrow_mut().put(None, url.into(), cached);
-            let page = PullRequestDetailPage::new(state, url.into(), None, cache, None, window, cx);
-            // No engine exists in this fixture. Attempting a fetch would set an error.
-            assert!(!page.loading && page.error.is_none());
-            assert_eq!(page.detail.as_ref().unwrap().title, "Already loaded");
-            assert_eq!(page.activity_bodies.len(), 1);
-            assert!(
-                Arc::ptr_eq(page.diff.as_ref().unwrap(), &reused),
-                "cached diff rows are reused without parsing or copying"
-            );
-            page
-        });
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn pull_request_shown_again_reloads_only_stale_details(cx: &mut gpui::TestAppContext) {
-        fixture::init(cx);
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let state = fixture::state(cx, None);
-            let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-            let url = "https://github.com/a/b/pull/1";
-            cache
-                .borrow_mut()
-                .put(None, url.into(), snapshot("Already loaded"));
-            let mut page =
-                PullRequestDetailPage::new(state, url.into(), None, cache, None, window, cx);
-            page.refresh_if_stale(cx);
-            assert!(page.error.is_none(), "fresh details are not reloaded");
-            page.detail_fetched = Some(Instant::now() - REOPEN_REFRESH);
-            let mut watched = snapshot("Already loaded");
-            watched.detail_fetched = page.detail_fetched;
-            page.accept_snapshot(Ok(watched), cx);
-            assert!(page.fetched.unwrap().elapsed() < REOPEN_REFRESH);
-            page.refresh_if_stale(cx);
-            // No engine exists in this fixture, so the attempted read reports it.
-            assert!(page.error.is_some(), "stale details are reloaded");
-            assert_eq!(page.detail.as_ref().unwrap().title, "Already loaded");
-            page
-        });
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn pull_request_activity_renders_inline_feedback_and_replies(cx: &mut gpui::TestAppContext) {
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let rpc = ScriptedRpc::new(|method, _| async move {
-            assert_eq!(method, methods::GET_CHANGE_REQUEST);
-            zuse_rpc::RpcReply::value(&ChangeRequestDetail {
-                number: 1,
-                title: "Inline review".into(),
-                review_decision: "CHANGES_REQUESTED".into(),
-                review_threads: Some(vec![zuse_protocol::ChangeRequestReviewThread {
-                    path: "src/lib.rs".into(),
-                    line: Some(12),
-                    comments: vec![
-                        zuse_protocol::ChangeRequestComment {
-                            id: "first".into(),
-                            body: "Preserve newer drafts".into(),
-                            ..Default::default()
-                        },
-                        zuse_protocol::ChangeRequestComment {
-                            id: "reply".into(),
-                            body: "Covered by the reopen test".into(),
-                            reply_to: Some(zuse_protocol::ChangeRequestCommentReference {
-                                id: "first".into(),
-                            }),
-                            ..Default::default()
-                        },
-                    ],
-                    ..Default::default()
-                }]),
-                ..Default::default()
-            })
-        });
-        let (page, cx) = cx.add_window_view(|window, cx| {
-            let state = fixture::state(cx, Some(rpc.client()));
-            PullRequestDetailPage::new(
-                state,
-                "https://github.com/a/b/pull/1".into(),
-                None,
-                Default::default(),
-                None,
-                window,
-                cx,
-            )
-        });
-        rpc.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| !page.loading)
-        });
-        page.update(cx, |page, cx| {
-            assert_eq!(page.activity_bodies.len(), 2);
-            assert_eq!(page.detail.as_ref().unwrap().activity_comments().count(), 2);
-            page.select_tab(Tab::Activity, cx);
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("pr-inline-thread-0").is_some());
-        assert!(cx.debug_bounds("pr-inline-thread-1").is_some());
-        assert!(cx.debug_bounds("pr-activity-empty").is_none());
-    }
-
-    #[gpui::test]
-    fn pull_request_board_revision_invalidates_cached_detail_and_diff(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let head = "b".repeat(40);
-        let base = "c".repeat(40);
-        let rpc = ScriptedRpc::new(move |method, params| {
-            let head = head.clone();
-            let base = base.clone();
-            async move {
-                assert_eq!(params["headRefOid"], head);
-                assert_eq!(params["refresh"], true);
-                match method.as_str() {
-                    methods::GET_CHANGE_REQUEST => {
-                        zuse_rpc::RpcReply::value(&ChangeRequestDetail {
-                            head_ref_oid: head,
-                            base_ref_oid: base,
-                            ..Default::default()
-                        })
-                    }
-                    methods::GET_CHANGE_REQUEST_DIFF => {
-                        assert_eq!(params["baseRefOid"], base);
-                        zuse_rpc::RpcReply::value(&"new patch")
-                    }
-                    _ => panic!("unexpected method"),
-                }
-            }
-        });
-        let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-        let url = "https://github.com/a/b/pull/1";
-        let mut cached = snapshot("Old");
-        cached.detail.head_ref_oid = "a".repeat(40);
-        cached.diff = Some(ParsedDiff::new("old patch".into()));
-        cache.borrow_mut().put(None, url.into(), cached);
-        let window = cx.add_window(|window, cx| {
-            let state = fixture::state(cx, Some(rpc.client()));
-            let page = PullRequestDetailPage::new(
-                state,
-                url.into(),
-                None,
-                cache.clone(),
-                Some(ChangeRequestListItem {
-                    head_ref_oid: "b".repeat(40),
-                    provider: "github".into(),
-                    repository: "a/b".into(),
-                    author: Default::default(),
-                    ci: Default::default(),
-                    viewer_did_author: None,
-                    viewer_review_requested: None,
-                    number: 1,
-                    title: "Updated".into(),
-                    url: url.into(),
-                    state: zuse_protocol::ChangeRequestState::Open,
-                    is_draft: false,
-                    review_decision: Default::default(),
-                    additions: 1,
-                    deletions: 1,
-                    mergeability: zuse_protocol::ChangeRequestMergeability::Unknown,
-                    created_at: chrono::Utc::now(),
-                    updated_at: chrono::Utc::now(),
-                }),
-                window,
-                cx,
-            );
-            assert!(page.detail.is_none() && page.diff.is_none());
-            page
-        });
-        window
-            .update(cx, |page, _, cx| page.select_tab(Tab::Code, cx))
-            .unwrap();
-        rpc.settle(cx, &runtime, |cx| {
-            window.update(cx, |page, _, _| page.diff.is_some()).unwrap()
-        });
-        window
-            .update(cx, |page, _, _| {
-                assert_eq!(page.detail.as_ref().unwrap().head_ref_oid, "b".repeat(40));
-                assert_eq!(page.diff.as_ref().unwrap().patch, "new patch");
-            })
-            .unwrap();
-        assert_eq!(rpc.completed(), 2);
     }
 
     fn board_preview(head: &str) -> ChangeRequestListItem {
@@ -4219,7 +4469,8 @@ mod tests {
         });
         assert_eq!(rpc.completed(), 1, "the diff waits for Code");
         page.update(cx, |page, cx| {
-            assert!(page.tab == Tab::Activity);
+            // Activity is the Summary scrolled to its conversation.
+            assert!(page.tab == Tab::Summary && page.activity_in_view);
             assert_eq!(page.comment_input.read(cx).text(), "Keep my draft");
             assert_eq!(page.detail.as_ref().unwrap().head_ref_oid, "c".repeat(40));
             for _ in 0..3 {
@@ -4239,1697 +4490,5 @@ mod tests {
             assert_eq!(page.comment_input.read(cx).text(), "Keep my draft");
         });
         assert_eq!(rpc.completed(), 2);
-    }
-
-    #[gpui::test]
-    fn pull_request_board_revision_during_a_read_is_not_lost(cx: &mut gpui::TestAppContext) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let release = Arc::new(tokio::sync::Notify::new());
-        let reads = Arc::new(AtomicUsize::new(0));
-        let rpc = ScriptedRpc::new({
-            let release = release.clone();
-            let reads = reads.clone();
-            move |method, params| {
-                let release = release.clone();
-                let reads = reads.clone();
-                async move {
-                    assert_eq!(method, methods::GET_CHANGE_REQUEST);
-                    let call = reads.fetch_add(1, Ordering::SeqCst);
-                    let head = if call == 0 {
-                        release.notified().await;
-                        "b".repeat(40)
-                    } else {
-                        assert_eq!(call, 1, "only the newest deferred revision is read");
-                        assert_eq!(params["headRefOid"], "c".repeat(40));
-                        "c".repeat(40)
-                    };
-                    zuse_rpc::RpcReply::value(&ChangeRequestDetail {
-                        head_ref_oid: head,
-                        ..Default::default()
-                    })
-                }
-            }
-        });
-        let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-        let url = "https://github.com/a/b/pull/1";
-        let mut cached = snapshot("Before push");
-        cached.detail.head_ref_oid = "a".repeat(40);
-        cache.borrow_mut().put(None, url.into(), cached);
-        let (page, cx) = cx.add_window_view(|window, cx| {
-            PullRequestDetailPage::new(
-                fixture::state(cx, Some(rpc.client())),
-                url.into(),
-                None,
-                cache.clone(),
-                None,
-                window,
-                cx,
-            )
-        });
-        page.update(cx, |page, cx| {
-            page.update_board_preview(board_preview(&"b".repeat(40)), cx);
-        });
-        rpc.settle(cx, &runtime, |_| reads.load(Ordering::SeqCst) == 1);
-        page.update(cx, |page, cx| {
-            page.update_board_preview(board_preview(&"c".repeat(40)), cx);
-            assert!(page.loading && page.board_refresh_owed);
-        });
-        release.notify_one();
-        rpc.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| {
-                !page.loading && page.detail.as_ref().unwrap().head_ref_oid == "c".repeat(40)
-            })
-        });
-        assert_eq!(rpc.completed(), 2);
-    }
-
-    #[gpui::test]
-    fn pull_request_board_refresh_waits_for_comment_and_does_not_retry_errors(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let rpc = ScriptedRpc::new(|method, params| async move {
-            assert_eq!(method, methods::GET_CHANGE_REQUEST);
-            assert_eq!(params["headRefOid"], "b".repeat(40));
-            Err(zuse_rpc::RpcError::Failed("offline".into()))
-        });
-        let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-        let url = "https://github.com/a/b/pull/1";
-        let mut cached = snapshot("Before push");
-        cached.detail.head_ref_oid = "a".repeat(40);
-        cache.borrow_mut().put(None, url.into(), cached);
-        let (page, cx) = cx.add_window_view(|window, cx| {
-            PullRequestDetailPage::new(
-                fixture::state(cx, Some(rpc.client())),
-                url.into(),
-                None,
-                cache.clone(),
-                None,
-                window,
-                cx,
-            )
-        });
-        let submission = page.update(cx, |page, cx| {
-            page.comment_input
-                .update(cx, |input, cx| input.set_text("Unsent comment", cx));
-            let submission = cx.new(|_| CommentSubmission {
-                body: "Unsent comment".into(),
-                result: None,
-            });
-            page.observe_submission(submission.clone(), cx);
-            page.update_board_preview(board_preview(&"b".repeat(40)), cx);
-            assert!(!page.loading && page.board_refresh_owed);
-            submission
-        });
-        assert_eq!(rpc.completed(), 0);
-        submission.update(cx, |submission, cx| {
-            submission.result = Some(Err("Comment failed".into()));
-            cx.notify();
-        });
-        rpc.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| page.error.is_some() && !page.loading)
-        });
-        page.update(cx, |page, cx| {
-            assert!(page.submission.is_none());
-            assert_eq!(page.comment_input.read(cx).text(), "Unsent comment");
-            assert_eq!(page.comment_error.as_deref(), Some("Comment failed"));
-            for _ in 0..3 {
-                page.update_board_preview(board_preview(&"b".repeat(40)), cx);
-                assert!(!page.loading);
-            }
-        });
-        assert_eq!(rpc.completed(), 1);
-    }
-
-    #[gpui::test]
-    fn pull_request_refresh_discards_pending_diff_in_either_response_order(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        for old_finishes_first in [true, false] {
-            let release_old = Arc::new(tokio::sync::Notify::new());
-            let release_detail = Arc::new(tokio::sync::Notify::new());
-            let diff_calls = Arc::new(AtomicUsize::new(0));
-            let rpc = ScriptedRpc::new({
-                let release_old = release_old.clone();
-                let release_detail = release_detail.clone();
-                let diff_calls = diff_calls.clone();
-                move |method, params| {
-                    let release_old = release_old.clone();
-                    let release_detail = release_detail.clone();
-                    let diff_calls = diff_calls.clone();
-                    async move {
-                        match method.as_str() {
-                            methods::GET_CHANGE_REQUEST => {
-                                release_detail.notified().await;
-                                zuse_rpc::RpcReply::value(&ChangeRequestDetail {
-                                    head_ref_oid: "b".repeat(40),
-                                    base_ref_oid: "d".repeat(40),
-                                    ..Default::default()
-                                })
-                            }
-                            methods::GET_CHANGE_REQUEST_DIFF => {
-                                let call = diff_calls.fetch_add(1, Ordering::SeqCst);
-                                if call == 0 {
-                                    assert_eq!(params["headRefOid"], "a".repeat(40));
-                                    release_old.notified().await;
-                                    zuse_rpc::RpcReply::value(&"outdated patch")
-                                } else {
-                                    assert_eq!(call, 1);
-                                    assert_eq!(params["headRefOid"], "b".repeat(40));
-                                    assert_eq!(params["baseRefOid"], "d".repeat(40));
-                                    assert_eq!(params["refresh"], true);
-                                    zuse_rpc::RpcReply::value(&"current patch")
-                                }
-                            }
-                            _ => panic!("unexpected RPC"),
-                        }
-                    }
-                }
-            });
-            let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-            let url = "https://github.com/a/b/pull/1";
-            let mut cached = snapshot("Before push");
-            cached.detail.head_ref_oid = "a".repeat(40);
-            cached.detail.base_ref_oid = "c".repeat(40);
-            cache.borrow_mut().put(None, url.into(), cached);
-            let window = cx.add_window(|window, cx| {
-                PullRequestDetailPage::new(
-                    fixture::state(cx, Some(rpc.client())),
-                    url.into(),
-                    None,
-                    cache.clone(),
-                    None,
-                    window,
-                    cx,
-                )
-            });
-            window
-                .update(cx, |page, _, cx| page.select_tab(Tab::Code, cx))
-                .unwrap();
-            rpc.settle(cx, &runtime, |_| diff_calls.load(Ordering::SeqCst) == 1);
-            window.update(cx, |page, _, cx| page.refresh(cx)).unwrap();
-            if old_finishes_first {
-                release_old.notify_one();
-                rpc.settle(cx, &runtime, |_| rpc.completed() == 1);
-                window
-                    .update(cx, |page, _, _| {
-                        assert!(page.loading && page.diff.is_none());
-                    })
-                    .unwrap();
-            }
-            release_detail.notify_one();
-            rpc.settle(cx, &runtime, |cx| {
-                window.update(cx, |page, _, _| page.diff.is_some()).unwrap()
-            });
-            if !old_finishes_first {
-                release_old.notify_one();
-                rpc.settle(cx, &runtime, |_| rpc.completed() == 3);
-            }
-            window
-                .update(cx, |page, window, _| {
-                    assert_eq!(page.diff.as_ref().unwrap().patch, "current patch");
-                    assert_eq!(page.detail.as_ref().unwrap().head_ref_oid, "b".repeat(40));
-                    let snapshot = cache.borrow_mut().get(&None, url).unwrap();
-                    assert_eq!(snapshot.diff.unwrap().patch, "current patch");
-                    assert_eq!(snapshot.detail.head_ref_oid, "b".repeat(40));
-                    assert!(!snapshot.diff_refresh_owed);
-                    window.remove_window();
-                })
-                .unwrap();
-            cx.run_until_parked();
-            assert_eq!(diff_calls.load(Ordering::SeqCst), 2);
-        }
-    }
-
-    #[gpui::test]
-    fn pull_request_refresh_survives_reopening_and_a_failed_diff(cx: &mut gpui::TestAppContext) {
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let diffs = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let calls = diffs.clone();
-        let rpc = ScriptedRpc::new(move |method, params| {
-            let calls = calls.clone();
-            async move {
-                match method.as_str() {
-                    methods::GET_CHANGE_REQUEST => {
-                        zuse_rpc::RpcReply::value(&ChangeRequestDetail {
-                            title: "Fresh".into(),
-                            head_ref_oid: "new-head".into(),
-                            ..Default::default()
-                        })
-                    }
-                    methods::GET_CHANGE_REQUEST_DIFF => {
-                        let mut calls = calls.lock().unwrap();
-                        let refresh = params["refresh"] == true;
-                        calls.push(refresh);
-                        if calls.len() == 1 {
-                            return Err(zuse_rpc::RpcError::Failed("offline".into()));
-                        }
-                        // A non-refresh request before a successful refresh
-                        // sees the engine's old cached patch.
-                        let patch = if refresh || calls.len() > 2 {
-                            "new patch"
-                        } else {
-                            "old patch"
-                        };
-                        zuse_rpc::RpcReply::value(&patch)
-                    }
-                    other => Err(zuse_rpc::RpcError::UnknownMethod(other.into())),
-                }
-            }
-        });
-        let url = "https://github.com/a/b/pull/1";
-        let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-        let mut cached = snapshot("Cached");
-        cached.detail.head_ref_oid = "old-head".into();
-        cached.diff = Some(ParsedDiff::new("old patch".into()));
-        cache.borrow_mut().put(None, url.into(), cached);
-        let state = cx.update(|cx| fixture::state(cx, Some(rpc.client())));
-        let open = |cx: &mut gpui::TestAppContext| {
-            cx.add_window(|window, cx| {
-                PullRequestDetailPage::new(
-                    state.clone(),
-                    url.into(),
-                    None,
-                    cache.clone(),
-                    None,
-                    window,
-                    cx,
-                )
-            })
-        };
-        let window = open(cx);
-        window
-            .update(cx, |page, _, cx| {
-                page.select_tab(Tab::Code, cx);
-                assert_eq!(page.diff.as_ref().unwrap().patch, "old patch");
-                page.select_tab(Tab::Summary, cx);
-                page.refresh(cx);
-            })
-            .unwrap();
-        rpc.settle(cx, &runtime, |cx| {
-            window.update(cx, |page, _, _| !page.loading).unwrap()
-        });
-        window
-            .update(cx, |page, window, _| {
-                assert_eq!(page.detail.as_ref().unwrap().head_ref_oid, "new-head");
-                window.remove_window();
-            })
-            .unwrap();
-        cx.run_until_parked();
-
-        // Reopen, fail to fetch the refreshed diff, then reopen and retry.
-        // Neither destroying the view nor an error may consume invalidation.
-        for succeeds in [false, true] {
-            let window = open(cx);
-            window
-                .update(cx, |page, _, cx| {
-                    assert_eq!(page.detail.as_ref().unwrap().head_ref_oid, "new-head");
-                    assert!(page.diff.is_none());
-                    page.select_tab(Tab::Code, cx);
-                })
-                .unwrap();
-            rpc.settle(cx, &runtime, |cx| {
-                window
-                    .update(cx, |page, _, _| page.diff_task.is_none())
-                    .unwrap()
-            });
-            window
-                .update(cx, |page, window, _| {
-                    if succeeds {
-                        assert_eq!(page.diff.as_ref().unwrap().patch, "new patch");
-                    } else {
-                        assert!(page.diff_error.is_some());
-                    }
-                    window.remove_window();
-                })
-                .unwrap();
-            cx.run_until_parked();
-        }
-        let window = open(cx);
-        window
-            .update(cx, |page, _, cx| {
-                assert_eq!(page.diff.as_ref().unwrap().patch, "new patch");
-                page.select_tab(Tab::Code, cx);
-                assert!(
-                    page.diff_task.is_none(),
-                    "reopening reuses the fresh parsed patch"
-                );
-                page.select_tab(Tab::Summary, cx);
-                page.diff = None;
-                page.select_tab(Tab::Code, cx);
-            })
-            .unwrap();
-        rpc.settle(cx, &runtime, |cx| {
-            window
-                .update(cx, |page, _, _| page.diff_task.is_none())
-                .unwrap()
-        });
-        assert_eq!(
-            *diffs.lock().unwrap(),
-            [true, true, false],
-            "invalidation persists until a successful diff load"
-        );
-    }
-
-    #[test]
-    fn pull_request_failures_read_as_words_not_codes() {
-        use zuse_rpc::{RpcError, capability_errors as codes};
-        for error in [
-            RpcError::Capability(codes::PULL_REQUESTS_AUTHENTICATION.into()),
-            RpcError::Capability(codes::PULL_REQUESTS_DECODE.into()),
-            RpcError::Transport("socket reset by peer".into()),
-            RpcError::UnknownMethod(methods::GET_CHANGE_REQUEST.into()),
-        ] {
-            let reason = failure_reason(&error);
-            assert!(!reason.contains("pull_requests."), "{reason}");
-            assert!(!reason.contains("socket"), "{reason}");
-            assert!(!reason.contains("GetChangeRequest"), "{reason}");
-        }
-        assert_eq!(
-            failure_reason(&RpcError::Capability(
-                codes::PULL_REQUESTS_AUTHENTICATION.into()
-            )),
-            "Run gh auth login on this device, then refresh."
-        );
-    }
-
-    #[test]
-    fn ci_summary_handles_mixed_and_unreported_checks() {
-        let check =
-            |conclusion: &str, state: &str, status: &str| zuse_protocol::ChangeRequestCheck {
-                conclusion: conclusion.into(),
-                state: state.into(),
-                status: status.into(),
-                ..Default::default()
-            };
-        let ci_status = |checks: &[zuse_protocol::ChangeRequestCheck]| {
-            super::ci_status(&ChangeRequestDetail {
-                ci: zuse_protocol::change_request_assessment::ChangeRequestCi::from_checks(checks),
-                status_check_rollup: checks.to_vec(),
-                ..Default::default()
-            })
-        };
-        assert_eq!(
-            super::ci_status(&ChangeRequestDetail::default()),
-            "CI unavailable"
-        );
-        assert_eq!(ci_status(&[]), "No checks reported");
-        assert_eq!(
-            ci_status(&[
-                check("SUCCESS", "", "COMPLETED"),
-                check("SKIPPED", "", "COMPLETED")
-            ]),
-            "SUCCESS"
-        );
-        assert_eq!(
-            ci_status(&[check("", "SUCCESS", ""), check("", "", "IN_PROGRESS")]),
-            "PENDING"
-        );
-        assert_eq!(
-            ci_status(&[check("FAILURE", "", "COMPLETED"), check("", "", "QUEUED")]),
-            "FAILURE"
-        );
-        assert_eq!(ci_status(&[check("CANCELLED", "", "COMPLETED")]), "FAILURE");
-        assert_eq!(ci_status(&[check("SKIPPED", "", "COMPLETED")]), "SKIPPED");
-        assert_eq!(ci_status(&[check("", "", "")]), "PENDING");
-    }
-
-    #[test]
-    fn status_cues_distinguish_passed_pending_failed_and_skipped() {
-        assert_eq!(status_style("SUCCESS").2, StatusTone::Positive);
-        assert_eq!(status_style("IN_PROGRESS").2, StatusTone::Warning);
-        assert_eq!(status_style("FAILURE").2, StatusTone::Negative);
-        assert_eq!(status_style("SKIPPED").2, StatusTone::Neutral);
-        assert_eq!(status_style("CANCELLED").2, StatusTone::Neutral);
-        assert_eq!(status_style("MERGED").2, StatusTone::Merged);
-        assert_eq!(status_style("CHANGES_REQUESTED").0, "Changes requested");
-        assert_eq!(status_style("REVIEW_REQUIRED").0, "Awaiting review");
-    }
-
-    #[test]
-    fn pull_request_code_rows_preserve_sides_and_file_jump_offsets() {
-        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n context\n-old\n+new\n";
-        let (rows, files, _) = code_rows(patch);
-        assert_eq!(files, vec![("a.rs".into(), 0)]);
-        let added = rows
-            .iter()
-            .find(|row| row.kind == crate::changes::LineKind::Add)
-            .unwrap();
-        assert_eq!(added.old, None);
-        assert_eq!(added.new, Some(2));
-        let removed = rows
-            .iter()
-            .find(|row| row.kind == crate::changes::LineKind::Del)
-            .unwrap();
-        assert_eq!(removed.old, Some(2));
-        assert_eq!(removed.new, None);
-    }
-
-    #[test]
-    fn pull_request_diff_reuses_syntax_highlighting() {
-        let (rows, ..) = code_rows(
-            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn new() {}\n",
-        );
-        assert!(
-            rows.iter()
-                .filter(|row| row.kind != crate::changes::LineKind::Meta)
-                .all(|row| !row.spans.is_empty())
-        );
-    }
-
-    #[test]
-    fn pull_request_links_resolve_to_their_pull_request() {
-        for link in [
-            "https://github.com/a/b/pull/12",
-            "https://github.com/a/b/pull/12/files",
-            "https://github.com/a/b/pull/12#discussion_r1",
-            "https://github.com/a/b/pull/12/?tab=checks",
-        ] {
-            assert_eq!(
-                pull_request_link(link).as_deref(),
-                Some("https://github.com/a/b/pull/12"),
-                "{link}"
-            );
-        }
-        for link in [
-            "http://github.com/a/b/pull/12",
-            "https://gitlab.com/a/b/pull/12",
-            "https://github.com/a/b/issues/12",
-            "https://github.com/a/b/pull/0",
-            "https://github.com/a/b/pull/x",
-            "https://github.com/a/b",
-            "https://user@github.com/a/b/pull/12",
-            "https://github.com:8443/a/b/pull/12",
-        ] {
-            assert_eq!(pull_request_link(link), None, "{link}");
-        }
-    }
-
-    #[gpui::test]
-    fn pull_request_code_uses_unified_layout_despite_saved_split_preference(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let mut saved = settings::UiSettings::default();
-        saved.diff_split = true;
-        let _settings = fixture::settings(cx, saved);
-        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
-        let page = host.read_with(cx, |host, _| host.page.clone());
-        page.update(cx, |page, cx| {
-            assert!(!page.review.split);
-            let patch =
-                "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
-            page.install_diff(ParsedDiff::new(patch.into()), cx);
-            page.select_tab(Tab::Code, cx);
-            assert!(
-                page.review
-                    .stream
-                    .iter()
-                    .any(|row| matches!(row, code::StreamRow::Row(..))),
-                "the first visit renders unified rows"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn pull_request_code_stream_navigates_folds_and_follows_layout(cx: &mut gpui::TestAppContext) {
-        fixture::init(cx);
-        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
-        let page = host.read_with(cx, |host, _| host.page.clone());
-        page.update(cx, |page, cx| {
-            let patch = ["a.rs", "nested/b.rs", "c.rs"].iter().map(|name| format!(
-                "diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-old\n+{}\n", "new ".repeat(100)
-            )).collect::<String>();
-            page.install_diff(ParsedDiff::new(patch), cx);
-            let cached = page.diff.clone().unwrap();
-            page.select_tab(Tab::Code, cx);
-            assert_eq!(page.review.ranges.len(), 3, "every file stays in the stream");
-            assert_eq!(
-                page.review.stream.len(),
-                3,
-                "several files open as a list of folded rows"
-            );
-            for index in [2, 0, 1] {
-                page.select_code_file(index, cx);
-                assert_eq!(page.active_file(), Some(index));
-                assert!(Arc::ptr_eq(&cached, page.diff.as_ref().unwrap()));
-            }
-            page.select_code_file(99, cx);
-            assert_eq!(page.active_file(), Some(1));
-        });
-        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
-            let bounds = cx.debug_bounds(selector).unwrap();
-            cx.simulate_mouse_down(
-                bounds.center(),
-                gpui::MouseButton::Left,
-                gpui::Modifiers::default(),
-            );
-            cx.simulate_mouse_up(
-                bounds.center(),
-                gpui::MouseButton::Left,
-                gpui::Modifiers::default(),
-            );
-            cx.run_until_parked();
-        };
-        cx.simulate_resize(gpui::size(px(1200.0), px(850.0)));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("pr-file-search").is_none());
-        // The picker's search narrows the files it lists.
-        click(cx, "pr-files");
-        let search = cx.debug_bounds("pr-file-search").unwrap();
-        let position = cx.debug_bounds("pr-file-position").unwrap();
-        let toolbar = cx.debug_bounds("pr-file-navigation").unwrap();
-        assert!(position.left() >= search.right());
-        assert!(search.top() >= toolbar.top() && search.bottom() <= toolbar.bottom());
-        page.update(cx, |page, cx| {
-            page.file_search
-                .update(cx, |input, cx| input.set_text("NESTED", cx));
-        });
-        cx.run_until_parked();
-        page.read_with(cx, |page, _| assert_eq!(page.file_query, "nested"));
-        assert!(cx.debug_bounds("pr-file-navigation").is_some());
-        // Root files lead, so `nested/b.rs` is the last file.
-        assert!(cx.debug_bounds("pr-file-0").is_none());
-        assert!(cx.debug_bounds("pr-file-1").is_none());
-        assert!(cx.debug_bounds("pr-file-2").is_some());
-        page.update(cx, |page, cx| {
-            page.file_search
-                .update(cx, |input, cx| input.set_text("", cx));
-            page.files_expanded = false;
-            cx.notify();
-        });
-        for (width, height) in [(320.0, 600.0), (900.0, 400.0), (1200.0, 850.0)] {
-            cx.simulate_resize(gpui::size(px(width), px(height)));
-            cx.run_until_parked();
-            let viewport = cx.debug_bounds("pr-code-viewport").unwrap();
-            let toolbar = cx.debug_bounds("pr-file-navigation").unwrap();
-            let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            assert!(viewport.size.height >= px(60.0), "{viewport:?}");
-            assert!(viewport.bottom() >= nav.bottom());
-            assert!(toolbar.bottom() <= viewport.top());
-            assert_eq!(
-                toolbar.left(),
-                viewport.left(),
-                "toolbar and stream share an edge"
-            );
-            let scroll = cx.debug_bounds("pr-code-scroll").unwrap();
-            // Rows run edge to edge under the toolbar's hairline.
-            assert_eq!(scroll.left(), viewport.left());
-            assert_eq!(scroll.right(), viewport.right());
-            assert_eq!(scroll.top(), viewport.top() + px(1.0));
-            let header = cx.debug_bounds("pr-file-header-0").unwrap();
-            assert_eq!(header.size.height, px(crate::changes::FILE_HEADER_HEIGHT));
-            click(cx, "pr-files");
-            let picker = cx.debug_bounds("pr-file-picker").unwrap();
-            let search = cx.debug_bounds("pr-file-search").unwrap();
-            assert!(search.size.width > px(30.0) && search.bottom() <= toolbar.bottom());
-            assert!(picker.top() >= toolbar.bottom() && picker.right() <= px(width));
-            click(cx, "pr-file-2");
-            page.read_with(cx, |page, _| {
-                assert_eq!(page.active_file(), Some(2));
-                assert!(!page.files_expanded, "picking a file closes the picker");
-                assert!(!page.review.collapsed.contains(&2), "a picked file unfolds");
-            });
-            page.update(cx, |page, cx| page.select_code_file(0, cx));
-            cx.run_until_parked();
-            let row = cx.debug_bounds("pr-unified-row-3").unwrap();
-            assert!(row.left() >= viewport.left() && row.right() <= viewport.right());
-            let short_row = cx.debug_bounds("pr-unified-row-2").unwrap();
-            assert!(row.size.height > short_row.size.height);
-            for selector in ["pr-files", "pr-copy-patch", "pr-fold-all"] {
-                let control = cx.debug_bounds(selector).unwrap();
-                assert!(
-                    control.left() >= px(0.0) && control.right() <= px(width),
-                    "{selector}: {control:?}"
-                );
-            }
-        }
-        page.update(cx, |page, cx| page.select_code_file(0, cx));
-        cx.run_until_parked();
-        let header = cx.debug_bounds("pr-file-header-0").unwrap();
-        cx.simulate_mouse_down(
-            header.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            header.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.run_until_parked();
-        page.read_with(cx, |page, _| {
-            assert!(page.review.collapsed.contains(&0));
-            assert_eq!(
-                page.review.ranges[0],
-                0..1,
-                "a folded file keeps only its header"
-            );
-        });
-        let fold_all = cx.debug_bounds("pr-fold-all").unwrap();
-        cx.simulate_mouse_down(
-            fold_all.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            fold_all.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.run_until_parked();
-        page.read_with(cx, |page, _| assert_eq!(page.review.stream.len(), 3));
-        click(cx, "pr-file-header-viewed-1");
-        page.read_with(cx, |page, _| {
-            // Root files lead, so the second row is `c.rs`.
-            assert!(page.review.viewed.contains("c.rs"));
-            assert_eq!(
-                page.cache
-                    .borrow()
-                    .viewed
-                    .get(&(page.target.clone(), page.url.clone())),
-                Some(&page.review.viewed),
-                "viewed files outlive the view"
-            );
-        });
-        click(cx, "pr-file-header-viewed-1");
-        page.read_with(cx, |page, _| assert!(page.review.viewed.is_empty()));
-    }
-
-    #[gpui::test]
-    fn pull_request_file_jump_hides_the_header_divider_above_the_scroll_viewport(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        fixture::init(cx);
-        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
-        let page = host.read_with(cx, |host, _| host.page.clone());
-        cx.simulate_resize(gpui::size(px(1200.0), px(700.0)));
-        page.update(cx, |page, cx| {
-            let body = (0..80).map(|n| format!("+line {n}\n")).collect::<String>();
-            let patch = ["a.rs", "b.rs", "c.rs"]
-                .iter()
-                .map(|name| format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,80 @@\n{body}"))
-                .collect::<String>();
-            page.install_diff(ParsedDiff::new(patch), cx);
-            page.select_tab(Tab::Code, cx);
-        });
-        cx.run_until_parked();
-        page.update(cx, |page, cx| page.select_code_file(1, cx));
-        cx.run_until_parked();
-        let viewport = cx.debug_bounds("pr-code-scroll").unwrap();
-        let header = cx.debug_bounds("pr-file-header-1").unwrap();
-        assert_eq!(
-            header.top() + px(1.0),
-            viewport.top(),
-            "the jumped-to header's divider hides above the scroll viewport"
-        );
-        assert!(
-            cx.debug_bounds("pr-sticky-file-1").is_none(),
-            "no pinned copy doubles the header"
-        );
-    }
-
-    struct NavigationHitHost {
-        page: Entity<PullRequestDetailPage>,
-        presses: usize,
-        clicks: usize,
-        raw_presses: Rc<std::cell::Cell<usize>>,
-    }
-
-    impl Render for NavigationHitHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let theme = Theme::of(cx).clone();
-            let navigation = self.page.update(cx, |page, cx| page.navigation(&theme, cx));
-            let raw = self.raw_presses.clone();
-            div()
-                .size_full()
-                .relative()
-                .child(
-                    div()
-                        .id("under-tabs")
-                        .size_full()
-                        .relative()
-                        .child(
-                            gpui::canvas(
-                                |_, _, _| (),
-                                move |bounds, _, window, _| {
-                                    window.on_mouse_event(
-                                        move |event: &gpui::MouseDownEvent, phase, _, _| {
-                                            if phase == gpui::DispatchPhase::Bubble
-                                                && bounds.contains(&event.position)
-                                            {
-                                                raw.set(raw.get() + 1);
-                                            }
-                                        },
-                                    );
-                                },
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|host, _, _, _| host.presses += 1),
-                        )
-                        .on_click(cx.listener(|host, _, _, _| host.clicks += 1)),
-                )
-                .child(div().absolute().inset_0().child(navigation))
-        }
-    }
-
-    #[gpui::test]
-    fn pull_request_navigation_occludes_underlying_press_and_click(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-        fixture::init(cx);
-        let (host, cx) = cx.add_window_view(|window, cx| {
-            let state = fixture::state(cx, None);
-            let page = cx.new(|cx| {
-                PullRequestDetailPage::new(
-                    state,
-                    "https://github.com/a/b/pull/1".into(),
-                    None,
-                    Default::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            });
-            NavigationHitHost {
-                page,
-                presses: 0,
-                clicks: 0,
-                raw_presses: Default::default(),
-            }
-        });
-        cx.simulate_resize(gpui::size(px(600.0), px(400.0)));
-        cx.run_until_parked();
-        let tab = cx.debug_bounds("pr-code").unwrap();
-        let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-        for point in [
-            tab.center(),
-            gpui::point(nav.left() + px(2.0), nav.center().y),
-        ] {
-            cx.simulate_mouse_down(point, gpui::MouseButton::Left, gpui::Modifiers::default());
-            cx.simulate_mouse_up(point, gpui::MouseButton::Left, gpui::Modifiers::default());
-        }
-        host.read_with(cx, |host, cx| {
-            assert_eq!(
-                host.presses, 0,
-                "tabs and glass padding must block selection starts beneath them"
-            );
-            assert_eq!(host.clicks, 0, "tabs must block underlying links/images");
-            assert_eq!(
-                host.raw_presses.get(),
-                0,
-                "raw text-selection listeners must not receive tab presses"
-            );
-            assert!(host.page.read(cx).tab == Tab::Code);
-        });
-        let outside = gpui::point(nav.center().x, nav.bottom() + px(10.0));
-        cx.simulate_mouse_down(outside, gpui::MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_up(outside, gpui::MouseButton::Left, gpui::Modifiers::default());
-        host.read_with(cx, |host, _| {
-            assert_eq!(
-                host.presses, 1,
-                "only the glass footprint should intercept input"
-            );
-            assert_eq!(host.clicks, 1);
-            assert_eq!(host.raw_presses.get(), 1);
-        });
-    }
-
-    #[gpui::test]
-    fn pull_request_navigation_thumb_slides_onto_the_selected_tab(cx: &mut gpui::TestAppContext) {
-        use gpui::AppContext;
-        fixture::init(cx);
-        let (host, cx) = cx.add_window_view(|window, cx| {
-            let state = fixture::state(cx, None);
-            let page = cx.new(|cx| {
-                PullRequestDetailPage::new(
-                    state,
-                    "https://github.com/a/b/pull/1".into(),
-                    None,
-                    Default::default(),
-                    None,
-                    window,
-                    cx,
-                )
-            });
-            NavigationHitHost {
-                page,
-                presses: 0,
-                clicks: 0,
-                raw_presses: Default::default(),
-            }
-        });
-        let page = host.read_with(cx, |host, _| host.page.clone());
-        cx.update(|_, cx| crate::motion::set_reduced_motion(cx, true));
-        for width in [320.0, 900.0] {
-            cx.simulate_resize(gpui::size(px(width), px(400.0)));
-            cx.run_until_parked();
-            let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            assert!(
-                nav.left() >= px(16.0) && nav.right() <= px(width - 16.0),
-                "{nav:?}"
-            );
-            let segments: Vec<_> = TABS
-                .iter()
-                .map(|(_, _, id, _)| cx.debug_bounds(id).unwrap())
-                .collect();
-            for pair in segments.windows(2) {
-                assert!(
-                    (pair[0].size.width - pair[1].size.width).abs() <= px(1.0),
-                    "{segments:?}"
-                );
-            }
-            for (tab, slot) in [(Tab::Code, 1), (Tab::Activity, 2), (Tab::Summary, 0)] {
-                page.update(cx, |page, cx| page.select_tab(tab, cx));
-                cx.run_until_parked();
-                let thumb = cx.debug_bounds("pr-detail-nav-thumb").unwrap();
-                assert!(
-                    (thumb.origin.x - segments[slot].origin.x).abs() <= px(1.0),
-                    "{thumb:?}"
-                );
-                assert!((thumb.size.width - segments[slot].size.width).abs() <= px(1.0));
-            }
-        }
-    }
-
-    struct DetailHost {
-        page: Entity<PullRequestDetailPage>,
-        _subscription: Subscription,
-        returned: bool,
-    }
-
-    impl DetailHost {
-        fn new(window: &mut Window, cx: &mut Context<Self>, loaded: bool) -> Self {
-            let state = fixture::state(cx, None);
-            let page = cx.new(|cx| {
-                let mut page = PullRequestDetailPage::new(
-                    state, "https://github.com/a/b/pull/1".into(),
-                    Some("remote-device".into()),
-                    Rc::new(RefCell::new(PullRequestCache::default())), None, window, cx,
-                );
-                if loaded {
-                    page.error = None;
-                    page.detail = Some(ChangeRequestDetail {
-                        title: "Inspect a pull request with a very long title that must leave room for all actions".into(),
-                        number: 1, body: "A description".into(),
-                        status_check_rollup: vec![zuse_protocol::ChangeRequestCheck {
-                            name: "linux-browser".into(), conclusion: "SUCCESS".into(),
-                            details_url: "https://github.com/a/b/actions/runs/1".into(),
-                            ..Default::default()
-                        }], ..Default::default()
-                    });
-                    page.body = Some(crate::markdown::parse_full("A description"));
-                    let review = "### Review notes\n\n**Strong** text and [a link](https://github.com).\n\n```rust\nlet answer = 42;\n```";
-                    page.detail.as_mut().unwrap().reviews.push(zuse_protocol::ChangeRequestComment {
-                        body: review.into(), ..Default::default()
-                    });
-                    page.detail.as_mut().unwrap().comments.push(zuse_protocol::ChangeRequestComment {
-                        viewer_did_author: true, body: "My comment".into(),
-                        author: zuse_protocol::ChangeRequestActor { login: "viewer".into(), ..Default::default() }, ..Default::default()
-                    });
-                    page.activity_bodies = vec![
-                        super::super::pull_request_media::parse_description("My comment"),
-                        super::super::pull_request_media::parse_description(review),
-                    ];
-                    let patch = format!("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+{}\n", "long_expression_".repeat(30));
-                    page.install_diff(ParsedDiff::new(patch), cx);
-                }
-                page
-            });
-            let subscription = cx.observe(&page, |_, _, cx| cx.notify());
-            Self {
-                page,
-                _subscription: subscription,
-                returned: false,
-            }
-        }
-    }
-
-    impl Render for DetailHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            // The pull request pane's shape: the toolbar row, then the page.
-            let header = self.page.update(cx, |page, cx| page.toolbar(cx));
-            let theme = Theme::of(cx).clone();
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .on_action(cx.listener(|host, _: &ClosePullRequest, _, cx| {
-                    host.returned = true;
-                    cx.notify();
-                }))
-                .child(crate::surface_chrome::toolbar(&theme).child(header))
-                .child(div().flex_1().min_h_0().child(self.page.clone()))
-        }
-    }
-
-    #[gpui::test]
-    fn pull_request_menu_opens_timeline_and_editors(cx: &mut gpui::TestAppContext) {
-        fixture::init(cx);
-        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
-        let page = host.read_with(cx, |host, _| host.page.clone());
-        cx.simulate_resize(gpui::size(px(900.0), px(800.0)));
-        cx.run_until_parked();
-        let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
-            let bounds = cx.debug_bounds(id).unwrap();
-            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
-            cx.run_until_parked();
-        };
-        click(cx, "pr-more");
-        click(cx, "pr-menu-timeline");
-        page.read_with(cx, |page, _| assert!(page.tab == Tab::Timeline));
-        assert!(cx.debug_bounds("pr-timeline").is_none());
-        page.update(cx, |page, cx| page.select_tab(Tab::Summary, cx));
-        cx.run_until_parked();
-        click(cx, "pr-edit-title");
-        assert!(cx.debug_bounds("pr-detail-title").is_none());
-        assert!(cx.debug_bounds("pr-description").is_some());
-        page.read_with(cx, |page, cx| {
-            assert!(page.edit_mode == Some(EditMode::Title));
-            assert_eq!(
-                page.edit_title.read(cx).text(),
-                page.detail.as_ref().unwrap().title
-            );
-        });
-        click(cx, "pr-edit-cancel");
-        assert!(cx.debug_bounds("pr-detail-title").is_some());
-        let heading = cx.debug_bounds("pr-description-toggle").unwrap();
-        let edit = cx.debug_bounds("pr-edit-details").unwrap();
-        let overview = cx.debug_bounds("pr-overview").unwrap();
-        assert!((f32::from(heading.center().y - edit.center().y)).abs() < 0.5);
-        assert!((f32::from(overview.right() - edit.right()) - 8.0).abs() < 0.5);
-        click(cx, "pr-description-toggle");
-        assert!(cx.debug_bounds("pr-description").is_none());
-        let long_description = (0..30)
-            .map(|index| format!("Description line {index}\n"))
-            .collect::<String>();
-        page.update(cx, |page, cx| {
-            page.detail.as_mut().unwrap().body = long_description.clone();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        click(cx, "pr-edit-details");
-        assert!(cx.debug_bounds("pr-editor").is_some());
-        assert!(cx.debug_bounds("pr-description").is_none());
-        page.read_with(cx, |page, cx| {
-            assert!(page.tab == Tab::Summary);
-            assert!(page.edit_mode == Some(EditMode::Description));
-            assert_eq!(page.edit_body.read(cx).text(), long_description);
-            assert_eq!(page.edit_body.read(cx).cursor_offset(), 0);
-            assert!(!page.description_collapsed);
-        });
-        assert!(cx.debug_bounds("pr-detail-title").is_some());
-        click(cx, "pr-description-toggle");
-        assert!(cx.debug_bounds("pr-editor").is_none());
-        click(cx, "pr-description-toggle");
-        assert!(cx.debug_bounds("pr-editor").is_some());
-        page.read_with(cx, |page, cx| {
-            assert_eq!(page.edit_body.read(cx).text(), long_description);
-        });
-        click(cx, "pr-edit-cancel");
-        assert!(cx.debug_bounds("pr-description").is_some());
-        click(cx, "pr-more");
-        click(cx, "pr-add-reviewers");
-        assert!(cx.debug_bounds("pr-editor").is_some());
-        page.read_with(cx, |page, _| {
-            assert!(page.edit_mode == Some(EditMode::Reviewers))
-        });
-    }
-
-    #[gpui::test]
-    fn pull_request_loading_uses_tab_specific_skeletons(cx: &mut gpui::TestAppContext) {
-        fixture::init(cx);
-        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, false));
-        let page = host.read_with(cx, |host, _| host.page.clone());
-        for (tab, selector) in [
-            (Tab::Summary, "pr-detail-skeleton"),
-            (Tab::Timeline, "pr-timeline-skeleton"),
-            (Tab::Activity, "pr-activity-skeleton"),
-            (Tab::Code, "pr-code-skeleton"),
-        ] {
-            page.update(cx, |page, cx| {
-                page.loading = true;
-                page.detail = None;
-                page.tab = tab;
-                cx.notify();
-            });
-            cx.run_until_parked();
-            assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
-        }
-    }
-
-    #[gpui::test]
-    fn pull_request_title_stays_before_merge(cx: &mut gpui::TestAppContext) {
-        fixture::init(cx);
-        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
-        let page = host.read_with(cx, |host, _| host.page.clone());
-        page.update(cx, |page, cx| {
-            page.detail.as_mut().unwrap().state = "OPEN".into();
-            cx.notify();
-        });
-        for width in [240.0, 320.0, 460.0, 640.0] {
-            cx.simulate_resize(gpui::size(px(width), px(800.0)));
-            for _ in 0..2 {
-                cx.run_until_parked();
-                cx.update(|window, cx| window.draw(cx).clear());
-            }
-            let title = cx.debug_bounds("pr-detail-title").unwrap();
-            let merge = cx.debug_bounds("pr-primary-merge").unwrap();
-            assert!(
-                title.right() <= merge.left(),
-                "{width}: {title:?} {merge:?}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn pull_request_detail_fits_a_side_pane(cx: &mut gpui::TestAppContext) {
-        fixture::init(cx);
-        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
-        let page = host.read_with(cx, |host, _| host.page.clone());
-        for (width, compact) in [(360.0, true), (460.0, false), (640.0, false)] {
-            cx.simulate_resize(gpui::size(px(width), px(800.0)));
-            // The page reads its width a frame late.
-            for _ in 0..2 {
-                cx.run_until_parked();
-                cx.update(|window, cx| window.draw(cx).clear());
-            }
-
-            let properties = cx.debug_bounds("pr-properties").expect("facts rendered");
-            assert!(
-                properties.left() >= px(0.0) && properties.right() <= px(width),
-                "the facts fit at {width}: {properties:?}"
-            );
-            let column = cx.debug_bounds("pr-content-column").unwrap();
-            let card = cx.debug_bounds("pr-detail-title").unwrap();
-            let padding = if width < NARROW_PAGE {
-                NARROW_PAD_X
-            } else {
-                DETAIL_PAD_X
-            };
-            assert!(
-                card.left() - column.left() <= px(padding + 8.5),
-                "the column keeps a narrow gutter at {width}: {column:?} {card:?}"
-            );
-            page.read_with(cx, |page, _| {
-                assert_eq!(
-                    page.page_width.is_some_and(|w| w < COMPACT_NAV_PAGE),
-                    compact
-                )
-            });
-            let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            assert!(nav.left() >= px(0.0) && nav.right() <= px(width));
-            for selector in ["pr-summary", "pr-code", "pr-activity"] {
-                let segment = cx.debug_bounds(selector).unwrap();
-                assert!(nav.left() <= segment.left() && segment.right() <= nav.right());
-            }
-        }
-    }
-
-    #[gpui::test]
-    fn pull_request_detail_actions_fit_and_tabs_switch(cx: &mut gpui::TestAppContext) {
-        fixture::init(cx);
-        let (host, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, true));
-        let page = host.read_with(cx, |host, _| host.page.clone());
-        page.read_with(cx, |page, _| {
-            assert_eq!(page.params(false)["targetDeviceId"], "remote-device")
-        });
-        for width in [240.0, 320.0, 600.0, 900.0] {
-            cx.simulate_resize(gpui::size(px(width), px(800.0)));
-            cx.run_until_parked();
-            let mut previous_right = px(0.0);
-            for selector in ["pr-toolbar-title", "pr-more"] {
-                let bounds = cx.debug_bounds(selector).unwrap();
-                assert!(
-                    bounds.left() >= previous_right && bounds.right() <= px(width),
-                    "{selector}: {bounds:?}"
-                );
-                assert!(
-                    bounds.top() >= px(0.0) && bounds.bottom() <= px(Theme::TITLEBAR_HEIGHT),
-                    "{selector} at {width}: {bounds:?}"
-                );
-                previous_right = bounds.right();
-            }
-            let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            assert_eq!(nav.bottom(), px(784.0));
-            assert_eq!(nav.size.height, px(NAV_HEIGHT));
-            for selector in ["pr-summary", "pr-code", "pr-activity"] {
-                let bounds = cx.debug_bounds(selector).unwrap();
-                assert!(
-                    bounds.left() >= px(0.0) && bounds.right() <= px(width),
-                    "{selector}: {bounds:?}"
-                );
-            }
-        }
-        page.read_with(cx, |page, _| {
-            assert!(
-                page.tab == Tab::Summary && page.checks_expanded,
-                "checks start open"
-            )
-        });
-        let check = cx.debug_bounds("pr-check-0").unwrap();
-        let check_name = cx.debug_bounds("pr-check-name-0").unwrap();
-        let toggle = cx.debug_bounds("pr-checks-toggle").unwrap();
-        // The toggle's hover fill reaches 6px left of the value column.
-        assert!(
-            check.left() >= toggle.left() && check.left() - toggle.left() <= px(8.0),
-            "checks line up under the summary: {check:?} {toggle:?}"
-        );
-        assert!(check_name.left() > check.left());
-        assert!(check.size.height <= px(40.0));
-        assert!(check_name.top() > check.top() && check_name.bottom() < check.bottom());
-        page.update(cx, |page, cx| {
-            page.agent_expanded = true;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        for scale in [16.0, 20.0] {
-            cx.update(|window, _| window.set_rem_size(px(scale)));
-            cx.run_until_parked();
-            for (control, label) in [
-                (
-                    "pr-verification-Relevant platforms",
-                    "pr-verification-label-Relevant platforms",
-                ),
-                ("pr-verification-Windows", "pr-verification-label-Windows"),
-            ] {
-                let control = cx.debug_bounds(control).unwrap();
-                let label = cx.debug_bounds(label).unwrap();
-                assert!(label.left() - control.left() >= px(10.0));
-                assert!(control.right() - label.right() >= px(10.0));
-                assert!(label.top() >= control.top() && label.bottom() <= control.bottom());
-            }
-        }
-        cx.update(|window, _| window.set_rem_size(px(16.0)));
-        cx.run_until_parked();
-        // Agent settings follow the description and review preview. Scroll
-        // the platform control into view before interacting with it.
-        let platform = cx.debug_bounds("pr-verification-Windows").unwrap();
-        let viewport = cx.debug_bounds("pr-detail-scroll").unwrap();
-        let offset = (platform.center().y - viewport.top() - px(160.0)).max(px(0.0));
-        page.update(cx, |page, cx| {
-            page.scroll.scroll.set_offset(gpui::point(px(0.0), -offset));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let platform = cx.debug_bounds("pr-verification-Windows").unwrap();
-        cx.simulate_mouse_down(
-            platform.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            platform.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.run_until_parked();
-        page.read_with(cx, |page, _| {
-            assert_eq!(
-                page.verification_platform,
-                handoff::VerificationPlatform::Windows
-            )
-        });
-        let code = cx.debug_bounds("pr-code").unwrap();
-        cx.simulate_mouse_down(
-            code.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            code.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.run_until_parked();
-        page.read_with(cx, |page, _| assert!(page.tab == Tab::Code));
-        assert!(cx.debug_bounds("pr-copy-patch").is_some());
-        for (width, height) in [(320.0, 600.0), (900.0, 400.0), (1200.0, 900.0)] {
-            cx.simulate_resize(gpui::size(px(width), px(height)));
-            cx.run_until_parked();
-            let viewport = cx.debug_bounds("pr-code-viewport").unwrap();
-            let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            assert!(viewport.size.height > px(60.0), "{viewport:?}");
-            assert!(
-                viewport.bottom() >= nav.bottom(),
-                "diff extends behind navigation"
-            );
-            assert_eq!(
-                viewport.size.width,
-                px(width),
-                "the file list runs the pane's full width"
-            );
-            assert!(nav.size.width <= px(width));
-            assert_eq!(nav.size.height, px(NAV_HEIGHT));
-            page.read_with(cx, |page, _| {
-                assert_eq!(
-                    page.scroll.scroll.max_offset().y,
-                    px(0.0),
-                    "Code has one vertical scroller"
-                );
-            });
-        }
-        cx.simulate_resize(gpui::size(px(900.0), px(800.0)));
-        cx.run_until_parked();
-        page.update(cx, |page, cx| {
-            page.more_open = true;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let copy = cx.debug_bounds("pr-copy-url").unwrap();
-        cx.simulate_mouse_down(
-            copy.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            copy.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.update(|_, cx| {
-            assert_eq!(
-                cx.read_from_clipboard().unwrap().text().unwrap(),
-                "https://github.com/a/b/pull/1"
-            )
-        });
-        page.read_with(cx, |page, _| {
-            assert_eq!(page.review.horizontal.max_offset().x, px(0.0))
-        });
-        cx.simulate_resize(gpui::size(px(600.0), px(800.0)));
-        cx.run_until_parked();
-        let files = cx.debug_bounds("pr-files").unwrap();
-        cx.simulate_mouse_down(
-            files.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            files.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        page.read_with(cx, |page, _| assert!(page.files_expanded));
-        let activity = cx.debug_bounds("pr-activity").unwrap();
-        cx.simulate_mouse_down(
-            activity.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            activity.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.run_until_parked();
-        page.read_with(cx, |page, _| assert!(page.tab == Tab::Activity));
-        assert!(cx.debug_bounds("pr-rich-text").is_some());
-        for width in [320.0, 900.0, 1200.0] {
-            cx.simulate_resize(gpui::size(px(width), px(800.0)));
-            cx.run_until_parked();
-            let column = cx.debug_bounds("pr-content-column").unwrap();
-            let composer = cx.debug_bounds("pr-comment-surface").unwrap();
-            let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-            let metadata = cx.debug_bounds("pr-detail-meta").unwrap();
-            let thread = cx.debug_bounds("pr-activity-thread").unwrap();
-            assert_eq!(
-                thread.top() - metadata.bottom(),
-                px(24.0),
-                "the thread has breathing room below the metadata"
-            );
-            let mine = cx.debug_bounds("pr-message-0").unwrap();
-            let other = cx.debug_bounds("pr-message-1").unwrap();
-            // The column's gutter: narrow below 480px.
-            let gutter = px(if width < NARROW_PAGE {
-                NARROW_PAD_X
-            } else {
-                DETAIL_PAD_X
-            });
-            assert_eq!(composer.left(), column.left() + gutter + px(8.0));
-            assert_eq!(composer.right(), column.right() - gutter - px(8.0));
-            assert_eq!(nav.center().x, composer.center().x);
-            assert_eq!(
-                nav.top() - composer.bottom(),
-                px(16.0),
-                "docked above the navigation"
-            );
-            let scroll = cx.debug_bounds("pr-detail-scroll").unwrap();
-            assert!(
-                scroll.bottom() <= composer.top(),
-                "the thread never scrolls behind it"
-            );
-            if width >= 900.0 {
-                assert!(composer.size.height >= px(72.0));
-                let send = cx.debug_bounds("pr-send-comment").unwrap();
-                assert!(send.center().y > composer.center().y);
-                assert_eq!(composer.right() - send.right(), px(9.0));
-            }
-            assert_eq!(mine.right(), composer.right() + px(8.0));
-            assert_eq!(other.left(), composer.left(), "title's text edge");
-            assert_eq!(mine.left(), other.left());
-        }
-        page.update(cx, |page, cx| {
-            let detail = page.detail.as_mut().unwrap();
-            detail.comments[0].viewer_did_author = false;
-            detail.viewer_login = Some("Viewer".into());
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            cx.debug_bounds("pr-message-0").unwrap().right(),
-            cx.debug_bounds("pr-comment-surface").unwrap().right() + px(8.0)
-        );
-
-        cx.simulate_resize(gpui::size(px(900.0), px(400.0)));
-        cx.run_until_parked();
-        let nav = cx.debug_bounds("pr-detail-nav").unwrap();
-        page.update(cx, |page, cx| {
-            page.scroll
-                .scroll
-                .set_offset(gpui::point(px(0.0), px(-150.0)));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            cx.debug_bounds("pr-detail-nav").unwrap(),
-            nav,
-            "navigation must not move with content"
-        );
-        page.read_with(cx, |page, _| {
-            assert!(page.scroll.scroll.offset().y < px(0.0))
-        });
-        page.update(cx, |page, cx| {
-            let detail = page.detail.as_mut().unwrap();
-            detail.comments.clear();
-            detail.reviews.clear();
-            page.activity_bodies.clear();
-            page.scroll.scroll.set_offset(gpui::point(px(0.0), px(0.0)));
-            cx.notify();
-        });
-        for (width, height) in [
-            (320.0, 600.0),
-            (900.0, 400.0),
-            (1200.0, 900.0),
-            (320.0, 400.0),
-        ] {
-            cx.simulate_resize(gpui::size(px(width), px(height)));
-            cx.run_until_parked();
-            let composer = cx.debug_bounds("pr-comment-surface").unwrap();
-            page.update(cx, |page, cx| {
-                // In short windows the header and empty state can scroll;
-                // the composer stays in its dock.
-                let offset = page.scroll.scroll.max_offset().y;
-                page.scroll.scroll.set_offset(gpui::point(px(0.0), -offset));
-                cx.notify();
-            });
-            cx.run_until_parked();
-            let empty = cx.debug_bounds("pr-activity-empty").unwrap();
-            let thread = cx.debug_bounds("pr-activity-thread").unwrap();
-            let meta = cx.debug_bounds("pr-detail-meta").unwrap();
-            assert!(
-                (empty.center().y - thread.center().y).abs() <= px(1.0),
-                "empty state is vertically centered: {empty:?}, {thread:?}",
-            );
-            assert_eq!(empty.center().x, composer.center().x);
-            assert_eq!(
-                thread.bottom(),
-                cx.debug_bounds("pr-detail-scroll").unwrap().bottom() - px(32.0),
-                "empty thread uses the available height",
-            );
-            assert!(empty.top() >= meta.bottom() + px(24.0));
-            assert!(
-                empty.bottom() <= composer.top(),
-                "composer remains reachable"
-            );
-            assert!(empty.size.width <= thread.size.width);
-            assert!(cx.debug_bounds("pr-message-0").is_none());
-            assert_eq!(cx.debug_bounds("pr-comment-surface").unwrap(), composer);
-        }
-        let title = cx.debug_bounds("pr-detail-title").unwrap();
-        assert!(title.size.width > px(100.0));
-        cx.simulate_mouse_down(
-            title.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            title.center(),
-            gpui::MouseButton::Left,
-            gpui::Modifiers::default(),
-        );
-        host.read_with(cx, |host, _| {
-            assert!(!host.returned, "the title is a header, not a back button")
-        });
-    }
-
-    #[test]
-    fn inline_locations_keep_the_file_and_lines() {
-        let thread = zuse_protocol::ChangeRequestReviewThread {
-            path: "apps/mobile/lib/fetch.ts".into(),
-            start_line: Some(4),
-            line: Some(9),
-            ..Default::default()
-        };
-        assert_eq!(thread_location(&thread), "apps/mobile/lib/fetch.ts:4-9");
-        assert_eq!(
-            short_location(&thread_location(&thread)),
-            "…/lib/fetch.ts:4-9"
-        );
-        assert_eq!(short_location("a/b.rs:1"), "a/b.rs:1");
-    }
-
-    #[gpui::test]
-    fn pull_request_error_keeps_retry_and_browser_actions(cx: &mut gpui::TestAppContext) {
-        fixture::init(cx);
-        let (_, cx) = cx.add_window_view(|window, cx| DetailHost::new(window, cx, false));
-        cx.simulate_resize(gpui::size(px(320.0), px(800.0)));
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("pr-more").is_some());
-    }
-
-    type Calls = Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>;
-
-    /// An engine that serves one pull request and records every call.
-    fn github_engine(title: &'static str) -> (Arc<ScriptedRpc>, Calls) {
-        let calls: Calls = Default::default();
-        let rpc = ScriptedRpc::new({
-            let calls = calls.clone();
-            move |method, params| {
-                calls.lock().unwrap().push((method.clone(), params));
-                async move {
-                    if method == methods::GET_CHANGE_REQUEST {
-                        zuse_rpc::RpcReply::value(&ChangeRequestDetail {
-                            title: title.into(),
-                            ..Default::default()
-                        })
-                    } else {
-                        Err(zuse_rpc::RpcError::UnknownMethod(method))
-                    }
-                }
-            }
-        });
-        (rpc, calls)
-    }
-
-    fn open_page<'a>(
-        state: Entity<AppState>,
-        target: &str,
-        cx: &'a mut gpui::TestAppContext,
-    ) -> (
-        Entity<PullRequestDetailPage>,
-        &'a mut gpui::VisualTestContext,
-    ) {
-        let cache = Rc::new(RefCell::new(PullRequestCache::default()));
-        let target = Some(target.to_owned());
-        cx.add_window_view(move |window, cx| {
-            PullRequestDetailPage::new(
-                state,
-                "https://github.com/example/project/pull/575".into(),
-                target,
-                cache,
-                None,
-                window,
-                cx,
-            )
-        })
-    }
-
-    fn assert_loaded_here(
-        page: &Entity<PullRequestDetailPage>,
-        calls: &Calls,
-        cx: &mut gpui::VisualTestContext,
-    ) {
-        page.read_with(cx, |page, _| {
-            assert_eq!(page.error, None);
-            assert_eq!(
-                page.detail.as_ref().map(|detail| detail.title.as_str()),
-                Some("PR 575")
-            );
-        });
-        let calls = calls.lock().unwrap();
-        let (_, params) = calls
-            .iter()
-            .find(|(method, _)| method == methods::GET_CHANGE_REQUEST)
-            .expect("read through this computer's engine");
-        // Read with this computer's GitHub access, never relayed to the
-        // device it went around.
-        assert!(params.get("targetDeviceId").is_none(), "{params}");
-    }
-
-    /// A cloud chat's state: account rendering is ready; `computer` is its
-    /// execution engine while the computer is awake.
-    fn cloud_chat_state(
-        computer: Option<crate::state::EngineHandle>,
-        cx: &mut gpui::TestAppContext,
-    ) -> Entity<AppState> {
-        cx.update(|cx| {
-            let state = fixture::state(cx, None);
-            state.update(cx, |state, _| {
-                state.hosted_on_cloud_computer = true;
-                state.connection = crate::state::ConnectionStatus::Ready;
-                if let Some(computer) = computer {
-                    state.set_test_engine(computer);
-                }
-            });
-            state
-        })
-    }
-
-    #[gpui::test]
-    fn cloud_chat_with_a_sleeping_computer_reads_its_pull_request_here(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let (local, calls) = github_engine("PR 575");
-        cx.update(|cx| {
-            AppState::set_this_computer_engine_for_test(
-                crate::state::EngineHandle::from_test_client(local.client()),
-                cx,
-            )
-        });
-        let state = cloud_chat_state(None, cx);
-        let (page, cx) = open_page(state, "cloud-computer", cx);
-        local.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| page.detail.is_some())
-        });
-        assert_loaded_here(&page, &calls, cx);
-    }
-
-    #[gpui::test]
-    fn cloud_chat_reads_pull_requests_here_even_while_its_computer_is_awake(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let (local, calls) = github_engine("PR 575");
-        let (computer, computer_calls) = github_engine("from the computer");
-        cx.update(|cx| {
-            AppState::set_this_computer_engine_for_test(
-                crate::state::EngineHandle::from_test_client(local.client()),
-                cx,
-            )
-        });
-        let state = cloud_chat_state(
-            Some(crate::state::EngineHandle::from_test_computer(
-                computer.client(),
-            )),
-            cx,
-        );
-        let (page, cx) = open_page(state, "cloud-computer", cx);
-        local.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| page.detail.is_some())
-        });
-        assert_loaded_here(&page, &calls, cx);
-        cx.run_until_parked();
-        assert!(
-            computer_calls.lock().unwrap().is_empty(),
-            "the cloud computer is never asked"
-        );
-    }
-
-    #[gpui::test]
-    fn offline_target_device_reads_its_pull_request_through_this_computer(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let (local, calls) = github_engine("PR 575");
-        let state = cx.update(|cx| {
-            let state = fixture::state(cx, Some(local.client()));
-            state.update(cx, |state, _| {
-                state.connection = crate::state::ConnectionStatus::Ready;
-                state.local_device_id = Some("this-mac".into());
-                state.devices = vec![zuse_protocol::Device {
-                    id: "whizzy".into(),
-                    name: "whizzy".into(),
-                    platform: "macos".into(),
-                    last_seen_at: Some(chrono::Utc::now() - chrono::Duration::hours(3)),
-                    created_at: None,
-                    version: None,
-                    cursor_sdk_version: None,
-                    capabilities: Vec::new(),
-                }];
-            });
-            state
-        });
-        let (page, cx) = open_page(state, "whizzy", cx);
-        local.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| page.detail.is_some())
-        });
-        assert_loaded_here(&page, &calls, cx);
-    }
-
-    #[gpui::test]
-    fn no_engine_at_all_asks_to_connect(cx: &mut gpui::TestAppContext) {
-        fixture::init(cx);
-        let state = cloud_chat_state(None, cx);
-        let (page, cx) = open_page(state, "cloud-computer", cx);
-        page.read_with(cx, |page, _| {
-            assert_eq!(page.error.as_deref(), Some(NO_ROUTE))
-        });
-    }
-
-    #[gpui::test]
-    fn page_waiting_for_a_route_loads_once_this_computer_registers_its_engine(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let runtime = fixture::runtime();
-        let _guard = runtime.enter();
-        fixture::init(cx);
-        let (local, calls) = github_engine("PR 575");
-        let state = cloud_chat_state(None, cx);
-        let (page, cx) = open_page(state, "cloud-computer", cx);
-        page.read_with(cx, |page, _| {
-            assert_eq!(page.error.as_deref(), Some(NO_ROUTE))
-        });
-        // Another state attaches this computer's engine; the page's own
-        // state never notifies.
-        cx.update(|_, cx| {
-            AppState::set_this_computer_engine_for_test(
-                crate::state::EngineHandle::from_test_client(local.client()),
-                cx,
-            )
-        });
-        local.settle(cx, &runtime, |cx| {
-            page.read_with(cx, |page, _| page.detail.is_some())
-        });
-        assert_loaded_here(&page, &calls, cx);
     }
 }

@@ -210,6 +210,15 @@ pub struct ScopedSummary {
     #[serde(default)]
     pub chat_machines: std::collections::BTreeMap<String, String>,
     pub compute: Option<MachineMinutes>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_minutes: Option<Vec<TeamMinutes>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamMinutes {
+    pub name: String,
+    pub minutes: crate::cloud_billing::MemberMinutes,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

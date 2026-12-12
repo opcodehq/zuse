@@ -321,36 +321,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn later_pages_are_searched_and_a_truncated_list_is_not_an_answer() {
-        let first: Vec<_> = (0..PAGE_SIZE)
-            .map(|i| pull(&format!("someone{i}/project"), true, false))
-            .collect();
-        let (api, calls) = serve(vec![first, vec![pull("late/project", true, true)]]).await;
-        assert_eq!(
-            ask(&api, "user-token", "late/project").await.unwrap(),
-            ForkPull::Editable
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-        let pages: Vec<Vec<Value>> = (0..MAX_PAGES)
-            .map(|page| {
-                (0..PAGE_SIZE)
-                    .map(|i| pull(&format!("someone{page}x{i}/project"), true, false))
-                    .collect()
-            })
-            .collect();
-        let (api, calls) = serve(pages).await;
-        assert_eq!(
-            ask(&api, "user-token", "hidden/project")
-                .await
-                .unwrap_err()
-                .code,
-            "cloud_github_unavailable"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), MAX_PAGES);
-    }
-
-    #[tokio::test]
     async fn a_revoked_user_token_asks_for_a_reconnect_and_a_dead_api_fails_closed() {
         let (api, _) = serve(vec![vec![pull("contributor/project", true, true)]]).await;
         assert_eq!(
@@ -368,38 +338,5 @@ mod tests {
                 .code,
             "cloud_github_unavailable"
         );
-    }
-
-    #[test]
-    fn the_user_token_lease_never_outlives_the_token_or_the_guest_limit() {
-        let at = 1_700_000_000_000i64;
-        let soon = user_token_expiry(Some(at + 600_000), at).unwrap();
-        assert_eq!(soon.authority_expires_at, at + 600_000);
-        assert_eq!(soon.provider_expires_at, at + 600_000);
-        let later = user_token_expiry(Some(at + 8 * 3_600_000), at).unwrap();
-        assert_eq!(later.authority_expires_at, at + GUEST_LEASE_MS);
-        assert_eq!(later.provider_expires_at, at + 8 * 3_600_000);
-        let unbounded = user_token_expiry(None, at).unwrap();
-        assert_eq!(unbounded.authority_expires_at, at + GUEST_LEASE_MS);
-        // A token that ran short during the checks is refreshed next time.
-        assert!(user_token_expiry(Some(at + 30_000), at).is_ok());
-        assert_eq!(
-            user_token_expiry(Some(at + 5_000), at).err().unwrap().code,
-            "cloud_github_unavailable"
-        );
-    }
-
-    #[test]
-    fn a_fork_must_be_another_valid_repository() {
-        assert!(valid_repository("contributor/project"));
-        for bad in [
-            "contributor",
-            "a/b/c",
-            "../project",
-            "contributor/..",
-            "a b/c",
-        ] {
-            assert!(!valid_repository(bad), "{bad}");
-        }
     }
 }

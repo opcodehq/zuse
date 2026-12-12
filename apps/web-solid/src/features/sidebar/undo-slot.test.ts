@@ -2,28 +2,29 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { UndoSlot } from "./undo-slot";
 
-test("Undo expires at five seconds and is consumed once", () => {
+test("stays available until it is cleared", () => {
   const slot = new UndoSlot();
-  let restored = 0;
-  slot.remember(100, () => restored++);
-  assert.equal(slot.available(5099), true);
-  slot.take(5099)?.();
-  slot.take(5099)?.();
-  assert.equal(restored, 1);
-  slot.remember(100, () => restored++);
-  assert.equal(slot.available(5100), false);
-  assert.equal(slot.take(5100), undefined);
-  assert.equal(restored, 1);
+  assert.equal(slot.available(), false);
+  slot.remember(() => {});
+  assert.equal(slot.available(), true);
+  slot.clear();
+  assert.equal(slot.available(), false);
 });
 
-test("only the newest action is reversible and clearing a scope removes it", () => {
+test("take returns the action once and empties the slot", () => {
   const slot = new UndoSlot();
-  const restored: string[] = [];
-  slot.remember(0, () => restored.push("archive"));
-  slot.remember(1, () => restored.push("snooze"));
-  slot.take(2)?.();
-  assert.deepEqual(restored, ["snooze"]);
-  slot.remember(2, () => restored.push("settle"));
-  slot.clear();
-  assert.equal(slot.take(3), undefined);
+  let ran = 0;
+  slot.remember(() => { ran++; });
+  slot.take()?.();
+  assert.equal(ran, 1);
+  assert.equal(slot.take(), null);
+});
+
+test("a newer action replaces the older one", () => {
+  const slot = new UndoSlot();
+  const ran: string[] = [];
+  slot.remember(() => ran.push("old"));
+  slot.remember(() => ran.push("new"));
+  slot.take()?.();
+  assert.deepEqual(ran, ["new"]);
 });

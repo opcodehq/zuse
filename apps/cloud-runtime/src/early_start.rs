@@ -80,16 +80,14 @@ pub fn install(
                     )),
             ));
         }
+        CloudAuthProvider::Antigravity => {
+            core.registry
+                .register(Arc::new(zuse_cloud_runtime::antigravity_auth::harness(
+                    broker, data, workload,
+                )?))
+        }
         _ => anyhow::bail!("runtime_agent_unsupported"),
     }
-    if let Some(catalogs) = boot.extra.get("managedAgentCatalogs") {
-        let catalogs: std::collections::BTreeMap<
-            String,
-            zuse_protocol::cloud_catalog::CloudAgentModels,
-        > = serde_json::from_value(catalogs.clone())?;
-        for catalog in catalogs.into_values() {
-            core.registry.pin_models(catalog.id, catalog.models);
-        }
-    }
+    // Leave discovery live; bootstrap catalogs describe base certification.
     Ok(())
 }

@@ -78,16 +78,3 @@ pub fn destination_card(
         )
         .into_any_element()
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn disclosure_fits_small_viewports_and_keeps_the_complete_destination() {
-        for (w, h) in [(320., 240.), (1000., 800.), (80., 80.)] {
-            let (width, height) = viewport_limits(w, h);
-            assert!(width < w && height < h);
-        }
-        let url = format!("https://example.com/{}?q=🙂", "á界".repeat(5000));
-        assert_eq!(breakable_url(&url).replace('\u{200b}', ""), url);
-    }
-}

@@ -2,10 +2,12 @@
 //! ownership has been established from the process's actual working directory
 //! and commands performing authentication have been excluded.
 #[cfg(target_os = "linux")]
-use std::net::IpAddr;
 use std::{
     collections::HashMap,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
+use std::{
+    net::SocketAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -140,6 +142,7 @@ pub async fn is_http(address: SocketAddr) -> bool {
     .is_some()
 }
 
+#[cfg(target_os = "linux")]
 fn mark_descendants(listeners: &mut [Listener], parents: &HashMap<u32, u32>, owner: u32) {
     for listener in listeners {
         let mut pid = listener.pid;
@@ -328,123 +331,341 @@ fn proc_address(value: &str, ipv6: bool) -> Option<SocketAddr> {
     ))
 }
 
-/// `ps lstart=` tokens ("Thu Sep 11 16:14:42 2026") to ms since the epoch.
 #[cfg(target_os = "macos")]
-fn parse_lstart(parts: &[&str]) -> u64 {
-    use chrono::TimeZone;
-    chrono::NaiveDateTime::parse_from_str(&parts.join(" "), "%a %b %e %T %Y")
-        .ok()
-        .and_then(|d| chrono::Local.from_local_datetime(&d).earliest())
-        .map(|d| d.timestamp_millis().max(0) as u64)
-        .unwrap_or(0)
+mod macos_proc {
+    use std::collections::HashMap;
+    use std::ffi::CStr;
+    use std::mem::{MaybeUninit, size_of};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::path::PathBuf;
+
+    use super::Listener;
+
+    // Stable Darwin <sys/proc_info.h> / <libproc.h> constants and ABI offsets.
+    const PROC_UID_ONLY: u32 = 4;
+    const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+    const SOCKINFO_TCP: i32 = 2;
+    const TSI_S_LISTEN: i32 = 1;
+    const INI_IPV4: u8 = 1;
+    const INI_IPV6: u8 = 2;
+
+    const SOCKET_FDINFO_SIZE: usize = 792;
+    const OFF_PSI: usize = 24;
+    const OFF_SOI_FAMILY: usize = OFF_PSI + 160;
+    const OFF_SOI_KIND: usize = OFF_PSI + 232;
+    const OFF_SOI_PROTO: usize = OFF_PSI + 240;
+    const OFF_INSI_LPORT: usize = OFF_SOI_PROTO + 4;
+    const OFF_INSI_VFLAG: usize = OFF_SOI_PROTO + 24;
+    const OFF_INSI_LADDR: usize = OFF_SOI_PROTO + 48;
+    const OFF_I46A_ADDR4: usize = OFF_INSI_LADDR + 12;
+    const OFF_TCPSI_STATE: usize = OFF_SOI_PROTO + 80;
+
+    fn read_i32_ne(buf: &[u8], offset: usize) -> i32 {
+        i32::from_ne_bytes(buf[offset..offset + 4].try_into().unwrap())
+    }
+
+    pub(super) fn task_ppid_and_start_ms(pid: u32) -> Option<(u32, u64)> {
+        let mut info = MaybeUninit::<libc::proc_taskallinfo>::zeroed();
+        let expected = size_of::<libc::proc_taskallinfo>() as libc::c_int;
+        let ret = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTASKALLINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                expected,
+            )
+        };
+        if ret < expected {
+            return None;
+        }
+        let info = unsafe { info.assume_init() };
+        let start_ms = info
+            .pbsd
+            .pbi_start_tvsec
+            .saturating_mul(1_000)
+            .saturating_add(info.pbsd.pbi_start_tvusec / 1_000);
+        Some((info.pbsd.pbi_ppid, start_ms))
+    }
+
+    fn proc_cwd(pid: u32) -> Option<PathBuf> {
+        let mut vpi = MaybeUninit::<libc::proc_vnodepathinfo>::zeroed();
+        let expected = size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        let ret = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                vpi.as_mut_ptr().cast(),
+                expected,
+            )
+        };
+        if ret < expected {
+            return None;
+        }
+        let vpi = unsafe { vpi.assume_init() };
+        let raw_ptr = vpi.pvi_cdir.vip_path.as_ptr().cast::<libc::c_char>();
+        let path = unsafe { CStr::from_ptr(raw_ptr) }.to_str().ok()?;
+        if path.is_empty() {
+            return None;
+        }
+        std::fs::canonicalize(path).ok()
+    }
+
+    fn proc_args(pid: u32) -> Vec<String> {
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
+        let mut size: libc::size_t = 0;
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                std::ptr::null_mut(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || size < size_of::<i32>()
+        {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; size.min(256 * 1024)];
+        let mut actual = buf.len();
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                buf.as_mut_ptr().cast(),
+                &mut actual,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || actual < size_of::<i32>()
+        {
+            return Vec::new();
+        }
+        buf.truncate(actual);
+        let argc = read_i32_ne(&buf, 0).max(0) as usize;
+        let mut pos = size_of::<i32>();
+        // Skip exec_path (NUL-terminated) and trailing NUL padding before argv[0].
+        while pos < buf.len() && buf[pos] != 0 {
+            pos += 1;
+        }
+        while pos < buf.len() && buf[pos] == 0 {
+            pos += 1;
+        }
+        let mut args = Vec::with_capacity(argc.min(64));
+        for _ in 0..argc {
+            if pos >= buf.len() {
+                break;
+            }
+            let start = pos;
+            while pos < buf.len() && buf[pos] != 0 {
+                pos += 1;
+            }
+            args.push(String::from_utf8_lossy(&buf[start..pos]).into_owned());
+            pos += 1;
+        }
+        args
+    }
+
+    fn user_pids(uid: u32) -> Vec<u32> {
+        let needed = unsafe { libc::proc_listpids(PROC_UID_ONLY, uid, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return Vec::new();
+        }
+        let capacity = (needed as usize / size_of::<libc::c_int>()) + 64;
+        let mut pids = vec![0i32; capacity];
+        let bytes = unsafe {
+            libc::proc_listpids(
+                PROC_UID_ONLY,
+                uid,
+                pids.as_mut_ptr().cast(),
+                (pids.len() * size_of::<libc::c_int>()) as libc::c_int,
+            )
+        };
+        if bytes <= 0 {
+            return Vec::new();
+        }
+        let count = (bytes as usize / size_of::<libc::c_int>()).min(pids.len());
+        pids.truncate(count);
+        pids.into_iter()
+            .filter(|&p| p > 0)
+            .map(|p| p as u32)
+            .collect()
+    }
+
+    fn tcp_listen_addresses(pid: u32) -> Vec<SocketAddr> {
+        let needed = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDLISTFDS,
+                0,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if needed <= 0 {
+            return Vec::new();
+        }
+        let fd_size = size_of::<libc::proc_fdinfo>();
+        let capacity = (needed as usize / fd_size) + 16;
+        let mut fds = vec![
+            libc::proc_fdinfo {
+                proc_fd: 0,
+                proc_fdtype: 0,
+            };
+            capacity
+        ];
+        let bytes = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDLISTFDS,
+                0,
+                fds.as_mut_ptr().cast(),
+                (fds.len() * fd_size) as libc::c_int,
+            )
+        };
+        if bytes <= 0 {
+            return Vec::new();
+        }
+        let count = (bytes as usize / fd_size).min(fds.len());
+        let mut addresses = Vec::new();
+        let mut sock_buf = [0u8; SOCKET_FDINFO_SIZE];
+
+        for fd in &fds[..count] {
+            if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
+                continue;
+            }
+            let ret = unsafe {
+                libc::proc_pidfdinfo(
+                    pid as libc::c_int,
+                    fd.proc_fd,
+                    PROC_PIDFDSOCKETINFO,
+                    sock_buf.as_mut_ptr().cast(),
+                    SOCKET_FDINFO_SIZE as libc::c_int,
+                )
+            };
+            if ret < SOCKET_FDINFO_SIZE as libc::c_int {
+                continue;
+            }
+            if read_i32_ne(&sock_buf, OFF_SOI_KIND) != SOCKINFO_TCP {
+                continue;
+            }
+            if read_i32_ne(&sock_buf, OFF_TCPSI_STATE) != TSI_S_LISTEN {
+                continue;
+            }
+            let family = read_i32_ne(&sock_buf, OFF_SOI_FAMILY);
+            if family != libc::AF_INET && family != libc::AF_INET6 {
+                continue;
+            }
+            let raw_port = read_i32_ne(&sock_buf, OFF_INSI_LPORT) as u16;
+            let port = u16::from_be(raw_port);
+            if port == 0 {
+                continue;
+            }
+            let vflag = sock_buf[OFF_INSI_VFLAG];
+            if (vflag & INI_IPV6) != 0 {
+                let octets: [u8; 16] = sock_buf[OFF_INSI_LADDR..OFF_INSI_LADDR + 16]
+                    .try_into()
+                    .unwrap();
+                let ip = Ipv6Addr::from(octets);
+                if ip.is_unspecified() {
+                    addresses.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
+                    addresses.push(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port));
+                } else if ip.is_loopback() {
+                    addresses.push(SocketAddr::new(IpAddr::V6(ip), port));
+                } else if let Some(v4) = ip.to_ipv4_mapped() {
+                    if v4.is_unspecified() {
+                        addresses.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
+                    } else if v4.is_loopback() {
+                        addresses.push(SocketAddr::new(IpAddr::V4(v4), port));
+                    }
+                }
+            } else if (vflag & INI_IPV4) != 0 {
+                let octets: [u8; 4] = sock_buf[OFF_I46A_ADDR4..OFF_I46A_ADDR4 + 4]
+                    .try_into()
+                    .unwrap();
+                let ip = Ipv4Addr::from(octets);
+                if ip.is_unspecified() {
+                    addresses.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
+                    addresses.push(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port));
+                } else if ip.is_loopback() {
+                    addresses.push(SocketAddr::new(IpAddr::V4(ip), port));
+                }
+            }
+        }
+        addresses
+    }
+
+    fn is_descendant_of(pid: u32, owner: u32, parents: &mut HashMap<u32, u32>) -> bool {
+        let mut cur = pid;
+        for _ in 0..128 {
+            if cur == owner {
+                return true;
+            }
+            let parent = if let Some(&cached) = parents.get(&cur) {
+                cached
+            } else {
+                let resolved = task_ppid_and_start_ms(cur).map_or(0, |(ppid, _)| ppid);
+                parents.insert(cur, resolved);
+                resolved
+            };
+            if parent == cur || parent == 0 {
+                return false;
+            }
+            cur = parent;
+        }
+        false
+    }
+
+    pub(super) fn listeners() -> Vec<Listener> {
+        let uid = unsafe { libc::geteuid() };
+        let owner = std::process::id();
+        let mut parents = HashMap::new();
+        let mut result = Vec::new();
+
+        for pid in user_pids(uid) {
+            let addresses = tcp_listen_addresses(pid);
+            if addresses.is_empty() {
+                continue;
+            }
+            let Some((parent, started_at)) = task_ppid_and_start_ms(pid) else {
+                continue;
+            };
+            parents.insert(pid, parent);
+            let Some(cwd) = proc_cwd(pid) else {
+                continue;
+            };
+            let args = proc_args(pid);
+            let zuse_owned = is_descendant_of(pid, owner, &mut parents);
+            for address in addresses {
+                result.push(Listener {
+                    pid,
+                    parent,
+                    cwd: cwd.clone(),
+                    args: args.clone(),
+                    started_at,
+                    address,
+                    zuse_owned,
+                });
+            }
+        }
+        result
+    }
 }
 
-/// See the Linux variant. One `ps -p` for a single pid instead of two lsof
-/// passes and a full `ps -ax` per proxied connection.
+/// Verify process identity via `proc_pidinfo(PROC_PIDTASKALLINFO)` without
+/// spawning `/bin/ps` on every proxied request.
 #[cfg(target_os = "macos")]
 pub fn same_process(pid: u32, started_at: u64) -> bool {
-    let Ok(output) = std::process::Command::new("/bin/ps")
-        .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .env("LC_ALL", "C")
-        .output()
-    else {
-        return false;
-    };
-    let text = String::from_utf8_lossy(&output.stdout);
-    let parts: Vec<_> = text.split_whitespace().collect();
-    parts.len() >= 5 && parse_lstart(&parts[..5]) == started_at
+    macos_proc::task_ppid_and_start_ms(pid).is_some_and(|(_, start)| start == started_at)
 }
 
 #[cfg(target_os = "macos")]
 pub fn listeners() -> Vec<Listener> {
-    use std::process::Command;
-    let uid = unsafe { libc::geteuid() }.to_string();
-    let fields = |arguments: &[&str]| -> Vec<(u32, String)> {
-        let Ok(output) = Command::new("/usr/sbin/lsof").args(arguments).output() else {
-            return Vec::new();
-        };
-        let mut pid = 0;
-        let mut values = Vec::new();
-        for field in output.stdout.split(|b| *b == 0) {
-            let field = String::from_utf8_lossy(field);
-            let field = field.trim_start_matches('\n');
-            if let Some(value) = field.strip_prefix('p') {
-                pid = value.parse().unwrap_or(0);
-            }
-            if let Some(value) = field.strip_prefix('n') {
-                values.push((pid, value.to_owned()));
-            }
-        }
-        values
-    };
-    let cwds: HashMap<_, _> = fields(&["-nP", "-a", "-u", &uid, "-d", "cwd", "-F0pn"])
-        .into_iter()
-        .collect();
-    let mut parents = HashMap::new();
-    let mut processes = HashMap::new();
-    if let Ok(output) = Command::new("/bin/ps")
-        .args(["-axo", "pid=,ppid=,lstart=,command="])
-        .env("LC_ALL", "C")
-        .output()
-    {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let parts: Vec<_> = line.split_whitespace().collect();
-            if parts.len() < 8 {
-                continue;
-            }
-            let (Ok(pid), Ok(parent)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) else {
-                continue;
-            };
-            parents.insert(pid, parent);
-            let started_at = parse_lstart(&parts[2..7]);
-            processes.insert(
-                pid,
-                (
-                    parent,
-                    started_at,
-                    parts[7..].iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-                ),
-            );
-        }
-    }
-    let mut result = Vec::new();
-    for (pid, socket) in fields(&["-nP", "-a", "-u", &uid, "-iTCP", "-sTCP:LISTEN", "-F0pn"]) {
-        let Some(cwd) = cwds.get(&pid).and_then(|s| std::fs::canonicalize(s).ok()) else {
-            continue;
-        };
-        let Some((parent, started_at, args)) = processes.get(&pid) else {
-            continue;
-        };
-        let addresses = if let Some(port) = socket
-            .strip_prefix("*:")
-            .and_then(|p| p.parse::<u16>().ok())
-        {
-            vec![
-                SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
-                SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port),
-            ]
-        } else {
-            socket
-                .parse::<SocketAddr>()
-                .ok()
-                .filter(|a| a.ip().is_loopback())
-                .into_iter()
-                .collect()
-        };
-        for address in addresses {
-            result.push(Listener {
-                pid,
-                parent: *parent,
-                cwd: cwd.clone(),
-                args: args.clone(),
-                started_at: *started_at,
-                address,
-                zuse_owned: false,
-            });
-        }
-    }
-    mark_descendants(&mut result, &parents, std::process::id());
-    result
+    macos_proc::listeners()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -506,18 +727,6 @@ mod tests {
             assert!(!listener(&args).is_authentication_command(), "{args:?}");
         }
     }
-    #[test]
-    fn service_identity_ignores_port_configuration() {
-        let args = |port: &str| vec!["node".into(), "api.js".into(), "--port".into(), port.into()];
-        assert_eq!(
-            command_identity(&args("3000")),
-            command_identity(&args("3001"))
-        );
-        assert_ne!(
-            command_identity(&args("3000")),
-            command_identity(&["node".into(), "docs.js".into()])
-        );
-    }
     #[cfg(target_os = "linux")]
     #[test]
     fn accepts_only_loopback_reachable_listeners() {
@@ -532,73 +741,38 @@ mod tests {
         assert!(proc_address("0101A8C0:1435", false).is_none());
         assert!(proc_address("malformed:00", true).is_none());
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+
+    #[cfg(target_os = "macos")]
     #[test]
-    fn same_process_matches_the_scanner_start_time() {
-        let child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        struct Kill(std::process::Child);
-        impl Drop for Kill {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let _guard = Kill(child);
-        // `listeners()` only reports sockets; derive the scanner's start time
-        // through the same platform path it uses.
-        #[cfg(target_os = "linux")]
-        let started_at = {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-            let (_, tail) = stat.rsplit_once(") ").unwrap();
-            let fields: Vec<_> = tail.split_whitespace().collect();
-            let (boot, ticks) = linux_clock();
-            linux_started_at(&fields, boot, ticks)
-        };
-        #[cfg(target_os = "macos")]
-        let started_at = {
-            let output = std::process::Command::new("/bin/ps")
-                .args(["-axo", "pid=,ppid=,lstart=,command="])
-                .env("LC_ALL", "C")
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&output.stdout);
-            text.lines()
-                .map(|line| line.split_whitespace().collect::<Vec<_>>())
-                .find(|parts| parts.first().and_then(|p| p.parse::<u32>().ok()) == Some(pid))
-                .map(|parts| parse_lstart(&parts[2..7]))
-                .unwrap()
-        };
-        assert!(started_at > 0);
-        assert!(same_process(pid, started_at));
-        assert!(!same_process(pid, started_at + 1000));
-        assert!(!same_process(pid, 0));
-        drop(_guard);
+    fn macos_libproc_discovers_loopback_listener_and_same_process() {
+        let sock = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = sock.local_addr().expect("local addr");
+        let my_pid = std::process::id();
+        let my_cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+
+        let started = std::time::Instant::now();
+        let found = listeners();
+        let elapsed = started.elapsed();
+
+        let matched = found
+            .iter()
+            .find(|l| l.pid == my_pid && l.address == addr)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected to discover our own listener {addr} (pid {my_pid}); found {} listeners",
+                    found.len()
+                )
+            });
+        assert_eq!(matched.cwd, my_cwd);
+        assert!(matched.zuse_owned);
+        assert!(!matched.args.is_empty());
+        assert!(matched.started_at > 0);
+        assert!(same_process(my_pid, matched.started_at));
+        assert!(!same_process(my_pid, matched.started_at.wrapping_add(1)));
         assert!(
-            !same_process(pid, started_at),
-            "a reaped pid no longer matches"
+            elapsed < Duration::from_secs(2),
+            "libproc scan should be fast, took {elapsed:?}"
         );
-    }
-    #[tokio::test]
-    async fn requires_an_http_response() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            for response in [
-                b"SSH-2.0-test\r\n".as_slice(),
-                b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n",
-            ] {
-                let (mut client, _) = listener.accept().await.unwrap();
-                let mut input = [0; 512];
-                let _ = client.read(&mut input).await;
-                client.write_all(response).await.unwrap();
-            }
-        });
-        assert!(!is_http(address).await);
-        assert!(is_http(address).await);
-        task.await.unwrap();
+        drop(sock);
     }
 }

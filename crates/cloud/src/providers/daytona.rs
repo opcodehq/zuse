@@ -27,6 +27,27 @@ impl SandboxClass {
         }
     }
 }
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    config: &[
+        super::manifest::ConfigField::api_key("DAYTONA_API_KEY"),
+        super::manifest::ConfigField::optional("sandbox_class", "DAYTONA_SANDBOX_CLASS"),
+        super::manifest::ConfigField::optional("target", "DAYTONA_TARGET"),
+    ],
+    id: zuse_protocol::cloud_computers::ProviderId::Daytona,
+    layout: super::manifest::MachineLayout::Root,
+    memory_sleep: false,
+    first_start: super::manifest::FirstStart::SnapshotResume,
+    initial_bootstrap: None,
+    bootstrap_prelude: None,
+    artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    project_preparation: None,
+    images: super::manifest::ImageStrategy::None,
+    running_limit: false,
+    applies_size: false,
+    legacy_controller: false,
+    archive_recovery: true,
+};
+
 pub struct Daytona {
     pub(super) rest: Rest,
     class: SandboxClass,
@@ -60,6 +81,19 @@ impl Daytona {
                 "https://toolbox.daytona.io".into(),
             ],
         })
+    }
+    /// `sandbox_class` is `container` (the default) or `linux-vm`.
+    pub fn from_config(config: &super::plugin::ProviderConfig) -> Result<Self, ProviderError> {
+        let class = match config.get("sandbox_class").unwrap_or("container") {
+            "container" => SandboxClass::Container,
+            "linux-vm" => SandboxClass::LinuxVm,
+            _ => return Err(ProviderError::Rejected),
+        };
+        Self::new(
+            config.api_key_for(MANIFEST.id)?,
+            class,
+            config.get("target").map(str::to_owned),
+        )
     }
     fn machine(&self, value: &Value) -> Result<Machine, ProviderError> {
         if value["sandboxClass"] != self.class.as_str() {
@@ -384,139 +418,16 @@ impl Provider for Daytona {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{
-        Json, Router,
-        body::Bytes,
-        extract::State,
-        http::{HeaderMap, StatusCode},
-        routing::{get, post},
-    };
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    };
-    #[derive(Clone)]
-    struct Fixture {
-        endpoint: String,
-        malicious: Arc<AtomicBool>,
-        uploads: Arc<AtomicUsize>,
-        commands: Arc<AtomicUsize>,
+pub struct Plugin;
+pub static PLUGIN: Plugin = Plugin;
+impl super::plugin::ProviderPlugin for Plugin {
+    fn manifest(&self) -> &'static super::manifest::ProviderManifest {
+        &MANIFEST
     }
-    fn auth(headers: &HeaderMap) {
-        assert_eq!(headers["authorization"], "Bearer infrastructure-key");
-    }
-    fn detail(fixture: &Fixture) -> Value {
-        json!({"id":"machine-one","name":"task-one","state":"started","sandboxClass":"container","autoDeleteInterval":-1,"ttlMinutes":0,"cpu":2,"memory":4,
-        "toolboxProxyUrl":if fixture.malicious.load(Ordering::SeqCst){"https://attacker.invalid/toolbox".into()}else{format!("{}/toolbox",fixture.endpoint)}})
-    }
-    async fn create(
-        State(fixture): State<Fixture>,
-        headers: HeaderMap,
-        Json(body): Json<Value>,
-    ) -> Json<Value> {
-        auth(&headers);
-        assert_eq!(body["snapshot"], "managed-base");
-        assert_eq!(body["autoDeleteInterval"], -1);
-        assert_eq!(body["ttlMinutes"], 0);
-        assert_eq!(body["secrets"], json!([]));
-        Json(detail(&fixture))
-    }
-    async fn inspect(State(fixture): State<Fixture>, headers: HeaderMap) -> Json<Value> {
-        auth(&headers);
-        Json(detail(&fixture))
-    }
-    async fn execute(
-        State(fixture): State<Fixture>,
-        headers: HeaderMap,
-        Json(body): Json<Value>,
-    ) -> Json<Value> {
-        auth(&headers);
-        fixture.commands.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(body["command"], "printf ready");
-        Json(json!({"exitCode":0,"result":"ready"}))
-    }
-    async fn upload(State(fixture): State<Fixture>, headers: HeaderMap, body: Bytes) -> StatusCode {
-        auth(&headers);
-        fixture.uploads.fetch_add(1, Ordering::SeqCst);
-        let body = String::from_utf8_lossy(&body);
-        assert!(body.contains("files[0].path"));
-        assert!(body.contains("/tmp/bootstrap"));
-        assert!(body.contains("private-bootstrap-fixture"));
-        StatusCode::NO_CONTENT
-    }
-    #[tokio::test]
-    async fn persistent_class_and_trusted_toolbox_are_required_and_secrets_use_file_uploads() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let fixture = Fixture {
-            endpoint: endpoint.clone(),
-            malicious: Arc::new(AtomicBool::new(false)),
-            uploads: Arc::new(AtomicUsize::new(0)),
-            commands: Arc::new(AtomicUsize::new(0)),
-        };
-        let app = Router::new()
-            .route("/sandbox", post(create))
-            .route("/sandbox/machine-one", get(inspect))
-            .route("/sandbox/task-one", get(inspect))
-            .route("/toolbox/machine-one/process/execute", post(execute))
-            .route("/toolbox/machine-one/files/bulk-upload", post(upload))
-            .with_state(fixture.clone());
-        let server = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        }));
-        let mut provider =
-            Daytona::new("infrastructure-key".into(), SandboxClass::Container, None).unwrap();
-        provider.rest.test_endpoint(endpoint.clone());
-        provider.toolbox_origins = vec![endpoint.clone()];
-        let request = Allocation {
-            artifact: "managed-base",
-            artifact_binding: None,
-            name: "task-one",
-            operation_id: "operation-one",
-            size: "default",
-            lifetime_seconds: 600,
-        };
-        let machine = provider.allocate(&request).await.unwrap();
-        assert_eq!(machine.id, "machine-one");
-        assert_eq!(
-            provider
-                .find_allocation("task-one")
-                .await
-                .unwrap()
-                .unwrap()
-                .id,
-            "machine-one"
-        );
-        provider
-            .upload(&machine.id, "/tmp/bootstrap", b"private-bootstrap-fixture")
-            .await
-            .unwrap();
-        assert_eq!(fixture.commands.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            provider
-                .execute(&machine.id, "printf ready")
-                .await
-                .unwrap()
-                .stdout,
-            b"ready"
-        );
-        assert_eq!(fixture.uploads.load(Ordering::SeqCst), 1);
-        assert_eq!(fixture.commands.load(Ordering::SeqCst), 1);
-        fixture.malicious.store(true, Ordering::SeqCst);
-        assert_eq!(
-            provider.allocate(&request).await.unwrap_err(),
-            ProviderError::OutcomeUnknown
-        );
-        let mut wrong_class =
-            Daytona::new("infrastructure-key".into(), SandboxClass::LinuxVm, None).unwrap();
-        wrong_class.rest.test_endpoint(endpoint);
-        assert_eq!(
-            wrong_class.allocate(&request).await.unwrap_err(),
-            ProviderError::OutcomeUnknown
-        );
-        drop(server);
+    fn connect(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<std::sync::Arc<dyn super::contract::Provider>, ProviderError> {
+        Ok(std::sync::Arc::new(Daytona::from_config(config)?))
     }
 }

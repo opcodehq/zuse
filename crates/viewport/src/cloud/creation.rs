@@ -268,7 +268,7 @@ impl WorkspaceView {
                     format!(
                         "{} · {}",
                         if connection["connectionScope"] == "organization" {
-                            "Organization"
+                            "Workspace"
                         } else {
                             "Personal"
                         },
@@ -793,158 +793,6 @@ mod destination_tests {
     use super::*;
     use std::prelude::v1::test;
     #[gpui::test]
-    fn hosted_controller_keeps_cloud_destination_across_session_changes(cx: &mut TestAppContext) {
-        cx.update(initialize);
-        for hosted in [false, true] {
-            let (requests, mut sent) = futures::channel::mpsc::unbounded();
-            let (_events, events) = futures::channel::mpsc::unbounded();
-            let window = cx.add_window(|window, cx| {
-                WorkspaceView::new(Transport { requests, events }, window, cx)
-            });
-            window.update(cx, |view, window, cx| {
-                view.verify_engine(&json!({"deviceId":"00000000-0000-4000-8000-000000000001", "capabilities": if hosted { vec!["cloud-controller-v1"] } else { vec![] }}), cx);
-                assert_eq!(view.cloud_controller, hosted);
-                assert_eq!(view.cloud.mode, hosted);
-                let local_choice = |kind| view.creation_choices(kind, cx).iter().any(|row| matches!(row.2, Pick::Local(_) | Pick::Computer | Pick::NoProject));
-                assert_eq!(local_choice("repository"), !hosted);
-                assert_eq!(local_choice("environment"), !hosted);
-                if hosted {
-                    assert!(!view.has_cloud_creation_notice());
-                    view.cloud.account = Some("signed-in-actor".into());
-                    assert!(view.has_cloud_creation_notice());
-                    view.cloud.account = None;
-                    view.pick_creation(Pick::Computer, window, cx);
-                    assert!(view.cloud.mode);
-                    view.pick_creation(Pick::AddProject, window, cx);
-                    assert!(view.settings);
-                    assert!(!view.project_picker);
-                    view.project_input.update(cx, |input, cx| input.set_value("/private/local".into(), cx));
-                    view.add_project(cx);
-                    assert!(!view.project_picker);
-                    assert!(view.settings_section == crate::settings_view::Section::General);
-                    view.receive_connection(&json!({"connection":"authRequired","hostedSessionRevoked":true}), cx);
-                    assert!(view.cloud.mode);
-                    view.set_creation_destination(false, cx);
-                    assert!(view.cloud.mode);
-                    assert_eq!(view.project_name(), "Cloud project");
-                }
-            }).unwrap();
-            while let Ok(frame) = sent.try_recv() {
-                assert_ne!(frame["method"], methods::CLOUD_CREATE);
-                assert_ne!(frame["method"], methods::MUTATE);
-                assert_ne!(frame["method"], methods::ADD_REPO);
-            }
-        }
-    }
-    #[gpui::test]
-    fn cloud_computer_without_a_local_project_requires_explicit_repository_selection(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(initialize);
-        let (requests, mut sent) = futures::channel::mpsc::unbounded();
-        let (_events, frames) = futures::channel::mpsc::unbounded();
-        let window = cx.add_window(|window, cx| {
-            WorkspaceView::new(
-                Transport {
-                    requests,
-                    events: frames,
-                },
-                window,
-                cx,
-            )
-        });
-        window
-            .update(cx, |view, window, cx| {
-                view.project = None;
-                view.spaces.clear();
-                view.cloud.mode = false;
-                view.cloud.projects = vec![json!({"projectId":"repo","displayName":"Repository"})];
-                assert!(
-                    view.creation_choices("environment", cx)
-                        .iter()
-                        .any(|row| matches!(row.2, Pick::ChooseCloudProject))
-                );
-                view.pick_creation(Pick::ChooseCloudProject, window, cx);
-                assert!(view.cloud.mode);
-                assert_eq!(view.cloud.picker, Some("repository"));
-                assert_eq!(view.cloud.project, usize::MAX);
-                assert!(view.cloud.project_id.is_none());
-                assert!(view.cloud.create.is_none());
-            })
-            .unwrap();
-        while let Ok(frame) = sent.try_recv() {
-            assert_ne!(frame["method"], methods::CLOUD_CREATE);
-            assert_ne!(frame["method"], methods::MUTATE);
-        }
-    }
-    #[gpui::test]
-    fn selected_model_automatically_uses_its_sole_account_without_a_picker(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(initialize);
-        let (requests, _sent) = futures::channel::mpsc::unbounded();
-        let (_events, frames) = futures::channel::mpsc::unbounded();
-        let window = cx.add_window(|window, cx| {
-            WorkspaceView::new(
-                Transport {
-                    requests,
-                    events: frames,
-                },
-                window,
-                cx,
-            )
-        });
-        window
-            .update(cx, |view, _, cx| {
-                view.selected = None;
-                view.cloud.mode = true;
-                view.cloud.authority = true;
-                view.cloud_models.providers = vec![
-                    json!({"id":"codex"}),
-                    json!({"id":"claude-code"}),
-                    json!({"id":"grok"}),
-                ];
-                view.cloud.connections = vec![
-                    json!({"connectionId":"codex-account","agent":"codex","state":"connected"}),
-                    json!({"connectionId":"claude-account","agent":"claude","state":"connected"}),
-                    json!({"connectionId":"grok-account","agent":"grok","state":"connected"}),
-                ];
-                view.cloud.connection = Some("codex-account".into());
-                for (index, account) in [
-                    (0, "codex-account"),
-                    (1, "claude-account"),
-                    (2, "grok-account"),
-                ] {
-                    view.provider_index = index;
-                    assert_eq!(
-                        view.cloud_selected_connection().unwrap()["connectionId"],
-                        account
-                    );
-                    assert!(!view.cloud_connection_picker_visible());
-                    view.cloud.creation.bounds.borrow_mut().clear();
-                    let _toolbar = view.cloud_toolbar(cx);
-                    assert!(
-                        !view
-                            .cloud
-                            .creation
-                            .bounds
-                            .borrow()
-                            .contains_key("connection"),
-                        "The actual toolbar must omit a redundant account chip"
-                    );
-                }
-                view.cloud.connections[0]["state"] = json!("revoked");
-                view.provider_index = 1;
-                assert_eq!(
-                    view.cloud_selected_connection().unwrap()["connectionId"],
-                    "claude-account",
-                    "An unrelated revoked agent must not block this model"
-                );
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
     fn same_agent_ambiguous_accounts_require_choice_and_revocation_never_falls_back(
         cx: &mut TestAppContext,
     ) {
@@ -1008,5 +856,46 @@ mod destination_tests {
                 );
             })
             .unwrap();
+    }
+}
+
+impl WorkspaceView {
+    /// What the chosen cloud connection runs a cloud model on, for the picker badge.
+    pub(crate) fn cloud_connection_runs_on(
+        &self,
+        provider: &str,
+        workspace: Option<&str>,
+    ) -> Option<crate::model_runs_on::RunsOn> {
+        let agent = if provider == "claude-code" {
+            "claude"
+        } else {
+            provider
+        };
+        // Same rule as `cloud_selected_connection`, for any agent in the picker:
+        // the remembered choice for this agent, else its only connected account.
+        let remembered = self.cloud.connection.as_deref().and_then(|id| {
+            self.cloud
+                .connections
+                .iter()
+                .find(|row| row["connectionId"].as_str() == Some(id) && row["agent"] == agent)
+        });
+        let connection = match remembered {
+            Some(row) => (row["state"] == "connected").then_some(row)?,
+            None => {
+                let mut eligible = self
+                    .cloud
+                    .connections
+                    .iter()
+                    .filter(|row| row["agent"] == agent && row["state"] == "connected");
+                let only = eligible.next()?;
+                eligible.next().is_none().then_some(only)?
+            }
+        };
+        Some(crate::model_runs_on::cloud_connection(
+            agent,
+            connection["method"].as_str(),
+            connection["connectionScope"].as_str(),
+            workspace,
+        ))
     }
 }

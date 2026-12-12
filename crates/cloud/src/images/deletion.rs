@@ -158,7 +158,7 @@ async fn supported_provider(
     record: &Value,
 ) -> Result<(), ApiError> {
     let settings:Option<Value>=sqlx::query_scalar("SELECT settings FROM api_cloud_project_builds WHERE account_id=$1 AND build_id=$2 FOR SHARE").bind(account).bind(text(record,"buildId")?).fetch_optional(&mut **tx).await?;
-    if settings.is_some_and(|s| s["providerConnectionId"].is_string()) {
+    if settings.is_some_and(|s| crate::runtime::resolver::connection_id(&s).is_some()) {
         return Err(ApiError::conflict(
             "cloud_image_provider_connection_required",
         ));

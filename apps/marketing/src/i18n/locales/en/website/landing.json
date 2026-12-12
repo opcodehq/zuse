@@ -1,0 +1,9 @@
+{
+	"meta_title": "Zuse: Open Source Cloud Agents for Coding",
+	"meta_description": "Zuse is an open source workspace for local and cloud coding agents. Bring your model subscriptions, isolate tasks, and review every change.",
+	"schema_parallel": "Run multiple coding agents from one workspace",
+	"schema_worktrees": "Isolated Git worktrees for parallel agent runs",
+	"schema_environments": "Local and cloud execution environments",
+	"schema_tools": "Built-in diff, terminal, browser, and pull-request review",
+	"schema_subscriptions": "Bring your existing model subscriptions"
+}

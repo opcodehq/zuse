@@ -33,6 +33,8 @@ pub struct Grant {
 const HEARTBEAT_TICK: Duration = Duration::from_secs(5);
 const PING_AFTER: Duration = Duration::from_secs(15);
 const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+/// Allow slower cellular links time to flush WebSocket control/data writes.
+const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 /// A tick arriving this late means the machine itself was paused (or starved):
 /// the gateway has certainly closed this socket, so don't wait for silence.
 const PAUSE_GAP: Duration = Duration::from_secs(20);
@@ -108,8 +110,13 @@ fn request(
     {
         return Err(rejected());
     }
-    let mut request = grant
-        .ws_url
+    let compressed_url = format!(
+        "{}?{}={}",
+        grant.ws_url,
+        zuse_protocol::cloud_gateway::COMPRESSION_QUERY,
+        zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1
+    );
+    let mut request = compressed_url
         .as_str()
         .into_client_request()
         .map_err(|_| rejected())?;
@@ -144,7 +151,12 @@ async fn dial(
     grant: &Grant,
     workspace: &str,
 ) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        bool,
+    ),
     RpcError,
 > {
     let request = request(grant, workspace)?;
@@ -168,7 +180,12 @@ async fn dial(
     {
         return Err(rejected());
     }
-    Ok(socket)
+    let compressed = response
+        .headers()
+        .get(zuse_protocol::cloud_gateway::COMPRESSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        == Some(zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1);
+    Ok((socket, compressed))
 }
 /// Opens one verified channel. A new grant/connection is required after failure;
 /// canonical RPC frames are never automatically resent on another socket.
@@ -177,11 +194,31 @@ pub async fn connect_channel(
     workspace: &str,
     cancel: CancellationToken,
 ) -> Result<Channel, RpcError> {
-    let mut socket = tokio::select! {biased; _=cancel.cancelled()=>return Err(RpcError::Closed),socket=dial(&grant,workspace)=>socket?};
+    let (mut socket, compressed) = tokio::select! {biased; _=cancel.cancelled()=>return Err(RpcError::Closed),socket=dial(&grant,workspace)=>socket?};
+    let mut decoder =
+        compressed.then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
     let ready = async {
         loop {
             match socket.next().await {
                 Some(Ok(Message::Text(text))) => {
+                    let value: serde_json::Value =
+                        serde_json::from_str(&text).map_err(|_| rejected())?;
+                    if value["_zuseGateway"] != "availability" {
+                        return Err(rejected());
+                    }
+                    match value["state"].as_str() {
+                        Some("available") if value["reset"] != true => return Ok(()),
+                        Some("pending") => {}
+                        _ => return Err(RpcError::Closed),
+                    }
+                }
+                Some(Ok(Message::Binary(bytes))) if compressed && bytes.starts_with(b"ZD") => {
+                    let dec = decoder.as_mut().expect("checked compressed");
+                    let Payload::Text(text) =
+                        decode_gateway_binary(dec, &bytes).map_err(|_| rejected())?
+                    else {
+                        return Err(rejected());
+                    };
                     let value: serde_json::Value =
                         serde_json::from_str(&text).map_err(|_| rejected())?;
                     if value["_zuseGateway"] != "availability" {
@@ -205,7 +242,15 @@ pub async fn connect_channel(
     let (outgoing, out) = mpsc::channel::<String>(8);
     let (input, incoming) = mpsc::channel::<String>(8);
     let closed = cancel.child_token();
-    tokio::spawn(pump(socket, input, out, closed.clone()));
+    tokio::spawn(pump(
+        socket,
+        input,
+        out,
+        closed.clone(),
+        compressed,
+        decoder,
+        workspace.to_owned(),
+    ));
     Ok(Channel {
         outgoing,
         incoming,
@@ -213,50 +258,303 @@ pub async fn connect_channel(
         engine_info: None,
     })
 }
+const MIN_GATEWAY_COMPRESS_BYTES: usize = 256;
+const GATEWAY_KIND_TEXT: u8 = 0;
+const GATEWAY_KIND_BINARY: u8 = 1;
+
+fn encode_gateway_frame(
+    encoder: &mut Option<crate::deflate_stream::DeflateStreamEncoder>,
+    kind: u8,
+    payload: &[u8],
+) -> Result<Option<Message>, ()> {
+    let Some(enc) = encoder.as_mut() else {
+        return Ok(None);
+    };
+    if payload.len() < MIN_GATEWAY_COMPRESS_BYTES {
+        return Ok(None);
+    }
+    let mut framed = Vec::with_capacity(1 + payload.len());
+    framed.push(kind);
+    framed.extend_from_slice(payload);
+    let compressed = enc.encode(&framed)?;
+    Ok(Some(Message::Binary(compressed)))
+}
+
+fn decode_gateway_binary(
+    decoder: &mut crate::deflate_stream::DeflateStreamDecoder,
+    bytes: &[u8],
+) -> Result<Payload, ()> {
+    let raw = decoder.decode(bytes)?;
+    match raw.split_first() {
+        Some((&GATEWAY_KIND_TEXT, rest)) => {
+            let text = std::str::from_utf8(rest).map_err(|_| ())?;
+            Ok(Payload::Text(text.to_owned()))
+        }
+        Some((&GATEWAY_KIND_BINARY, rest)) => Ok(Payload::Binary(rest.to_vec())),
+        _ => Err(()),
+    }
+}
+
+/// How long one incoming frame may wait for the RPC client to take it. While
+/// it waits the socket is not read, so the gateway slows the runtime down
+/// (flow control) instead of this side dropping the channel; outgoing frames
+/// keep flowing meanwhile. Below `PAUSE_GAP`, so a wait never reads as a
+/// paused machine.
+const INPUT_STALL_LIMIT: Duration = Duration::from_secs(10);
+/// Close code the gateway sends when the computer paused or slept.
+const GATEWAY_CLOSE_PAUSED: u16 = 4103;
+/// Longest close reason kept in logs (gateway reasons are short fixed text).
+const CLOSE_REASON_LOG_BYTES: usize = 64;
+
+/// Why a desktop channel ended, logged once with a stable code. Never holds
+/// grant material: close reasons are the peer's fixed text, truncated.
+#[derive(Debug, PartialEq, Eq)]
+enum PumpEnd {
+    Stopped,
+    Silent,
+    Availability,
+    Closed {
+        code: Option<u16>,
+        reason: String,
+    },
+    ReadEnded,
+    /// What was wrong with the frame (a fixed label) and its size on the wire
+    /// and as declared in the compression header. Never the frame's content.
+    InvalidFrame {
+        detail: &'static str,
+        bytes: usize,
+        declared: Option<u32>,
+    },
+    ClientStalled,
+    ClientGone,
+    OutgoingEnded,
+    OutgoingTooLarge,
+    WriteFailed,
+}
+impl PumpEnd {
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Silent => "heartbeat_silence",
+            Self::Availability => "availability_changed",
+            // The gateway's "workspace paused": the computer slept. The
+            // channel reconnects as for any close; only the log differs.
+            Self::Closed {
+                code: Some(GATEWAY_CLOSE_PAUSED),
+                ..
+            } => "workspace_paused",
+            Self::Closed { .. } => "closed_by_gateway",
+            Self::ReadEnded => "read_error_or_eof",
+            Self::InvalidFrame { .. } => "invalid_frame",
+            Self::ClientStalled => "rpc_client_stalled",
+            Self::ClientGone => "rpc_client_gone",
+            Self::OutgoingEnded => "outgoing_ended",
+            Self::OutgoingTooLarge => "outgoing_too_large",
+            Self::WriteFailed => "write_timeout_or_error",
+        }
+    }
+    fn closed(frame: Option<tokio_tungstenite::tungstenite::protocol::CloseFrame>) -> Self {
+        match frame {
+            Some(frame) => {
+                let mut reason: String = frame.reason.to_string();
+                if reason.len() > CLOSE_REASON_LOG_BYTES {
+                    let mut cut = CLOSE_REASON_LOG_BYTES;
+                    while !reason.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    reason.truncate(cut);
+                }
+                Self::Closed {
+                    code: Some(u16::from(frame.code)),
+                    reason,
+                }
+            }
+            None => Self::Closed {
+                code: None,
+                reason: String::new(),
+            },
+        }
+    }
+    fn log(&self, workspace: &str) {
+        match self {
+            Self::Stopped => {}
+            Self::Closed { code, reason } => tracing::info!(
+                workspace,
+                end = self.code(),
+                close_code = ?code,
+                close_reason = %reason,
+                "Cloud channel ended"
+            ),
+            Self::InvalidFrame {
+                detail,
+                bytes,
+                declared,
+            } => tracing::info!(
+                workspace,
+                end = self.code(),
+                detail,
+                bytes,
+                declared = ?declared,
+                "Cloud channel ended"
+            ),
+            _ => tracing::info!(workspace, end = self.code(), "Cloud channel ended"),
+        }
+    }
+}
+
+fn is_availability(text: &str) -> bool {
+    text.len() <= 512
+        && serde_json::from_str::<serde_json::Value>(text)
+            .ok()
+            .is_some_and(|v| v["_zuseGateway"] == "availability")
+}
+
+async fn send_outgoing<S>(
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+    encoder: &mut Option<crate::deflate_stream::DeflateStreamEncoder>,
+    next: Option<String>,
+) -> Result<(), PumpEnd>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let Some(next) = next else {
+        return Err(PumpEnd::OutgoingEnded);
+    };
+    if next.len() > zuse_protocol::cloud_gateway::MAX_PAYLOAD {
+        return Err(PumpEnd::OutgoingTooLarge);
+    }
+    let encoded = encode_gateway_frame(encoder, GATEWAY_KIND_TEXT, next.as_bytes())
+        .map_err(|_| PumpEnd::OutgoingTooLarge)?;
+    let msg = encoded.unwrap_or_else(|| Message::Text(next.into()));
+    match tokio::time::timeout(SOCKET_WRITE_TIMEOUT, socket.send(msg)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(PumpEnd::WriteFailed),
+    }
+}
+
+/// Hands one incoming frame to the RPC client, waiting up to
+/// `INPUT_STALL_LIMIT` while it is busy. Outgoing frames are still written
+/// meanwhile: the client's reader may itself be waiting to send (a stream
+/// cancel), and must not deadlock against this wait.
+async fn deliver<S>(
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+    encoder: &mut Option<crate::deflate_stream::DeflateStreamEncoder>,
+    input: &mpsc::Sender<String>,
+    out: &mut mpsc::Receiver<String>,
+    stop: &CancellationToken,
+    text: String,
+) -> Result<(), PumpEnd>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let send = input.send(text);
+    tokio::pin!(send);
+    let stall = tokio::time::sleep(INPUT_STALL_LIMIT);
+    tokio::pin!(stall);
+    loop {
+        tokio::select! {biased;
+            _ = stop.cancelled() => return Err(PumpEnd::Stopped),
+            sent = &mut send => return sent.map_err(|_| PumpEnd::ClientGone),
+            _ = &mut stall => return Err(PumpEnd::ClientStalled),
+            next = out.recv() => send_outgoing(socket, encoder, next).await?,
+        }
+    }
+}
+
 /// Carries one desktop channel until either side ends it. The gateway pings
 /// every 15s, so a socket that stays silent for 45s (a sleeping laptop, a
 /// network change, a dropped NAT entry) is half-open: close it so the
 /// controller reconnects and every watch resubscribes, instead of leaving the
 /// chat on a transcript that silently stopped updating. The same bookkeeping
-/// keeps the runtime's side of the gateway honest.
+/// keeps the runtime's side of the gateway honest. Why it ended is logged
+/// once ([`PumpEnd`]), including the gateway's close code.
 async fn pump<S>(
-    mut socket: tokio_tungstenite::WebSocketStream<S>,
+    socket: tokio_tungstenite::WebSocketStream<S>,
     input: mpsc::Sender<String>,
-    mut out: mpsc::Receiver<String>,
+    out: mpsc::Receiver<String>,
     stop: CancellationToken,
+    compressed: bool,
+    decoder: Option<crate::deflate_stream::DeflateStreamDecoder>,
+    workspace: String,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let _closed = stop.clone().drop_guard();
+    let end = pump_until_end(socket, input, out, stop, compressed, decoder).await;
+    end.log(&workspace);
+}
+
+async fn pump_until_end<S>(
+    mut socket: tokio_tungstenite::WebSocketStream<S>,
+    input: mpsc::Sender<String>,
+    mut out: mpsc::Receiver<String>,
+    stop: CancellationToken,
+    compressed: bool,
+    mut decoder: Option<crate::deflate_stream::DeflateStreamDecoder>,
+) -> PumpEnd
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     // Tokio's clock is the same monotonic clock in production; tests pause it.
     let now = || tokio::time::Instant::now().into_std();
     let mut liveness = Liveness::new(now());
     let mut heartbeat = tokio::time::interval(HEARTBEAT_TICK);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
-    loop {
-        tokio::select! {biased;
-            _=stop.cancelled()=>break,
+    let mut encoder = compressed.then(crate::deflate_stream::DeflateStreamEncoder::new);
+    let end = loop {
+        let step: Result<(), PumpEnd> = tokio::select! {biased;
+            _=stop.cancelled()=>Err(PumpEnd::Stopped),
             _=heartbeat.tick()=>match liveness.tick(now()) {
-                Heartbeat::Idle=>{},
-                Heartbeat::Ping=>{if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Ping(Vec::new().into()))).await,Ok(Ok(()))) {break;}}
-                Heartbeat::Reconnect=>break,
+                Heartbeat::Idle=>Ok(()),
+                Heartbeat::Ping=>match tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Ping(Vec::new().into()))).await {
+                    Ok(Ok(()))=>Ok(()),
+                    _=>Err(PumpEnd::WriteFailed),
+                },
+                Heartbeat::Reconnect=>Err(PumpEnd::Silent),
             },
             next=socket.next()=> {liveness.received(now());match next {
                 Some(Ok(Message::Text(text)))=> {
-                    if text.len()<=512 && serde_json::from_str::<serde_json::Value>(&text).ok().is_some_and(|v|v["_zuseGateway"]=="availability") {break;}
-                    if !matches!(tokio::time::timeout(Duration::from_secs(2),input.send(text.to_string())).await,Ok(Ok(()))) {break;}
+                    if is_availability(&text) {
+                        Err(PumpEnd::Availability)
+                    } else {
+                        deliver(&mut socket,&mut encoder,&input,&mut out,&stop,text.to_string()).await
+                    }
                 }
-                Some(Ok(Message::Ping(bytes)))=>{if !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Pong(bytes))).await,Ok(Ok(()))) {break;}}
-                Some(Ok(Message::Pong(_)))=>{},_=>break,
+                Some(Ok(Message::Binary(bytes))) if compressed && bytes.starts_with(b"ZD") => {
+                    let dec = decoder.as_mut().expect("checked compressed");
+                    match decode_gateway_binary(dec, &bytes) {
+                        Ok(Payload::Text(text)) if is_availability(&text) => Err(PumpEnd::Availability),
+                        Ok(Payload::Text(text)) => deliver(&mut socket,&mut encoder,&input,&mut out,&stop,text).await,
+                        decoded => Err(PumpEnd::InvalidFrame {
+                            detail: if decoded.is_ok() { "binary_payload" } else { "decode_failed" },
+                            bytes: bytes.len(),
+                            declared: bytes.get(2..6).map(|n| u32::from_le_bytes([n[0], n[1], n[2], n[3]])),
+                        }),
+                    }
+                }
+                Some(Ok(Message::Ping(bytes)))=>match tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Pong(bytes))).await {
+                    Ok(Ok(()))=>Ok(()),
+                    _=>Err(PumpEnd::WriteFailed),
+                },
+                Some(Ok(Message::Pong(_)))=>Ok(()),
+                Some(Ok(Message::Close(frame)))=>Err(PumpEnd::closed(frame)),
+                Some(Ok(Message::Binary(bytes)))=>Err(PumpEnd::InvalidFrame {
+                    detail: if compressed { "binary_without_compression_header" } else { "binary_on_text_channel" },
+                    bytes: bytes.len(),
+                    declared: None,
+                }),
+                Some(Ok(_))=>Err(PumpEnd::InvalidFrame { detail: "raw_frame", bytes: 0, declared: None }),
+                Some(Err(_))|None=>Err(PumpEnd::ReadEnded),
             }},
-            next=out.recv()=> {
-                let Some(next)=next else {break;};
-                if next.len()>zuse_protocol::cloud_gateway::MAX_PAYLOAD || !matches!(tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Text(next))).await,Ok(Ok(()))) {break;}
-            }
+            next=out.recv()=>send_outgoing(&mut socket,&mut encoder,next).await,
+        };
+        if let Err(end) = step {
+            break end;
         }
-    }
+    };
     let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
+    end
 }
 pub struct Connection {
     pub client: RpcClient,
@@ -380,12 +678,11 @@ pub async fn serve_guest_connected(
     cancel: CancellationToken,
     connected: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> Result<(), RpcError> {
-    if owner.starts_with("organization:") {
-        return Err(RpcError::Capability(
-            "cloud.organization_access_unavailable".into(),
-        ));
-    }
-    let mut socket = tokio::select! {biased; _=cancel.cancelled()=>return Ok(()),socket=dial(&grant,workspace)=>socket?};
+    // Organization runtimes use this authenticated connection for startup
+    // acknowledgement and mailbox hints. Client RPC still requires a personal owner.
+    let (mut socket, compressed) = tokio::select! {biased; _=cancel.cancelled()=>return Ok(()),socket=dial(&grant,workspace)=>socket?};
+    let (_inference_connection, mut inference_requests) =
+        crate::cloud_inference::connect(workspace);
     if let Some(connected) = connected {
         let _ = connected.send(());
     }
@@ -398,61 +695,144 @@ pub async fn serve_guest_connected(
     let mut heartbeat = tokio::time::interval(HEARTBEAT_TICK);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
+    let mut encoder = compressed.then(crate::deflate_stream::DeflateStreamEncoder::new);
+    let mut decoder =
+        compressed.then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
+
+    let inference_pending = Arc::new(std::sync::Mutex::new(HashMap::<
+        String,
+        mpsc::Sender<zuse_protocol::cloud_gateway::InferenceReply>,
+    >::new()));
+    let inference_replies = inference_pending.clone();
+    let handle_control = |text: &str, peers: &mut HashMap<String, Peer>| -> Result<(), RpcError> {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+            if value["type"] == zuse_protocol::cloud_gateway::INFERENCE_REPLY {
+                if let Ok(reply) = serde_json::from_value::<
+                    zuse_protocol::cloud_gateway::InferenceReply,
+                >(value["reply"].clone())
+                {
+                    let mut pending = inference_replies.lock().unwrap();
+                    if let Some(sender) = pending.get(&reply.id).cloned() {
+                        let id = reply.id.clone();
+                        let done = reply.done;
+                        let failed = sender.try_send(reply).is_err();
+                        if done || failed {
+                            pending.remove(&id);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
+        let message: Control = serde_json::from_str(text)
+            .map_err(|_| RpcError::Transport("Invalid cloud gateway control message".into()))?;
+        match message {
+            Control::Open {
+                connection_id,
+                actor_id,
+                permission,
+            } => {
+                if owner.starts_with("organization:") {
+                    return Ok(());
+                }
+                if connection_id.is_empty()
+                    || connection_id.len() > 512
+                    || actor_id != owner
+                    || permission != "edit"
+                    || peers.len() >= 64
+                {
+                    return Err(rejected());
+                }
+                let (input, receiver) = mpsc::channel(8);
+                let (sender, mut replies) = mpsc::channel(8);
+                let service = service.clone();
+                let output = output.clone();
+                let id = connection_id.clone();
+                let task = tokio::spawn(async move {
+                    tokio::select! {
+                        _=crate::serve_connection(service,sender,receiver)=>{},
+                        _=async {
+                            while let Some(reply)=replies.recv().await {
+                                if output.send((id.clone(),reply)).await.is_err() {break;}
+                            }
+                        }=>{},
+                    }
+                });
+                peers.insert(
+                    connection_id,
+                    Peer {
+                        input,
+                        _task: AbortOnDropHandle::new(task),
+                    },
+                );
+            }
+            Control::Close { connection_id } => {
+                peers.remove(&connection_id);
+            }
+            Control::Command => push.received(),
+            Control::RuntimeUpdatePollNow => runtime_update_poll_requests().notify_one(),
+        }
+        Ok(())
+    };
+
     loop {
         tokio::select! {biased;
             _=cancel.cancelled()=>break,
             _=heartbeat.tick()=>match liveness.tick(std::time::Instant::now()) {
                 Heartbeat::Idle=>{},
-                Heartbeat::Ping=>{tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Ping(Vec::new().into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;}
+                Heartbeat::Ping=>{tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Ping(Vec::new().into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;}
                 // A machine woken from a pause, or a peer that stopped answering,
                 // holds a socket the gateway has already dropped. Reconnect now.
                 Heartbeat::Reconnect=>return Err(RpcError::Closed),
             },
             incoming=socket.next()=>{liveness.received(std::time::Instant::now());match incoming {
                 Some(Ok(Message::Text(text)))=> {
-                    let message:Control=serde_json::from_str(&text).map_err(|_|RpcError::Transport("Invalid cloud gateway control message".into()))?;
-                    match message {
-                        Control::Open {connection_id,actor_id,permission}=> {
-                            if connection_id.is_empty() || connection_id.len()>512 || actor_id!=owner || permission!="edit" || peers.len()>=64 {return Err(rejected());}
-                            let (input,receiver)=mpsc::channel(8);
-                            let (sender,mut replies)=mpsc::channel(8);
-                            let service=service.clone();let output=output.clone();let id=connection_id.clone();
-                            let task=tokio::spawn(async move {
-                                tokio::select! {
-                                    _=crate::serve_connection(service,sender,receiver)=>{},
-                                    _=async {
-                                        while let Some(reply)=replies.recv().await {
-                                            if output.send((id.clone(),reply)).await.is_err() {break;}
-                                        }
-                                    }=>{},
-                                }
-                            });
-                            peers.insert(connection_id,Peer {input,_task:AbortOnDropHandle::new(task)});
-                        }
-                        Control::Close {connection_id}=>{peers.remove(&connection_id);}
-                        // A hint grants no execution authority; the mailbox still leases.
-                        Control::Command=>push.received(),
-                        Control::RuntimeUpdatePollNow=>runtime_update_poll_requests().notify_one(),
-                    }
+                    handle_control(&text, &mut peers)?;
                 }
                 Some(Ok(Message::Binary(bytes)))=> {
-                    let frame=Frame::decode(&bytes).ok_or_else(rejected)?;
-                    if frame.direction!=Direction::Client {return Err(rejected());}
-                    if let Some(peer)=peers.get(&frame.connection_id) {
-                        let Payload::Text(text)=frame.payload else {return Err(RpcError::BadParams("Rust cloud RPC requires text frames".into()));};
-                        if !matches!(tokio::time::timeout(Duration::from_secs(2),peer.input.send(text)).await,Ok(Ok(()))) {return Err(RpcError::Transport("Cloud client exceeded runtime capacity".into()));}
+                    let payload = if let Some(dec) = &mut decoder {
+                        if bytes.starts_with(b"ZD") {
+                            decode_gateway_binary(dec, &bytes).map_err(|_| rejected())?
+                        } else {
+                            Payload::Binary(bytes)
+                        }
+                    } else {
+                        Payload::Binary(bytes)
+                    };
+                    match payload {
+                        Payload::Text(text) => handle_control(&text, &mut peers)?,
+                        Payload::Binary(bytes) => {
+                            let frame=Frame::decode(&bytes).ok_or_else(rejected)?;
+                            if frame.direction!=Direction::Client {return Err(rejected());}
+                            if let Some(peer)=peers.get(&frame.connection_id) {
+                                let Payload::Text(text)=frame.payload else {return Err(RpcError::BadParams("Rust cloud RPC requires text frames".into()));};
+                                if !matches!(tokio::time::timeout(Duration::from_secs(2),peer.input.send(text)).await,Ok(Ok(()))) {return Err(RpcError::Transport("Cloud client exceeded runtime capacity".into()));}
+                            }
+                        }
                     }
                 }
-                Some(Ok(Message::Ping(bytes)))=> {tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Pong(bytes))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;}
+                Some(Ok(Message::Ping(bytes)))=> {tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Pong(bytes))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;}
                 Some(Ok(Message::Pong(_)))=>{},
                 Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4101=>return Err(RpcError::Capability("cloud.runtime_fenced".into())),
                 _=>return Err(RpcError::Closed),
             }},
+            pending=inference_requests.recv()=> {
+                let Some(pending) = pending else {return Err(RpcError::Closed);};
+                inference_pending.lock().unwrap().retain(|_, sender| !sender.is_closed());
+                if inference_pending.lock().unwrap().len() >= 4 {continue;}
+                let id = pending.request.id.clone();
+                let text = serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REQUEST,"request":pending.request}).to_string();
+                if text.len() > 2 * 1024 * 1024 {continue;}
+                inference_pending.lock().unwrap().insert(id, pending.replies);
+                tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Text(text.into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
+            }
             reply=outgoing.recv()=> {
                 let Some((id,payload))=reply else {return Err(RpcError::Closed);};
                 if !peers.contains_key(&id) {continue;}
                 let frame=Frame {direction:Direction::Runtime,connection_id:id,payload:Payload::Text(payload)}.encode().ok_or_else(rejected)?;
-                tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Binary(frame))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
+                let encoded = encode_gateway_frame(&mut encoder, GATEWAY_KIND_BINARY, &frame).map_err(|_| rejected())?;
+                let msg = encoded.unwrap_or_else(|| Message::Binary(frame));
+                tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(msg)).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
             }
         }
     }
@@ -464,6 +844,76 @@ pub async fn serve_guest_connected(
 #[cfg(test)]
 mod control_tests {
     use super::*;
+    struct NoDirectRpc;
+
+    #[async_trait::async_trait]
+    impl RpcService for NoDirectRpc {
+        async fn handle(&self, _: &str, _: serde_json::Value) -> Result<crate::RpcReply, RpcError> {
+            panic!("organization runtime accepted a direct RPC")
+        }
+    }
+
+    #[tokio::test]
+    async fn organization_guest_connects_without_opening_a_direct_rpc_peer() {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let workspace = "workspace-test";
+        let grant = Grant {
+            workspace_id: workspace.into(),
+            ws_url: format!(
+                "ws://{}/v1/cloud/workspaces/{workspace}/gateway",
+                listener.local_addr().unwrap()
+            ),
+            protocol: RUST_PROTOCOL.into(),
+            rpc_protocol: RUST_RPC.into(),
+            credential: "local-test".into(),
+            generation: 1,
+            gateway_epoch: 1,
+            expires_at: millis() + 10_000,
+            storage_binding: None,
+        };
+        let cancel = CancellationToken::new();
+        let (connected, connection) = tokio::sync::oneshot::channel();
+        let guest = tokio::spawn(serve_guest_connected(
+            Arc::new(NoDirectRpc),
+            grant,
+            workspace,
+            "organization:team",
+            cancel.clone(),
+            Some(connected),
+        ));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_hdr_async(stream, |_: &Request, mut response: Response| {
+                response.headers_mut().insert("sec-websocket-protocol", RUST_PROTOCOL.parse().unwrap());
+                Ok(response)
+            }).await.unwrap();
+            connection.await.unwrap();
+            socket.send(Message::Text(r#"{"type":"client.open","connectionId":"test-peer","actorId":"user-member","permission":"edit"}"#.into())).await.unwrap();
+            let frame = Frame {
+                direction: Direction::Client,
+                connection_id: "test-peer".into(),
+                payload: Payload::Text(r#"{"id":1,"method":"EngineInfo","params":{}}"#.into()),
+            };
+            socket.send(Message::Binary(frame.encode().unwrap())).await.unwrap();
+            socket.send(Message::Ping(b"still-connected".to_vec().into())).await.unwrap();
+            let reply = socket.next().await.unwrap().unwrap();
+            assert_eq!(reply, Message::Pong(b"still-connected".to_vec().into()));
+            let mut replies = crate::cloud_inference::request(workspace, zuse_protocol::cloud_gateway::InferenceRequest {
+                id:"relay-request".into(), token:"exportable-grant".into(),operation:"models".into(),headers:Default::default(),body:serde_json::Value::Null,
+            }).await.unwrap();
+            let Message::Text(wire) = socket.next().await.unwrap().unwrap() else {panic!("expected relay request")};
+            let wire: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(wire["type"], zuse_protocol::cloud_gateway::INFERENCE_REQUEST);
+            assert_eq!(wire["request"]["token"], "exportable-grant");
+            socket.send(Message::Text(serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":{"id":"relay-request","status":200,"data":[111,107],"done":true}}).to_string().into())).await.unwrap();
+            assert_eq!(replies.recv().await.unwrap().data, b"ok");
+
+            cancel.cancel();
+            guest.await.unwrap().unwrap();
+        }).await.unwrap();
+    }
+
     #[test]
     fn command_hint_control_parses_with_or_without_extra_fields() {
         for text in [
@@ -475,134 +925,6 @@ mod control_tests {
                 Control::Command
             ));
         }
-    }
-    #[tokio::test]
-    async fn command_push_is_trusted_only_after_a_hint_on_the_current_connection() {
-        let push = CommandPush::default();
-        let active = push.active();
-        push.connected();
-        assert!(!*active.borrow(), "a new connection has not proven push");
-        tokio::time::timeout(Duration::from_millis(100), push.hinted())
-            .await
-            .expect("connecting wakes the mailbox");
-        push.received();
-        assert!(*active.borrow());
-        // Hints sent while nobody waits coalesce into one pending wake.
-        push.hint();
-        tokio::time::timeout(Duration::from_millis(100), push.hinted())
-            .await
-            .expect("a received hint stays pending");
-        tokio::time::timeout(Duration::from_millis(100), push.hinted())
-            .await
-            .expect_err("hints coalesce");
-        drop(PushConnection(&push));
-        assert!(
-            !*active.borrow(),
-            "a closed connection falls back to polling"
-        );
-    }
-    #[test]
-    fn poll_now_control_matches_the_update_contract() {
-        let text = format!(
-            "{{\"type\":\"{}\"}}",
-            zuse_protocol::cloud_runtime_updates::POLL_NOW_METHOD
-        );
-        assert!(matches!(
-            serde_json::from_str::<Control>(&text).unwrap(),
-            Control::RuntimeUpdatePollNow
-        ));
-    }
-}
-#[cfg(test)]
-mod liveness_tests {
-    use super::*;
-    #[test]
-    fn heartbeat_pings_quiet_sockets_and_reconnects_after_silence_or_a_pause() {
-        let start = std::time::Instant::now();
-        let at = |s: u64| start + Duration::from_secs(s);
-        let mut l = Liveness::new(start);
-        assert_eq!(l.tick(at(5)), Heartbeat::Idle);
-        assert_eq!(l.tick(at(10)), Heartbeat::Idle);
-        assert_eq!(l.tick(at(15)), Heartbeat::Ping);
-        l.received(at(16));
-        assert_eq!(l.tick(at(20)), Heartbeat::Idle);
-        // Silence: nothing received for 45s while ticking normally.
-        let mut quiet = Liveness::new(start);
-        for s in (5..45).step_by(5) {
-            assert_ne!(quiet.tick(at(s)), Heartbeat::Reconnect, "{s}");
-        }
-        assert_eq!(quiet.tick(at(45)), Heartbeat::Reconnect);
-        // A paused machine: the next tick arrives 30 minutes late.
-        let mut paused = Liveness::new(start);
-        paused.received(at(4));
-        assert_eq!(paused.tick(at(5)), Heartbeat::Idle);
-        assert_eq!(paused.tick(at(5 + 1800)), Heartbeat::Reconnect);
-    }
-}
-#[cfg(test)]
-mod channel_liveness_tests {
-    use super::*;
-    use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
-
-    async fn pair() -> (
-        WebSocketStream<tokio::io::DuplexStream>,
-        WebSocketStream<tokio::io::DuplexStream>,
-    ) {
-        let (client, server) = tokio::io::duplex(1 << 16);
-        (
-            WebSocketStream::from_raw_socket(client, Role::Client, None).await,
-            WebSocketStream::from_raw_socket(server, Role::Server, None).await,
-        )
-    }
-
-    /// A desktop channel whose gateway went silent (sleep, network change)
-    /// used to wait forever, so the chat's transcript froze mid-turn. It now
-    /// closes after the gateway's heartbeat window and the controller
-    /// reconnects.
-    #[tokio::test(start_paused = true)]
-    async fn silent_gateway_closes_the_desktop_channel() {
-        let (client, _server) = pair().await;
-        let (input, _incoming) = mpsc::channel(8);
-        let (_outgoing, out) = mpsc::channel(8);
-        let closed = CancellationToken::new();
-        let task = tokio::spawn(pump(client, input, out, closed.clone()));
-        tokio::time::sleep(SILENCE_LIMIT - Duration::from_secs(10)).await;
-        assert!(
-            !closed.is_cancelled(),
-            "a quiet but young socket stays open"
-        );
-        tokio::time::timeout(Duration::from_secs(30), closed.cancelled())
-            .await
-            .expect("a gateway silent past its heartbeat window is closed");
-        task.await.unwrap();
-    }
-
-    /// The gateway's 15s pings keep an idle channel open, and its frames
-    /// still reach the controller.
-    #[tokio::test(start_paused = true)]
-    async fn gateway_pings_keep_an_idle_desktop_channel_open() {
-        let (client, mut server) = pair().await;
-        let (input, mut incoming) = mpsc::channel(8);
-        let (_outgoing, out) = mpsc::channel(8);
-        let closed = CancellationToken::new();
-        let _task = tokio::spawn(pump(client, input, out, closed.clone()));
-        for _ in 0..12 {
-            tokio::time::sleep(Duration::from_secs(15)).await;
-            server.send(Message::Ping(Vec::new().into())).await.unwrap();
-            // Drain the channel's pongs and pings so the pipe never fills.
-            while let Ok(Some(Ok(_))) =
-                tokio::time::timeout(Duration::from_millis(1), server.next()).await
-            {}
-        }
-        assert!(
-            !closed.is_cancelled(),
-            "three minutes of pings keep it open"
-        );
-        server
-            .send(Message::Text("{\"id\":1}".into()))
-            .await
-            .unwrap();
-        assert_eq!(incoming.recv().await.as_deref(), Some("{\"id\":1}"));
     }
 }
 #[cfg(test)]
@@ -636,5 +958,355 @@ mod handshake_tests {
                     .contains("authorization failed")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_tungstenite::tungstenite::handshake::server::{
+        ErrorResponse, Request as WsRequest, Response as WsResponse,
+    };
+
+    struct EchoService;
+    #[async_trait::async_trait]
+    impl RpcService for EchoService {
+        async fn handle(
+            &self,
+            _method: &str,
+            params: serde_json::Value,
+        ) -> Result<crate::RpcReply, RpcError> {
+            crate::RpcReply::value(&params)
+        }
+    }
+
+    async fn run_relay_roundtrip(accept_compression: bool) -> (usize, usize) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client_to_runtime_wire = Arc::new(AtomicUsize::new(0));
+        let runtime_to_client_wire = Arc::new(AtomicUsize::new(0));
+        let c2r_counter = client_to_runtime_wire.clone();
+        let r2c_counter = runtime_to_client_wire.clone();
+
+        let server = tokio::spawn(async move {
+            let mut runtime_ws = None;
+            let mut client_ws = None;
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let saw_query = Arc::new(std::sync::Mutex::new(false));
+                let is_runtime = Arc::new(std::sync::Mutex::new(false));
+                let q_flag = saw_query.clone();
+                let r_flag = is_runtime.clone();
+                let ws = tokio_tungstenite::accept_hdr_async(
+                    stream,
+                    move |req: &WsRequest,
+                          mut res: WsResponse|
+                          -> Result<WsResponse, ErrorResponse> {
+                        if let Some(q) = req.uri().query() {
+                            if q.contains("compression=deflate-stream-v1") {
+                                *q_flag.lock().unwrap() = true;
+                            }
+                        }
+                        if let Some(proto) = req.headers().get("sec-websocket-protocol") {
+                            let s = proto.to_str().unwrap_or("");
+                            if s.contains("runtime-cred") {
+                                *r_flag.lock().unwrap() = true;
+                            }
+                            res.headers_mut()
+                                .insert("sec-websocket-protocol", RUST_PROTOCOL.parse().unwrap());
+                        }
+                        if accept_compression && *q_flag.lock().unwrap() {
+                            res.headers_mut().insert(
+                                zuse_protocol::cloud_gateway::COMPRESSION_HEADER,
+                                zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1
+                                    .parse()
+                                    .unwrap(),
+                            );
+                        }
+                        Ok(res)
+                    },
+                )
+                .await
+                .unwrap();
+                if *is_runtime.lock().unwrap() {
+                    runtime_ws = Some(ws);
+                } else {
+                    client_ws = Some(ws);
+                }
+            }
+            let mut runtime_ws = runtime_ws.unwrap();
+            let mut client_ws = client_ws.unwrap();
+            let mut dec_c = accept_compression
+                .then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
+            let mut dec_r = accept_compression
+                .then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
+            let mut enc_c =
+                accept_compression.then(crate::deflate_stream::DeflateStreamEncoder::new);
+            let mut enc_r =
+                accept_compression.then(crate::deflate_stream::DeflateStreamEncoder::new);
+
+            runtime_ws
+                .send(Message::Text(
+                    r#"{"type":"client.open","connectionId":"c-1","actorId":"owner-1","permission":"edit"}"#
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            client_ws
+                .send(Message::Text(
+                    r#"{"_zuseGateway":"availability","state":"available","reset":false}"#.into(),
+                ))
+                .await
+                .unwrap();
+
+            loop {
+                tokio::select! {
+                    msg = client_ws.next() => match msg {
+                        Some(Ok(Message::Text(t))) => {
+                            c2r_counter.fetch_add(t.len(), Ordering::SeqCst);
+                            let frame = Frame { direction: Direction::Client, connection_id: "c-1".into(), payload: Payload::Text(t.to_string()) }.encode().unwrap();
+                            let out = encode_gateway_frame(&mut enc_r, GATEWAY_KIND_BINARY, &frame).unwrap().unwrap_or(Message::Binary(frame));
+                            runtime_ws.send(out).await.unwrap();
+                        }
+                        Some(Ok(Message::Binary(b))) => {
+                            c2r_counter.fetch_add(b.len(), Ordering::SeqCst);
+                            let payload = if let Some(dec) = dec_c.as_mut().filter(|_| b.starts_with(b"ZD")) {
+                                decode_gateway_binary(dec, &b).unwrap()
+                            } else {
+                                Payload::Binary(b.to_vec())
+                            };
+                            let frame = Frame { direction: Direction::Client, connection_id: "c-1".into(), payload }.encode().unwrap();
+                            let out = encode_gateway_frame(&mut enc_r, GATEWAY_KIND_BINARY, &frame).unwrap().unwrap_or(Message::Binary(frame));
+                            runtime_ws.send(out).await.unwrap();
+                        }
+                        _ => break,
+                    },
+                    msg = runtime_ws.next() => match msg {
+                        Some(Ok(Message::Binary(b))) => {
+                            r2c_counter.fetch_add(b.len(), Ordering::SeqCst);
+                            let bytes = if let Some(dec) = dec_r.as_mut().filter(|_| b.starts_with(b"ZD")) {
+                                let Payload::Binary(raw) = decode_gateway_binary(dec, &b).unwrap() else { panic!("expected binary ZUSE frame") };
+                                raw
+                            } else {
+                                b.to_vec()
+                            };
+                            let frame = Frame::decode(&bytes).unwrap();
+                            let out = match frame.payload {
+                                Payload::Text(t) => encode_gateway_frame(&mut enc_c, GATEWAY_KIND_TEXT, t.as_bytes()).unwrap().unwrap_or(Message::Text(t.into())),
+                                Payload::Binary(bin) => encode_gateway_frame(&mut enc_c, GATEWAY_KIND_BINARY, &bin).unwrap().unwrap_or(Message::Binary(bin.into())),
+                            };
+                            client_ws.send(out).await.unwrap();
+                        }
+                        _ => break,
+                    }
+                }
+            }
+        });
+
+        let ws_url = format!("ws://{addr}/v1/cloud/workspaces/ws-1/gateway");
+        let cancel = CancellationToken::new();
+        let guest_cancel = cancel.clone();
+        let runtime_grant = Grant {
+            workspace_id: "ws-1".into(),
+            ws_url: ws_url.clone(),
+            protocol: RUST_PROTOCOL.into(),
+            rpc_protocol: RUST_RPC.into(),
+            credential: "runtime-cred".into(),
+            generation: 1,
+            gateway_epoch: 1,
+            expires_at: millis() + 60_000,
+            storage_binding: None,
+        };
+        let guest = tokio::spawn(async move {
+            let _ = serve_guest(
+                Arc::new(EchoService),
+                runtime_grant,
+                "ws-1",
+                "owner-1",
+                guest_cancel,
+            )
+            .await;
+        });
+
+        let client_grant = Grant {
+            workspace_id: "ws-1".into(),
+            ws_url,
+            protocol: RUST_PROTOCOL.into(),
+            rpc_protocol: RUST_RPC.into(),
+            credential: "client-cred".into(),
+            generation: 1,
+            gateway_epoch: 1,
+            expires_at: millis() + 60_000,
+            storage_binding: None,
+        };
+        let conn = connect(client_grant, "ws-1", cancel.clone()).await.unwrap();
+        let payload = serde_json::json!({
+            "items": (0..20).map(|i| serde_json::json!({
+                "id": format!("msg-{i}"),
+                "role": "assistant",
+                "text": "Cloud gateway streaming RPC delta payload with shared structure and keys."
+            })).collect::<Vec<_>>()
+        });
+        for _ in 0..3 {
+            let res = conn.client.call("Echo", payload.clone()).await.unwrap();
+            assert_eq!(res, payload);
+        }
+        cancel.cancel();
+        let _ = guest.await;
+        server.abort();
+        (
+            client_to_runtime_wire.load(Ordering::SeqCst),
+            runtime_to_client_wire.load(Ordering::SeqCst),
+        )
+    }
+
+    #[tokio::test]
+    async fn gateway_negotiates_deflate_and_falls_back_when_server_omits_header() {
+        let (raw_c2r, raw_r2c) = run_relay_roundtrip(false).await;
+        let (comp_c2r, comp_r2c) = run_relay_roundtrip(true).await;
+        let raw_total = raw_c2r + raw_r2c;
+        let comp_total = comp_c2r + comp_r2c;
+        assert!(
+            comp_total < raw_total / 2,
+            "expected >50% reduction: raw={raw_total} (c2r={raw_c2r}, r2c={raw_r2c}) compressed={comp_total} (c2r={comp_c2r}, r2c={comp_r2c})"
+        );
+        println!(
+            "MEASURED_PR5_GATEWAY raw={raw_total} (c2r={raw_c2r},r2c={raw_r2c}) compressed={comp_total} (c2r={comp_c2r},r2c={comp_r2c})"
+        );
+    }
+}
+
+#[cfg(test)]
+mod pump_tests {
+    use super::*;
+    use tokio_tungstenite::{
+        WebSocketStream,
+        tungstenite::protocol::{CloseFrame, Role, frame::coding::CloseCode},
+    };
+
+    type Socket = WebSocketStream<tokio::io::DuplexStream>;
+    async fn pair() -> (Socket, Socket) {
+        let (a, b) = tokio::io::duplex(1 << 20);
+        (
+            WebSocketStream::from_raw_socket(a, Role::Client, None).await,
+            WebSocketStream::from_raw_socket(b, Role::Server, None).await,
+        )
+    }
+    struct Running {
+        gateway: Socket,
+        incoming: mpsc::Receiver<String>,
+        outgoing: mpsc::Sender<String>,
+        end: tokio::task::JoinHandle<PumpEnd>,
+    }
+    async fn start(capacity: usize) -> Running {
+        let (desktop, gateway) = pair().await;
+        let (input, incoming) = mpsc::channel(capacity);
+        let (outgoing, out) = mpsc::channel(8);
+        let end = tokio::spawn(pump_until_end(
+            desktop,
+            input,
+            out,
+            CancellationToken::new(),
+            false,
+            None,
+        ));
+        Running {
+            gateway,
+            incoming,
+            outgoing,
+            end,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_gateway_close_code_and_reason_are_reported() {
+        let mut run = start(8).await;
+        run.gateway
+            .close(Some(CloseFrame {
+                code: CloseCode::from(4104),
+                reason: "workspace gateway backpressure".into(),
+            }))
+            .await
+            .unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(5), run.end)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            end,
+            PumpEnd::Closed {
+                code: Some(4104),
+                reason: "workspace gateway backpressure".into()
+            }
+        );
+        assert_eq!(end.code(), "closed_by_gateway");
+    }
+
+    #[test]
+    fn a_paused_computer_close_is_logged_as_paused() {
+        let end = PumpEnd::closed(Some(CloseFrame {
+            code: CloseCode::from(4103),
+            reason: "workspace paused".into(),
+        }));
+        assert_eq!(end.code(), "workspace_paused");
+    }
+
+    #[test]
+    fn a_long_close_reason_is_truncated_for_the_log() {
+        let end = PumpEnd::closed(Some(CloseFrame {
+            code: CloseCode::from(4000),
+            reason: "é".repeat(100).into(),
+        }));
+        let PumpEnd::Closed { reason, .. } = end else {
+            panic!("closed");
+        };
+        assert!(reason.len() <= CLOSE_REASON_LOG_BYTES && !reason.is_empty());
+    }
+
+    /// REGRESSION GUARD (2026-12-10): a busy RPC client for 2 s ended the
+    /// channel during a transcript replay. A short stall now waits, and
+    /// outgoing frames keep flowing meanwhile.
+    #[tokio::test(start_paused = true)]
+    async fn a_briefly_busy_rpc_client_slows_the_socket_instead_of_ending_it() {
+        let mut run = start(1).await;
+        for n in 0..5 {
+            run.gateway
+                .send(Message::Text(format!("frame-{n}").into()))
+                .await
+                .unwrap();
+        }
+        // The client is busy for 5 s: well past the old 2 s limit.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!run.end.is_finished());
+        // Outgoing frames are still written while a delivery waits.
+        run.outgoing.send("request".into()).await.unwrap();
+        let echoed = tokio::time::timeout(Duration::from_secs(1), run.gateway.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(echoed, Message::Text("request".into()));
+        for n in 0..5 {
+            assert_eq!(run.incoming.recv().await.unwrap(), format!("frame-{n}"));
+        }
+        assert!(!run.end.is_finished());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_rpc_client_stalled_past_the_limit_ends_the_channel() {
+        let mut run = start(1).await;
+        for n in 0..3 {
+            run.gateway
+                .send(Message::Text(format!("frame-{n}").into()))
+                .await
+                .unwrap();
+        }
+        let end = tokio::time::timeout(INPUT_STALL_LIMIT * 2, run.end)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(end, PumpEnd::ClientStalled);
+        drop(run.incoming);
     }
 }

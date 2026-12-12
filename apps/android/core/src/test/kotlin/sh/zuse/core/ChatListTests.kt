@@ -38,100 +38,6 @@ class ChatListTests {
         )
 
     @Test
-    fun `groups chats by project with the newest activity first`() {
-        val groups =
-            ChatList.groups(
-                listOf(
-                    row("old", "zuse", 100),
-                    row("loose", null, 300),
-                    row("new", "zuse", 500),
-                    row("site", "website", 200),
-                    row("never", "website", null),
-                )
-            )
-        assertEquals(listOf("zuse", "No project", "website"), groups.map { it.title })
-        assertEquals(listOf("new", "old"), groups[0].rows.map { it.chatId })
-        assertEquals(listOf("site", "never"), groups[2].rows.map { it.chatId })
-        assertTrue(groups.all { it.place == null }, "One computer never names itself")
-    }
-
-    @Test
-    fun `filters by place and search, and names the place only when several are listed`() {
-        val rows =
-            listOf(
-                row("a", "zuse", 3, preview = "Fixed the reconnect loop"),
-                row("b", "zuse", 2, place = "cloud"),
-                row("c", "docs", 1, branch = "feature/search"),
-            )
-        // The cloud chat joins the laptop's "zuse" group; one computer means no place labels.
-        val all = ChatList.groups(rows)
-        assertTrue(all.all { it.place == null })
-        assertEquals(listOf("a", "b"), all.first { it.title == "zuse" }.rows.map { it.chatId })
-        assertEquals(2, all.size)
-        val laptop = ChatList.groups(rows, place = "device:laptop")
-        assertEquals(listOf("a", "c"), laptop.flatMap { it.rows }.map { it.chatId })
-        assertTrue(laptop.all { it.place == null })
-        assertEquals(listOf("a"), ChatList.groups(rows, "reconnect").flatMap { it.rows }.map { it.chatId })
-        assertEquals(listOf("c"), ChatList.groups(rows, "feature/").flatMap { it.rows }.map { it.chatId })
-        assertEquals(listOf("c"), ChatList.groups(rows, "docs").flatMap { it.rows }.map { it.chatId })
-        assertTrue(ChatList.groups(rows, "nothing like this").isEmpty())
-    }
-
-    @Test
-    fun `the row detail puts status before the latest message`() {
-        assertEquals("Working…", ChatList.detail(row("a", null, 1, status = ChatStatus.Working, preview = "hi")))
-        assertEquals("Needs input", ChatList.detail(row("a", null, 1, status = ChatStatus.NeedsInput)))
-        assertEquals("Failed", ChatList.detail(row("a", null, 1, status = ChatStatus.Failed)))
-        assertEquals("Second line wins", ChatList.detail(row("a", null, 1, preview = "\n  Second line wins\nthird")))
-        assertNull(ChatList.detail(row("a", null, 1)))
-        assertEquals(ChatStatus.NeedsInput, ChatStatus.from("awaitingInput"))
-        assertEquals(ChatStatus.Failed, ChatStatus.from("errored"))
-        assertEquals(ChatStatus.Working, ChatStatus.from("running"))
-        assertEquals(ChatStatus.Idle, ChatStatus.from(null))
-    }
-
-    @Test
-    fun `relative time reads like a chat list`() {
-        val now = at("2026-11-12T15:00:00Z")
-        fun format(text: String?) =
-            ChatList.relativeTime(text?.let(::at), now, zone, Locale.ENGLISH)
-        assertEquals("", format(null))
-        assertEquals("now", format("2026-11-12T14:59:30Z"))
-        assertEquals("5m", format("2026-11-12T14:55:00Z"))
-        assertEquals("3h", format("2026-11-12T12:00:00Z"))
-        assertEquals("Yesterday", format("2026-11-11T23:00:00Z"))
-        assertEquals("Mon", format("2026-11-09T10:00:00Z"))
-        assertEquals("2 Nov", format("2026-11-02T10:00:00Z"))
-        assertEquals("12 Nov 2025", format("2025-11-12T10:00:00Z"))
-        assertEquals(at("2026-11-12T12:00:00Z"), ChatList.parseTime("2026-11-12T12:00:00Z"))
-        assertNull(ChatList.parseTime("not a time"))
-    }
-
-    @Test
-    fun `new chats without a project only work locally and projects remember their choice`() {
-        assertEquals(listOf(CheckoutMode.Local), CheckoutMode.available(null))
-        assertEquals(
-            listOf(CheckoutMode.Local),
-            CheckoutMode.available(CanonicalWorkspace.PROJECTLESS),
-        )
-        assertEquals(CheckoutMode.entries, CheckoutMode.available("zuse"))
-        val remembered =
-            mapOf(
-                "zuse" to "Worktree",
-                CanonicalWorkspace.PROJECTLESS to "Worktree",
-                "old" to "Removed",
-            )
-        assertEquals(CheckoutMode.Local, CheckoutMode.default(null, remembered))
-        assertEquals(
-            CheckoutMode.Local,
-            CheckoutMode.default(CanonicalWorkspace.PROJECTLESS, remembered),
-        )
-        assertEquals(CheckoutMode.Worktree, CheckoutMode.default("zuse", remembered))
-        assertEquals(CheckoutMode.Local, CheckoutMode.default("old", remembered))
-        assertEquals(CheckoutMode.Local, CheckoutMode.default("never-used", remembered))
-    }
-
-    @Test
     fun `only a request that may have reached the host is uncertain`() {
         assertFalse(RequestOutcome.uncertain(RpcRequestFailure("Invalid", "Rejected by host")))
         assertFalse(RequestOutcome.uncertain(IllegalArgumentException("Choose a project.")))
@@ -140,184 +46,93 @@ class ChatListTests {
     }
 
     @Test
-    fun `an unreadable reply after sending is uncertain`() = runBlocking {
-        val server = MockWebServer()
-        server.enqueue(
-            MockResponse()
-                .withWebSocketUpgrade(
-                    object : WebSocketListener() {
-                        override fun onMessage(socket: WebSocket, text: String) {
-                            val frame = WireJson.parseToJsonElement(text)
-                            val id = frame.field("id")
-                            if (frame.text("method") == "QueueCommand")
-                                socket.send("{\"id\":$id,\"ok\":")
-                            else socket.send(obj("id" to id, "ok" to obj()).toString())
-                        }
-                    }
+    fun `chats list newest first and projects follow their newest chat`() {
+        val groups =
+            ChatList.groups(
+                listOf(
+                    row("a", "web", at("2026-12-01T10:00:00Z")),
+                    row("b", "api", at("2026-12-03T10:00:00Z")),
+                    row("c", "web", at("2026-12-04T10:00:00Z")),
+                    row("d", "api", null),
                 )
+            )
+        assertEquals(listOf("web", "api"), groups.map { it.title })
+        assertEquals(listOf("c", "a"), groups[0].rows.map { it.chatId })
+        assertEquals(listOf("b", "d"), groups[1].rows.map { it.chatId })
+    }
+
+    @Test
+    fun `clones of one repository are one project and repeated names read owner and repo`() {
+        fun repoRow(id: String, project: String, name: String, repository: String?) =
+            row(id, name, at("2026-12-0${id.last()}T10:00:00Z"))
+                .copy(projectKey = project, repositoryId = repository, repository = repository)
+        val groups =
+            ChatList.groups(
+                listOf(
+                    repoRow("a1", "space-1", "zuse", "github.com/opcodehq/zuse"),
+                    repoRow("b2", "space-2", "zuse", "github.com/opcodehq/zuse"),
+                    repoRow("c3", "space-3", "zuse", "github.com/swarajbachu/zuse"),
+                    repoRow("d4", "space-4", "notes", null),
+                )
+            )
+        assertEquals(listOf("notes", "swarajbachu/zuse", "opcodehq/zuse"), groups.map { it.title })
+        assertEquals(listOf("b2", "a1"), groups[2].rows.map { it.chatId })
+        // A cloud chat joins the computer project on the same repository.
+        val cloud =
+            row("e5", "opcodehq/zuse", at("2026-12-09T10:00:00Z"), place = "cloud")
+                .copy(repository = "https://github.com/opcodehq/zuse.git")
+        val joined = ChatList.groups(listOf(repoRow("a1", "space-1", "zuse", "github.com/opcodehq/zuse"), cloud))
+        assertEquals(1, joined.size)
+        assertEquals("zuse", joined[0].title)
+        assertEquals(listOf("e5", "a1"), joined[0].rows.map { it.chatId })
+        // Sharing only a name is not the same repository.
+        val namesake = row("f6", "zuse", at("2026-12-09T11:00:00Z"), place = "cloud").copy(repository = "github.com/other/zuse")
+        assertEquals(2, ChatList.groups(listOf(repoRow("a1", "space-1", "zuse", "github.com/opcodehq/zuse"), namesake)).size)
+    }
+
+    @Test
+    fun `repository spellings agree however they are written`() {
+        for (spelling in
+            listOf(
+                "https://github.com/Acme/Web.git",
+                "git@github.com:acme/web",
+                "ssh://git@github.com:22/acme/web/",
+                "github.com/acme/web",
+            ))
+            assertEquals("github.com/acme/web", RepositorySpelling.key(spelling), spelling)
+        assertNull(RepositorySpelling.key("commit:abc123"))
+        assertNull(RepositorySpelling.key("local:deadbeef"))
+        assertNull(RepositorySpelling.key("acme/web"))
+        assertEquals("Acme/Web", RepositorySpelling.ownerAndName("https://github.com/Acme/Web.git"))
+        assertEquals("web", RepositorySpelling.shortName("acme/web/"))
+        assertEquals(
+            listOf("web", "a/zuse", "b/zuse", "zuse"),
+            ChatList.projectLabels(
+                listOf(
+                    ProjectLabelInput("web", "github.com/acme/web"),
+                    ProjectLabelInput("zuse", "github.com/a/zuse"),
+                    ProjectLabelInput("Zuse", "github.com/b/zuse"),
+                    ProjectLabelInput("zuse", null),
+                )
+            ),
         )
-        server.start()
-        val client = RpcClient(server.url("/api/rpc").toString().replace("http:", "ws:"))
-        try {
-            client.connect()
-            val failure = assertFails { client.call("QueueCommand") }
-            assertIs<ClientException>(failure)
-            assertTrue(RequestOutcome.uncertain(failure))
-        } finally {
-            client.close()
-            server.shutdown()
-        }
     }
 
     @Test
-    fun `canonical chats carry list details and refuse impossible requests before sending`() =
-        runBlocking {
-            val sent = java.util.concurrent.LinkedBlockingQueue<String>()
-            val now = java.time.Instant.now().toString()
-            val chats =
-                JsonArray(
-                    listOf(
-                        obj(
-                            "id" to "chat".json(),
-                            "title" to "Fix reconnect".json(),
-                            "branch" to "fix/reconnect".json(),
-                            "lastMessagePreview" to "Done, tests pass".json(),
-                            "lastMessageAt" to "2026-11-12T12:00:00Z".json(),
-                            "createdAt" to "2026-11-10T12:00:00Z".json(),
-                            "config" to obj("harness" to "claude".json(), "model" to "m".json()),
-                        ),
-                        obj(
-                            "id" to "unresolved".json(),
-                            "createdAt" to "2026-11-10T12:00:00Z".json(),
-                            "config" to obj("harness" to "claude".json(), "model" to "m".json()),
-                        ),
-                    )
-                )
-            val server = MockWebServer()
-            server.enqueue(
-                MockResponse()
-                    .withWebSocketUpgrade(
-                        object : WebSocketListener() {
-                            override fun onMessage(socket: WebSocket, text: String) {
-                                val frame = WireJson.parseToJsonElement(text)
-                                val id = frame.field("id")
-                                val method = frame.text("method") ?: return
-                                sent.add(method)
-                                val reply =
-                                    when (method) {
-                                        "WatchChats" -> obj("id" to id, "item" to chats)
-                                        "WatchSpaces" ->
-                                            obj("id" to id, "item" to JsonArray(emptyList()))
-                                        "WatchSessions" ->
-                                            obj(
-                                                "id" to id,
-                                                "item" to
-                                                    JsonArray(
-                                                        listOf(
-                                                            obj(
-                                                                "chatId" to "chat".json(),
-                                                                "status" to "working".json(),
-                                                                "updatedAt" to now.json(),
-                                                            )
-                                                        )
-                                                    ),
-                                            )
-                                        "Mutate" ->
-                                            obj("id" to id, "err" to "Rejected by host".json())
-                                        else -> obj("id" to id, "ok" to obj())
-                                    }
-                                socket.send(reply.toString())
-                            }
-                        }
-                    )
-            )
-            server.start()
-            val client = RpcClient(server.url("/api/rpc").toString().replace("http:", "ws:"))
-            try {
-                client.connect()
-                val workspace = CanonicalWorkspace(client)
-                val chat = workspace.allSessions().first { it.id == "chat" }
-                assertEquals("Done, tests pass", chat.preview)
-                assertEquals("2026-11-12T12:00:00Z", chat.activityAt)
-                assertEquals("fix/reconnect", chat.branch)
-                assertEquals(
-                    "2026-11-10T12:00:00Z",
-                    workspace.allSessions().first { it.id == "unresolved" }.activityAt,
-                )
-                assertEquals(mapOf("chat" to "working"), workspace.runtimeStatuses())
-                assertEquals(ChatList.NO_PROJECT, workspace.projects().last().name)
-                assertTrue(workspace.exists("chat"))
-                assertFalse(workspace.exists("missing"))
-
-                val isolated =
-                    assertFailsWith<IllegalArgumentException> {
-                        workspace.create(
-                            obj(
-                                "operationId" to "op".json(),
-                                "projectId" to CanonicalWorkspace.PROJECTLESS.json(),
-                            ),
-                            null,
-                            fresh = true,
-                        )
-                    }
-                assertFalse(RequestOutcome.uncertain(isolated))
-
-                val rejected =
-                    assertFailsWith<RpcRequestFailure> {
-                        workspace.create(
-                            obj(
-                                "operationId" to "op".json(),
-                                "projectId" to CanonicalWorkspace.PROJECTLESS.json(),
-                                "providerId" to "claude".json(),
-                                "model" to "m".json(),
-                            ),
-                            null,
-                            fresh = false,
-                        )
-                    }
-                assertFalse(RequestOutcome.uncertain(rejected))
-
-                val unsent =
-                    assertFailsWith<IllegalArgumentException> {
-                        workspace.send(PendingMessage("p", "m", "unresolved", "hello"))
-                    }
-                assertFalse(RequestOutcome.uncertain(unsent))
-                assertFalse("QueueCommand" in sent, "A refused message never reaches the host")
-
-                client.close()
-                val dropped = assertFails { client.call("EngineInfo") }
-                assertTrue(RequestOutcome.uncertain(dropped))
-            } finally {
-                client.close()
-                server.shutdown()
-            }
-        }
-
-    @Test
-    fun archiveFilterShowsActiveArchivedOrEverything() {
-        val rows =
-            listOf(
-                ChatRow("a", "a", "device:1", "Mac", "p", "zuse", "Live chat"),
-                ChatRow("b", "b", "device:1", "Mac", "p", "zuse", "Old chat", archived = true),
-            )
-        fun titles(filter: ArchiveFilter) = ChatList.groups(rows, archive = filter).flatMap { it.rows }.map { it.title }
-        kotlin.test.assertEquals(listOf("Live chat"), titles(ArchiveFilter.Active))
-        kotlin.test.assertEquals(listOf("Old chat"), titles(ArchiveFilter.Archived))
-        kotlin.test.assertEquals(setOf("Live chat", "Old chat"), titles(ArchiveFilter.All).toSet())
-    }
-
-    @Test
-    fun cloudChatsJoinTheirRepositoryGroupLikeOrdinaryChats() {
-        val rows =
-            listOf(
-                ChatRow("a", "a", "device:1", "Mac", "p1", "zuse", "Local chat", activityAt = 1),
-                ChatRow("b", "b", ChatList.CLOUD_PLACE, "Zuse Cloud", "c1", "zuse", "Cloud chat", activityAt = 2),
-                ChatRow("c", "c", ChatList.CLOUD_PLACE, "Zuse Cloud", "c2", "website", "Other repo"),
-            )
-        val groups = ChatList.groups(rows)
-        kotlin.test.assertEquals(2, groups.size)
-        val zuse = groups.first { it.title == "zuse" }
-        kotlin.test.assertEquals(listOf("Cloud chat", "Local chat"), zuse.rows.map { it.title })
-        kotlin.test.assertTrue(groups.all { it.place == null }, "cloud never counts as another computer")
+    fun `a long project shows six chats and the rest behind show more`() {
+        val rows = (1..9).map { row("c$it", "web", at("2026-12-01T10:00:00Z") - it * 60_000L) }
+        val group = ChatList.groups(rows).single()
+        val preview = group.page()
+        assertEquals(6, preview.rows.size)
+        assertEquals("Show 3 more", preview.toggleTitle)
+        // The open chat stays visible, and so does everything above it.
+        val kept = group.page(keeping = "device:laptop|c8")
+        assertEquals(8, kept.rows.size)
+        assertEquals("Show 1 more", kept.toggleTitle)
+        val all = group.page(expanded = true)
+        assertEquals(9, all.rows.size)
+        assertEquals("Show less", all.toggleTitle)
+        assertTrue(group.page(folded = true).rows.isEmpty())
+        assertNull(ChatList.groups(rows.take(6)).single().page().toggleTitle)
     }
 }

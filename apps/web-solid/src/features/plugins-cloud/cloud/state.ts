@@ -6,6 +6,7 @@ import { onConnected, rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { bound, boundReply, errorText, newId, openExternal, owner, ownerKey, type Owner } from "../account";
 import { capDollars, capMicros, cloudSubscribed } from "./money";
+import { phoneErrorText, phonesMissing, readPhoneSettings } from "./phones";
 import { cloudErrorText, defaultProvider, readCatalog } from "./plans";
 import type {
   AccountImage,
@@ -18,6 +19,7 @@ import type {
   GithubCatalog,
   GithubRepository,
   Head,
+  PhoneSettings,
   PlanCatalog,
   PrepaidBalance,
   Workspace,
@@ -45,6 +47,15 @@ interface Billing {
   capInput: string;
   capBusy: boolean;
 }
+/** Hosted phones for agents. The card stays hidden until settings load, and for good when the service has none. */
+interface Phones {
+  loading: boolean;
+  settings: PhoneSettings | null;
+  missing: boolean;
+  busy: PhoneAction | null;
+  error: string | null;
+}
+export type PhoneAction = "enabled" | "connect" | "disconnect";
 interface Repositories {
   loaded: boolean;
   projects: CloudProject[];
@@ -134,6 +145,7 @@ const initial = () => ({
     capInput: "",
     capBusy: false,
   } as Billing,
+  phones: { loading: false, settings: null, missing: false, busy: null, error: null } as Phones,
   repos: { loaded: false, projects: [], github: null, listing: false, githubLoading: false, connecting: [], removing: null, error: null, notice: null } as Repositories,
   image: { value: null, loading: false, building: false, deleting: false, error: null } as Image,
   githubConnect: { operation: null, busy: null, error: null } as GithubConnect,
@@ -163,6 +175,7 @@ const later = (ms: number, run: () => void) => {
 function reset() {
   generation++;
   workspaceWrites.clear();
+  historyCache.clear();
   capEdited = false;
   for (const timer of timers) clearTimeout(timer);
   timers.clear();
@@ -177,6 +190,7 @@ onConnected(() => {
   generation++;
   setCloud(draft => {
     (() => { Object.assign(draft["billing"], { loading: false, subscriptionLoading: false, checkoutBusy: null, portalBusy: false, creditsBusy: false, capBusy: false }); })();
+    (() => { Object.assign(draft["phones"], { loading: false, busy: null }); })();
     (() => { Object.assign(draft["repos"], { listing: false, githubLoading: false, connecting: [], removing: null }); })();
     (() => { Object.assign(draft["image"], { loading: false, building: false, deleting: false }); })();
     (() => { Object.assign(draft["workspaces"], { loading: false, pending: {} }); })();
@@ -210,6 +224,7 @@ export async function loadBilling(more = false) {
   if (!more) {
     void loadSubscription();
     void loadCredits(false);
+    void loadPhones();
     if (!who.organizationId) void loadWorkspaces();
   }
   setCloud(draft => { Object.assign(draft["billing"], { loaded: true, loading: true, error: null }); });
@@ -342,6 +357,60 @@ export async function saveCap() {
   setCloud(draft => { Object.assign(draft["billing"], { summary, capInput: capDollars(summary.overageCapMicros), notice: "Monthly overage cap saved." }); });
 }
 
+// Cloud phones -----------------------------------------------------------------------------------
+
+function receivePhones(value: unknown) {
+  const settings = readPhoneSettings(data(value));
+  if (!settings) return false;
+  setCloud(draft => { (() => { if (draft["phones"]["settings"] == null) draft["phones"]["settings"] = settings; else reconcile(settings)(draft["phones"]["settings"]); })(); });
+  return true;
+}
+
+export async function loadPhones() {
+  const who = owner();
+  if (!who || cloud.phones.loading || cloud.phones.missing) return;
+  setCloud(draft => { draft["phones"]["loading"] = true; });
+  const result = await call<unknown>(M.CLOUD_PHONE_SETTINGS, {}, who);
+  if (!result) return;
+  setCloud(draft => { draft["phones"]["loading"] = false; });
+  if ("error" in result) {
+    if (phonesMissing(result.error)) setCloud(draft => { Object.assign(draft["phones"], { missing: true, settings: null, error: null }); });
+    // Without loaded settings the card stays hidden; with them, the failure shows under the last known state.
+    else if (cloud.phones.settings) setCloud(draft => { draft["phones"]["error"] = phoneErrorText(result.error); });
+    return;
+  }
+  if (!receivePhones(result.value)) setCloud(draft => { draft["phones"]["error"] = "Could not read cloud phone settings. Refresh to retry."; });
+  else setCloud(draft => { draft["phones"]["error"] = null; });
+}
+
+/** Admin changes. Each reply carries the updated settings; resolves true when the change was applied. */
+async function changePhones(action: PhoneAction, method: string, params: Record<string, unknown>) {
+  const who = owner();
+  if (!who || cloud.phones.busy || !cloud.phones.settings?.canManage) return false;
+  setCloud(draft => { Object.assign(draft["phones"], { busy: action, error: null }); });
+  const result = await call<unknown>(method, params, who);
+  if (!result) return false;
+  setCloud(draft => { draft["phones"]["busy"] = null; });
+  if ("error" in result) {
+    setCloud(draft => { draft["phones"]["error"] = phoneErrorText(result.error); });
+    return false;
+  }
+  if (!receivePhones(result.value)) void loadPhones();
+  return true;
+}
+
+export const setPhonesEnabled = (enabled: boolean) => changePhones("enabled", M.CLOUD_PHONE_SETTINGS_UPDATE, { enabled });
+export const disconnectPhoneKey = () => changePhones("disconnect", M.CLOUD_PHONE_KEY_DISCONNECT, {});
+/** The key goes straight to the server, which checks it with Revyl; it is never stored or logged here. */
+export function connectPhoneKey(apiKey: string) {
+  const key = apiKey.trim();
+  if (!key) {
+    setCloud(draft => { draft["phones"]["error"] = phoneErrorText("cloud_phones_key_invalid"); });
+    return Promise.resolve(false);
+  }
+  return changePhones("connect", M.CLOUD_PHONE_KEY_CONNECT, { apiKey: key });
+}
+
 // Workspaces -------------------------------------------------------------------------------------
 
 export const workspaceLabel = (row: Workspace) => (row.title?.trim() ? row.title : row.branch);
@@ -465,22 +534,119 @@ export const pauseWorkspace = (id: string) => workspaceAction(id, "pause");
 
 // Saved history ----------------------------------------------------------------------------------
 
+interface HistoryCursor {
+  runtimeGeneration: number;
+  epoch: string;
+  version: number;
+}
+interface CachedHistory {
+  head: Head;
+  cursor: HistoryCursor | null;
+}
+const MAX_HISTORY_CACHE = 32;
+const historyCache = new Map<string, CachedHistory>();
+
+function historyCacheKey(who: Owner, workspaceId: string, sessionId: string | null): string {
+  return `${ownerKey(who)}:${workspaceId}:${sessionId ?? ""}`;
+}
+function touchHistoryCache(key: string): CachedHistory | undefined {
+  const entry = historyCache.get(key);
+  if (!entry) return undefined;
+  historyCache.delete(key);
+  historyCache.set(key, entry);
+  return entry;
+}
+function storeHistoryCache(key: string, entry: CachedHistory) {
+  historyCache.delete(key);
+  historyCache.set(key, entry);
+  while (historyCache.size > MAX_HISTORY_CACHE) {
+    const oldest = historyCache.keys().next().value;
+    if (oldest === undefined) break;
+    historyCache.delete(oldest);
+  }
+}
+function extractHistoryCursor(value: Record<string, unknown>, head?: Head | null): HistoryCursor | null {
+  const headRecord = head as (Head & { runtimeGeneration?: unknown; cursor?: { epoch?: unknown; version?: unknown } }) | null | undefined;
+  const cursorObj = (headRecord?.cursor ?? value.cursor) as { epoch?: unknown; version?: unknown; runtimeGeneration?: unknown } | undefined;
+  const generation =
+    typeof headRecord?.runtimeGeneration === "number"
+      ? headRecord.runtimeGeneration
+      : typeof value.runtimeGeneration === "number"
+        ? value.runtimeGeneration
+        : typeof cursorObj?.runtimeGeneration === "number"
+          ? cursorObj.runtimeGeneration
+          : null;
+  const epoch = typeof cursorObj?.epoch === "string" && cursorObj.epoch ? cursorObj.epoch : null;
+  const version = typeof cursorObj?.version === "number" ? cursorObj.version : null;
+  return generation !== null && epoch !== null && version !== null
+    ? { runtimeGeneration: generation, epoch, version }
+    : null;
+}
+
 let historyRevision = 0;
 export async function openHistory(workspaceId: string, sessionId: string | null = null) {
   const who = owner();
   if (!who) return;
   const mine = ++historyRevision;
-  setCloud(draft => { Object.assign(draft["history"], { workspaceId, sessionId, head: sessionId ? cloud.history.head : null, loading: true, error: null }); });
-  const result = await call<{ head?: Head; workspace?: Workspace }>(M.CLOUD_HISTORY, sessionId ? { workspaceId, sessionId } : { workspaceId }, who, false);
+  const requestedKey = historyCacheKey(who, workspaceId, sessionId);
+  const cached = touchHistoryCache(requestedKey);
+  setCloud(draft => {
+    Object.assign(draft["history"], {
+      workspaceId,
+      sessionId: cached ? cached.head.sessionId : sessionId,
+      head: cached ? structuredClone(cached.head) : sessionId ? cloud.history.head : null,
+      loading: !cached,
+      error: null,
+    });
+  });
+  const params: Record<string, unknown> = sessionId ? { workspaceId, sessionId } : { workspaceId };
+  if (cached?.cursor) params.knownCursor = cached.cursor;
+  const result = await call<{
+    head?: Head;
+    workspace?: Workspace;
+    notModified?: boolean;
+    queuePaused?: boolean;
+    runtimeGeneration?: number;
+    cursor?: { epoch?: string; version?: number };
+  }>(M.CLOUD_HISTORY, params, who, false);
   if (!result || mine !== historyRevision) return;
   setCloud(draft => { draft["history"]["loading"] = false; });
-  if ("error" in result) return setCloud(draft => { draft["history"]["error"] = result.error; });
-  const head = result.value.head;
-  if (!head || head.workspaceId !== workspaceId || !Array.isArray(head.transcript?.reset)) {
-    return setCloud(draft => { draft["history"]["error"] = "Saved cloud history is invalid."; });
+  if ("error" in result) {
+    historyCache.delete(requestedKey);
+    setCloud(draft => { draft["history"]["error"] = result.error; });
+    return;
   }
+  const reply = result.value;
+  if (reply.notModified === true && cached) {
+    const nextCursor = extractHistoryCursor(reply as Record<string, unknown>) ?? cached.cursor;
+    const nextHead: Head = typeof reply.queuePaused === "boolean" && cached.head.queuePaused !== reply.queuePaused
+      ? { ...cached.head, queuePaused: reply.queuePaused }
+      : cached.head;
+    const entry = { head: structuredClone(nextHead), cursor: nextCursor };
+    storeHistoryCache(requestedKey, entry);
+    storeHistoryCache(historyCacheKey(who, workspaceId, nextHead.sessionId), entry);
+    setCloud(draft => {
+      if (typeof reply.queuePaused === "boolean" && draft["history"]["head"]) {
+        draft["history"]["head"]["queuePaused"] = reply.queuePaused;
+      }
+      const row = draft.workspaces.rows.find((r) => r.workspaceId === workspaceId);
+      const title = reply.workspace?.title ?? nextHead.chat?.title;
+      if (row && title) updateRow({ ...row, title });
+    });
+    return;
+  }
+  const head = reply.head;
+  if (!head || head.workspaceId !== workspaceId || !Array.isArray(head.transcript?.reset)) {
+    historyCache.delete(requestedKey);
+    setCloud(draft => { draft["history"]["error"] = "Saved cloud history is invalid."; });
+    return;
+  }
+  const cursor = extractHistoryCursor(reply as Record<string, unknown>, head);
+  const entry = { head: structuredClone(head), cursor };
+  storeHistoryCache(requestedKey, entry);
+  storeHistoryCache(historyCacheKey(who, workspaceId, head.sessionId), entry);
   setCloud(draft => {
-    (() => { (() => { const next = head; if (draft["history"]["head"] == null) draft["history"]["head"] = next; else reconcile(next)(draft["history"]["head"]); })(); })();
+    (() => { (() => { const next = structuredClone(head); if (draft["history"]["head"] == null) draft["history"]["head"] = next; else reconcile(next)(draft["history"]["head"]); })(); })();
     (() => { draft["history"]["sessionId"] = head.sessionId; })();
     const row = draft.workspaces.rows.find((r) => r.workspaceId === workspaceId);
     if (row && head.chat?.title) updateRow({ ...row, title: head.chat.title });
@@ -518,7 +684,7 @@ export interface LaunchDraft {
   runtimeMode: "approval-required" | "auto" | "full-access";
   text: string;
   /** A setup chat configures the account's machine image (crates/protocol machine_setup.rs PURPOSE). */
-  purpose?: "machine-setup";
+  purpose?: "machine-setup" | "zapper";
 }
 const drafts = new Map<string, Record<string, unknown>>();
 

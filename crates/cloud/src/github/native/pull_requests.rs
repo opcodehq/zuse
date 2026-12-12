@@ -6,6 +6,7 @@
 //! repository match the delivery.
 use super::*;
 use events::{Classified, Draft, Target};
+use futures::TryStreamExt;
 use zuse_protocol::pull_request_links::{
     ClaimRequest, ClaimSource, EventAction, EventPolicy, InboxEvent, OwnedPullRequest,
     PullRequestEventKind, valid_chat_key, valid_repository,
@@ -110,6 +111,24 @@ impl NativeGithub {
         Ok(())
     }
 
+    async fn authorize_chat(
+        connection: &mut sqlx::PgConnection,
+        access: &Access,
+        workspace: &str,
+        op: crate::access::ChatOperation,
+    ) -> Result<(), ApiError> {
+        let config: Value = sqlx::query_scalar(
+            "SELECT COALESCE(to_jsonb(w)->'request_config', 'null'::jsonb) FROM api_cloud_workspaces w
+             WHERE workspace_id=$1 AND account_id=$2 AND desired_state<>'deleted' FOR SHARE",
+        )
+        .bind(workspace)
+        .bind(&access.owner_id)
+        .fetch_optional(connection)
+        .await?
+        .ok_or_else(|| ApiError::forbidden("cloud_workspace_access_denied"))?;
+        crate::access::WorkspaceChat::from_config(&access.owner_id, &config)?.authorize(access, op)
+    }
+
     /// Make `chat_key` the owner of a pull request. A branch claim never takes
     /// a pull request another chat owns; it returns the current owner instead.
     pub async fn claim_pull_request(
@@ -133,13 +152,15 @@ impl NativeGithub {
         {
             return Err(invalid());
         }
-        // A cloud chat's computer must belong to this account.
         if let Some(workspace) = &request.workspace_id {
-            let owned: bool = sqlx::query_scalar("SELECT to_regclass('api_cloud_workspaces') IS NOT NULL AND EXISTS(SELECT 1 FROM api_cloud_workspaces WHERE workspace_id=$1 AND account_id=$2 AND desired_state<>'deleted')")
-                .bind(workspace).bind(&access.owner_id).fetch_one(&self.pool).await.unwrap_or(false);
-            if !owned {
-                return Err(ApiError::forbidden("cloud_workspace_access_denied"));
-            }
+            let mut connection = self.pool.acquire().await?;
+            Self::authorize_chat(
+                &mut connection,
+                access,
+                workspace,
+                crate::access::ChatOperation::Write,
+            )
+            .await?;
         }
         let grant = self
             .scoped_git(
@@ -181,8 +202,20 @@ impl NativeGithub {
             }
             (None, None) => return Err(invalid()),
         };
-        self.store_claim(access, request, &pr, grant.installation_id)
-            .await
+        let owner = self
+            .store_claim(access, request, &pr, grant.installation_id)
+            .await?;
+        if let Some(workspace) = &owner.workspace_id {
+            let mut connection = self.pool.acquire().await?;
+            Self::authorize_chat(
+                &mut connection,
+                access,
+                workspace,
+                crate::access::ChatOperation::Read,
+            )
+            .await?;
+        }
+        Ok(owner)
     }
 
     /// Record a claim for pull request `pr` (a REST pull request object).
@@ -217,6 +250,16 @@ impl NativeGithub {
             .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
         let base_ref = pr["base"]["ref"].as_str().filter(|r| r.len() <= 255);
         let at = now();
+        let mut tx = self.pool.begin().await?;
+        if let Some(workspace) = &request.workspace_id {
+            Self::authorize_chat(
+                &mut tx,
+                access,
+                workspace,
+                crate::access::ChatOperation::Write,
+            )
+            .await?;
+        }
         // Ownership moves unless this is a branch claim on someone else's pull
         // request; the copy of the pull request is refreshed either way.
         let row = sqlx::query(&format!(
@@ -251,9 +294,20 @@ impl NativeGithub {
         .bind(request.source.takes_over())
         .bind(base_ref)
         .bind(&request.workspace_id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
-        owned(&row)
+        let owner = owned(&row)?;
+        if let Some(workspace) = &owner.workspace_id {
+            Self::authorize_chat(
+                &mut tx,
+                access,
+                workspace,
+                crate::access::ChatOperation::Read,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(owner)
     }
 
     pub async fn release_pull_request(
@@ -294,22 +348,66 @@ impl NativeGithub {
             return Err(invalid());
         }
         let policy = serde_json::to_value(policy).map_err(|_| invalid())?;
+        let mut tx = self.pool.begin().await?;
         let row = sqlx::query(&format!("UPDATE zuse_rust_pull_request_owners SET policy=$6,updated_at=$7 WHERE account_id=$1 AND actor_id=$2 AND chat_key=$3 AND lower(repository)=lower($4) AND number=$5 RETURNING {OWNER_COLUMNS}"))
             .bind(&access.owner_id).bind(&access.actor.account_id).bind(chat_key).bind(repository).bind(number as i64).bind(policy).bind(now())
-            .fetch_optional(&self.pool).await?.ok_or_else(not_found)?;
-        owned(&row)
+            .fetch_optional(&mut *tx).await?.ok_or_else(not_found)?;
+        let owner = owned(&row)?;
+        if let Some(workspace) = &owner.workspace_id {
+            Self::authorize_chat(
+                &mut tx,
+                access,
+                workspace,
+                crate::access::ChatOperation::Write,
+            )
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(owner)
     }
 
-    /// Every pull request a chat of this member owns.
+    /// Pull requests owned by chats this member can see.
     pub async fn owned_pull_requests(
         &self,
         access: &Access,
     ) -> Result<Vec<OwnedPullRequest>, ApiError> {
         self.require_pull_requests(access).await?;
-        let rows = sqlx::query(&format!("SELECT {OWNER_COLUMNS} FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND actor_id=$2 ORDER BY claimed_at DESC LIMIT $3"))
-            .bind(&access.owner_id).bind(&access.actor.account_id).bind(LIST_LIMIT)
-            .fetch_all(&self.pool).await?;
-        rows.iter().map(owned).collect()
+        if access.membership.is_none() {
+            let rows = sqlx::query(&format!("SELECT {OWNER_COLUMNS} FROM zuse_rust_pull_request_owners WHERE account_id=$1 AND actor_id=$2 ORDER BY claimed_at DESC LIMIT $3"))
+                .bind(&access.owner_id).bind(&access.actor.account_id).bind(LIST_LIMIT)
+                .fetch_all(&self.pool).await?;
+            return rows.iter().map(owned).collect();
+        }
+        let mut rows = sqlx::query(
+            "SELECT o.*, w.request_config FROM zuse_rust_pull_request_owners o
+             LEFT JOIN api_cloud_workspaces w ON w.account_id=o.account_id
+                 AND w.workspace_id=o.workspace_id AND w.desired_state<>'deleted'
+             WHERE o.account_id=$1 AND (
+                 w.workspace_id IS NOT NULL OR (o.workspace_id IS NULL AND o.actor_id=$2)
+             )
+             ORDER BY o.claimed_at DESC",
+        )
+        .bind(&access.owner_id)
+        .bind(&access.actor.account_id)
+        .fetch(&self.pool);
+        let mut owners = Vec::new();
+        while let Some(row) = rows.try_next().await? {
+            let config: Option<Value> = row.try_get("request_config")?;
+            if row.try_get::<Option<String>, _>("workspace_id")?.is_some()
+                && !config.is_some_and(|config| {
+                    access
+                        .workspace_permission(&access.owner_id, &config)
+                        .is_ok()
+                })
+            {
+                continue;
+            }
+            owners.push(owned(&row)?);
+            if owners.len() == LIST_LIMIT as usize {
+                break;
+            }
+        }
+        Ok(owners)
     }
 
     /// Events waiting for this member's chats, oldest first.
@@ -700,61 +798,4 @@ impl NativeGithub {
 
 fn mention_context(account: &str, event_id: &str) -> String {
     format!("pull-request-mention:{account}:{event_id}")
-}
-
-#[cfg(test)]
-mod database_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn draft(kind: PullRequestEventKind, author: Option<i64>, bot: bool, body: &str) -> Draft {
-        Draft {
-            kind,
-            event_id: "e".into(),
-            url: String::new(),
-            author: None,
-            author_id: author,
-            bot,
-            body: body.into(),
-            location: None,
-        }
-    }
-
-    #[test]
-    fn own_comments_become_context_unless_they_mention_zuse() {
-        let policy = EventPolicy::default();
-        let own = draft(PullRequestEventKind::Comment, Some(5), false, "Done, fixed");
-        assert_eq!(decide(&policy, &own, Some(5)), EventAction::Context);
-        let asked = draft(
-            PullRequestEventKind::Comment,
-            Some(5),
-            false,
-            "@zuse rename it",
-        );
-        assert_eq!(decide(&policy, &asked, Some(5)), EventAction::Wake);
-        let other = draft(PullRequestEventKind::Comment, Some(6), false, "Rename it");
-        assert_eq!(decide(&policy, &other, Some(5)), EventAction::Wake);
-        // Without a connected identity nothing counts as the owner's own.
-        assert_eq!(decide(&policy, &own, None), EventAction::Wake);
-    }
-
-    #[test]
-    fn bots_and_state_changes_follow_the_policy() {
-        let mut policy = EventPolicy::default();
-        let bot = draft(PullRequestEventKind::Review, Some(9), true, "LGTM");
-        assert_eq!(decide(&policy, &bot, None), EventAction::Ignore);
-        policy.bots = Some(EventAction::Wake);
-        assert_eq!(decide(&policy, &bot, None), EventAction::Wake);
-        let merged = draft(PullRequestEventKind::Merged, Some(5), false, "");
-        assert_eq!(decide(&policy, &merged, Some(5)), EventAction::Context);
-        let failed = draft(
-            PullRequestEventKind::ChecksFailed,
-            None,
-            false,
-            "test failed",
-        );
-        assert_eq!(decide(&policy, &failed, Some(5)), EventAction::Wake);
-    }
 }

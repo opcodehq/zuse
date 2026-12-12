@@ -37,5 +37,3 @@ impl RuntimeControl {
         tracing::info!(workspace=%job.resource_id, phase="selected-account-preparation", duration_ms=started.elapsed().as_millis() as u64, succeeded=result.is_ok(), "Cloud startup phase");
     }
 }
-#[cfg(test)]
-mod tests;

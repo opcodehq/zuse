@@ -26,6 +26,7 @@ struct Ack {
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/v1/cloud/github/pull-requests/read", post(read))
         .route("/v1/cloud/github/pull-requests/owned", get(owned))
         .route("/v1/cloud/github/pull-requests/claim", post(claim))
         .route("/v1/cloud/github/pull-requests/release", post(release))
@@ -38,6 +39,18 @@ pub(super) fn routes() -> Router<AppState> {
             post(ack_mentions),
         )
         .layer(DefaultBodyLimit::max(8192))
+}
+
+async fn read(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<crate::github::native::PullRequestRead>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    native_github(&state)?
+        .read_pull_request(&access, request)
+        .await
+        .map(Json)
 }
 
 async fn owned(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {

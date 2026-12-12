@@ -3,11 +3,13 @@ import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { pref } from "../settings/prefs";
 import { Glyph } from "./assets";
 import { draftSpace, resolve, targetDeviceId } from "./catalog";
 import { completionScope, searchFiles, slashCatalog, slashRows, tokenAt, type FileMatch, type SlashRow, type Token } from "./completion";
 import { draftFor, setDraft } from "./drafts";
 import { completeShortcode, emojiSuggestions, emojiTrigger, type EmojiTrigger } from "./emoji";
+import { coarsePointer, enterHint, enterInput, enterSends, forgetKeys, noteKey, notePointer } from "./enterKey";
 
 export interface EditorApi {
   focus(): void;
@@ -30,6 +32,8 @@ type Completion =
   | { kind: "mention"; token: Token; loading: boolean; error?: string; rows: FileMatch[] }
   | { kind: "slash"; token: Token; loading: boolean; error?: string; rows: SlashRow[] };
 
+const nativeSizing = typeof CSS !== "undefined" && CSS.supports("field-sizing", "content");
+
 export function Editor(props: EditorProps) {
   let textarea: HTMLTextAreaElement | undefined;
   let listbox: HTMLDivElement | undefined;
@@ -43,8 +47,10 @@ export function Editor(props: EditorProps) {
 
   onSettled(() => { void (props.ref?.({ focus: () => textarea?.focus(), textarea: () => textarea })); });
 
+  // With field-sizing the browser grows the textarea itself. The fallback below collapses the box to measure it. On
+  // Android that moves the caret out of view, and the browser scrolls the page and the transcript to follow it.
   const resize = () => {
-    if (!textarea) return;
+    if (!textarea || nativeSizing) return;
     textarea.style.height = "auto";
     textarea.style.height = `${Math.min(textarea.scrollHeight, 226)}px`;
   };
@@ -165,6 +171,7 @@ export function Editor(props: EditorProps) {
   const syncCaret = () => textarea && setCaret(textarea.selectionStart ?? 0);
 
   const onKeyDown = (event: KeyboardEvent) => {
+    noteKey(event);
     const emojiCount = emojiRows().length;
     if (emojiCount && !event.isComposing) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -216,7 +223,7 @@ export function Editor(props: EditorProps) {
       } else if (event.altKey) {
         event.preventDefault();
         props.onSubmit(false);
-      } else if (!event.shiftKey) {
+      } else if (!event.shiftKey && enterSends(pref("enterKey"), enterInput())) {
         event.preventDefault();
         props.onSubmit(false);
       }
@@ -246,6 +253,8 @@ export function Editor(props: EditorProps) {
         aria-activedescendant={emojiRows().length ? `${listId}-emoji-${emojiActive()}` : completion() && rowCount() ? `${listId}-${active()}` : undefined}
         disabled={props.disabled}
         spellcheck
+        enterkeyhint={enterHint(pref("enterKey"), coarsePointer())}
+        onPointerDown={notePointer}
         onInput={(event) => {
           const input = event.currentTarget;
           const value = input.value;
@@ -267,7 +276,10 @@ export function Editor(props: EditorProps) {
           setFocused(true);
           syncCaret();
         }}
-        onBlur={() => setFocused(false)}
+        onBlur={() => {
+          setFocused(false);
+          forgetKeys();
+        }}
         onPaste={onPaste}
       />
       <Show when={emojiRows().length}>

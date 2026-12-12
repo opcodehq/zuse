@@ -96,7 +96,7 @@ pub async fn lookup_tx(
                 "project_cache_artifact_binding_invalid",
             ));
         }
-    } else if identity.provider == zuse_protocol::cloud_computers::ProviderId::E2b {
+    } else if crate::providers::manifest::manifest(identity.provider).requires_artifact_binding() {
         return Ok(None);
     }
     Ok(Some(CacheHit {

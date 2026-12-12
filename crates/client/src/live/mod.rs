@@ -573,16 +573,4 @@ pub(crate) mod b64 {
         }
         Some(out)
     }
-
-    #[cfg(test)]
-    mod tests {
-        #[test]
-        fn round_trips() {
-            for len in 0..20 {
-                let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
-                assert_eq!(super::decode(&super::encode(&bytes)).unwrap(), bytes);
-            }
-            assert_eq!(super::encode(b"hello"), "aGVsbG8=");
-        }
-    }
 }

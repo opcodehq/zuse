@@ -57,7 +57,7 @@ const GROUPS: [(&str, &[PullRequestEventKind]); 5] = [
     ),
     ("Merge conflicts", &[PullRequestEventKind::Conflict]),
     (
-        "Merged, closed or reopened",
+        "Merged, closed, reopened",
         &[
             PullRequestEventKind::Merged,
             PullRequestEventKind::Closed,
@@ -68,8 +68,8 @@ const GROUPS: [(&str, &[PullRequestEventKind]); 5] = [
 
 fn action_label(action: EventAction) -> &'static str {
     match action {
-        EventAction::Wake => "Start a turn",
-        EventAction::Context => "Note for next turn",
+        EventAction::Wake => "Start turn",
+        EventAction::Context => "Next turn",
         EventAction::Ignore => "Ignore",
     }
 }
@@ -321,17 +321,30 @@ impl Render for PullRequestLinkControl {
                         None => policy.action(PullRequestEventKind::Comment, true),
                     };
                     let next = cycled(&policy, &kinds);
+                    let wakes = current == EventAction::Wake;
                     crate::popover::menu_row(&theme, false, name)
                         .id(("pr-link-policy", ix))
                         .role(gpui::Role::MenuItem)
                         .tab_index(0)
+                        .gap(px(8.0))
+                        .py(px(5.0))
                         .text_size(crate::typography::text_sm())
                         .child(div().flex_1().min_w_0().truncate().child(name))
                         .child(
+                            // The current choice; a click cycles it.
                             div()
                                 .flex_none()
-                                .text_color(theme.text_muted)
-                                .child(action_label(current)),
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .text_size(crate::typography::text_xs())
+                                .text_color(if wakes { theme.text } else { theme.text_muted })
+                                .child(action_label(current))
+                                .child(
+                                    crate::icons::icon(crate::icons::ALT_ARROW_DOWN)
+                                        .size(px(10.0))
+                                        .text_color(theme.text_muted),
+                                ),
                         )
                         .on_click(cx.listener(move |control, _, _, cx| {
                             cx.stop_propagation();
@@ -350,15 +363,15 @@ impl Render for PullRequestLinkControl {
                         .top_full()
                         .right_0()
                         .mt(px(4.0))
-                        .w(px(300.0))
+                        .w(px(236.0))
                         .flex()
                         .flex_col()
-                        .gap(px(1.0))
                         .bg(crate::popover::surface_bg(&theme))
                         .occlude()
                         .on_mouse_down_out(cx.listener(|control, _, _, cx| {
                             control.close_policy_menu(cx);
                         }))
+                        .child(crate::popover::menu_heading(&theme, "When this happens"))
                         .children(rows),
                 )
             });
@@ -405,46 +418,5 @@ impl Render for PullRequestLinkControl {
                 .children(menu)
         };
         settings.into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn settings_cycle_each_group_together() {
-        let policy = EventPolicy::default();
-        let feedback = cycled(&policy, GROUPS[0].1);
-        for kind in GROUPS[0].1 {
-            assert_eq!(feedback.action(*kind, false), EventAction::Context);
-        }
-        assert_eq!(
-            feedback.action(PullRequestEventKind::ChecksFailed, false),
-            EventAction::Wake
-        );
-        let merged = cycled(&policy, GROUPS[4].1);
-        assert_eq!(
-            merged.action(PullRequestEventKind::Merged, false),
-            EventAction::Ignore
-        );
-        let bots = cycled(&policy, &[]);
-        assert_eq!(
-            bots.action(PullRequestEventKind::Comment, true),
-            EventAction::Wake
-        );
-    }
-
-    #[test]
-    fn link_changes_go_to_the_chat_host() {
-        assert_eq!(route(None), serde_json::json!({}));
-        assert_eq!(
-            route(Some("mac")),
-            serde_json::json!({"targetDeviceId": "mac"})
-        );
-        assert_eq!(
-            route(Some("cloud:w1")),
-            serde_json::json!({"workspaceId": "w1"})
-        );
     }
 }

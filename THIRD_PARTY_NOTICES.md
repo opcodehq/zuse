@@ -440,6 +440,13 @@ Native and browser control glyphs use Hugeicons. The bundled free vectors come f
 
 Managed remote access downloads the unmodified cloudflared 2026.7.2 runtime from [Cloudflare's release](https://github.com/cloudflare/cloudflared/releases/tag/2026.7.2), with pinned SHA256 checksums for supported platforms. cloudflared is maintained by Cloudflare and contributors and licensed under [Apache-2.0](https://github.com/cloudflare/cloudflared/blob/2026.7.2/LICENSE). Its [source and notices](https://github.com/cloudflare/cloudflared/tree/2026.7.2) remain available with that release.
 
+## Model maker marks
+
+The DeepSeek, Kimi, GLM, Qwen and MiniMax marks shown in the model picker
+(`crates/ui/assets/icons/{deepseek,kimi,glm,qwen,minimax}-mark.svg`) are
+adapted from `@lobehub/icons-static-svg` 1.107.0, MIT License, Copyright (c)
+LobeHub. The marks remain trademarks of their respective owners.
+
 ## File tree icons
 
 The complete file icon set and filename/extension associations are adapted from

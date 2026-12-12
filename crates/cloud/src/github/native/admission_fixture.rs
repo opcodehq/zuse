@@ -25,9 +25,6 @@ impl crate::auth::Identity for PersonalIdentity {
 pub(crate) async fn connected(pool: &PgPool, owner: &str, actor: &str) -> Fixture {
     connected_mode(pool, owner, actor, false).await
 }
-pub(crate) async fn connected_for_preparation(pool: &PgPool, owner: &str, actor: &str) -> Fixture {
-    connected_mode(pool, owner, actor, true).await
-}
 async fn connected_mode(pool: &PgPool, owner: &str, actor: &str, source: bool) -> Fixture {
     let metadata = json!({"id":9,"account":{"id":81,"login":"example","type":"Organization"},"repository_selection":"all","suspended_at":null});
     let observed = metadata.clone();
@@ -35,6 +32,8 @@ async fn connected_mode(pool: &PgPool, owner: &str, actor: &str, source: bool) -
     let app_reads = reads.clone();
     let repository_reads = reads.clone();
     let mut app = Router::new()
+        .route("/user",get(||async{Json(json!({"id":42,"login":"member"}))}))
+        .route("/user/memberships/orgs/example",get(||async{Json(json!({"state":"active","role":"admin"}))}))
         .route("/app/installations/9", get(move || {
             app_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let metadata = observed.clone();

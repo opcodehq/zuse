@@ -9,8 +9,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<CloudBillingPage> {
-        if let Some(page) = &self.cloud_billing_page {
-            return page.clone();
+        if let Some(page) = self.cloud_billing_page.clone() {
+            self.sync_cloud_page_identity(&page, cx);
+            return page;
         }
         let state = self.state.clone();
         let page = cx.new(|cx| CloudBillingPage::new(state, window, cx));
@@ -23,11 +24,11 @@ impl Shell {
                     }
                     this.open_settings(SettingsSection::from_cloud_view(*view), cx)
                 }
-                Navigate::StartCloudChat(start) => this.start_first_cloud_chat(start, cx),
                 Navigate::StartSetupChat(start) => this.start_machine_setup_chat(start, cx),
             },
         ));
         self.cloud_billing_page = Some(page.clone());
+        self.sync_cloud_page_identity(&page, cx);
         page
     }
 
@@ -165,7 +166,7 @@ impl Shell {
         start: &zuse_viewport::cloud_repositories::StartChat,
         cx: &mut Context<Self>,
     ) {
-        let project = first_chat_project(&self.state.read(cx), start.repository.as_ref());
+        let project = first_chat_project(self.state.read(cx), start.repository.as_ref(), cx);
         match project {
             Some(project) => {
                 self.cloud_first_chat = Some(FirstCloudChat {
@@ -202,7 +203,8 @@ impl Shell {
         start: &zuse_viewport::cloud_repositories::StartSetupChat,
         cx: &mut Context<Self>,
     ) {
-        let Some(mut project) = first_chat_project(&self.state.read(cx), Some(&start.repository))
+        let Some(mut project) =
+            first_chat_project(self.state.read(cx), Some(&start.repository), cx)
         else {
             return;
         };
@@ -210,7 +212,9 @@ impl Shell {
         self.cloud_first_chat = None;
         self.start_cloud_canvas(project, None, cx);
     }
+}
 
+impl ChatSurface {
     /// The empty first cloud chat's guide: what happens when you send, a
     /// line about the image while it builds, and prompts to start from.
     /// Shown for the chat onboarding opened, and for any new chat on Cloud
@@ -220,16 +224,17 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         let project = state.cloud_project.as_ref()?;
         if project[SETUP_PROJECT_FLAG] == true {
             return Some(self.machine_setup_guide(theme, cx));
         }
         let opened = self
+            .chrome
             .cloud_first_chat
             .as_ref()
             .filter(|guide| project["projectId"] == guide.project_id.as_str());
-        if opened.is_none() && !state.cloud_sidebar_workspaces().is_empty() {
+        if opened.is_none() && !state.cloud_sidebar_workspaces(cx).is_empty() {
             return None;
         }
         let building = opened.is_some_and(|guide| {
@@ -269,7 +274,8 @@ impl Shell {
                     .hover(|v| v.bg(theme.element_hover))
                     .child(*prompt)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.composer
+                        this.chat
+                            .composer()
                             .update(cx, |composer, cx| composer.suggest_prompt(prompt, cx));
                     })),
             );
@@ -293,19 +299,26 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
 
-    /// Opens first-run Cloud onboarding on Cloud computer → Overview,
-    /// optionally at a step (`welcome`, `repositories`, `setup`, `agents`,
-    /// `start`). The "Set up Cloud" button and review fixtures use it.
-    pub fn open_cloud_onboarding(
-        &mut self,
-        step: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let page = self.ensure_cloud_page(window, cx);
-        page.update(cx, |page, cx| page.open_onboarding(step, cx));
-        self.open_settings(SettingsSection::Cloud, cx);
+impl Shell {
+    /// Billing names the active workspace; Usage names members who spent.
+    fn sync_cloud_page_identity(&self, page: &Entity<CloudBillingPage>, cx: &mut Context<Self>) {
+        let (name, members, billing_restricted) = self
+            .workspace_card
+            .as_ref()
+            .map(|card| {
+                let card = card.read(cx);
+                (
+                    card.selected_workspace_name(),
+                    card.members(),
+                    card.billing_restricted(),
+                )
+            })
+            .unwrap_or_default();
+        page.update(cx, |page, cx| {
+            page.set_identity(name, members, billing_restricted, cx)
+        });
     }
 
     /// Subscribing, or a subscription ending, applies at once: the Settings
@@ -328,6 +341,7 @@ impl Shell {
         }
         if let Route::Settings(section) = self.route
             && !section.reachable(access)
+            && !self.workspace_setup_reachable(section, access)
         {
             self.open_settings(section, cx);
         }
@@ -345,7 +359,7 @@ const SETUP_CHAT_PROMPTS: [&str; 3] = [
     "Add a repository to my image",
 ];
 
-impl Shell {
+impl ChatSurface {
     /// Above a setup chat's composer: what this chat is for.
     fn machine_setup_guide(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let line = |text: &'static str| {
@@ -382,7 +396,8 @@ impl Shell {
                     .hover(|v| v.bg(theme.element_hover))
                     .child(*prompt)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.composer
+                        this.chat
+                            .composer()
                             .update(cx, |composer, cx| composer.suggest_prompt(prompt, cx));
                     })),
             );
@@ -421,8 +436,9 @@ pub(crate) struct FirstCloudChat {
 pub(crate) fn first_chat_project(
     state: &AppState,
     picked: Option<&zuse_viewport::cloud_repositories::FirstChatRepository>,
+    cx: &App,
 ) -> Option<serde_json::Value> {
-    let projects = state.cloud_sidebar_projects();
+    let projects = state.cloud_sidebar_projects(cx);
     if let Some(repo) = picked {
         if let Some(row) = projects
             .iter()
@@ -447,4 +463,23 @@ pub(crate) fn first_chat_project(
     projects
         .into_iter()
         .find(|project| project["canCreate"] != false)
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    /// Opens onboarding at its cloud steps, optionally at one of them
+    /// (`repositories`, `agents`, `first-task`; the earlier `setup` and
+    /// `start` still work). The "Set up Cloud" button and review fixtures
+    /// use it.
+    pub fn open_cloud_onboarding(
+        &mut self,
+        step: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.onboarding
+            .update(cx, |onboarding, cx| onboarding.open_at(step, cx));
+        self.attach_onboarding(window, cx);
+        cx.notify();
+    }
 }

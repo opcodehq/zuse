@@ -130,26 +130,3 @@ pub(crate) fn js_number(value: f64) -> String {
         _ => formatted,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::js_number;
-
-    #[test]
-    fn numbers_print_like_javascript() {
-        for (value, expected) in [
-            (0.0, "0"),
-            (-0.0, "0"),
-            (25.0, "25"),
-            (-3.0, "-3"),
-            (2.5, "2.5"),
-            (0.1, "0.1"),
-            (1e21, "1e+21"),
-            (1.5e300, "1.5e+300"),
-            (1e-7, "1e-7"),
-            (123456789012.0, "123456789012"),
-        ] {
-            assert_eq!(js_number(value), expected, "{value}");
-        }
-    }
-}

@@ -15,9 +15,12 @@
 .t-tabs { flex: none; height: 36px; display: flex; align-items: center; gap: 4px; padding: 0 8px; font-size: var(--text-xs); }
 .t-tab-strip { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .t-tab {
-  flex: none; width: 160px; height: 28px; padding: 0 9px; font-size: var(--text-md); display: flex; align-items: center; gap: 6px;
+  flex: 0 1 160px; min-width: 120px; height: 28px; padding: 0 9px; font-size: var(--text-md); display: flex; align-items: center; gap: 6px;
   border-radius: 7px; color: var(--text-muted); cursor: pointer; user-select: none;
 }
+.t-tab-strip[data-fade="end"] { mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+.t-tab-strip[data-fade="start"] { mask-image: linear-gradient(to right, transparent, #000 28px); }
+.t-tab-strip[data-fade="both"] { mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
 .t-tab:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); color: var(--text); }
 .t-tab[data-active] { background: var(--tab-selected); box-shadow: var(--tab-shadow); color: color-mix(in srgb, var(--text) 70%, var(--text-muted)); font-weight: 500; }
 .t-tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -26,6 +29,7 @@
   border-radius: 4px; background: none; color: var(--text-muted); visibility: hidden;
 }
 .t-tab[data-active] .t-tab-close, .t-tab:hover .t-tab-close, .t-tab:focus-visible .t-tab-close { visibility: visible; }
+@media (hover: none), (pointer: coarse) { .t-tab-close { visibility: visible; } }
 .t-tab-close:hover { background: var(--hover); }
 .t-strip-btn {
   flex: none; width: 24px; height: 24px; display: grid; place-items: center; border: 0; padding: 0;
@@ -44,7 +48,7 @@
 .t-viewport { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .t-scroller {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; position: relative; scrollbar-gutter: stable;
-  outline: none; contain: strict;
+  overscroll-behavior-y: contain; outline: none; contain: strict;
 }
 .t-scroller:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent); }
 .t-list { position: relative; width: 100%; }
@@ -101,6 +105,8 @@
 .t-meta { height: 32px; padding-top: 8px; display: flex; align-items: center; gap: 8px; opacity: 0; transition: opacity 120ms ease-out; }
 .t-meta[data-align="end"] { justify-content: flex-end; }
 .t-entry:hover .t-meta, .t-meta:focus-within, .t-meta:has([data-expanded]) { opacity: 1; }
+/* Touch screens have no hover, so keep the copy, fork, and time controls visible. */
+@media (hover: none), (pointer: coarse) { .t-meta { opacity: 1; } }
 .t-meta-time { display: flex; gap: 12px; font-size: var(--text-xs); color: color-mix(in srgb, var(--text-muted) 55%, transparent); }
 .t-meta-btn {
   width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm);
@@ -114,6 +120,11 @@
   border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   background: color-mix(in srgb, var(--text) 4.5%, transparent); font-size: var(--text-sm);
 }
+.t-notice-box { margin: 4px 0; }
+.t-notice-box > .t-notice { margin: 0; }
+.t-qa { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding: 8px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); font-size: var(--text-sm); line-height: 18px; }
+.t-qa-question { color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.t-qa-answer { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .t-notice-tile { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: var(--t-ink-3); color: var(--text-muted); }
 .t-notice-label { flex: none; font-weight: 500; color: var(--text-muted); }
 .t-notice-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
@@ -371,6 +382,7 @@
 .t-root .del { color: color-mix(in srgb, var(--danger) 85%, transparent); }
 .t-root .chip-trail { flex: none; width: 18px; height: 18px; display: grid; place-items: center; opacity: 0; color: var(--text-muted); }
 .t-root .chip-head:hover .chip-trail, .t-root .chip-head:focus-visible .chip-trail, .t-root .chip-trail[data-open] { opacity: 1; }
+@media (hover: none), (pointer: coarse) { .t-root .chip-trail { opacity: 1; } }
 .t-root .chip-head.subagent { gap: 6px; }
 .t-root .subagent-status { flex: none; width: 14px; height: 14px; display: grid; place-items: center; color: var(--text-muted); }
 .t-root .subagent-status[data-status="done"] { color: var(--success); }
@@ -388,6 +400,15 @@
 .t-root .chip-output pre {
   margin: 0; padding: 6px 10px; max-height: 432px; overflow: auto; font: 12px/18px var(--font-mono); color: var(--text); white-space: pre;
 }
+.t-root .chip-output { position: relative; }
+.t-root .chip-wrap-toggle {
+  position: absolute; top: 4px; right: 4px; z-index: 1; width: 22px; height: 22px; display: grid; place-items: center; padding: 0; opacity: 0;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--t-ink-1); color: var(--text-muted);
+}
+.t-root .chip-output:hover .chip-wrap-toggle, .t-root .chip-wrap-toggle:focus-visible, .t-root .chip-wrap-toggle[aria-pressed="true"] { opacity: 1; }
+.t-root .chip-wrap-toggle:hover, .t-root .chip-wrap-toggle[aria-pressed="true"] { color: var(--text); }
+@media (hover: none), (pointer: coarse) { .t-root .chip-wrap-toggle { opacity: 1; } }
+.t-root .chip-output pre[data-wrap] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .t-root .chip-more-lines { padding: 0 10px 6px; font-size: var(--text-xs); color: var(--text-muted); }
 .t-root .chip-more {
   display: block; width: 100%; height: 24px; padding: 0 10px; border: 0; border-top: 1px solid var(--border); background: none;
