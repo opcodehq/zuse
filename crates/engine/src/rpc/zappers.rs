@@ -2,6 +2,76 @@ use super::*;
 use zuse_protocol::zappers::ZapperAction;
 
 impl EngineRpc {
+    pub(super) async fn zapper_website(
+        &self,
+        zapper: zuse_protocol::zappers::Zapper,
+        args: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        use crate::secret_broker::public_client;
+        use crate::website::{Prompt, Site};
+        use zuse_protocol::zappers::ZapperStatus;
+        let denied = || RpcError::Failed("Private website request unavailable".into());
+        let prompt: Prompt = serde_json::from_value(args).map_err(|_| denied())?;
+        let store = self.zappers.as_ref().ok_or_else(denied)?;
+        let chat = &zapper.coordinator_chat_id;
+        let turn = self.sessions.website_turn(chat).ok_or_else(denied)?;
+        let account = self.account.as_ref();
+        let session = account
+            .map(|a| a.session_cancellation())
+            .unwrap_or_default();
+        let actor = || account.and_then(|a| a.status().user.map(|u| u.id));
+        let owner = actor();
+        let current = || {
+            !turn.is_cancelled()
+                && !session.is_cancelled()
+                && actor() == owner
+                && account.is_none_or(|a| a.actor_binding_current())
+                && self.sessions.turn_in_flight(chat)
+                && store.get(&zapper.id).is_ok_and(|z| {
+                    z.status == ZapperStatus::Active
+                        && z.coordinator_chat_id == *chat
+                        && z.config.name == zapper.config.name
+                        && z.config.home_device_id == self.engine_info.device_id
+                })
+        };
+        if !current() || prompt.zapper_id != zapper.id {
+            return Err(denied());
+        }
+        let url = Site::parse_url(&prompt.url).ok_or_else(denied)?;
+        let client = public_client(&url).await.map_err(|_| denied())?;
+        let site = Site {
+            profile: self.desktop_import_profile.clone().ok_or_else(denied)?,
+            owner: owner.clone(),
+            zapper_id: prompt.zapper_id,
+            name: zapper.config.name.clone(),
+            chat: chat.clone(),
+            purpose: prompt.purpose,
+            kind: prompt.kind,
+            url,
+        };
+        let mut changes = store.watch();
+        let operation = turn.child_token();
+        let request = site.request(client, operation.clone(), current);
+        tokio::pin!(request);
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                _ = session.cancelled() => {
+                    operation.cancel();
+                    break request.await;
+                }
+                changed = changes.changed() => {
+                    if changed.is_err() || !current() {
+                        operation.cancel();
+                        break request.await;
+                    }
+                }
+                result = &mut request => break result,
+            }
+        };
+        RpcReply::value(&serde_json::json!({"outcome": outcome}))
+    }
+
     pub(super) async fn zapper_command(
         &self,
         params: serde_json::Value,

@@ -6,6 +6,7 @@ pub const API_VERSION: u32 = 1;
 pub const API_INFO: &str = "ControlInfo";
 pub const CALL: &str = "ControlCall";
 pub const ZAPPER_COMMAND: &str = "ZapperCommand";
+pub const ZAPPER_WEBSITE: &str = "ZapperWebsite";
 pub const WATCH_ZAPPERS: &str = "WatchZappers";
 pub const ZAPPER_FILES: &str = "ZapperFiles";
 pub const ZAPPER_EVENTS: &str = "ZapperEvents";

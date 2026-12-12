@@ -6876,6 +6876,12 @@ impl Shell {
         } else {
             route
         };
+        if route != self.route {
+            self.chat(cx)
+                .composer()
+                .clone()
+                .update(cx, |composer, cx| composer.cancel_website(cx));
+        }
         self.record_route(route, cx);
         if route == Route::Settings(SettingsSection::Workspace)
             && self.route != route

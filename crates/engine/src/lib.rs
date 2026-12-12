@@ -124,6 +124,7 @@ pub mod uploads;
 pub mod usage;
 mod visuals;
 pub mod voice;
+pub mod website;
 pub mod workspace_files;
 pub mod workspace_folders;
 pub mod workspace_host;

@@ -159,6 +159,7 @@ impl Drop for VoiceCall {
 }
 
 struct RunHandle {
+    website_turn: CancellationToken,
     external_grant: Option<String>,
     voice: Option<zuse_providers::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
@@ -1960,6 +1961,7 @@ impl SessionsEngine {
         lock(&self.inner.runs).insert(
             chat_id.to_string(),
             RunHandle {
+                website_turn: interrupt_token.child_token(),
                 external_grant: self
                     .inner
                     .mcp_access
@@ -2349,6 +2351,12 @@ impl SessionsEngine {
             return Ok(false); // parked between turns: nothing to stop
         }
         // Unpark questions first: the stopped turn can never be answered.
+        if let Some(handle) = lock(&self.inner.runs)
+            .get(chat_id)
+            .filter(|h| h.run_id == run_id)
+        {
+            handle.website_turn.cancel();
+        }
         let parked: Vec<_> = lock(&pending).drain().map(|(_, tx)| tx).collect();
         for tx in parked {
             let _ = tx.send(Vec::new());
@@ -2418,6 +2426,7 @@ impl SessionsEngine {
                 .map(|h| {
                     let _order = lock(&h.routed_steers);
                     h.retiring.store(true, std::sync::atomic::Ordering::Release);
+                    h.website_turn.cancel();
                     h.turn.cancel_steers();
                     (
                         h.run_id.clone(),
@@ -2506,6 +2515,16 @@ impl SessionsEngine {
 
     pub(crate) fn secret_namespace(&self) -> &str {
         &self.inner.secret_namespace
+    }
+
+    pub(crate) fn website_turn(&self, chat: &str) -> Option<CancellationToken> {
+        let runs = lock(&self.inner.runs);
+        let handle = runs.get(chat)?;
+        (handle.active_message.is_some()
+            && !handle.runtime_config.request.plan
+            && !handle.retiring.load(std::sync::atomic::Ordering::Acquire)
+            && !handle.website_turn.is_cancelled())
+        .then(|| handle.website_turn.child_token())
     }
 
     pub(crate) async fn private_operation(
@@ -3628,7 +3647,9 @@ impl Inner {
     fn remove_run(&self, chat_id: &str, run_id: &str) {
         let mut runs = lock(&self.runs);
         if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
-            runs.remove(chat_id);
+            if let Some(handle) = runs.remove(chat_id) {
+                handle.website_turn.cancel();
+            }
             if let Some(access) = self.mcp_access.get() {
                 access.retire_session(chat_id);
             }
@@ -6146,6 +6167,10 @@ async fn drive_run(
                         take_confirmed_steer(&mut lock(&h.routed_steers), message_id.as_deref())
                     };
                     if let Some(confirmed) = &confirmed {
+                        if h.active_message.as_ref() != Some(&confirmed.message_id) {
+                            h.website_turn.cancel();
+                            h.website_turn = h.interrupt_token.child_token();
+                        }
                         h.active_message = Some(confirmed.message_id.clone());
                     }
                     confirmed
@@ -6340,6 +6365,7 @@ async fn drive_run(
                     .get_mut(&chat_id)
                     .filter(|h| h.run_id == run_id)
                 {
+                    handle.website_turn.cancel();
                     handle.active_message = None;
                 }
                 let delivery_pending = lock(&inner.runs)
@@ -6565,6 +6591,7 @@ async fn drive_run(
             .get_mut(&chat_id)
             .filter(|h| h.run_id == run_id)
         {
+            handle.website_turn.cancel();
             handle.active_message = None;
         }
         // EOF/cancellation without a terminal driver frame is uncertainty,

@@ -3087,6 +3087,9 @@ impl EngineRpc {
                     {
                         return Err(denied());
                     }
+                    if operation == zuse_protocol::control::ZAPPER_WEBSITE {
+                        return self.zapper_website(zapper, args).await;
+                    }
                     if operation == zuse_protocol::control::ZAPPER_COMMAND {
                         let mut command = zuse_protocol::zappers::parse_command(args)
                             .map_err(RpcError::BadParams)?;

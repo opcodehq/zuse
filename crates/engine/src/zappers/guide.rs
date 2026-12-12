@@ -114,6 +114,7 @@ Actions (? = optional): {catalog}.
 - Status values: backlog, todo, inProgress, needsYou, blocked, inReview, done, canceled. Priority: urgent, high, normal, low.
 
 ## Results and reads
+zapper_website {{zapperId, purpose, url, kind}} asks the owner in the local desktop app to use a site's private HTTPS form. Use login, fields or checkout (cards and purchases). The site must offer a Zuse form with its fields and, for checkout, verified order terms. Use the exact public form URL without parameters. Never ask for private values or authorization in messages, decisions or threads. Never visit the form in an agent browser. Only completed means the merchant confirmed the purchase. Never retry a payment, even after an error or timeout.
 zapper_command returns a compact result (new revision, the changed issue, worker, decision or file, and a summary); add "fullState": true to a command only if you need the whole state back.
 zapper_issue {{zapperId}} lists the open issues compactly (code, id, title, status, owner, newest thread, pull request count, last update) with threads and open decisions; add "closed": true to list closed issues too, or "full": true for every issue with its recent activity. zapper_issue {{zapperId, issueId}} reads one issue in full (issueId or its code, such as ZAP-3). Read one issue, not the whole board, when you know which one you need.
 zapper_files {{zapperId, history?}} reads your files with versions; zapper_files {{zapperId, path}} reads one, including these guides.

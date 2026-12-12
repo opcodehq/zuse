@@ -20,6 +20,9 @@ mod permission_prompt;
 mod permissions;
 mod plan_review;
 mod private_secrets;
+mod website;
+#[cfg(feature = "appshots-fixture")]
+pub use website::website_target;
 mod question_tray;
 mod skill_completion;
 mod zapper_prompt;
@@ -6903,6 +6906,8 @@ pub struct Composer {
     wizard: Option<Wizard>,
     zapper_prompt: zapper_prompt::Prompt,
     pub(crate) private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
+    website: Option<Entity<website::Panel>>,
+    _website_watch: Task<()>,
     wizard_focus: FocusHandle,
     /// Requests already answered locally (suppresses the panel until the doc
     /// frame marks them resolved).
@@ -7584,6 +7589,14 @@ impl Composer {
     const ZAPPER_HINT: &'static str = "Message your Zapper…";
 
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let mut websites = zuse_engine::website::watch_requests();
+        let website_watch = cx.spawn(async move |this, cx| {
+            while websites.changed().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
         cx.on_release(|this, cx| {
             this.input.update(cx, |input, _| input.cancel_dictation());
             this.release_queue_previews(cx);
@@ -7791,6 +7804,8 @@ impl Composer {
             wizard: None,
             zapper_prompt: Default::default(),
             private_input: None,
+            website: None,
+            _website_watch: website_watch,
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
             failure_key: None,
@@ -10247,6 +10262,7 @@ impl Composer {
         self.configuration_notice_seen = None;
         self.answered_requests.clear();
         self.wizard = None;
+        self.cancel_website(cx);
         self.clear_private_input(cx);
         self.preview = None;
         self.permission_open = false;
@@ -10338,6 +10354,7 @@ impl Composer {
         };
 
         if key != self.current_key {
+            self.cancel_website(cx);
             self.permission_open = false;
             self.add_menu_open = false;
         }
@@ -14109,6 +14126,9 @@ impl Focusable for Composer {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(panel) = self.website_panel(window, cx) {
+            return div().w_full().child(panel);
+        }
         let resume = self
             .state
             .read(cx)
