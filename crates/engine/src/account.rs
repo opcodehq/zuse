@@ -128,6 +128,7 @@ struct State {
     login: Option<LoginProgress>,
     error: Option<String>,
     login_cancel: CancellationToken,
+    preflight: Option<u64>,
     session_cancel: CancellationToken,
     website_cancel: CancellationToken,
     retry_after: i64,
@@ -156,6 +157,22 @@ struct Inner {
 }
 #[derive(Clone)]
 pub struct Account(Arc<Inner>, Option<(String, String, String)>);
+
+struct LoginPreflight<'a> {
+    account: &'a Account,
+    generation: u64,
+    cancel: CancellationToken,
+}
+
+impl Drop for LoginPreflight<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.account.0.state);
+        if state.preflight == Some(self.generation) {
+            state.preflight = None;
+            self.account.publish(&mut state);
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct TokenResponse {
@@ -433,6 +450,7 @@ impl Account {
                     login: None,
                     error: storage_error,
                     login_cancel: CancellationToken::new(),
+                    preflight: None,
                     session_cancel: CancellationToken::new(),
                     website_cancel: CancellationToken::new(),
                     retry_after: 0,
@@ -659,7 +677,11 @@ impl Account {
     }
     pub(crate) fn website_session(&self) -> Option<(Option<String>, CancellationToken)> {
         let state = lock(&self.0.state);
-        if state.retired || state.login.is_some() || !self.actor_binding_current() {
+        if state.retired
+            || state.preflight.is_some()
+            || state.login.is_some()
+            || !self.actor_binding_current()
+        {
             return None;
         }
         Some((
@@ -675,7 +697,11 @@ impl Account {
     }
 
     fn publish(&self, state: &mut State) {
+        if state.preflight != Some(state.generation) {
+            state.preflight = None;
+        }
         if state.retired
+            || state.preflight.is_some()
             || state.login.is_some()
             || self.0.status.borrow().user.as_ref().map(|u| &u.id)
                 != state.saved.as_ref().map(|s| &s.user.id)
@@ -690,7 +716,7 @@ impl Account {
     }
 
     /// Retire any sign-in in flight and open a new attempt.
-    fn begin_login(&self) -> Result<(u64, CancellationToken), AccountError> {
+    fn begin_login(&self) -> Result<LoginPreflight<'_>, AccountError> {
         let mut state = lock(&self.0.state);
         if state.retired {
             return Err(AccountError::Changed);
@@ -699,9 +725,14 @@ impl Account {
         state.login_cancel.cancel();
         state.login_cancel = CancellationToken::new();
         state.login = None;
+        state.preflight = Some(state.generation);
         state.error = None;
         self.publish(&mut state);
-        Ok((state.generation, state.login_cancel.clone()))
+        Ok(LoginPreflight {
+            account: self,
+            generation: state.generation,
+            cancel: state.login_cancel.clone(),
+        })
     }
 
     /// Publish an attempt's progress unless a newer attempt replaced it.
@@ -710,6 +741,7 @@ impl Account {
         if state.retired || state.generation != generation {
             return Err(AccountError::Cancelled);
         }
+        state.preflight = None;
         state.login = Some(progress.clone());
         self.publish(&mut state);
         Ok(())
@@ -742,7 +774,8 @@ impl Account {
         if self.0.store.is_some() {
             return Err(AccountError::InvalidEndpoint);
         }
-        let (generation, _) = self.begin_login()?;
+        let attempt = self.begin_login()?;
+        let generation = attempt.generation;
         let expected_state = uuid::Uuid::new_v4().simple().to_string();
         let verifier = {
             use rand_core::RngCore;
@@ -814,6 +847,9 @@ impl Account {
     /// callback and the code is redeemed with PKCE, so there is no code to
     /// confirm. Only for clients on the engine's own machine.
     pub async fn sign_in_in_browser(&self) -> Result<LoginProgress, AccountError> {
+        let attempt = self.begin_login()?;
+        let generation = attempt.generation;
+        let cancel = attempt.cancel.clone();
         let listener = match tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await
         {
             Ok(listener) => listener,
@@ -826,7 +862,6 @@ impl Account {
             .local_addr()
             .map_err(|_| AccountError::Unavailable)?
             .port();
-        let (generation, cancel) = self.begin_login()?;
         let redirect_uri = format!("http://127.0.0.1:{port}/callback");
         let expected_state = uuid::Uuid::new_v4().simple().to_string();
         let verifier = {
@@ -897,7 +932,9 @@ impl Account {
         if self.0.store.is_none() {
             return Err(AccountError::BrowserRequired);
         }
-        let (generation, cancel) = self.begin_login()?;
+        let attempt = self.begin_login()?;
+        let generation = attempt.generation;
+        let cancel = attempt.cancel.clone();
         let response = self
             .0
             .http

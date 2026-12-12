@@ -9,6 +9,8 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, rustls};
 
+type Pause = Arc<Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>>;
+
 #[derive(Clone)]
 pub struct Merchant {
     address: SocketAddr,
@@ -17,14 +19,19 @@ pub struct Merchant {
     pub requests: Arc<std::sync::atomic::AtomicUsize>,
     pub total: Arc<Mutex<String>>,
     pub notice: Arc<Mutex<&'static str>>,
-    pause: Arc<Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>>,
+    pub before_send: Pause,
+    pub after_send: Pause,
 }
 
 impl Merchant {
-    pub fn hold_response(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+    pub fn port(&self) -> u16 {
+        self.address.port()
+    }
+
+    pub fn hold_response(pause: &Pause) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
         let (accepted, received) = oneshot::channel();
         let (release, resume) = oneshot::channel();
-        *self.pause.lock().unwrap() = Some((accepted, resume));
+        *pause.lock().unwrap() = Some((accepted, resume));
         (received, release)
     }
 
@@ -46,7 +53,11 @@ impl Merchant {
         )
         .unwrap();
         let acceptor = TlsAcceptor::from(Arc::new(config));
-        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("Could not bind the synthetic merchant on port {port}: {error}")
+            });
         let shop = Self {
             address: listener.local_addr().unwrap(),
             certificate,
@@ -54,7 +65,8 @@ impl Merchant {
             requests: Default::default(),
             total: Arc::new(Mutex::new("24.95".into())),
             notice: Default::default(),
-            pause: Default::default(),
+            before_send: Default::default(),
+            after_send: Default::default(),
         };
         let server = shop.clone();
         tokio::spawn(async move {
@@ -125,7 +137,7 @@ impl Merchant {
                                 "/schedule" => ("<button>View payment schedule and authorize monthly withdrawals</button>", ""),
                                 _ => ("<button>Continue</button>", ""),
                             };
-                            format!(r#"{notice}<form method=post action="/session">
+                            format!(r#"<form method=post action="/session">{notice}
                                 <input name=account autocomplete=username><input name=password type=password autocomplete=current-password>
                                 {terms}{submit}</form>{footer}"#)
                         }
@@ -177,11 +189,6 @@ impl Merchant {
                     reader.read_exact(&mut body).await.unwrap();
                     let body = String::from_utf8(body).unwrap();
                     server.posts.lock().unwrap().push(body.clone());
-                    let pause = server.pause.lock().unwrap().take();
-                    if let Some((accepted, resume)) = pause {
-                        accepted.send(()).unwrap();
-                        resume.await.unwrap();
-                    }
                     let status = match target {
                         "/lost" => {
                             assert!(key);
@@ -204,6 +211,21 @@ impl Merchant {
                         },
                     )
                 };
+                let pause = if request.starts_with("GET ") {
+                    &server.before_send
+                } else {
+                    &server.after_send
+                }
+                .lock()
+                .unwrap()
+                .take();
+                if let Some((accepted, resume)) = pause {
+                    accepted.send(()).unwrap();
+                    resume.await.unwrap();
+                    if request.starts_with("GET ") {
+                        continue;
+                    }
+                }
                 let reply = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()

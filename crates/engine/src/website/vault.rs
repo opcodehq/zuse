@@ -58,6 +58,14 @@ pub struct Vault {
     scope: [u8; 32],
 }
 
+pub(super) struct Reservation(Connection);
+
+impl Reservation {
+    pub(super) fn commit(self) -> Result<(), &'static str> {
+        self.0.execute_batch("COMMIT").map_err(|_| "blocked")
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct Item {
     pub origin: String,
@@ -163,6 +171,10 @@ fn protect(path: &Path, create: bool) -> std::io::Result<()> {
 }
 
 impl Vault {
+    pub(super) fn same_scope(&self, other: &Self) -> bool {
+        self.scope == other.scope && self.desktop.ptr_eq(&other.desktop) && self.current()
+    }
+
     pub(super) fn current(&self) -> bool {
         self.desktop.upgrade().is_some() && !self.session.is_cancelled()
     }
@@ -330,14 +342,12 @@ impl Vault {
         (self.current() && found.iter().any(Option::is_some)).then_some(found)
     }
 
-    pub(super) fn reserve(&self, origin: &str, order: &str) -> bool {
+    pub(super) fn reserve(&self, origin: &str, order: &str) -> Option<Reservation> {
         let id = Sha256::digest(format!("{origin}/{order}"));
-        self.open(true).is_some_and(|db| {
-            self.current()
-                && db
-                    .execute("INSERT INTO orders VALUES (?1)", [id.as_slice()])
-                    .ok()
-                    == Some(1)
-        })
+        let db = self.open(true)?;
+        db.execute_batch("BEGIN IMMEDIATE").ok()?;
+        db.execute("INSERT INTO orders VALUES (?1)", [id.as_slice()])
+            .ok()?;
+        Some(Reservation(db))
     }
 }

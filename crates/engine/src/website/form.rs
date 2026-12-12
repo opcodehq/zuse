@@ -218,13 +218,23 @@ fn payment(text: &str) -> bool {
 
 fn price(text: &str) -> bool {
     static PRICE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
+        let currency = r"(?:AED|AFN|ALL|AMD|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BGN|BHD|BIF|BMD|BND
+            |BOB|BOV|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHE|CHF|CHW|CLF|CLP|CNY|COP|COU|CRC|CUP
+            |CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD
+            |HKD|HNL|HTG|HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD
+            |KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN
+            |MXV|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD
+            |RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT
+            |TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|USD|USN|UYI|UYU|UYW|UZS|VED|VES|VND|VUV|WST|XAD
+            |XAF|XAG|XAU|XBA|XBB|XBC|XBD|XCD|XCG|XDR|XOF|XPD|XPF|XPT|XSU|XTS|XUA|XXX|YER|ZAR
+            |ZMW|ZWG)";
+        regex::Regex::new(&format!(
             r"(?x)
-            \p{Sc}\s*\d | \d\s*\p{Sc}
-            | \b[A-Z]{3}\s*\d | \d\s*[A-Z]{3}\b
-            | (?i:\b[a-z]{3}\s*\d+[.,]\d{2}\b|\b\d+[.,]\d{2}\s*[a-z]{3}\b)
+            \p{{Sc}}\s*\d | \d\s*\p{{Sc}}
+            | \b{currency}\s*\d | \d\s*{currency}\b
+            | (?i:\b{currency}\s*\d+[.,]\d{{2}}\b|\b\d+[.,]\d{{2}}\s*{currency}\b)
             | (?i:\b(?:total|amount|price|balance\s+due)\b[^\d.?!]*\d)",
-        )
+        ))
         .unwrap()
     });
     PRICE.is_match(text)
@@ -597,6 +607,12 @@ impl Form {
             if matches!(ty.as_str(), "button" | "reset") {
                 continue;
             }
+            if ty == "checkbox" {
+                if input.has_attr("checked") || input.has_attr("required") {
+                    return None;
+                }
+                continue;
+            }
             if ty == "submit" {
                 if submit.is_some() {
                     return None;
@@ -632,9 +648,6 @@ impl Form {
                     return None;
                 }
                 state.push((name, Secret::new(value)));
-                continue;
-            }
-            if ty == "checkbox" && !input.has_attr("checked") && !input.has_attr("required") {
                 continue;
             }
             if !matches!(

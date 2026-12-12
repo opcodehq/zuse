@@ -67,6 +67,7 @@ impl Harness for GardenShop {
 
 pub struct Coordinator {
     pub tools: Arc<Tools>,
+    port: u16,
     started: Arc<Notify>,
     cwd: String,
 }
@@ -123,6 +124,7 @@ pub async fn start(
     let _document = core.doc_host.open(chat)?;
     let coordinator = Arc::new(Coordinator {
         tools: Arc::new(client(&core, chat, &merchant, true)),
+        port: merchant.port(),
         started,
         cwd: data.to_string_lossy().into_owned(),
     });
@@ -130,26 +132,26 @@ pub async fn start(
     assert!(coordinator.tools.has("zapper_website"));
     assert!(!worker.has("zapper_website"));
     coordinator.dispatch(&core, chat).await?;
-    let args = checkout();
-    assert!(worker.call("zapper_website", args.clone()).await.is_err());
+    let args = super::Scenario::args("shop.test", merchant.port(), "checkout");
+    assert_eq!(
+        worker
+            .call("zapper_website", args.clone())
+            .await
+            .unwrap_err(),
+        "Private forms require a Zapper coordinator"
+    );
     let mut swapped = args;
     swapped["zapperId"] = "another".into();
-    assert!(
-        coordinator
-            .tools
-            .call("zapper_website", swapped)
-            .await
-            .is_err()
-    );
+    coordinator.assert_denied(swapped).await;
     Ok((core, zapper, coordinator))
 }
 
-fn checkout() -> serde_json::Value {
-    serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order",
-        "url":"https://shop.test/checkout","kind":"checkout"})
-}
-
 impl Coordinator {
+    async fn assert_denied(&self, args: serde_json::Value) {
+        let error = self.tools.call("zapper_website", args).await.unwrap_err();
+        assert_eq!(error, "ControlCall: capability error: control.unauthorized");
+    }
+
     pub async fn dispatch(&self, core: &EngineCore, chat: &str) -> anyhow::Result<()> {
         let mut sessions = core.sessions.watch_sessions();
         drop(
@@ -164,7 +166,8 @@ impl Coordinator {
             .await??,
         );
         assert!(!core.sessions.has_run(chat));
-        assert!(self.tools.call("zapper_website", checkout()).await.is_err());
+        self.assert_denied(super::Scenario::args("shop.test", self.port, "checkout"))
+            .await;
         let message = uuid::Uuid::new_v4().to_string();
         core.sessions
             .dispatch(

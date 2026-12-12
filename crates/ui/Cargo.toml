@@ -266,6 +266,13 @@ tracing-subscriber.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 raw-window-handle = "0.6"
 
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.61", features = [
+    "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
+    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Dwm", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
+] }
+
 [target.'cfg(windows)'.dependencies]
 # Embedded browser: WebView2 in visual-hosting mode, composited by the Zkit
 # overlay plane. Same windows 0.61 as gpui_windows, so COM types interoperate.

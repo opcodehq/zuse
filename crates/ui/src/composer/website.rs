@@ -42,6 +42,7 @@ fn target(id: impl Into<String>, element: impl IntoElement) -> gpui::AnyElement 
 }
 
 pub(super) struct Panel {
+    composer: gpui::WeakEntity<Composer>,
     request: Arc<Request>,
     state: Entity<AppState>,
     inputs: Vec<Entity<TextInput>>,
@@ -122,7 +123,11 @@ impl Composer {
         let request = request?;
         if self.website.is_none() {
             self.input.update(cx, |input, _| input.cancel_dictation());
-            self.website = Some(cx.new(|cx| Panel::new(request, self.state.clone(), window, cx)));
+            self.website_delivery = None;
+            self.website_result = None;
+            let composer = cx.weak_entity();
+            self.website =
+                Some(cx.new(|cx| Panel::new(composer, request, self.state.clone(), window, cx)));
         }
         self.website.clone()
     }
@@ -160,10 +165,50 @@ fn vault(state: &AppState) -> Option<Vault> {
     )
 }
 
+fn result_message(status: &str, checkout: bool) -> (&'static str, &'static str) {
+    match (status, checkout) {
+        ("completed", _) => (
+            "website-completed",
+            "Completed. The merchant confirmed your order.",
+        ),
+        ("not_sent", true) => (
+            "website-not-sent",
+            "Not sent this time. Check any earlier payment with the merchant.",
+        ),
+        ("not_sent", false) => (
+            "website-not-sent",
+            "Not sent. The form stayed on this device.",
+        ),
+        ("submitted", true) => (
+            "website-submitted",
+            "Submitted. The order isn’t confirmed. Check with the merchant before paying again.",
+        ),
+        (_, true) => (
+            "website-uncertain",
+            "Payment uncertain. Check with the merchant before paying again.",
+        ),
+        ("submitted", false) => (
+            "website-submitted",
+            "Submitted. The website accepted your form.",
+        ),
+        _ => (
+            "website-unconfirmed",
+            "Submission unconfirmed. Check with the website before trying again.",
+        ),
+    }
+}
+
 impl Composer {
     pub(super) fn vault_button(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        vault(self.state.read(cx))?;
-        let button = crate::popover::btn_ghost(Theme::of(cx), "Saved items", "website-vault")
+        let state = self.state.read(cx);
+        let vault = vault(state)?;
+        let chat = &state.selected_chat_row()?.id;
+        let result = self
+            .website_result
+            .as_ref()
+            .filter(|(receipt, _)| receipt.matches(&vault, chat));
+        let theme = Theme::of(cx).clone();
+        let button = crate::popover::btn_ghost(&theme, "Saved items", "website-vault")
             .id("website-vault")
             .on_click(cx.listener(|this, _, _, cx| {
                 this.vault = Some(Manager {
@@ -175,7 +220,31 @@ impl Composer {
         Some(
             div()
                 .flex()
+                .items_center()
+                .gap(px(6.))
                 .justify_end()
+                .when_some(result, |row, (receipt, status)| {
+                    let (id, message) = result_message(status, receipt.checkout);
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .text_color(theme.text_strong)
+                            .whitespace_normal()
+                            .child(target(id, message)),
+                    )
+                    .child(target(
+                        "website-dismiss",
+                        crate::popover::btn_ghost(&theme, "Dismiss", "website-dismiss")
+                            .id("website-dismiss")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.website_result = None;
+                                cx.notify();
+                            })),
+                    ))
+                })
                 .child(target("website-vault", button)),
         )
     }
@@ -290,6 +359,7 @@ impl Composer {
 
 impl Panel {
     fn new(
+        composer: gpui::WeakEntity<Composer>,
         request: Arc<Request>,
         state: Entity<AppState>,
         window: &mut Window,
@@ -304,6 +374,7 @@ impl Panel {
         let available = request.has_saved();
         window.focus(&inputs[0].focus_handle(cx), cx);
         Self {
+            composer,
             request,
             state,
             inputs,
@@ -353,7 +424,7 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.is_keyboard()
+        if (review && event.is_keyboard())
             || event.click_count() != 1
             || self.review.is_some() != review
             || self.unlocking
@@ -386,16 +457,22 @@ impl Panel {
                 }
             }
         };
-        if self.request.submit(entry, review) {
-            self.saved = None;
-            self.submitted = true;
-            self.inputs.clear();
-            self.password
-                .update(cx, |input, cx| input.set_value(String::new(), cx));
-            window.focus(&self.focus, cx);
-        } else {
-            self.request.decline();
-        }
+        let mut receipt = self.request.submit(entry, review);
+        let _ = self.composer.update(cx, |composer, cx| {
+            composer.website_delivery = Some(cx.spawn(async move |this, cx| {
+                let status = receipt.outcome().await;
+                let _ = this.update(cx, |composer, cx| {
+                    composer.website_result = Some((receipt, status));
+                    cx.notify();
+                });
+            }));
+        });
+        self.saved = None;
+        self.submitted = true;
+        self.inputs.clear();
+        self.password
+            .update(cx, |input, cx| input.set_value(String::new(), cx));
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -633,6 +710,8 @@ impl Render for Panel {
                 "website-decline",
                 crate::popover::btn_ghost(&theme, "Decline", "website-decline")
                     .id("website-decline")
+                    .tab_index(0)
+                    .focus_visible(|style| style.bg(theme.muted_fill()))
                     .on_click(cx.listener(|this, _, _, _| this.request.decline())),
             ));
         if review {
@@ -640,6 +719,8 @@ impl Render for Panel {
                 "website-back",
                 crate::popover::btn_ghost(&theme, "Back", "website-back")
                     .id("website-back")
+                    .tab_index(0)
+                    .focus_visible(|style| style.bg(theme.muted_fill()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.review = None;
                         cx.notify();
@@ -655,12 +736,34 @@ impl Render for Panel {
         };
         footer = footer.child(target(
             key,
-            dither_key(key, label, self.unlocking, &theme).on_click(
-                cx.listener(move |this, event, window, cx| this.advance(event, review, window, cx)),
-            ),
+            dither_key(key, label, self.unlocking, &theme)
+                .when(!review, |button| {
+                    button
+                        .tab_index(0)
+                        .focus_visible(|style| style.border_1().border_color(theme.accent))
+                })
+                .on_click(cx.listener(move |this, event, window, cx| {
+                    this.advance(event, review, window, cx)
+                })),
         ));
         let panel = div()
             .track_focus(&self.focus)
+            .tab_group()
+            .capture_key_down(|event, window, cx| {
+                let stroke = &event.keystroke;
+                if stroke.key == "tab"
+                    && !stroke.modifiers.control
+                    && !stroke.modifiers.alt
+                    && !stroke.modifiers.platform
+                {
+                    if stroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            })
             .capture_action(|_: &gpui_base::input::Copy, _, cx| cx.stop_propagation())
             .capture_action(|_: &gpui_base::input::Cut, _, cx| cx.stop_propagation())
             .w_full()

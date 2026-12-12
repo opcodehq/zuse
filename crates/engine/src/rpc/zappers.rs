@@ -78,7 +78,6 @@ impl EngineRpc {
                 result = &mut request => break result,
             }
         };
-        let outcome = if current() { outcome } else { "cancelled" };
         RpcReply::value(&serde_json::json!({"outcome": outcome}))
     }
 

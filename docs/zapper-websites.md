@@ -3,12 +3,14 @@
 On the Zapper’s home device, turn on **Settings → Experimental → Zappers** in the desktop app. Open the requesting Zapper’s chat. Check the Zapper’s name, its reason for asking and the HTTPS address that will receive the form. A field shows the website’s name or label. If the Zapper suggested a different label, you’ll see that too.
 
 - Choose **Review form** to check the destination and the text from the website. If a login or ordinary form asks you to authorize a purchase, choose **Decline**. For payments, use **Private checkout** and **Review purchase** to check the merchant, order, currency and total.
-- Click **CONFIRM** to send once. Enter won’t confirm. **Back** returns to the masked fields. **Decline** closes the request. Leaving the chat cancels a pending review. Requests expire after ten minutes.
+- Tab to **Review form** or **Review purchase** and press Enter, or click it. Only a click on **CONFIRM** sends the form. **Back** returns to the masked fields. **Decline** closes the request. Leaving the chat cancels a pending review. Requests expire after ten minutes.
 - To save an item, choose **Remember reusable fields…** before review, check which fields are marked to save, and enter a passphrase of 12 to 1,024 characters. Saving happens after confirmation, so the item can remain even if the website rejects the form.
 
 The website receives what you send. Use a site you trust. The Zapper receives only an outcome. It can’t read your entries, see the website’s reply, use a login session or open your vault.
 
-**Submitted** means the website accepted the form. That alone doesn’t establish a successful login or purchase. **Completed** means the merchant confirmed the order. If a payment result is unclear, check with the merchant before taking further action. Once the request goes out, Zuse waits for the response even if you leave the chat or the review expires. Closing Zuse can’t recall a submission that has already left your device.
+Look above the message box in the same chat for the result. **Not sent** means this attempt stopped before sending. **Submitted** means the website accepted the form. That alone doesn’t establish a successful login or purchase. **Completed** means the merchant confirmed the order. If you don’t see confirmation of a payment, check with the merchant before paying again.
+
+Once sending starts, Zuse waits for the response even if you leave the chat or stop the Zapper. It never resubmits automatically. The result stays on that desktop until you dismiss it or another request opens. It doesn’t survive signing out or closing Zuse. Closing Zuse can’t recall a submission that has already left your device.
 
 ## Saved items
 

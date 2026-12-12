@@ -60,9 +60,32 @@ pub struct Request {
     item: Option<Item>,
     form: Form,
     vault: Vault,
-    answer: Mutex<Option<oneshot::Sender<Submission>>>,
+    answer: Mutex<Option<oneshot::Sender<Confirmation>>>,
     expires: Instant,
     cancel: CancellationToken,
+}
+
+struct Confirmation {
+    entry: Submission,
+    result: watch::Sender<&'static str>,
+}
+
+pub struct Receipt {
+    vault: Vault,
+    chat: String,
+    pub checkout: bool,
+    result: watch::Receiver<&'static str>,
+}
+
+impl Receipt {
+    pub fn matches(&self, vault: &Vault, chat: &str) -> bool {
+        self.chat == chat && self.vault.same_scope(vault)
+    }
+
+    pub async fn outcome(&mut self) -> &'static str {
+        while self.result.changed().await.is_ok() {}
+        *self.result.borrow()
+    }
 }
 
 pub struct Saved {
@@ -283,19 +306,24 @@ impl Request {
         })
     }
 
-    pub fn submit(&self, entry: Submission, confirmed: bool) -> bool {
-        if !self.live()
-            || entry.request != self.id
-            || !confirmed
-            || (entry.reusing && !self.has_saved())
+    pub fn submit(&self, entry: Submission, confirmed: bool) -> Receipt {
+        let (result, receiver) = watch::channel("not_sent");
+        if self.live()
+            && entry.request == self.id
+            && confirmed
+            && (!entry.reusing || self.has_saved())
+            && let Some(tx) = self.answer.lock().ok().and_then(|mut answer| answer.take())
         {
-            return false;
+            let _ = tx.send(Confirmation { entry, result });
+        } else {
+            self.decline();
         }
-        self.answer
-            .lock()
-            .ok()
-            .and_then(|mut answer| answer.take())
-            .is_some_and(|tx| tx.send(entry).is_ok())
+        Receipt {
+            vault: self.vault.clone(),
+            chat: self.site.chat.clone(),
+            checkout: self.order().is_some(),
+            result: receiver,
+        }
     }
 }
 
@@ -408,7 +436,7 @@ impl Request {
     async fn dispatch(
         self: &Arc<Self>,
         client: Client,
-        submission: Submission,
+        confirmation: Confirmation,
         current: impl Fn() -> bool,
     ) -> Result<tokio::task::JoinHandle<&'static str>, &'static str> {
         let url = &self.site.url;
@@ -427,9 +455,13 @@ impl Request {
         if !self.live() || !current() {
             return Err("cancelled");
         }
+        let Confirmation {
+            entry: submission,
+            result,
+        } = confirmation;
         let reusing = submission.reusing;
         let request = self.clone();
-        let Ok(Some(values)) = tokio::task::spawn_blocking(move || {
+        let Ok(Some((values, reservation))) = tokio::task::spawn_blocking(move || {
             if let Some(passphrase) = submission.save {
                 request.vault.save(
                     &request.site.url.origin().ascii_serialization(),
@@ -440,16 +472,15 @@ impl Request {
                     || request.live(),
                 )?;
             }
-            if let Some(order) = request.order() {
-                if !request.live()
-                    || !request
+            let reservation = match request.order() {
+                Some(order) => Some(
+                    request
                         .vault
-                        .reserve(&request.site.url.origin().ascii_serialization(), &order.id)
-                {
-                    return None;
-                }
-            }
-            Some(submission.values)
+                        .reserve(&request.site.url.origin().ascii_serialization(), &order.id)?,
+                ),
+                None => None,
+            };
+            Some((submission.values, reservation))
         })
         .await
         else {
@@ -478,29 +509,34 @@ impl Request {
         if let Some(order) = self.order() {
             post = post.header("Idempotency-Key", &order.id);
         }
+        let post = post.build().map_err(|_| "blocked")?;
+        let order_id = self.order().map(|order| order.id.clone());
         if (reusing && !self.has_saved()) || !current() || !self.live() {
             return Err("cancelled");
         }
-        let order_id = self.order().map(|order| order.id.clone());
+        if let Some(reservation) = reservation {
+            reservation.commit()?;
+        }
+        result.send_replace("uncertain");
         Ok(tokio::spawn(async move {
-            let Ok(response) = post.send().await else {
-                return "uncertain";
-            };
-            if !response.status().is_success() {
-                return "unconfirmed";
-            }
-            if let Some(id) = order_id {
-                if response.status() == reqwest::StatusCode::CREATED
-                    && response
-                        .headers()
-                        .get("Zuse-Completed-Order")
-                        .and_then(|v| v.to_str().ok())
-                        == Some(id.as_str())
+            let status = match client.execute(post).await {
+                Err(_) => "uncertain",
+                Ok(response) if !response.status().is_success() => "unconfirmed",
+                Ok(response)
+                    if response.status() == reqwest::StatusCode::CREATED
+                        && order_id.is_some()
+                        && response
+                            .headers()
+                            .get("Zuse-Completed-Order")
+                            .and_then(|v| v.to_str().ok())
+                            == order_id.as_deref() =>
                 {
-                    return "completed";
+                    "completed"
                 }
-            }
-            "submitted"
+                Ok(_) => "submitted",
+            };
+            result.send_replace(status);
+            status
         }))
     }
 }

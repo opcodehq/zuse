@@ -1,3 +1,6 @@
+#[cfg(windows)]
+#[path = "website-fixture/capture.rs"]
+mod capture;
 #[path = "website-fixture/coordinator.rs"]
 mod coordinator;
 #[path = "website-fixture/merchant.rs"]
@@ -38,7 +41,7 @@ struct Scenario {
     merchant: Merchant,
     profile: PathBuf,
     output: PathBuf,
-    frames: Option<std::cell::Cell<usize>>,
+    frames: Option<(String, std::cell::Cell<usize>)>,
     window: AnyWindowHandle,
     runtime: tokio::runtime::Handle,
     state: Entity<state::AppState>,
@@ -55,11 +58,21 @@ impl Scenario {
                 window.on_next_frame(move |_, _| {
                     let _ = tx.send(());
                 });
+                window.refresh();
             })
             .unwrap();
-        rx.await.unwrap();
-        if let Some(index) = &self.frames {
-            self.snapshot(&format!("frames/{:04}.png", index.get()), cx);
+        let timeout = cx.background_executor().timer(Duration::from_secs(12));
+        match futures::future::select(rx, Box::pin(timeout)).await {
+            futures::future::Either::Left((result, _)) => {
+                result.expect("Window closed before the next frame")
+            }
+            futures::future::Either::Right(_) => {
+                panic!("No native website fixture frame arrived within 12 seconds")
+            }
+        }
+        if let Some((folder, index)) = &self.frames {
+            self.snapshot(&format!("{folder}/{:04}.png", index.get()), cx)
+                .await;
             index.set(index.get() + 1);
         }
     }
@@ -95,8 +108,8 @@ impl Scenario {
         }
     }
 
-    async fn open(&self, host: &str, path: &str, cx: &mut AsyncApp) -> JoinHandle<String> {
-        let url = format!("https://{host}:{}/{path}", self.port);
+    fn args(host: &str, port: u16, path: &str) -> serde_json::Value {
+        let url = format!("https://{host}:{port}/{path}");
         let kind = match path {
             "missing" | "unclear" => "checkout",
             "contact" => "fields",
@@ -120,7 +133,11 @@ impl Scenario {
             }
             _ => serde_json::json!([{"name":"member","type":"textarea","label":"Member number"}]),
         };
-        let args = serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order","url":url,"kind":kind,"fields":fields});
+        serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order","url":url,"kind":kind,"fields":fields})
+    }
+
+    async fn open(&self, host: &str, path: &str, cx: &mut AsyncApp) -> JoinHandle<String> {
+        let args = Self::args(host, self.port, path);
         let mut task = self.call(self.coordinator.tools.clone(), args);
         if path != "missing" {
             self.wait_for_prompt(&mut task).await;
@@ -202,10 +219,37 @@ impl Scenario {
 
     async fn capture(&self, name: &str, cx: &mut AsyncApp) {
         self.frame(cx).await;
-        self.snapshot(name, cx);
+        self.snapshot(name, cx).await;
     }
 
-    fn snapshot(&self, name: &str, cx: &mut AsyncApp) {
+    #[cfg(windows)]
+    async fn snapshot(&self, name: &str, cx: &mut AsyncApp) {
+        let hwnd = self
+            .window
+            .update(cx, |_, window, cx| {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                let RawWindowHandle::Win32(handle) =
+                    HasWindowHandle::window_handle(&*window).unwrap().as_raw()
+                else {
+                    panic!("The website fixture requires its native Windows handle");
+                };
+                window.draw(cx).clear();
+                window.present_if_needed();
+                unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }
+                    .expect("Could not present the website fixture");
+                handle.hwnd.get()
+            })
+            .unwrap();
+        let path = self.output.join(name);
+        self.runtime
+            .spawn_blocking(move || capture::save(hwnd, &path))
+            .await
+            .unwrap()
+            .unwrap_or_else(|error| panic!("Could not capture {name}: {error:#}"));
+    }
+
+    #[cfg(not(windows))]
+    async fn snapshot(&self, name: &str, cx: &mut AsyncApp) {
         let path = self.output.join(name);
         self.window
             .update(cx, |_, w, cx| {
@@ -249,14 +293,23 @@ impl Scenario {
         let before = self.merchant.posts.lock().unwrap().len();
         self.click("website-review", cx).await;
         self.ready("website-confirm", cx).await;
+        self.key("enter", cx).await;
+        assert!(composer::website_target("website-confirm").is_some());
+        assert_eq!(self.merchant.posts.lock().unwrap().len(), before);
+    }
+
+    async fn key(&self, key: &str, cx: &mut AsyncApp) {
         self.window
             .update(cx, |_, w, cx| {
-                w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+                let keystroke = gpui::Keystroke::parse(key).unwrap();
+                w.dispatch_keystroke(keystroke.clone(), cx);
+                w.dispatch_event(
+                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                    cx,
+                );
             })
             .unwrap();
         self.frame(cx).await;
-        assert!(composer::website_target("website-confirm").is_some());
-        assert_eq!(self.merchant.posts.lock().unwrap().len(), before);
     }
 
     async fn send(&self, cx: &mut AsyncApp) {
@@ -264,9 +317,18 @@ impl Scenario {
         self.click("website-confirm", cx).await;
     }
 
+    async fn interrupt(&self) {
+        let sessions = self.core.sessions.clone();
+        let chat = self.chat.clone();
+        self.runtime
+            .spawn(async move { sessions.interrupt(&chat).await.unwrap() })
+            .await
+            .unwrap();
+    }
+
     async fn leave_during_post(&self, task: JoinHandle<String>, expected: &str, cx: &mut AsyncApp) {
         let before = self.merchant.posts.lock().unwrap().len();
-        let (received, release) = self.merchant.hold_response();
+        let (received, release) = Merchant::hold_response(&self.merchant.after_send);
         self.click("website-confirm", cx).await;
         tokio::time::timeout(Duration::from_secs(12), received)
             .await
@@ -279,14 +341,21 @@ impl Scenario {
         });
         self.frame(cx).await;
         assert!(composer::website_target("website-waiting").is_none());
+        if expected == "completed" {
+            self.interrupt().await;
+        }
         release.send(()).unwrap();
         assert_eq!(task.await.unwrap(), expected);
         assert_eq!(self.merchant.posts.lock().unwrap().len(), before + 1);
+        if expected == "completed" {
+            self.next_turn().await;
+        }
         self.state.update(cx, |state, cx| {
             state.selected_chat = Some(self.chat.clone());
             cx.notify();
         });
         self.frame(cx).await;
+        self.ready(&format!("website-{expected}"), cx).await;
     }
 
     fn check_storage(&self) -> PathBuf {
@@ -446,6 +515,8 @@ impl Scenario {
             assert_eq!(posts.lock().unwrap().len(), 1);
             self.click("website-confirm", cx).await;
             assert_eq!(lost.await.unwrap(), "uncertain");
+            self.ready("website-uncertain", cx).await;
+            self.capture("uncertain.png", cx).await;
             self.check_storage();
             assert_eq!(posts.lock().unwrap().len(), 2);
             assert!(
@@ -542,7 +613,13 @@ impl Scenario {
         let linked_terms =
             "<footer>By continuing, you consent to <a href='/terms'>monthly payments</a>.</footer>";
         let split_terms = "<footer>By continuing, you consent to<br><a href='/terms'>monthly payments</a>.</footer>";
+        let required = "<input type=checkbox required>";
+        let checked = "<input type=checkbox checked>";
         for notice in [
+            required,
+            checked,
+            "<p>NZD 24</p>",
+            "<p>24.95 eur</p>",
             payment_terms,
             recurring,
             withdrawal,
@@ -567,6 +644,8 @@ impl Scenario {
             assert_eq!(posts.lock().unwrap().len(), 1);
         }
         for (notice, outcome) in [
+            (required, "unavailable"),
+            (checked, "unavailable"),
             (payment_terms, "unavailable"),
             (recurring, "unavailable"),
             (withdrawal, "unavailable"),
@@ -632,17 +711,26 @@ impl Scenario {
         assert!(composer::website_target("website-confirm").is_none());
         assert_eq!(posts.lock().unwrap().len(), 1);
         let away = self.review("checkout", cx).await;
+        let (received, release) = Merchant::hold_response(&self.merchant.before_send);
+        self.click("website-confirm", cx).await;
+        tokio::time::timeout(Duration::from_secs(12), received)
+            .await
+            .unwrap()
+            .unwrap();
         self.state.update(cx, |state, cx| {
             state.selected_chat = None;
             cx.notify();
         });
         self.frame(cx).await;
         assert_eq!(away.await.unwrap(), "cancelled");
+        release.send(()).unwrap();
+        assert_eq!(posts.lock().unwrap().len(), 1);
         self.state.update(cx, |state, cx| {
             state.selected_chat = Some(self.chat.clone());
             cx.notify();
         });
         self.frame(cx).await;
+        self.ready("website-not-sent", cx).await;
         let switched = self.review("checkout", cx).await;
         self.state.update(cx, |state, cx| {
             state.apply_cloud_account(serde_json::json!({"user":{"id":"other-gardener"}}));
@@ -681,10 +769,14 @@ impl Scenario {
         *self.merchant.total.lock().unwrap() = "35.95".into();
         self.click("website-confirm", cx).await;
         assert_eq!(changed.await.unwrap(), "changed");
+        self.ready("website-not-sent", cx).await;
         let payment = self.review("checkout", cx).await;
         self.capture("checkout.png", cx).await;
         assert_eq!(posts.lock().unwrap().len(), 1);
         self.leave_during_post(payment, "completed", cx).await;
+        self.capture("completed.png", cx).await;
+        self.click("website-dismiss", cx).await;
+        assert!(composer::website_target("website-completed").is_none());
         self.check_storage();
         assert!(
             posts.lock().unwrap()[1]
@@ -698,6 +790,7 @@ impl Scenario {
         self.type_in("website-field-0", "privatecustomer", cx).await;
         self.send(cx).await;
         assert_eq!(rejected.await.unwrap(), "unconfirmed");
+        self.ready("website-unconfirmed", cx).await;
         assert!(posts.lock().unwrap()[2] == "member=privatecustomer");
         let lost = self.open("shop.test", "unclear", cx).await;
         self.type_in("website-passphrase", "localcardphrase", cx)
@@ -775,7 +868,12 @@ impl Scenario {
         let history = self.open("shop.test", "continue", cx).await;
         self.type_in("website-field-0", "gardener", cx).await;
         self.type_in("website-field-1", "syntheticpass", cx).await;
-        self.review_form(cx).await;
+        self.key("tab", cx).await;
+        self.key("tab", cx).await;
+        self.key("enter", cx).await;
+        self.ready("website-confirm", cx).await;
+        self.key("enter", cx).await;
+        assert!(composer::website_target("website-confirm").is_some());
         self.click("website-back", cx).await;
         self.review_form(cx).await;
         self.ready("website-merchant-text", cx).await;
@@ -785,7 +883,7 @@ impl Scenario {
         assert!(posts.lock().unwrap()[7] == "account=gardener&password=syntheticpass");
         for (path, notice) in [
             ("history", history_notice),
-            ("records", ""),
+            ("records", "<p>ZIP 87292</p><input type=checkbox>"),
             ("statements", ""),
             ("continue", "<p>Sign in to track your order.</p>"),
             (
@@ -814,12 +912,7 @@ impl Scenario {
             assert!(received[before] == "account=gardener&password=syntheticpass");
         }
         let stopped = self.review("checkout", cx).await;
-        let sessions = self.core.sessions.clone();
-        let chat = self.chat.clone();
-        self.runtime
-            .spawn(async move { sessions.interrupt(&chat).await.unwrap() })
-            .await
-            .unwrap();
+        self.interrupt().await;
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
@@ -828,12 +921,19 @@ impl Scenario {
     }
 }
 
-fn port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+fn frame_folder(output: &std::path::Path) -> std::io::Result<String> {
+    let mut folder = "frames".to_owned();
+    let mut next = 2;
+    loop {
+        match std::fs::create_dir(output.join(&folder)) {
+            Ok(()) => return Ok(folder),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                folder = format!("frames-{next}");
+                next += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -854,7 +954,6 @@ fn main() -> anyhow::Result<()> {
             } else {
                 root
             };
-            let port = port().to_string();
             for stage in ["save", "reopen"] {
                 #[cfg(unix)]
                 if stage == "reopen" {
@@ -874,7 +973,6 @@ fn main() -> anyhow::Result<()> {
                     .env_remove("ZUSE_EDGE_TOKEN")
                     .arg(output.join(mode))
                     .arg(root)
-                    .arg(&port)
                     .arg(stage)
                     .arg(width)
                     .status()?;
@@ -884,24 +982,33 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     let data = PathBuf::from(root);
-    let site_port: u16 = args.next().unwrap().to_str().unwrap().parse()?;
     let save = args.next().unwrap() == "save";
     let width: f32 = args.next().unwrap().to_str().unwrap().parse()?;
     let frames = if !save && std::env::var_os("ZUSE_WEBSITE_FRAMES").is_some() {
-        std::fs::create_dir(output.join("frames"))?;
-        Some(std::cell::Cell::new(0))
+        Some((frame_folder(&output)?, std::cell::Cell::new(0)))
     } else {
         None
     };
     let runtime = zuse_engine::runtime()?;
-    let merchant = runtime.block_on(Merchant::start(site_port, !save));
+    let port_file = data.join("merchant-port");
+    let port = if save {
+        0
+    } else {
+        std::fs::read_to_string(&port_file)?.parse()?
+    };
+    let merchant = runtime.block_on(Merchant::start(port, !save));
+    let site_port = merchant.port();
+    if save {
+        std::fs::write(port_file, site_port.to_string())?;
+    }
     let store = EngineProfile::local(&data)?.store_root().to_owned();
     let (core, zapper, coordinator) =
         runtime.block_on(runtime.spawn(coordinator::start(data.clone(), merchant.clone())))??;
     let chat = zapper.coordinator_chat_id.clone();
     let chats = core.workspace.read_chats()?;
-    let ipc_port = port();
-    let _ipc = runtime.block_on(zuse_engine::serve_ipc(ipc_port, core.rpc_service()))?;
+    let listener = runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
+    let ipc_port = listener.local_addr()?.port();
+    let _ipc = runtime.spawn(zuse_rpc::serve_ws_listener(listener, core.rpc_service()));
     let engine = runtime.block_on(state::EngineHandle::bootstrap(state::EngineBootConfig {
         target: None,
         data_dir: data.clone(),
