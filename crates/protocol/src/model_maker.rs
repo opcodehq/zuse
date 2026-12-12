@@ -71,17 +71,6 @@ impl ModelMaker {
             Self::Other => "Other models",
         }
     }
-
-    /// The subscription a user can sign in with to run this maker's models
-    /// on their own plan instead of credits.
-    pub fn subscription(self) -> Option<&'static str> {
-        match self {
-            Self::Claude => Some("Claude Code"),
-            Self::OpenAi => Some("Codex"),
-            Self::Grok => Some("Grok"),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -107,12 +96,5 @@ mod tests {
         ] {
             assert_eq!(ModelMaker::of(id, label), maker, "{id}");
         }
-    }
-
-    #[test]
-    fn only_subscription_makers_offer_a_sign_in() {
-        assert_eq!(Claude.subscription(), Some("Claude Code"));
-        assert_eq!(OpenAi.subscription(), Some("Codex"));
-        assert_eq!(DeepSeek.subscription(), None);
     }
 }

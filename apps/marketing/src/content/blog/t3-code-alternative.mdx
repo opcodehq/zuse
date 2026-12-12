@@ -70,13 +70,13 @@ These are the documented limits that usually send people looking. None of them i
 
 [Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace that runs the coding agents you already use, twelve built-in integrations plus its own Zuse agent and any ACP agent, in parallel chats with Git worktrees, diffs, terminals and pull-request review. The desktop app ships for macOS (Apple silicon and Intel), Windows x64, and Linux x64 and ARM64 ([install docs](https://docs.zuse.sh/start/install)). Local use is free during the beta, and local chats, keys and history stay on your machine ([local-first by design](/blog/local-first-by-design)). A chat can run in its own [Git worktree](/blog/git-worktrees-for-every-chat), and you can [review the diff and checks](/blog/review-the-evidence) before you merge.
 
-The difference from T3 Code is **Zuse Cloud**. A cloud chat runs on a computer Zuse runs and bills, keeps working when your laptop is closed, and sleeps after about ten quiet minutes. [Pricing](/pricing): Cloud is $1 for the first week (8,400 machine minutes), then $20/month (33,600 minutes, about 140 hours on a Standard 4 vCPU / 16 GB computer); Cloud Max is $50/month (84,000 minutes, Large computers up to 8 vCPU / 32 GB). Zuse never charges for model tokens.
+The difference from T3 Code is **Zuse Cloud**. A cloud chat runs on a computer Zuse runs and bills, keeps working when your laptop is closed, and sleeps after about ten quiet minutes. [Pricing](/pricing): Cloud is $1 for the first week (8,400 machine minutes), then $20/month (33,600 minutes, about 140 hours on a Standard 4 vCPU / 16 GB computer); Cloud Max is $50/month (84,000 minutes, Large computers up to 8 vCPU / 32 GB). When you bring your own agent login, your provider handles model usage through your existing plan or bills you directly, not Zuse.
 
 Where Zuse is weaker than T3 Code, honestly:
 
 - **Cloud is narrower.** Cloud chats sign in with a Codex, Claude or Grok account only, and work on GitHub repositories you connect ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)). T3 Code drives more agents and more forges.
 - **Remote access is newer.** Zuse can pair devices over Wi-Fi or Tailscale, or link a computer to your account with `zuse link` so your signed-in devices reach it from any network ([account access](https://docs.zuse.sh/remote/hosted-access)). The in-app Zuse Relay route is still listed as coming soon ([remote access](https://docs.zuse.sh/remote)). T3 Connect is more mature.
-- **Mobile apps are earlier.** Zuse has iPhone and Android clients in its source, but the docs note that the GitHub desktop releases do not include them ([mobile docs](https://docs.zuse.sh/mobile)). T3 Code's apps are in both stores.
+- **Android availability differs.** Zuse is available for [iPhone and iPad on the App Store](https://apps.apple.com/app/id6810182019), and its Android app is in testing. T3 Code's apps are in both stores. See [Zuse's phone setup](https://docs.zuse.sh/mobile/connect) to connect to your computer.
 - **License.** AGPL-3.0 is stricter than MIT if you plan to fork and host a modified version.
 - **Community.** T3 Code's community is far larger.
 
@@ -113,7 +113,7 @@ Updated 3 December 2026.
 | License | MIT | AGPL-3.0 | MIT | MIT | Proprietary | Proprietary |
 | Price | Free | Local free (beta); Cloud $1 first week, then $20/mo; Max $50/mo | Free; Alto $9.99/mo | Free | Free app; Cloud on paid plans | Free on your computers; Lite $20/mo; Pro $100; Max $200 |
 | Desktop | macOS, Windows, Linux | macOS, Windows x64, Linux x64/ARM64 | macOS, Windows, Linux | macOS, Windows, Linux | macOS only | macOS, Windows, Linux |
-| Phone | iOS, Android apps | iPhone, Android clients (not in desktop releases) | iPhone/iPad beta (Alto) | iOS, Android companion | iOS app | Web app |
+| Phone | iOS, Android apps | [iPhone and iPad](https://apps.apple.com/app/id6810182019); Android in testing | iPhone/iPad beta (Alto) | iOS, Android companion | iOS app | Web app |
 | Hosted machines | No, your own host | Yes, Zuse runs them | No | Cloud VM per worktree | Yes, Vercel sandboxes | Yes, microVMs |
 | Agents | 10 named + ACP | 12 built-in + Zuse agent + ACP; cloud: Codex, Claude, Grok | 10 named | Claude Code, Codex and any CLI agent | Claude Code, Codex, Cursor, OpenCode, Muse Code | Its own agents on many models |
 | Uses your subscriptions | Yes | Yes | Yes | Yes | Yes | Yes |

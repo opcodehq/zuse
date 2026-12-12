@@ -1,0 +1,102 @@
+//! A bounded process-local bridge to each authenticated runtime socket.
+use crate::RpcError;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+};
+use tokio::sync::mpsc;
+use zuse_protocol::cloud_gateway::{InferenceReply, InferenceRequest};
+pub(crate) struct Pending {
+    pub request: InferenceRequest,
+    pub replies: mpsc::Sender<InferenceReply>,
+}
+static CHANNELS: OnceLock<Mutex<HashMap<String, mpsc::Sender<Pending>>>> = OnceLock::new();
+fn channels() -> &'static Mutex<HashMap<String, mpsc::Sender<Pending>>> {
+    CHANNELS.get_or_init(Default::default)
+}
+pub(crate) struct Connection {
+    workspace: String,
+    sender: mpsc::Sender<Pending>,
+}
+pub(crate) fn connect(workspace: &str) -> (Connection, mpsc::Receiver<Pending>) {
+    let (tx, rx) = mpsc::channel(4);
+    channels()
+        .lock()
+        .unwrap()
+        .insert(workspace.into(), tx.clone());
+    (
+        Connection {
+            workspace: workspace.into(),
+            sender: tx,
+        },
+        rx,
+    )
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let mut channels = channels().lock().unwrap();
+        if channels
+            .get(&self.workspace)
+            .is_some_and(|s| s.same_channel(&self.sender))
+        {
+            channels.remove(&self.workspace);
+        }
+    }
+}
+pub async fn request(
+    workspace: &str,
+    request: InferenceRequest,
+) -> Result<mpsc::Receiver<InferenceReply>, RpcError> {
+    let tx = channels()
+        .lock()
+        .unwrap()
+        .get(workspace)
+        .cloned()
+        .ok_or(RpcError::Closed)?;
+    let (replies, rx) = mpsc::channel(8);
+    tx.try_send(Pending { request, replies })
+        .map_err(|_| RpcError::Closed)?;
+    Ok(rx)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn message() -> InferenceRequest {
+        InferenceRequest {
+            id: "request".into(),
+            token: "exportable-grant".into(),
+            operation: "models".into(),
+            headers: Default::default(),
+            body: serde_json::Value::Null,
+        }
+    }
+    #[tokio::test]
+    async fn relay_is_scoped_bounded_and_does_not_replay_on_reconnect() {
+        assert!(request("missing", message()).await.is_err());
+        let (old, mut old_requests) = connect("relay-test");
+        let mut response = request("relay-test", message()).await.unwrap();
+        let pending = old_requests.recv().await.unwrap();
+        pending
+            .replies
+            .send(InferenceReply {
+                id: "request".into(),
+                status: Some(200),
+                data: b"catalog".to_vec(),
+                done: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.recv().await.unwrap().data, b"catalog");
+        let (new, mut requests) = connect("relay-test");
+        drop(old);
+        for _ in 0..4 {
+            let _ = request("relay-test", message()).await.unwrap();
+        }
+        assert!(request("relay-test", message()).await.is_err());
+        assert!(requests.try_recv().is_ok());
+        drop(new);
+        assert!(request("relay-test", message()).await.is_err());
+        let (_new, mut requests) = connect("relay-test");
+        assert!(requests.try_recv().is_err());
+    }
+}

@@ -3,6 +3,8 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroize;
+mod inference;
+pub(crate) use inference::InferenceGrant;
 /// Who a secret belongs to. Shared secrets reach every chat in the account;
 /// personal ones (workspaces only) reach only the chats their owner starts
 /// and win over a shared secret with the same name.
@@ -53,6 +55,8 @@ pub struct WorkloadGrantRequest {
     pub runtime_generation: i64,
     pub credential_public_jwk: String,
     pub bindings: Vec<String>,
+    #[serde(default)]
+    pub managed_inference: bool,
 }
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -385,9 +389,12 @@ impl RuntimeControl {
         request: WorkloadGrantRequest,
         now: i64,
     ) -> Result<Value, ApiError> {
-        self.workload_vault_ready().await?;
+        if !request.managed_inference {
+            self.workload_vault_ready().await?;
+        }
         if request.protocol_version != 1
             || uuid::Uuid::parse_str(&request.request_id).is_err()
+            || (request.managed_inference && !request.bindings.is_empty())
             || request.bindings.len() > 64
             || request.credential_public_jwk.len() > 16384
             || request.bindings.iter().collect::<BTreeSet<_>>().len() != request.bindings.len()
@@ -396,7 +403,7 @@ impl RuntimeControl {
         }
         self.scope_access(id, None, true).await?;
         let mut tx = self.pool.begin().await?;
-        let (row, generation, _) = locked_workspace(&mut tx, id).await?;
+        let (row, generation, epoch) = locked_workspace(&mut tx, id).await?;
         let thumb = credential_thumbprint(&request.credential_public_jwk)
             .map_err(|_| ApiError::bad_request("invalid_workspace_key"))?;
         if blocked(&row)
@@ -414,7 +421,7 @@ impl RuntimeControl {
         {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
-        if row["request_config"]["rustWorkloadSecretsVersion"] != 1 {
+        if !request.managed_inference && row["request_config"]["rustWorkloadSecretsVersion"] != 1 {
             return Err(ApiError::conflict(
                 "workload_secret_runtime_update_required",
             ));
@@ -430,7 +437,9 @@ impl RuntimeControl {
         // Personal secrets belong to whoever started the chat. A teammate
         // with Write access sending a message never changes whose they are.
         let creator = creator_membership(&row["request_config"]).map(str::to_owned);
-        let personal_vault = creator.is_some() && personal_vault_present(&mut tx).await?;
+        let personal_vault = !request.bindings.is_empty()
+            && creator.is_some()
+            && personal_vault_present(&mut tx).await?;
         let mut values: BTreeMap<String, String> = BTreeMap::new();
         let mut personal_names = BTreeSet::new();
         let mut versions = BTreeMap::new();
@@ -492,7 +501,23 @@ impl RuntimeControl {
             }
         }
         let expires = now + 5 * 60_000;
-        let encoded=zeroize::Zeroizing::new(serde_json::to_string(&json!({"protocolVersion":1,"requestId":request.request_id,"workspaceId":id,"ownerId":owner,"runtimeGeneration":generation,"credentialKeyThumbprint":thumb,"expiresAtMs":expires,"bindings":versions,"environment":values})).map_err(|_|ApiError::unavailable("workload_grant_unavailable"))?);
+        let mut plain = json!({"protocolVersion":1,"requestId":request.request_id,"workspaceId":id,"ownerId":owner,"runtimeGeneration":generation,"credentialKeyThumbprint":thumb,"expiresAtMs":expires,"bindings":versions,"environment":values});
+        if request.managed_inference {
+            let token = self
+                .issue_inference_token(&mut tx, &row, generation, epoch, expires, now)
+                .await?;
+            plain["managedInferenceToken"] = json!(&*token);
+        }
+        let encoded = zeroize::Zeroizing::new(
+            serde_json::to_string(&plain)
+                .map_err(|_| ApiError::unavailable("workload_grant_unavailable"))?,
+        );
+        if let Some(Value::String(mut token)) = plain
+            .as_object_mut()
+            .and_then(|value| value.remove("managedInferenceToken"))
+        {
+            token.zeroize();
+        }
         for value in values.values_mut() {
             value.zeroize();
         }

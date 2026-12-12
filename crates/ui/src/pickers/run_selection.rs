@@ -463,31 +463,43 @@ fn resolve_model_id<'a>(
     if c.is_cloud() {
         // The cloud catalogue resolves aliases and offers its own default.
         let provider = c.cloud_provider(harness?)?;
-        return [
-            s.draft_model(provider.id),
-            saved(provider.id),
-            remembered(provider.id),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|id| provider.resolve_model(id))
-        .map(|model| model.id.as_str())
-        .or(Some(provider.default_model.as_str()));
+        return s
+            .draft_model(provider.id)
+            .and_then(|id| provider.resolve_model(id))
+            .or_else(|| {
+                [
+                    saved(provider.id),
+                    remembered(provider.id),
+                    Some(provider.default_model.as_str()),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|id| !super::is_billed_by_zuse(id))
+                .find_map(|id| provider.resolve_model(id))
+            })
+            .map(|model| model.id.as_str());
     }
     if s.revalidate_local_model(c) {
         let harness = harness?;
         let models = c.models_of(harness).filter(|_| !c.stale(harness))?;
-        return [s.draft_model(harness), saved(harness), remembered(harness)]
-            .into_iter()
-            .flatten()
-            .find(|id| models.iter().any(|model| model.id == *id))
-            .or_else(|| default_model(models).map(|model| model.id.as_str()));
+        return [
+            s.draft_model(harness),
+            saved(harness).filter(|id| !super::is_billed_by_zuse(id)),
+            remembered(harness).filter(|id| !super::is_billed_by_zuse(id)),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|id| models.iter().any(|model| model.id == *id))
+        .or_else(|| default_model(models).map(|model| model.id.as_str()));
     }
     // An explicit or remembered id is kept as-is, listed or not.
-    s.draft
-        .model
-        .as_deref()
-        .or_else(|| harness.and_then(|h| saved(h).or_else(|| remembered(h))))
+    s.draft.model.as_deref().or_else(|| {
+        harness.and_then(|h| {
+            saved(h)
+                .filter(|id| !super::is_billed_by_zuse(id))
+                .or_else(|| remembered(h).filter(|id| !super::is_billed_by_zuse(id)))
+        })
+    })
 }
 
 impl<'a> Selection<'a> {
@@ -1011,6 +1023,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cloud_credits_require_an_explicit_model_choice() {
+        let mut world = World::cloud(Some(cloud_catalog(&[(
+            HarnessId::Zuse,
+            "",
+            &["managed/fixture"],
+        )])));
+        world.saved_default = Some(saved_default(HarnessId::Zuse, "managed/fixture", "Fixture"));
+        world
+            .sticky
+            .remember_model(HarnessId::Zuse, "managed/fixture".into(), "Fixture".into());
+        assert_eq!(world.new_chat().resolved().model, None);
+        world.draft.harness = Some(HarnessId::Zuse);
+        world.draft.model = Some("managed/fixture".into());
+        assert_eq!(
+            world.new_chat().resolved().model.as_deref(),
+            Some("managed/fixture")
+        );
+    }
+
     /// The copy-pasted cloud-binding check once missed a getter, so the chip
     /// read the draft while a send carried the stored choice. Whatever the
     /// catalog holds (a stale local list, a cloud catalogue still loading or
@@ -1281,6 +1313,32 @@ mod tests {
         let resolved = world.new_chat().resolved();
         assert_eq!(resolved.model.as_deref(), Some("shared-model"));
         assert_eq!(resolved.reasoning, Some(ReasoningLevel::Low));
+    }
+
+    #[test]
+    fn returning_to_local_credits_requires_an_explicit_model_choice() {
+        let mut world = World::local(&[HarnessId::Zuse]).models(
+            HarnessId::Zuse,
+            vec![
+                laddered("managed/fixture", "Fixture"),
+                laddered("local-model", "Local model"),
+            ],
+        );
+        world.draft.harness = Some(HarnessId::Zuse);
+        world.draft.revalidate_local_model = true;
+        world.saved_default = Some(saved_default(HarnessId::Zuse, "managed/fixture", "Fixture"));
+        world
+            .sticky
+            .remember_model(HarnessId::Zuse, "managed/fixture".into(), "Fixture".into());
+        assert_eq!(
+            world.new_chat().resolved().model.as_deref(),
+            Some("local-model")
+        );
+        world.draft.model = Some("managed/fixture".into());
+        assert_eq!(
+            world.new_chat().resolved().model.as_deref(),
+            Some("managed/fixture")
+        );
     }
 
     /// Only an unset choice follows the default.

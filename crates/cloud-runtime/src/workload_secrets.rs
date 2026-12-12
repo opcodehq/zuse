@@ -32,6 +32,8 @@ struct Plain {
     expires_at_ms: i64,
     bindings: BTreeMap<String, i64>,
     environment: BTreeMap<String, Secret>,
+    #[serde(default)]
+    managed_inference_token: Option<Secret>,
 }
 pub struct Recipient {
     key: RsaPrivateKey,
@@ -65,7 +67,8 @@ impl Recipient {
         response: &Value,
         request: &str,
         bindings: &[String],
-    ) -> Result<(Arc<Environment>, i64)> {
+        inference: bool,
+    ) -> Result<(Arc<Environment>, i64, Option<Secret>)> {
         ensure!(
             response["protocolVersion"] == 1
                 && response["requestId"] == request
@@ -97,7 +100,9 @@ impl Recipient {
             "workload_grant_binding_invalid"
         );
         ensure!(
-            value.environment.len() <= 64
+            value.managed_inference_token.is_some() == inference
+                && (!inference || value.environment.is_empty())
+                && value.environment.len() <= 64
                 && value.environment.values().map(|v| v.0.len()).sum::<usize>() <= 24 * 1024
                 && value
                     .environment
@@ -117,6 +122,7 @@ impl Recipient {
                     .collect(),
             ),
             value.expires_at_ms,
+            value.managed_inference_token,
         ))
     }
 }
@@ -171,6 +177,8 @@ pub struct Broker {
     bindings: Vec<String>,
     values: Mutex<Option<(Arc<Environment>, i64)>>,
     #[cfg(feature = "engine")]
+    inference: Mutex<Option<(Secret, i64)>>,
+    #[cfg(feature = "engine")]
     terminals: std::sync::OnceLock<zuse_engine::Terminals>,
 }
 impl Broker {
@@ -211,6 +219,8 @@ impl Broker {
             bindings,
             command_path: std::sync::OnceLock::new(),
             values: Mutex::new(None),
+            #[cfg(feature = "engine")]
+            inference: Mutex::new(None),
             #[cfg(feature = "engine")]
             terminals: std::sync::OnceLock::new(),
         }))
@@ -271,18 +281,9 @@ impl Broker {
                 }
             }
         }
-        let bootstrap = self.updates.borrow().clone();
-        ensure!(
-            bootstrap.workspace_id == self.recipient.workspace
-                && bootstrap.runtime_generation == self.recipient.generation,
-            "workload_runtime_fenced"
-        );
-        let request = uuid::Uuid::new_v4().to_string();
-        let result=self.authority.post(&bootstrap.workspace_id,&["runtime","workload-secrets","grant"],&bootstrap.runtime_credential,&json!({"protocolVersion":1,"requestId":request,"runtimeGeneration":self.recipient.generation,"credentialPublicJwk":self.recipient.public,"bindings":self.bindings})).await;
-        let result =
-            result.and_then(|response| self.recipient.open(&response, &request, &self.bindings));
+        let result = self.grant(&self.bindings, false).await;
         match result {
-            Ok((values, expiry)) => {
+            Ok((values, expiry, _)) => {
                 #[cfg(feature = "engine")]
                 if let Some(filter) = self.secret_filter.get() {
                     for value in values.values() {
@@ -307,12 +308,63 @@ impl Broker {
             }
         }
     }
+    async fn grant(
+        &self,
+        bindings: &[String],
+        inference: bool,
+    ) -> Result<(Arc<Environment>, i64, Option<Secret>)> {
+        let bootstrap = self.updates.borrow().clone();
+        ensure!(
+            bootstrap.workspace_id == self.recipient.workspace
+                && bootstrap.zuse_account_id == self.recipient.owner
+                && bootstrap.runtime_generation == self.recipient.generation,
+            "workload_runtime_fenced"
+        );
+        let request = uuid::Uuid::new_v4().to_string();
+        let mut body = json!({"protocolVersion":1,"requestId":request,"runtimeGeneration":self.recipient.generation,"credentialPublicJwk":self.recipient.public,"bindings":bindings});
+        if inference {
+            body["managedInference"] = json!(true);
+        }
+        let response = self
+            .authority
+            .post(
+                &bootstrap.workspace_id,
+                &["runtime", "workload-secrets", "grant"],
+                &bootstrap.runtime_credential,
+                &body,
+            )
+            .await?;
+        self.recipient
+            .open(&response, &request, bindings, inference)
+    }
+    #[cfg(feature = "engine")]
+    pub async fn clear_inference(&self) {
+        *self.inference.lock().await = None;
+    }
     #[cfg(feature = "engine")]
     pub async fn attach_terminals(&self, terminals: zuse_engine::Terminals) -> Result<()> {
         let values = self.values(false).await?;
         terminals.set_host_environment(values);
         let _ = self.terminals.set(terminals);
         Ok(())
+    }
+}
+#[cfg(feature = "engine")]
+#[async_trait::async_trait]
+impl zuse_engine::harness_models::ManagedInferenceCredentials for Broker {
+    async fn token(&self) -> Option<Zeroizing<String>> {
+        let mut cached = self.inference.lock().await;
+        if let Some((token, expiry)) = cached.as_ref()
+            && *expiry > now_ms() + 30_000
+        {
+            return Some(token.0.clone());
+        }
+        *cached = None;
+        let (_, expiry, token) = self.grant(&[], true).await.ok()?;
+        let token = token?;
+        let result = token.0.clone();
+        *cached = Some((token, expiry));
+        Some(result)
     }
 }
 #[cfg(feature = "engine")]
