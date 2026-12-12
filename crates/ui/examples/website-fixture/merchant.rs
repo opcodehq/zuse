@@ -186,6 +186,16 @@ impl Merchant {
                             <textarea name=member aria-label="Member number" required></textarea>
                             <input name=region><input name=district><input name=branch>
                             <button>Continue</button></form>"#.into(),
+                        "/shared-label" => {
+                            let help = "Enter your delivery details. ".repeat(110);
+                            let fields = (1..=11)
+                                .map(|i| {
+                                    format!(r#"<input name=line{i} aria-label="Line {i}" aria-labelledby=help>"#)
+                                })
+                                .collect::<String>();
+                            format!(r#"<p id=help>{help}</p><form method=post action="/session">{fields}
+                                <input type=password name=password><button>Continue</button></form>"#)
+                        }
                         "/oversize" => format!(r#"<form method=post action="/contact">
                             <input type=tel name=phone autocomplete="section-{} tel" required>
                             <button>Continue</button></form>"#, "x".repeat(300_000)),

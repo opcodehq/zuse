@@ -538,7 +538,7 @@ impl Scenario {
         }
     }
 
-    async fn run(&self, save: bool, cx: &mut AsyncApp) {
+    async fn run(&self, save: bool, boot: state::EngineBootConfig, cx: &mut AsyncApp) {
         let posts = &self.merchant.posts;
         assert!(composer::website_target("website-vault").is_none());
         self.account_frame(cx).await;
@@ -752,6 +752,7 @@ impl Scenario {
             "details",
             "submit",
             "referenced",
+            "shared-label",
             "saved",
             "checkout",
             "schedule",
@@ -856,10 +857,35 @@ impl Scenario {
             cx.notify();
         });
         assert_eq!(unpainted.await.unwrap(), "cancelled");
-        self.state.update(cx, |state, cx| {
-            state.selected_chat = Some(self.chat.clone());
-            cx.notify();
+        self.frame(cx).await;
+        let mut waiting = self.call(
+            self.coordinator.tools.clone(),
+            self.request("checkout", "checkout"),
+        );
+        self.wait_for_prompt(&mut waiting).await;
+        cx.update(|cx| {
+            assert!(self.state.read(cx).selected_chat.is_none());
+            let shell = cx.new(|cx| shell::Shell::new(self.state.clone(), boot, cx));
+            self.state.update(cx, |state, cx| {
+                state.select_chat(Some(self.chat.clone()), cx);
+            });
+            let request = watch_requests().borrow()[0].clone();
+            let active = |cx: &gpui::App| {
+                let engine = self.state.read(cx).engine().unwrap();
+                request.matches(
+                    engine.profile_id().unwrap(),
+                    &self.chat,
+                    request.site.owner.as_deref(),
+                    &self.core.device_id,
+                )
+            };
+            assert!(active(cx));
+            assert!(composer::website_target("website-decline").is_none());
+            shell.update(cx, |shell, cx| shell.fixture_appshots_settings(true, cx));
+            assert!(!active(cx));
         });
+        assert_eq!(waiting.await.unwrap(), "cancelled");
+        assert_eq!(posts.lock().unwrap().len(), 1);
         self.frame(cx).await;
         let declined = self.review("checkout", cx).await;
         let client = Arc::new(coordinator::client(
@@ -1225,7 +1251,7 @@ fn main() -> anyhow::Result<()> {
     let listener = runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
     let ipc_port = listener.local_addr()?.port();
     let _ipc = runtime.spawn(zuse_rpc::serve_ws_listener(listener, core.rpc_service()));
-    let engine = runtime.block_on(state::EngineHandle::bootstrap(state::EngineBootConfig {
+    let boot = state::EngineBootConfig {
         target: None,
         data_dir: data.clone(),
         ipc_port,
@@ -1234,7 +1260,8 @@ fn main() -> anyhow::Result<()> {
         org_id: None,
         workos_client_id: None,
         default_harness: zuse_protocol::HarnessId::ClaudeCode,
-    }))?;
+    };
+    let engine = runtime.block_on(state::EngineHandle::bootstrap(boot.clone()))?;
     let device = core.device_id.clone();
     let handle = runtime.handle().clone();
     let complete = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1269,6 +1296,13 @@ fn main() -> anyhow::Result<()> {
                 prefs.theme_selection,
                 prefs.accent,
                 prefs.surface,
+                cx,
+            );
+            history::init(
+                prefs.git_history_columns,
+                prefs.git_history_column_widths,
+                prefs.git_history_column_order,
+                prefs.git_history_author_display,
                 cx,
             );
             composer::init(cx, prefs.composer_send_behavior);
@@ -1315,7 +1349,7 @@ fn main() -> anyhow::Result<()> {
             cx.activate(true);
             cx.spawn(async move |cx| {
                 scenario.frame(cx).await;
-                scenario.run(save, cx).await;
+                scenario.run(save, boot, cx).await;
                 let core = scenario.core.clone();
                 scenario
                     .runtime

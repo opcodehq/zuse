@@ -1,5 +1,5 @@
 use super::Secret;
-use dom_query::{Document, Matcher, NodeId, NodeRef, Selection};
+use dom_query::{Document, NodeData, NodeId, NodeRef, Selection};
 use reqwest::{Client, StatusCode, Url, header};
 use sha2::{Digest, Sha256};
 use std::{
@@ -297,20 +297,27 @@ fn purchase_terms(text: &str) -> bool {
     payment(&text[start..])
 }
 
+const MAX_LABEL_WORK: usize = 32 * 1024;
+const LABEL_NODE_COST: usize = 8;
+const LABEL_MATCH_COST: usize = 64;
+
 fn normalize_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn index_wrapping<'a>(form: &Selection<'a>) -> HashMap<String, Vec<NodeRef<'a>>> {
+fn index_wrapping<'a>(
+    work: &mut LabelWork,
+    form: &Selection<'a>,
+) -> Option<HashMap<String, Vec<NodeRef<'a>>>> {
     let mut by_name: HashMap<String, Vec<NodeRef<'a>>> = HashMap::new();
-    let wrapping = form.select("label:not([for])");
-    if wrapping.is_empty() {
-        return by_name;
-    }
-    let controls = Matcher::new("input, textarea").unwrap();
-    for &label in wrapping.nodes() {
-        for control in Selection::from(label).select_matcher(&controls).nodes() {
-            if let Some(name) = control.attr("name") {
+    for &label in form.select("label:not([for])").nodes() {
+        work.charge(LABEL_NODE_COST)?;
+        for control in label.descendants_it() {
+            work.charge(LABEL_NODE_COST)?;
+            if (control.has_name("input") || control.has_name("textarea"))
+                && let Some(name) = control.attr("name")
+            {
+                work.charge(name.len())?;
                 let entry = by_name.entry(name.to_string()).or_default();
                 if entry.last().is_none_or(|node| node.id != label.id) {
                     entry.push(label);
@@ -318,13 +325,13 @@ fn index_wrapping<'a>(form: &Selection<'a>) -> HashMap<String, Vec<NodeRef<'a>>>
             }
         }
     }
-    by_name
+    Some(by_name)
 }
 
 struct LabelIndex<'a> {
     by_id: HashMap<String, Vec<(usize, NodeRef<'a>)>>,
     labels_for: HashMap<String, Vec<NodeRef<'a>>>,
-    texts: HashMap<NodeId, String>,
+    work: LabelWork,
 }
 
 impl<'a> LabelIndex<'a> {
@@ -344,8 +351,68 @@ impl<'a> LabelIndex<'a> {
         Self {
             by_id,
             labels_for,
-            texts: HashMap::new(),
+            work: LabelWork {
+                texts: HashMap::new(),
+                remaining: Some(MAX_LABEL_WORK),
+            },
         }
+    }
+}
+
+struct LabelWork {
+    texts: HashMap<NodeId, String>,
+    remaining: Option<usize>,
+}
+
+impl LabelWork {
+    fn charge(&mut self, units: usize) -> Option<()> {
+        self.remaining = self.remaining?.checked_sub(units);
+        self.remaining.map(|_| ())
+    }
+
+    fn collect_text(&mut self, node: NodeRef<'_>) -> Option<String> {
+        let mut text = String::new();
+        for current in std::iter::once(node).chain(node.descendants_it()) {
+            self.charge(LABEL_NODE_COST)?;
+            current.query(|tree_node| {
+                if let NodeData::Text { contents } = &tree_node.data {
+                    self.charge(contents.len())?;
+                    text.push_str(contents);
+                }
+                Some(())
+            })??;
+        }
+        Some(text)
+    }
+
+    fn push_node(&mut self, labels: &mut Vec<String>, node: NodeRef<'_>) -> Option<()> {
+        let text = if let Some(len) = self.texts.get(&node.id).map(String::len) {
+            self.charge(len)?;
+            &self.texts[&node.id]
+        } else {
+            let text = normalize_text(&self.collect_text(node)?);
+            self.texts.entry(node.id).or_insert(text)
+        };
+        if !text.is_empty() {
+            labels.push(text.clone());
+        }
+        Some(())
+    }
+
+    fn push_attr(
+        &mut self,
+        labels: &mut Vec<String>,
+        input: &Selection<'_>,
+        name: &str,
+    ) -> Option<()> {
+        if let Some(raw) = input.attr(name) {
+            self.charge(LABEL_MATCH_COST + raw.len())?;
+            let text = normalize_text(&raw);
+            if !text.is_empty() {
+                labels.push(text);
+            }
+        }
+        Some(())
     }
 }
 
@@ -355,57 +422,40 @@ struct FormLabels<'a, 'b> {
 }
 
 impl FormLabels<'_, '_> {
-    fn for_control(&mut self, input: &Selection<'_>, name: &str) -> Vec<String> {
+    fn for_control(&mut self, input: &Selection<'_>, name: &str) -> Option<Vec<String>> {
         let mut labels = Vec::new();
-        let mut push = |node: NodeRef<'_>| {
-            let text = self
-                .index
-                .texts
-                .entry(node.id)
-                .or_insert_with(|| normalize_text(&node.text()));
-            if !text.is_empty() {
-                labels.push(text.clone());
-            }
-        };
+        let work = &mut self.index.work;
+        work.push_attr(&mut labels, input, "aria-label")?;
         if let Some(ids) = input.attr("aria-labelledby") {
+            work.charge(ids.len())?;
             let mut seen = HashSet::new();
             let mut matched = Vec::new();
             for token in ids.split_whitespace() {
+                work.charge(LABEL_NODE_COST)?;
                 if seen.insert(token)
                     && let Some(nodes) = self.index.by_id.get(token)
                 {
+                    work.charge(nodes.len() * LABEL_MATCH_COST)?;
                     matched.extend_from_slice(nodes);
                 }
             }
             matched.sort_unstable_by_key(|&(order, _)| order);
             for (_, node) in matched {
-                push(node);
+                work.push_node(&mut labels, node)?;
             }
         }
-        if let Some(id) = input.attr("id")
-            && let Some(nodes) = self.index.labels_for.get(&*id)
-        {
+        let associated = input
+            .attr("id")
+            .and_then(|id| self.index.labels_for.get(&*id));
+        for nodes in [associated, self.wrapping.get(name)].into_iter().flatten() {
+            work.charge(nodes.len() * LABEL_MATCH_COST)?;
             for &node in nodes {
-                push(node);
+                work.push_node(&mut labels, node)?;
             }
         }
-        if let Some(nodes) = self.wrapping.get(name) {
-            for &node in nodes {
-                push(node);
-            }
-        }
-        let attribute = |name| {
-            input
-                .attr(name)
-                .map(|s| normalize_text(&s))
-                .filter(|s| !s.is_empty())
-        };
-        attribute("aria-label")
-            .into_iter()
-            .chain(labels)
-            .chain(attribute("placeholder"))
-            .chain(attribute("title"))
-            .collect()
+        work.push_attr(&mut labels, input, "placeholder")?;
+        work.push_attr(&mut labels, input, "title")?;
+        Some(labels)
     }
 }
 
@@ -436,7 +486,7 @@ impl Field {
         if asked.is_some_and(|f| f.kind != ty && f.kind != role) {
             return None;
         }
-        let labels = index.for_control(input, &name);
+        let labels = index.for_control(input, &name)?;
         let id = attr(input, "id").unwrap_or_default();
         let identifiers = [&name, &id];
         let descriptors = identifiers.iter().copied().chain(&labels);
@@ -591,16 +641,23 @@ impl Form {
             return None;
         }
         let mut form = {
-            let mut index = LabelIndex::new(&doc);
             let forms = doc.select("form");
-            let mut matches = forms.iter().filter_map(|form| {
-                Self::candidate(&mut index, form, url, kind, requested, etag.as_deref())
-            });
-            let form = matches.next()?;
-            if matches.next().is_some() {
+            if forms.is_empty() {
                 return None;
             }
-            form
+            let mut index = LabelIndex::new(&doc);
+            let mut found = None;
+            for form in forms.iter() {
+                let candidate =
+                    Self::candidate(&mut index, form, url, kind, requested, etag.as_deref());
+                index.work.remaining?;
+                if let Some(candidate) = candidate
+                    && found.replace(candidate).is_some()
+                {
+                    return None;
+                }
+            }
+            found?
         };
         doc.select("script, style, template, textarea").remove();
         let body = doc.select("body");
@@ -667,10 +724,8 @@ impl Form {
         if kind != "checkout" && payment(action.path()) {
             return None;
         }
-        let mut form_labels = FormLabels {
-            index,
-            wrapping: index_wrapping(&form),
-        };
+        let wrapping = index_wrapping(&mut index.work, &form)?;
+        let mut form_labels = FormLabels { index, wrapping };
         let mut fields = Vec::new();
         let mut state = Vec::new();
         let mut names = HashSet::new();
@@ -700,10 +755,15 @@ impl Form {
                 if submit.is_some() {
                     return None;
                 }
-                let labels = form_labels.for_control(&input, &input.attr_or("name", ""));
+                let labels = form_labels.for_control(&input, &input.attr_or("name", ""))?;
+                let work = &mut form_labels.index.work;
+                let button_text = work.collect_text(*input.nodes().first()?)?;
                 let value = attr(&input, "value").unwrap_or_default();
+                if !value.is_empty() {
+                    work.charge(LABEL_MATCH_COST + value.len())?;
+                }
                 if kind != "checkout"
-                    && (purchase_terms(&input.text())
+                    && (purchase_terms(&button_text)
                         || purchase_terms(&value)
                         || labels.iter().any(|label| purchase_terms(label)))
                 {
