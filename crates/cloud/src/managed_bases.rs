@@ -214,21 +214,6 @@ impl crate::store::Store {
         std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
         ApiError,
     > {
-        self.provider_launch_catalogs_with_legacy(owner, connections)
-            .await
-            .map(|(catalogs, _)| catalogs)
-    }
-    pub(crate) async fn provider_launch_catalogs_with_legacy(
-        &self,
-        owner: &str,
-        connections: &[zuse_protocol::cloud_connections::AgentConnection],
-    ) -> Result<
-        (
-            std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
-            std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
-        ),
-        ApiError,
-    > {
         let mut catalogs = std::collections::BTreeMap::new();
         for id in ProviderId::ALL {
             catalogs.insert(
@@ -238,10 +223,9 @@ impl crate::store::Store {
         }
         let schema:bool=crate::db::schema::present(&self.pool, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='cloud_managed_bases' AND column_name='runtime_manifest')").await?;
         if !schema {
-            return Ok((catalogs.clone(), catalogs));
+            return Ok(catalogs);
         }
         let records:Vec<(String,Value)>=sqlx::query_as("SELECT provider,runtime_manifest FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest IS NOT NULL ORDER BY created_at DESC,release_id DESC").fetch_all(&self.pool).await?;
-        let mut architectures = std::collections::BTreeMap::new();
         let mut seen = std::collections::HashSet::new();
         for (provider, record) in records {
             let release: ManagedBaseRelease = serde_json::from_value(record)
@@ -262,9 +246,6 @@ impl crate::store::Store {
             {
                 continue;
             }
-            architectures
-                .entry(provider.clone())
-                .or_insert_with(|| release.architecture.clone());
             let Some(catalog) = catalogs.get_mut(&provider) else {
                 continue;
             };
@@ -296,10 +277,6 @@ impl crate::store::Store {
             }
         }
         if let Some((pin, candidate)) = candidate {
-            architectures.insert(
-                pin.provider.as_str().to_owned(),
-                candidate.architecture.clone(),
-            );
             let providers = candidate
                 .harnesses
                 .into_iter()
@@ -317,9 +294,6 @@ impl crate::store::Store {
                 zuse_protocol::cloud_catalog::CloudAgentCatalog { providers },
             );
         }
-        let native = crate::model_catalog::native_models_available(&self.pool).await?;
-        // Discovery uses only the member-visible connected rows passed by the
-        // launch-context route. Never probe an unrelated provider/account.
         if let Some(control) = &self.connections {
             let mut selected: Vec<_> = connections
                 .iter()
@@ -331,45 +305,25 @@ impl crate::store::Store {
                     c.connection_id.as_str(),
                 )
             });
-            let mut discovered = std::collections::HashSet::new();
+            let mut seen = std::collections::HashSet::new();
             for connection in selected {
-                if !discovered.insert(connection.agent.as_str()) {
-                    continue;
-                }
                 let agent = connection.agent.as_str();
-                if !catalogs.values().any(|c| {
-                    c.providers.iter().any(|p| match (p.id, agent) {
-                        (zuse_protocol::HarnessId::Codex, "codex")
-                        | (zuse_protocol::HarnessId::ClaudeCode, "claude") => true,
-                        (zuse_protocol::HarnessId::Grok, "grok") => native,
-                        _ => false,
-                    })
-                }) {
+                if !matches!(agent, "codex" | "grok" | "claude") || !seen.insert(agent) {
                     continue;
                 }
-                let control = control.clone();
-                let owner = owner.to_owned();
-                let id = connection.connection_id.clone();
-                let agent_owned = agent.to_owned();
-                let probe = tokio::spawn(async move {
-                    if native && matches!(agent_owned.as_str(), "codex" | "grok") {
-                        control.live_native_models(&owner, &id, &agent_owned).await
-                    } else {
-                        control.live_models(&owner, &id, &agent_owned).await
-                    }
-                });
-                // Return the certified fallback promptly. A slow probe finishes
-                // in the background and is available on the next context refresh.
-                if let Ok(Ok(Ok(models))) =
-                    tokio::time::timeout(std::time::Duration::from_secs(2), probe).await
+                if let Ok(Ok(models)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    control.live_models(owner, &connection.connection_id, agent),
+                )
+                .await
                 {
                     for catalog in catalogs.values_mut() {
                         for provider in &mut catalog.providers {
                             if matches!(
                                 (provider.id, agent),
                                 (zuse_protocol::HarnessId::Codex, "codex")
-                                    | (zuse_protocol::HarnessId::ClaudeCode, "claude")
                                     | (zuse_protocol::HarnessId::Grok, "grok")
+                                    | (zuse_protocol::HarnessId::ClaudeCode, "claude")
                             ) {
                                 provider.merge_live(models.clone());
                             }
@@ -378,29 +332,21 @@ impl crate::store::Store {
                 }
             }
         }
-        let legacy_catalogs = catalogs.clone();
-        if native {
-            for (provider_id, catalog) in catalogs.iter_mut() {
-                if !crate::model_catalog::native_models_available_for(
-                    &self.pool,
-                    architectures.get(provider_id).map(String::as_str),
-                )
-                .await?
-                {
-                    continue;
-                }
+        if crate::model_catalog::native_models_available(&self.pool).await? {
+            for catalog in catalogs.values_mut() {
                 let mut native: Option<zuse_protocol::cloud_catalog::CloudAgentModels> = None;
                 catalog.providers.retain(|provider| {
-                    let name = match provider.id {
+                    let agent = match provider.id {
                         zuse_protocol::HarnessId::Codex => "codex",
                         zuse_protocol::HarnessId::Grok => "grok",
                         _ => return true,
                     };
                     let added =
-                        zuse_protocol::cloud_catalog::native_catalog(provider.clone(), name);
-                    match &mut native {
-                        Some(catalog) => catalog.models.extend(added.models),
-                        None => native = Some(added),
+                        zuse_protocol::cloud_catalog::native_catalog(provider.clone(), agent);
+                    if let Some(native) = &mut native {
+                        native.models.extend(added.models);
+                    } else {
+                        native = Some(added);
                     }
                     false
                 });
@@ -409,7 +355,7 @@ impl crate::store::Store {
                 }
             }
         }
-        Ok((catalogs, legacy_catalogs))
+        Ok(catalogs)
     }
 }
 impl ManagedBaseRelease {
@@ -598,11 +544,9 @@ pub(crate) async fn source_for(
         {
             return Err(ApiError::unavailable("managed_base_manifest_invalid"));
         }
-        let eligible = release
-            .harnesses
-            .iter()
-            .any(|h| h.agent.as_str() == agent && h.catalog.launch_model(model).is_some())
-            && release.capabilities.sizes.iter().any(|s| s.id == size);
+        let eligible = release.harnesses.iter().any(|h| {
+            h.agent.as_str() == agent && zuse_protocol::cloud_catalog::valid_model_id(model)
+        }) && release.capabilities.sizes.iter().any(|s| s.id == size);
         if eligible {
             if release.provider == ProviderId::Boxd
                 && release.manifest.rust_runtime_supervisor_version != Some(1)
@@ -845,32 +789,6 @@ mod tests {
             "harnesses":[{"agent":"codex","version":"fixture-1","sha256":"b".repeat(64),"catalog":{"id":"codex","name":"Codex","defaultModel":"fixture","models":[{"id":"fixture","label":"Fixture"}]}}],
             "manifest":{"managedBase":true,"rustRuntimeSupervisorVersion":1,"version":1,"buildId":"managed-fixture-v1","templateVersion":"fixture","configurationDigest":"fixture","planDigest":"c".repeat(64),"runtimeRpcProtocol":"zuse-rpc-v1","rustRuntimeStorageFormat":zuse_protocol::cloud::RUST_RUNTIME_STORAGE_FORMAT,"rustSessionCommandVersion":1,"credentialsRemoved":true,"repositories":[],"rustRepositoryFetchVersion":1,"rustEnvironmentRecipeVersion":1,"rustLaunchModelConfigVersion":1,"rustLaunchAssetsVersion":1}
         })).unwrap()
-    }
-    #[test]
-    fn newer_model_uses_the_same_verified_base() {
-        let r = release();
-        let record = json!({"release_id":r.release_id,"state":"verified","artifact_id":r.artifact_id,"architecture":r.architecture,"capabilities":r.capabilities,"runtime_manifest":r});
-        let source = source_from_locked_records(
-            &[record.clone()],
-            "boxd",
-            "codex",
-            "future-model",
-            "default",
-            false,
-        )
-        .unwrap();
-        assert_eq!(source["snapshot_id"], record["artifact_id"]);
-        assert!(
-            source_from_locked_records(
-                &[record],
-                "boxd",
-                "missing-agent",
-                "future-model",
-                "default",
-                false
-            )
-            .is_err()
-        );
     }
     #[test]
     fn recreation_target_must_restore_the_captured_state() {

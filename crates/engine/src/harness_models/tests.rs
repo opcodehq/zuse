@@ -65,7 +65,7 @@ impl Wire for MockWire {
         assert!(!input.model.contains('/'));
         assert!(matches!(
             credential.provider.as_str(),
-            "chatgpt" | "supergrok" | "local" | "cloud"
+            "chatgpt" | "supergrok" | "local"
         ));
         lock(&self.calls).push((credential.connection_id.clone(), input.model));
         if self.slow.load(Ordering::Acquire) {
@@ -393,65 +393,44 @@ fn credit_copies_yield_to_the_users_own_sign_in() {
     assert_eq!(kept, ["managed/claude-sonnet-5", "managed/deepseek-v4.1"]);
 }
 
-struct HostedFixture;
-#[async_trait]
-impl HostedModels for HostedFixture {
-    async fn models(&self, _: bool) -> Result<Vec<HarnessModel>, Error> {
-        Ok(vec![HarnessModel {
-            id: "cloud/codex/future-model".into(),
-            label: "Future".into(),
-            description: None,
-            reasoning_levels: None,
-            context_window_tokens: Some(128000),
-            auto_compact_token_limit: None,
-            effective_context_window_percent: None,
-        }])
-    }
-    async fn credential(
-        &self,
-        id: &str,
-    ) -> Result<(String, zuse_harness::transport::Credential), Error> {
-        let model = id
-            .strip_prefix("cloud/codex/")
-            .ok_or(Error::AccountsUnavailable)?;
-        Ok((
-            model.into(),
-            zuse_harness::transport::Credential {
-                connection_id: "hosted".into(),
-                access_token: "token-hosted".into(),
-                authorization_generation: 1,
-                route: Route::subscription("chatgpt")?,
-            },
-        ))
-    }
-}
 #[tokio::test]
-async fn hosted_inventory_and_execution_use_sealed_source_and_preserve_model_id() {
+async fn cli_credentials_reuse_provider_discovery_and_forward_model_ids() {
     let fixture = Fixture::new().await;
-    fixture
-        .models
-        .install_hosted(Arc::new(HostedFixture))
-        .unwrap();
-    let models = fixture
-        .models
-        .models(false, &CancellationToken::new())
+    let mut access =
+        ModelAccess::cli("codex", "token-a".into(), false, None, Some("account")).unwrap();
+    assert!(
+        access
+            .catalog_url
+            .as_ref()
+            .unwrap()
+            .contains("/codex/models?client_version=")
+    );
+    access.catalog_url = Some(fixture.models.transport.endpoints[0].clone());
+    let models = discover(&fixture.models.transport.http, &access, "")
         .await
         .unwrap();
-    assert_eq!(models.len(), 1);
-    assert_eq!(models[0].id, "cloud/codex/future-model");
+    assert!(models.iter().any(|m| m.id == "chatgpt/alpha"));
     fixture
         .models
         .request(input(
             "root",
-            "agent",
-            &models[0].id,
+            "root",
+            "chatgpt/alpha",
             Arc::new(Budget::default()),
         ))
         .await
         .unwrap();
+    assert_eq!(lock(&fixture.wire.calls)[0].1, "alpha");
+    let proxy = ModelAccess::cli(
+        "grok",
+        "ticket".into(),
+        true,
+        Some("https://proxy.invalid/v1"),
+        None,
+    )
+    .unwrap();
     assert_eq!(
-        *lock(&fixture.wire.calls),
-        vec![("hosted".into(), "future-model".into())]
+        proxy.route.unwrap().endpoint,
+        "https://proxy.invalid/v1/chat/completions"
     );
-    assert_eq!(fixture.http_calls.load(Ordering::SeqCst), 0);
 }

@@ -2205,11 +2205,11 @@ mod tests {
     #[test]
     fn qualified_models_keep_native_execution_with_provider_launch_metadata() {
         assert_eq!(
-            cloud_harness(&json!({"agent":"codex","model":"cloud/codex/future"})),
+            cloud_harness(&json!({"agent":"codex","model":"chatgpt/future"})),
             Some(zuse_protocol::HarnessId::Zuse)
         );
         assert_eq!(
-            cloud_harness(&json!({"agent":"grok","model":"cloud/grok/future"})),
+            cloud_harness(&json!({"agent":"grok","model":"supergrok/future"})),
             Some(zuse_protocol::HarnessId::Zuse)
         );
         assert_eq!(

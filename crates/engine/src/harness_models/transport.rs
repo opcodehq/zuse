@@ -81,43 +81,16 @@ impl Transport {
         }
         let lifetime = self.accounts.lifetime(&connection.id);
         let load = async {
-            let credential = self.accounts.credential(&connection.id).await?;
-            if credential.provider != connection.provider {
-                return Err(failure("model_provider_mismatch", None));
+            let access = self.accounts.access(&connection.id).await?;
+            if access.credential.provider != connection.provider {
+                return Err(Error::AccountsUnavailable);
             }
-            let response = self
-                .http
-                .get(&self.endpoints[usize::from(connection.provider == Provider::Supergrok)])
-                .bearer_auth(credential.access_token)
-                .send()
-                .await
-                .map_err(|_| failure("model_inventory_unavailable", None))?;
-            if !response.status().is_success() {
-                return Err(failure(
-                    "model_inventory_unavailable",
-                    Some(response.status().as_u16()),
-                ));
-            }
-            if response
-                .content_length()
-                .is_some_and(|n| n > INVENTORY_LIMIT as u64)
-            {
-                return Err(failure("invalid_model_inventory", None));
-            }
-            let mut bytes = Vec::new();
-            let mut stream = response.bytes_stream();
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk.map_err(|_| failure("model_inventory_unavailable", None))?;
-                if bytes.len() + chunk.len() > INVENTORY_LIMIT {
-                    return Err(failure("invalid_model_inventory", None));
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            inventory(
-                connection.provider,
-                serde_json::from_slice(&bytes)
-                    .map_err(|_| failure("invalid_model_inventory", None))?,
+            discover(
+                &self.http,
+                &access,
+                self.endpoints[usize::from(connection.provider == Provider::Supergrok)].as_str(),
             )
+            .await
         };
         let result = tokio::select! {biased;_=lifetime.cancelled()=>Err(Error::Interrupted),result=load=>result};
         match result {
@@ -185,27 +158,6 @@ impl Transport {
             );
             return tokio::select! {biased; _=lifetime.cancelled()=>Err(Error::Interrupted),result=request=>result};
         }
-        if input.model.starts_with("cloud/") {
-            let hosted = self.hosted.get().ok_or(Error::AccountsUnavailable)?;
-            let (model, credential) = hosted.credential(&input.model).await?;
-            if credential.connection_id != connection_id {
-                return Err(Error::AccountsUnavailable);
-            }
-            input.model = model;
-            return self
-                .wire
-                .request(
-                    input,
-                    AccountCredential {
-                        connection_id: credential.connection_id,
-                        provider: "cloud".into(),
-                        access_token: credential.access_token,
-                        authorization_generation: credential.authorization_generation,
-                        route: Some(credential.route),
-                    },
-                )
-                .await;
-        }
         if input.model.starts_with("local/") {
             let local = self.local.get().ok_or(Error::AccountsUnavailable)?;
             let (model, credential) = local.credential(&input.model).await?;
@@ -250,7 +202,8 @@ impl Transport {
         let (provider, model) = parse_model(&input.model)?;
         let model = model.to_owned();
         let lifetime = self.accounts.lifetime(connection_id);
-        let credential = tokio::select! {biased;_=lifetime.cancelled()=>return Err(Error::Interrupted),credential=self.accounts.credential(connection_id)=>credential?};
+        let access = tokio::select! {biased;_=lifetime.cancelled()=>return Err(Error::Interrupted),access=self.accounts.access(connection_id)=>access?};
+        let credential = access.credential;
         if credential.provider != provider {
             return Err(failure("model_provider_mismatch", None));
         }
@@ -268,7 +221,7 @@ impl Transport {
                 connection_id: credential.connection_id,
                 provider: provider.as_str().into(),
                 access_token: credential.access_token,
-                route: None,
+                route: access.route,
                 authorization_generation,
             },
         )=>result}
@@ -290,15 +243,6 @@ impl BrokerHost for Transport {
         if input.model.starts_with("workspace/") {
             let workspace = self.workspace.get().ok_or(Error::AccountsUnavailable)?;
             let (_, credential) = workspace.credential(&input.model, &input.root_id).await?;
-            return Ok(vec![BrokerConnection {
-                id: credential.connection_id,
-                authorized: true,
-                preferred: true,
-            }]);
-        }
-        if input.model.starts_with("cloud/") {
-            let hosted = self.hosted.get().ok_or(Error::AccountsUnavailable)?;
-            let (_, credential) = hosted.credential(&input.model).await?;
             return Ok(vec![BrokerConnection {
                 id: credential.connection_id,
                 authorized: true,

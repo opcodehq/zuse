@@ -867,6 +867,13 @@ fn login_params(target: &Option<String>, mut value: serde_json::Value) -> serde_
 // Rendering
 // ---------------------------------------------------------------------------
 
+fn send_failure_detail(mut message: &str) -> &str {
+    while let Some(detail) = message.strip_prefix("Couldn't send:") {
+        message = detail.trim_start();
+    }
+    message
+}
+
 impl Composer {
     /// The attached tray stack, or `None` when nothing needs showing.
     /// `embedded`: the rows go inside the new-chat selector tray (which owns
@@ -2156,7 +2163,10 @@ impl Composer {
             } else if configuration {
                 ("Chat choices unavailable", Some(message.to_string()))
             } else {
-                ("Couldn't send", Some(message.to_string()))
+                (
+                    "Couldn't send",
+                    Some(send_failure_detail(&message).to_owned()),
+                )
             };
             let pill = self.error_pill(
                 "tray-send-error",
@@ -3375,6 +3385,19 @@ pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn send_failure_title_is_not_repeated_in_its_detail() {
+        assert_eq!(
+            send_failure_detail(
+                "Couldn't send: Couldn't send: This computer doesn't have that model."
+            ),
+            "This computer doesn't have that model."
+        );
+        assert_eq!(
+            send_failure_detail("Provider unavailable"),
+            "Provider unavailable"
+        );
+    }
     /// A computer offline since launch never sent its device list: the tray
     /// names it by its label, never as this computer.
     #[test]

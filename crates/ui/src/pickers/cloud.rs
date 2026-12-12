@@ -74,7 +74,6 @@ pub(super) struct TaskBinding {
     pub(super) provider: String,
     connection_id: Option<String>,
     pub(super) choice: Option<ChatConfig>,
-    native_models: bool,
 }
 impl Cloud {
     pub(super) fn model_read_pending(&self) -> bool {
@@ -244,7 +243,6 @@ impl Pickers {
         provider: String,
         connection_id: Option<String>,
         seed: Option<ChatConfig>,
-        native_models: bool,
         cx: &mut Context<Self>,
     ) {
         let same = self.cloud.task_binding.as_ref().is_some_and(|binding| {
@@ -258,21 +256,20 @@ impl Pickers {
             self.cloud.task = None;
             self.cloud.loaded = false;
             self.cloud.context = Value::Null;
+            self.cloud.catalog = None;
+            self.cloud.models.clear();
+            self.cloud.harnesses = Loadable::Idle;
+            self.catalog_rev += 1;
             self.cloud.task_binding = Some(TaskBinding {
                 target,
                 provider,
                 connection_id,
                 choice: None,
-                native_models,
             });
-        } else if let Some(binding) = self.cloud.task_binding.as_mut() {
-            if connection_id.is_some() {
-                binding.connection_id = connection_id;
-            }
-            if native_models && !binding.native_models {
-                self.cloud.loaded = false;
-            }
-            binding.native_models |= native_models;
+        } else if let Some(binding) = self.cloud.task_binding.as_mut()
+            && connection_id.is_some()
+        {
+            binding.connection_id = connection_id;
         }
         let seed = seed.filter(|seed| {
             seed.model
@@ -556,10 +553,15 @@ impl Pickers {
         }
         let request_owner = owner.clone();
         let request_organization = organization.clone();
+        let task_workspace = self
+            .cloud
+            .task_binding
+            .as_ref()
+            .map(|b| b.target.workspace.clone());
         let job = gpui_tokio::Tokio::spawn(cx, async move {
             engine
                 .client()
-                .call_scoped(methods::CLOUD_CONTEXT, json!({"expectedAccountId":request_owner,"expectedOrganizationId":request_organization}))
+                .call_scoped(methods::CLOUD_CONTEXT, json!({"expectedAccountId":request_owner,"expectedOrganizationId":request_organization,"workspaceId":task_workspace}))
                 .await
         });
         self.cloud.task = Some(cx.spawn(async move |this, cx| {
@@ -622,14 +624,14 @@ impl Pickers {
                 }
             });
         }
-        let catalog = if self
-            .cloud
-            .task_binding
-            .as_ref()
-            .is_some_and(|binding| !binding.native_models)
-            && value["legacyProviderAgentCatalogs"].is_object()
-        {
-            value["legacyProviderAgentCatalogs"][provider].clone()
+        let catalog = if let Some(binding) = &self.cloud.task_binding {
+            // An account-wide cache/newer base must never seed an existing computer.
+            if value["taskWorkspaceId"] != binding.target.workspace
+                || !value["taskAgentCatalog"].is_object()
+            {
+                return;
+            }
+            value["taskAgentCatalog"].clone()
         } else if value["providerAgentCatalogs"].is_object() {
             value["providerAgentCatalogs"][provider].clone()
         } else {
@@ -799,26 +801,16 @@ impl Pickers {
         }))
     }
     fn cloud_credential_harness(&self, harness: HarnessId) -> HarnessId {
-        if harness != HarnessId::Zuse {
-            return harness;
-        }
-        let provider = self
-            .config
-            .model
-            .as_deref()
-            .and_then(zuse_protocol::cloud_catalog::native_provider)
-            .or_else(|| {
-                self.cloud
-                    .catalog
-                    .as_ref()?
-                    .providers
-                    .iter()
-                    .find(|p| p.id == HarnessId::Zuse)
-                    .and_then(|p| zuse_protocol::cloud_catalog::native_provider(&p.default_model))
-            });
-        match provider {
-            Some("grok") => HarnessId::Grok,
-            _ => HarnessId::Codex,
+        match (
+            harness,
+            self.config
+                .model
+                .as_deref()
+                .and_then(zuse_protocol::cloud_catalog::native_provider),
+        ) {
+            (HarnessId::Zuse, Some("grok")) => HarnessId::Grok,
+            (HarnessId::Zuse, _) => HarnessId::Codex,
+            _ => harness,
         }
     }
     pub(crate) fn cloud_connection_for(&self, agent: HarnessId) -> Option<String> {

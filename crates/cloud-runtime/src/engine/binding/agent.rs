@@ -14,28 +14,6 @@ fn agent_key(harness: HarnessId) -> Option<&'static str> {
     }
 }
 
-/// The authenticated command still runs with the requested id. This only asks
-/// the platform updater to check whether a compatible CLI bundle is available.
-pub(super) fn needs_tools_refresh(boot: &CloudRuntimeBootstrap, request: &RunRequest) -> bool {
-    let (Some(harness), Some(model)) = (request.harness, request.model.as_deref()) else {
-        return false;
-    };
-    if harness == HarnessId::Zuse {
-        return false;
-    }
-    let Some(value) = boot.extra.get("managedAgentCatalogs") else {
-        return false;
-    };
-    let Ok(catalogs) = serde_json::from_value::<
-        std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels>,
-    >(value.clone()) else {
-        return false;
-    };
-    agent_key(harness)
-        .and_then(|key| catalogs.get(key))
-        .is_some_and(|catalog| catalog.resolve_model(model).is_none())
-}
-
 pub(super) fn resolve(
     boot: &CloudRuntimeBootstrap,
     request: &RunRequest,
@@ -70,14 +48,14 @@ pub(super) fn resolve(
                 "cloud_command_agent_catalog_invalid",
             )?;
         }
-        let _catalog = catalogs
+        let catalog = catalogs
             .get(selected_key)
             .ok_or_else(|| reject("cloud_command_agent_changed"))?;
         require(
             request
                 .model
                 .as_deref()
-                .is_some_and(|model| zuse_protocol::cloud_catalog::valid_model_id(model)),
+                .is_some_and(|model| catalog.resolve_model(model).is_some()),
             "cloud_command_model_changed",
         )?;
     } else {
@@ -119,51 +97,31 @@ mod tests {
         serde_json::from_value(json!({"prompt":"controlled","harness":harness,"model":model,"cwd":".","sandbox":"workspace-write"})).unwrap()
     }
     #[test]
-    fn native_executor_keeps_provider_grants_and_never_requests_cli_update() {
+    fn sealed_models_require_an_authenticated_catalog_extension_and_keep_full_ids() {
         let mut boot = boot();
-        boot.extra.get_mut("managedAgentCatalogs").unwrap()["zuse"] = serde_json::to_value(
-            zuse_protocol::cloud_catalog::native_catalog(catalog(HarnessId::Codex, "old"), "codex"),
-        )
-        .unwrap();
-        let run = request(HarnessId::Zuse, "cloud/codex/future");
-        assert_eq!(resolve(&boot, &run, |_| true).unwrap(), HarnessId::Zuse);
-        assert!(!needs_tools_refresh(&boot, &run));
-        boot.extra
-            .get_mut("managedAgentCatalogs")
+        let run = request(HarnessId::Codex, "future-provider-model");
+        assert!(resolve(&boot, &run, |_| true).is_err());
+        boot.extra.get_mut("managedAgentCatalogs").unwrap()["codex"]["models"]
+            .as_array_mut()
             .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .remove("grok");
-        assert!(
+            .push(json!({"id":"future-provider-model","label":"New"}));
+        assert_eq!(resolve(&boot, &run, |_| true).unwrap(), HarnessId::Codex);
+        assert_eq!(run.model.as_deref(), Some("future-provider-model"));
+        assert!(resolve(&boot, &run, |_| false).is_err());
+        boot.extra.get_mut("managedAgentCatalogs").unwrap()["zuse"] =
+            serde_json::to_value(zuse_protocol::cloud_catalog::native_catalog(
+                catalog(HarnessId::Codex, "future-provider-model"),
+                "codex",
+            ))
+            .unwrap();
+        assert_eq!(
             resolve(
                 &boot,
-                &request(HarnessId::Zuse, "cloud/grok/future"),
+                &request(HarnessId::Zuse, "chatgpt/future-provider-model"),
                 |_| true
             )
-            .is_err()
-        );
-    }
-    #[test]
-    fn authenticated_new_model_passes_through_to_installed_harness() {
-        let request = request(HarnessId::Codex, "future-provider-model");
-        assert_eq!(
-            resolve(&boot(), &request, |_| true).unwrap(),
-            HarnessId::Codex
-        );
-        assert_eq!(request.model.as_deref(), Some("future-provider-model"));
-        assert!(needs_tools_refresh(&boot(), &request));
-        assert!(!needs_tools_refresh(
-            &boot(),
-            &super::tests::request(HarnessId::Codex, "codex-model")
-        ));
-        assert!(resolve(&boot(), &request, |_| false).is_err());
-        assert!(
-            resolve(
-                &boot(),
-                &super::tests::request(HarnessId::Codex, "bad model"),
-                |_| true
-            )
-            .is_err()
+            .unwrap(),
+            HarnessId::Zuse
         );
     }
     #[test]

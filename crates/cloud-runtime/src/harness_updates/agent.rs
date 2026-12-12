@@ -12,16 +12,6 @@ use tokio::{io::AsyncWriteExt, sync::watch};
 use tokio_util::sync::CancellationToken;
 use zuse_protocol::{cloud::CloudRuntimeBootstrap, cloud_harness_updates::HarnessDirective};
 
-// One updater runs in each guest process. Notifications coalesce while a poll
-// or download is already running; commands never install tools themselves.
-static REFRESH: tokio::sync::Notify = tokio::sync::Notify::const_new();
-
-/// A newly selected model may need a newer CLI. Recheck signed control-plane
-/// offers now, retaining the normal download/adoption safety boundaries.
-pub fn request_refresh() {
-    REFRESH.notify_one();
-}
-
 pub const POLL_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Without a completed turn, a download waits this long after start or wake.
 pub const FIRST_TURN_GRACE: Duration = Duration::from_secs(120);
@@ -82,7 +72,6 @@ impl Updater {
                 }
                 tokio::select! {
                     _ = cancel.cancelled() => return,
-                    _ = REFRESH.notified() => break,
                     _ = tokio::time::sleep(BOUNDARY_CHECK) => {}
                 }
             }

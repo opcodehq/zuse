@@ -560,11 +560,9 @@ pub(crate) async fn source_for(
         } else {
             agent
         };
-        if !c
-            .harnesses
-            .iter()
-            .any(|h| h.agent.as_str() == agent && h.catalog.launch_model(model).is_some())
-            || !c.capabilities.sizes.iter().any(|s| s.id == size)
+        if !c.harnesses.iter().any(|h| {
+            h.agent.as_str() == agent && zuse_protocol::cloud_catalog::valid_model_id(model)
+        }) || !c.capabilities.sizes.iter().any(|s| s.id == size)
         {
             return Err(ApiError::conflict(
                 "staging_candidate_unavailable_for_agent",

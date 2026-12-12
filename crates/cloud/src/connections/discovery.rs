@@ -1,4 +1,4 @@
-//! Selected-account discovery through the production harness protocol.
+//! Operator-only selected-account discovery through the production harness protocol.
 use super::{ConnectionControl, worker::CommandDriver};
 use crate::error::ApiError;
 use std::{path::Path, sync::Arc};
@@ -117,6 +117,14 @@ impl ConnectionControl {
         driver: Arc<CommandDriver>,
     ) -> Result<CloudAgentModels, ApiError> {
         self.allowed(owner)?;
+        let schema: String = sqlx::query_scalar("SELECT current_schema()")
+            .fetch_one(&self.pool)
+            .await?;
+        if schema != "zuse_staging"
+            || std::env::var("ZUSE_DEPLOYMENT_ENVIRONMENT").as_deref() != Ok("staging")
+        {
+            return Err(ApiError::forbidden("model_discovery_staging_required"));
+        }
         if !binary.is_absolute() || !binary.is_file() {
             return Err(failed());
         }
@@ -158,229 +166,61 @@ impl ConnectionControl {
     }
 }
 
-struct SelectedClaude {
-    control: Arc<ConnectionControl>,
-    driver: Arc<CommandDriver>,
-    owner: String,
-    connection: String,
-    epoch: i64,
-    home: std::path::PathBuf,
-}
-#[async_trait::async_trait]
-impl zuse_providers::credentials::CredentialResolver for SelectedClaude {
-    async fn environment(&self) -> Result<ChildEnvironment, HarnessError> {
-        let credential = self
-            .control
-            .credential(
-                &self.owner,
-                &self.connection,
-                "claude",
-                false,
-                self.driver.as_ref(),
-            )
-            .await
-            .map_err(|_| auth_failed())?;
-        if credential.authority_epoch != self.epoch {
-            return Err(auth_failed());
-        }
-        Ok(ChildEnvironment::new(
-            "HOME",
-            Zeroizing::new(self.home.to_string_lossy().into_owned()),
-        )
-        .and(
-            "CLAUDE_CONFIG_DIR",
-            Zeroizing::new(self.home.join(".claude").to_string_lossy().into_owned()),
-        )
-        .and("DATABASE_URL", Zeroizing::new(String::new()))
-        .and("ZUSE_CLOUD_DATABASE_URL", Zeroizing::new(String::new()))
-        .and(
-            "ZUSE_CLOUD_RELEASE_DATABASE_URL",
-            Zeroizing::new(String::new()),
-        )
-        .and(
-            if credential.method == "api-key" {
-                "ANTHROPIC_API_KEY"
-            } else {
-                "CLAUDE_CODE_OAUTH_TOKEN"
-            },
-            credential.secret,
-        ))
-    }
-}
-
-// A slow CLI probe survives the HTTP request's short deadline, with at most
-// one probe per selected credential. No credential material enters this set.
-static INFLIGHT: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<CacheKey>>> =
-    std::sync::OnceLock::new();
-struct Probe(CacheKey);
-impl Drop for Probe {
-    fn drop(&mut self) {
-        INFLIGHT
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.0);
-    }
-}
-type CacheKey = (String, String, String, i64);
-type Cache = std::collections::BTreeMap<CacheKey, (std::time::Instant, Vec<zuse_protocol::Model>)>;
-static LIVE: std::sync::OnceLock<tokio::sync::Mutex<Cache>> = std::sync::OnceLock::new();
 impl ConnectionControl {
-    pub(crate) async fn live_native_models(
-        self: &Arc<Self>,
-        owner: &str,
-        connection: &str,
-        agent: &str,
-    ) -> Result<Vec<zuse_protocol::Model>, ApiError> {
-        let epoch = self.delivery_binding(owner, connection, agent).await?.1;
-        let key = (
-            owner.into(),
-            connection.into(),
-            format!("native:{agent}"),
-            epoch,
-        );
-        if let Some((_, models)) = LIVE
-            .get_or_init(Default::default)
-            .lock()
-            .await
-            .get(&key)
-            .filter(|(until, _)| *until > std::time::Instant::now())
-        {
-            return Ok(models.clone());
-        }
-        if !INFLIGHT
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key.clone())
-        {
-            return Err(failed());
-        }
-        let _probe = Probe(key.clone());
-        let script = std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "/usr/local/lib/zuse/auth-driver.py".into());
-        let driver = CommandDriver::new(&script).map_err(|_| failed())?;
-        let access = self
-            .credential(owner, connection, agent, false, &driver)
-            .await?;
-        let credential = zuse_cloud_runtime::grants::Credential {
-            method: access.method,
-            kind: access.kind,
-            secret: access.secret,
-            expires_at: access.expires_at.unwrap_or(0),
-            account_id: access.account_id,
-            plan_type: None,
-            proxy_base_url: None,
-        };
-        let mut models = zuse_cloud_runtime::native_models::discover(
-            agent,
-            &credential,
-            &std::env::var("ZUSE_CODEX_CATALOG_VERSION")
-                .unwrap_or_else(|_| zuse_protocol::cloud_catalog::CODEX_CATALOG_VERSION.into()),
-        )
-        .await
-        .map_err(|_| failed())?;
-        if self.delivery_binding(owner, connection, agent).await?.1 != epoch {
-            return Err(failed());
-        }
-        let prefix = format!("cloud/{agent}/");
-        for model in &mut models {
-            model.id = model.id.strip_prefix(&prefix).ok_or_else(failed)?.into();
-        }
-        let mut cache = LIVE.get_or_init(Default::default).lock().await;
-        cache.retain(|_, (until, _)| *until > std::time::Instant::now());
-        if cache.len() >= 512 {
-            cache.clear();
-        }
-        cache.insert(
-            key,
-            (
-                std::time::Instant::now() + std::time::Duration::from_secs(60),
-                models.clone(),
-            ),
-        );
-        Ok(models)
-    }
-    /// Caller supplies only connections already scoped to the requesting member.
-    /// Successes are short lived and partitioned by credential authority epoch.
     pub(crate) async fn live_models(
         self: &Arc<Self>,
         owner: &str,
         connection: &str,
         agent: &str,
     ) -> Result<Vec<zuse_protocol::Model>, ApiError> {
-        let epoch = self.delivery_binding(owner, connection, agent).await?.1;
-        let key = (owner.into(), connection.into(), agent.into(), epoch);
-        if let Some((_, models)) = LIVE
-            .get_or_init(Default::default)
-            .lock()
-            .await
-            .get(&key)
-            .filter(|(until, _)| *until > std::time::Instant::now())
-        {
-            return Ok(models.clone());
+        // Claude's maintained full IDs are also accepted by older CLI versions.
+        if agent == "claude" {
+            return Ok(zuse_providers::claude::catalog::static_models());
         }
-        if !INFLIGHT
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key.clone())
-        {
+        let driver = Arc::new(
+            CommandDriver::new(
+                &std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| "/usr/local/lib/zuse/auth-driver.py".into()),
+            )
+            .map_err(|_| failed())?,
+        );
+        let access = self
+            .credential(owner, connection, agent, false, driver.as_ref())
+            .await?;
+        let epoch = access.authority_epoch;
+        let models = if matches!(agent, "codex" | "grok") {
+            let access = zuse_engine::harness_models::ModelAccess::cli(
+                agent,
+                access.secret.to_string(),
+                access.method == "api-key",
+                None,
+                access.account_id.as_deref(),
+            )
+            .map_err(|_| failed())?;
+            let http = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+                .map_err(|_| failed())?;
+            zuse_engine::harness_models::discover(&http, &access, "")
+                .await
+                .map_err(|_| failed())?
+                .into_iter()
+                .map(|m| zuse_protocol::Model {
+                    id: m.id.split_once('/').unwrap().1.into(),
+                    label: m.label,
+                    description: m.description,
+                    reasoning_levels: m.reasoning_levels.unwrap_or_default(),
+                    options: vec![],
+                })
+                .collect()
+        } else {
             return Err(failed());
-        }
-        let _probe = Probe(key.clone());
-        let binary = std::env::var_os(format!("ZUSE_AUTH_{}_BINARY", agent.to_ascii_uppercase()))
-            .map(std::path::PathBuf::from)
-            .ok_or_else(failed)?;
-        if !binary.is_absolute() || !binary.is_file() {
-            return Err(failed());
-        }
-        let script = std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "/usr/local/lib/zuse/auth-driver.py".into());
-        let driver = Arc::new(CommandDriver::new(&script).map_err(|_| failed())?);
-        let models = match agent {
-            "codex" => {
-                self.discover_codex_catalog(owner, connection, &binary, driver)
-                    .await?
-                    .models
-            }
-            "claude" => {
-                let home = private_home()?;
-                let harness = zuse_providers::claude::ClaudeHarness::new()
-                    .with_executable(binary)
-                    .with_credentials(Arc::new(SelectedClaude {
-                        control: self.clone(),
-                        driver,
-                        owner: owner.into(),
-                        connection: connection.into(),
-                        epoch,
-                        home: home.path().into(),
-                    }));
-                harness
-                    .model_catalog(true)
-                    .await
-                    .map_err(|_| failed())?
-                    .models
-            }
-            _ => return Err(failed()),
         };
         if self.delivery_binding(owner, connection, agent).await?.1 != epoch {
             return Err(failed());
         }
-        let mut cache = LIVE.get_or_init(Default::default).lock().await;
-        cache.retain(|_, (until, _)| *until > std::time::Instant::now());
-        if cache.len() >= 512 {
-            cache.clear();
-        }
-        cache.insert(
-            key,
-            (
-                std::time::Instant::now() + std::time::Duration::from_secs(60),
-                models.clone(),
-            ),
-        );
         Ok(models)
     }
 }

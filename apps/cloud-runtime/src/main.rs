@@ -696,46 +696,6 @@ async fn run() -> Result<()> {
     core.sessions.set_secret_filter(secret_filter.clone());
     core.doc_host.set_secret_filter(secret_filter.clone());
     core.doc_host.disable_native_provider_import();
-    let mut native_provider_brokers = Vec::new();
-    if let Some(native) = bootstrap
-        .extra
-        .get("managedAgentCatalogs")
-        .and_then(|c| c.get("zuse"))
-    {
-        let catalog: zuse_protocol::cloud_catalog::CloudAgentModels =
-            serde_json::from_value(native.clone())?;
-        let mut native_brokers = Vec::new();
-        for provider in [
-            zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
-            zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
-        ] {
-            if bootstrap.extra["managedAgentCatalogs"]
-                .get(provider.id())
-                .is_none()
-            {
-                continue;
-            }
-            let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
-                identity.grant_recipient(&bootstrap)?,
-                provider,
-                authority.clone(),
-                updates.clone(),
-            );
-            broker.set_secret_filter(secret_filter.clone())?;
-            native_provider_brokers.push((provider, broker.clone()));
-            native_brokers.push((provider.id().into(), broker));
-        }
-        core.harness_models
-            .install_hosted(Arc::new(
-                zuse_cloud_runtime::native_models::NativeModels::new(
-                    native_brokers,
-                    catalog.models,
-                    updates.clone(),
-                ),
-            ))
-            .map_err(|_| anyhow::anyhow!("native_models_unavailable"))?;
-    }
-
     core.require_github_launcher();
     let canonical_task = bootstrap.extra.get("commandDeliveryMode")
         == Some(&serde_json::json!(zuse_protocol::cloud_task_commands::MODE))
@@ -806,13 +766,10 @@ async fn run() -> Result<()> {
                 "antigravity" => zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity,
                 _ => anyhow::bail!("runtime_agent_unsupported"),
             };
-            let broker = zuse_cloud_runtime::preparation::reuse_selected(native_provider_brokers.iter().find(|(id,_)| *id == provider), provider, || {
-                let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
-                    identity.grant_recipient(&bootstrap)?, provider, authority.clone(), updates.clone(),
-                );
-                broker.set_secret_filter(secret_filter.clone())?;
-                Ok(broker)
-            })?;
+            let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
+                identity.grant_recipient(&bootstrap)?, provider, authority.clone(), updates.clone(),
+            );
+            broker.set_secret_filter(secret_filter.clone())?;
             Some((provider, broker))
         } else { None };
         let git_recipient = identity.git_recipient(&bootstrap)?;
@@ -832,7 +789,7 @@ async fn run() -> Result<()> {
                 zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
                 zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
                 zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity] {
-                let broker = zuse_cloud_runtime::preparation::reuse_selected(native_provider_brokers.iter().find(|(id,_)| *id == provider).or(selected_broker.as_ref()), provider, || {
+                let broker = zuse_cloud_runtime::preparation::reuse_selected(selected_broker.as_ref(), provider, || {
                     let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
                         identity.grant_recipient(&bootstrap)?, provider, authority.clone(), updates.clone());
                     broker.set_secret_filter(secret_filter.clone())?;
@@ -840,6 +797,11 @@ async fn run() -> Result<()> {
                 })?;
                 early_brokers.push((provider, broker));
             }
+        }
+        if native_execution && fast_start {
+            core.harness_models.install_hosted(Arc::new(zuse_cloud_runtime::grants::ProviderBrokers::new(
+                early_brokers.iter().map(|(_, broker)| broker.clone()).collect(),
+            ))).map_err(|_| anyhow::anyhow!("native_models_unavailable"))?;
         }
         let binding_wait_cancel = cancel.child_token();
         let preparation = async {
@@ -1344,7 +1306,7 @@ async fn run() -> Result<()> {
             zuse_protocol::cloud_auth::CloudAuthProvider::Antigravity,
         ] {
         let broker = zuse_cloud_runtime::preparation::reuse_selected(
-            early_brokers.iter().find(|(id, _)| *id == provider).or_else(|| native_provider_brokers.iter().find(|(id,_)| *id == provider)).or(selected_broker.as_ref()), provider, || {
+            early_brokers.iter().find(|(id, _)| *id == provider).or(selected_broker.as_ref()), provider, || {
                 let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
                     identity.grant_recipient(&bootstrap)?, provider, authority.clone(), updates.clone(),
                 );
@@ -1438,6 +1400,10 @@ async fn run() -> Result<()> {
         }
         }
         let brokers = zuse_cloud_runtime::grants::ProviderBrokers::new(brokers);
+        if native_execution && !fast_start {
+            core.harness_models.install_hosted(Arc::new(brokers.clone()))
+                .map_err(|_| anyhow::anyhow!("native_models_unavailable"))?;
+        }
         if bootstrap.zuse_account_id.starts_with("organization:") {
             brokers.bind_usage_resume(&core);
         }

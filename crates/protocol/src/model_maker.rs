@@ -19,9 +19,9 @@ pub enum ModelMaker {
 impl ModelMaker {
     pub fn of(id: &str, label: &str) -> Self {
         match id.split('/').take(2).collect::<Vec<_>>()[..] {
-            ["local" | "cloud", "codex"] => return Self::OpenAi,
+            ["local", "codex"] => return Self::OpenAi,
             ["local", "claude"] => return Self::Claude,
-            ["local" | "cloud", "grok"] => return Self::Grok,
+            ["local", "grok"] => return Self::Grok,
             _ => {}
         }
         let text = format!("{id} {label}").to_ascii_lowercase();

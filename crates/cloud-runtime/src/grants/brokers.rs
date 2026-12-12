@@ -2,6 +2,7 @@
 use super::*;
 use zuse_protocol::HarnessId;
 
+#[derive(Clone)]
 pub struct ProviderBrokers {
     brokers: Vec<Arc<ProviderBroker>>,
 }
@@ -14,6 +15,16 @@ fn provider(harness: HarnessId) -> Option<CloudAuthProvider> {
         _ => None,
     }
 }
+fn selected_provider(harness: HarnessId, model: Option<&str>) -> Option<CloudAuthProvider> {
+    if harness == HarnessId::Zuse {
+        match model.and_then(zuse_protocol::cloud_catalog::native_provider)? {
+            "codex" => Some(CloudAuthProvider::Codex),
+            _ => Some(CloudAuthProvider::Grok),
+        }
+    } else {
+        provider(harness)
+    }
+}
 impl ProviderBrokers {
     pub fn new(brokers: Vec<Arc<ProviderBroker>>) -> Self {
         Self { brokers }
@@ -23,25 +34,12 @@ impl ProviderBrokers {
         let workspace = core.workspace.clone();
         core.sessions
             .set_usage_resume_connection(Arc::new(move |harness, source| {
-                let harness = if harness == HarnessId::Zuse {
-                    source
-                        .as_ref()
-                        .and_then(|(session, _)| workspace.chat_config(session))
-                        .and_then(|config| config.model)
-                        .as_deref()
-                        .and_then(zuse_protocol::cloud_catalog::native_provider)
-                        .map(|p| {
-                            if p == "codex" {
-                                HarnessId::Codex
-                            } else {
-                                HarnessId::Grok
-                            }
-                        })
-                        .unwrap_or(harness)
-                } else {
-                    harness
-                };
-                let broker = provider(harness)
+                let model = source
+                    .as_ref()
+                    .and_then(|(session, _)| workspace.chat_config(session))
+                    .and_then(|c| c.model);
+                let selected = selected_provider(harness, model.as_deref());
+                let broker = selected
                     .and_then(|provider| brokers.iter().find(|broker| broker.provider == provider))
                     .cloned();
                 Box::pin(async move {
@@ -91,26 +89,12 @@ impl ProviderBrokers {
     ) -> Result<()> {
         let mut needed = Vec::new();
         for id in crate::lifecycle::family(core, boot)? {
-            let harness = core.sessions.live_harness(&id).map(|h| {
-                if h == HarnessId::Zuse {
-                    core.workspace
-                        .chat_config(&id)
-                        .and_then(|c| c.model)
-                        .as_deref()
-                        .and_then(zuse_protocol::cloud_catalog::native_provider)
-                        .map(|p| {
-                            if p == "codex" {
-                                HarnessId::Codex
-                            } else {
-                                HarnessId::Grok
-                            }
-                        })
-                        .unwrap_or(h)
-                } else {
-                    h
-                }
-            });
-            if let Some(selected) = harness.and_then(provider)
+            let model = core.workspace.chat_config(&id).and_then(|c| c.model);
+            let selected = core
+                .sessions
+                .live_harness(&id)
+                .and_then(|h| selected_provider(h, model.as_deref()));
+            if let Some(selected) = selected
                 && !needed.contains(&selected)
             {
                 needed.push(selected);
@@ -125,5 +109,58 @@ impl ProviderBrokers {
             broker.resume_credential().await?;
         }
         Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl zuse_engine::harness_models::Accounts for ProviderBrokers {
+    async fn before_turn(&self) -> Result<(), zuse_engine::harness_models::Error> {
+        for broker in self.brokers.iter().filter(|b| {
+            matches!(
+                b.provider,
+                CloudAuthProvider::Codex | CloudAuthProvider::Grok
+            )
+        }) {
+            let _ = broker.resume_credential().await;
+        }
+        Ok(())
+    }
+    async fn list(
+        &self,
+    ) -> Result<Vec<zuse_engine::harness_models::Connection>, zuse_engine::harness_models::Error>
+    {
+        let mut rows = Vec::new();
+        for broker in self.brokers.iter().filter(|b| {
+            matches!(
+                b.provider,
+                CloudAuthProvider::Codex | CloudAuthProvider::Grok
+            )
+        }) {
+            if let Ok(access) = self.access(broker.provider.id()).await {
+                rows.push(access.connection());
+            }
+        }
+        Ok(rows)
+    }
+    async fn access(
+        &self,
+        id: &str,
+    ) -> Result<zuse_engine::harness_models::ModelAccess, zuse_engine::harness_models::Error> {
+        let broker = self
+            .brokers
+            .iter()
+            .find(|b| b.provider.id() == id)
+            .ok_or(zuse_engine::harness_models::Error::AccountsUnavailable)?;
+        let access = broker
+            .credential()
+            .await
+            .map_err(|_| zuse_engine::harness_models::Error::AccountsUnavailable)?;
+        zuse_engine::harness_models::ModelAccess::cli(
+            id,
+            access.secret.to_string(),
+            access.method == "api-key",
+            access.proxy_base_url.as_deref(),
+            access.account_id.as_deref(),
+        )
     }
 }

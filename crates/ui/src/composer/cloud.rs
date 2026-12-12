@@ -259,12 +259,6 @@ impl Composer {
                 config["providerId"].as_str().unwrap_or("boxd").to_owned(),
                 config["agentConnectionId"].as_str().map(str::to_owned),
                 seed,
-                config["nativeModels"] == true
-                    || config["agent"] == "zuse"
-                    || config["model"]
-                        .as_str()
-                        .and_then(zuse_protocol::cloud_catalog::native_provider)
-                        .is_some(),
                 cx,
             )
         });
@@ -1133,7 +1127,7 @@ impl Composer {
                         // admitted, so the next Send builds a new message with the
                         // corrected choices instead of retrying this one.
                         let message = code.trim_start_matches(zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX).to_owned();
-                        this.return_native_send(Some(format!("Couldn't send: {message}").into()), cx);
+                        this.return_native_send(Some(message.into()), cx);
                         this.cloud.pending_native = None;
                         this.cloud.native_take = None;
                         this.release_ready_cloud_messages(cx);

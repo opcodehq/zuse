@@ -328,6 +328,8 @@ pub struct Progress {
 pub struct RuntimeBinding {
     pub version: u32,
     pub policy_revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_catalog: Option<crate::cloud_catalog::CatalogUpdate>,
     /// Server-selected current admitted Run, never a caller-selected future turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupt_command_id: Option<String>,

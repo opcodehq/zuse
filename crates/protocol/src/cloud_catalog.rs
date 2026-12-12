@@ -2,13 +2,13 @@
 use crate::{HarnessId, Model};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudAgentCatalog {
     pub providers: Vec<CloudAgentModels>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudAgentModels {
     pub id: HarnessId,
@@ -18,49 +18,16 @@ pub struct CloudAgentModels {
 }
 
 impl CloudAgentModels {
-    /// Certification describes the image, not a provider model allowlist.
-    /// Unknown model capabilities are validated by the provider CLI. Host policy
-    /// and the installed harness binding still apply to every run.
-    pub fn launch_model(&self, id: &str) -> Option<std::borrow::Cow<'_, Model>> {
-        if let Some(model) = self.resolve_model(id) {
-            return Some(std::borrow::Cow::Borrowed(model));
-        }
-        if !matches!(
-            self.id,
-            HarnessId::Codex
-                | HarnessId::ClaudeCode
-                | HarnessId::Grok
-                | HarnessId::Antigravity
-                | HarnessId::Zuse
-        ) {
-            return None;
-        }
-        valid_model_id(id).then(|| {
-            std::borrow::Cow::Owned(Model {
-                id: id.into(),
-                label: id.into(),
-                description: None,
-                reasoning_levels: vec![],
-                options: self
-                    .models
-                    .iter()
-                    .flat_map(|model| model.options.clone())
-                    .collect(),
-            })
-        })
-    }
-
     /// Keep certified labels and defaults; append newly discovered choices.
-    pub fn merge_live(&mut self, models: Vec<Model>) {
+    pub fn merge_live(&mut self, models: Vec<Model>) -> bool {
+        let before = self.models.len();
         for mut model in models {
             if valid_model_id(&model.id) && !self.models.iter().any(|m| m.id == model.id) {
-                model.description = Some(match model.description {
-                    Some(description) => format!("New · {description}"),
-                    None => "New".into(),
-                });
+                model.description = Some("New".into());
                 self.models.push(model);
             }
         }
+        self.models.len() != before
     }
 
     pub fn resolve_model(&self, id: &str) -> Option<&Model> {
@@ -80,28 +47,30 @@ impl CloudAgentModels {
 }
 
 /// The execution harness is native, while the grant remains provider-scoped.
-/// Tested catalog metadata compatibility; unrelated to any installed CLI binary.
-/// The control plane may advance it independently when the provider gates listings.
-pub const CODEX_CATALOG_VERSION: &str = "0.177.1";
 pub const NATIVE_MODELS_CAPABILITY: &str = "rust-native-models-v1";
 pub fn native_provider(model: &str) -> Option<&'static str> {
-    let rest = model.strip_prefix("cloud/")?;
-    let (provider, id) = rest.split_once('/')?;
+    let (provider, id) = model.split_once('/')?;
     if !valid_model_id(id) {
         return None;
     }
     match provider {
-        "codex" => Some("codex"),
-        "grok" => Some("grok"),
+        "chatgpt" => Some("codex"),
+        "supergrok" => Some("grok"),
         _ => None,
     }
 }
+
 pub fn native_catalog(mut catalog: CloudAgentModels, provider: &str) -> CloudAgentModels {
     catalog.id = HarnessId::Zuse;
     catalog.name = "Zuse".into();
-    catalog.default_model = format!("cloud/{provider}/{}", catalog.default_model);
+    let prefix = if provider == "codex" {
+        "chatgpt"
+    } else {
+        "supergrok"
+    };
+    catalog.default_model = format!("{prefix}/{}", catalog.default_model);
     for model in &mut catalog.models {
-        model.id = format!("cloud/{provider}/{}", model.id);
+        model.id = format!("{prefix}/{}", model.id);
         model.options.clear();
         model.reasoning_levels = vec![
             crate::ReasoningLevel::Low,
@@ -110,6 +79,33 @@ pub fn native_catalog(mut catalog: CloudAgentModels, provider: &str) -> CloudAge
         ];
     }
     catalog
+}
+
+/// Authenticated additive policy snapshot delivered before the next command.
+pub const LIVE_CATALOG_CAPABILITY: &str = "rust-live-catalog-v1";
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CatalogUpdate {
+    pub version: u32,
+    pub policy_revision: i64,
+    pub catalogs: std::collections::BTreeMap<String, CloudAgentModels>,
+}
+impl CatalogUpdate {
+    pub fn accepts_revision(&self, revision: i64) -> bool {
+        self.version == 1 && revision > 0 && revision <= self.policy_revision
+    }
+    pub fn extends(&self, previous: &Self) -> bool {
+        (self.policy_revision > previous.policy_revision || self == previous)
+            && self.accepts_revision(previous.policy_revision)
+            && self.catalogs.len() == previous.catalogs.len()
+            && previous.catalogs.iter().all(|(key, old)| {
+                self.catalogs.get(key).is_some_and(|new| {
+                    new.id == old.id
+                        && new.default_model == old.default_model
+                        && old.models.iter().all(|m| new.models.iter().any(|n| n == m))
+                })
+            })
+    }
 }
 
 /// Model ids are passed as arguments/protocol strings, never shell text.
@@ -140,21 +136,28 @@ mod tests {
         assert_eq!(base.models[1].description.as_deref(), Some("New"));
     }
     #[test]
-    fn credits_catalog_does_not_admit_unknown_models() {
-        let mut base = catalog();
-        base.id = HarnessId::ClaudeProxy;
-        assert!(base.launch_model("old").is_some());
-        assert!(base.launch_model("future-model").is_none());
-    }
-    #[test]
-    fn launch_keeps_new_ids_and_refuses_malformed_ids() {
-        let base = catalog();
-        assert_eq!(
-            base.launch_model("future-model").unwrap().id,
-            "future-model"
-        );
+    fn updates_only_extend_the_same_installed_catalog() {
+        let before = CatalogUpdate {
+            version: 1,
+            policy_revision: 1,
+            catalogs: [("codex".into(), catalog())].into(),
+        };
+        let mut after = before.clone();
+        after.policy_revision = 2;
+        let mut new = catalog().models.remove(0);
+        new.id = "future-model".into();
+        after
+            .catalogs
+            .get_mut("codex")
+            .unwrap()
+            .merge_live(vec![new]);
+        assert!(after.extends(&before));
+        assert!(after.accepts_revision(1));
+        assert!(!before.extends(&after));
+        after.catalogs.get_mut("codex").unwrap().models.remove(0);
+        assert!(!after.extends(&before));
         for id in ["", " model", "bad\nmodel", "--flag"] {
-            assert!(base.launch_model(id).is_none());
+            assert!(!valid_model_id(id));
         }
     }
 }

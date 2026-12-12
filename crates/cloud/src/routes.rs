@@ -636,6 +636,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(workspace_rename).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/v1/cloud/workspaces/{id}/model-catalog",
+            get(task_commands::catalog),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/task-commands",
             post(task_commands::submit).layer(DefaultBodyLimit::max(256 * 1024)),
         )
@@ -1391,14 +1395,15 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
     } else {
         None
     };
-    let (provider_catalogs, legacy_provider_catalogs) = if let Some(connections) = &connections {
-        let (catalogs, legacy) = state
-            .store
-            .provider_launch_catalogs_with_legacy(&access.owner_id, connections)
-            .await?;
-        (Some(catalogs), Some(legacy))
+    let provider_catalogs = if let Some(connections) = &connections {
+        Some(
+            state
+                .store
+                .provider_launch_catalogs_for(&access.owner_id, connections)
+                .await?,
+        )
     } else {
-        (None, None)
+        None
     };
     let catalog = if let Some(catalogs) = &provider_catalogs {
         let mut providers = Vec::new();
@@ -1453,7 +1458,7 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
     };
     conditional_json_response(
         &headers,
-        &json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"legacyProviderAgentCatalogs":legacy_provider_catalogs,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"launchAttachmentLimit":launch_attachment_limit,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
+        &json!({"actor":access.actor,"scope":access.scope,"ownerId":access.owner_id,"accountEvents":state.store.events.is_some(),"projects":projects,"agentCatalog":catalog,"providerAgentCatalogs":provider_catalogs,"computerCapabilities":capabilities,"commandAdmissionVersion":command_admission_version,"launchAttachmentHoldVersion":launch_attachment_hold_version,"launchAttachmentLimit":launch_attachment_limit,"agentConnections":if connections.is_some(){json!(connection_metadata)}else{Value::Null}}),
     )
 }
 

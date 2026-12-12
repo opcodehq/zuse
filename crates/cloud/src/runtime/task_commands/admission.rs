@@ -74,6 +74,8 @@ impl RuntimeControl {
             &policy.agent,
             &policy.initial_model,
         )?;
+        policy.seal_initial_model()?;
+
         let ciphertext = self
             .master
             .seal_api(
@@ -110,30 +112,27 @@ impl RuntimeControl {
         }
         Ok((policy, revision))
     }
-    /// Re-seal the task policy with a new access mode, keeping its revision
-    /// (the runtime binds commands to the revision, not the mode).
-    async fn set_task_runtime_mode_tx(
+    /// Re-seal under the selected revision, serialized by the workspace command lock.
+    pub(super) async fn save_task_policy_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         policy: &Policy,
+        previous: i64,
         revision: i64,
-        mode: zuse_protocol::cloud::CloudRuntimeMode,
         now: i64,
     ) -> Result<(), ApiError> {
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
-        let mut updated = policy.clone();
-        updated.runtime_mode = mode;
         let ciphertext = self
             .master
             .seal_api(
                 &context(owner, id, "", "policy", &revision.to_string()),
-                &serde_json::to_string(&updated).map_err(|_| error("cloud_task_policy_invalid"))?,
+                &serde_json::to_string(policy).map_err(|_| error("cloud_task_policy_invalid"))?,
             )
             .map_err(|_| ApiError::unavailable("cloud_task_command_encryption_failed"))?;
-        let changed = sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$3,updated_at=$4 WHERE workspace_id=$1 AND owner_id=$2 AND policy_revision=$5")
-            .bind(id).bind(owner).bind(ciphertext).bind(now).bind(revision)
+        let changed = sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$3,updated_at=$4,policy_revision=$6 WHERE workspace_id=$1 AND owner_id=$2 AND policy_revision=$5")
+            .bind(id).bind(owner).bind(ciphertext).bind(now).bind(previous).bind(revision)
             .execute(&mut **tx).await?;
         if changed.rows_affected() != 1 {
             return Err(error("cloud_task_policy_changed"));
@@ -736,21 +735,20 @@ impl RuntimeControl {
             }
             let catalog = policy.catalog_for(harness)?;
             let model = catalog
-                .launch_model(
+                .resolve_model(
                     request
                         .model
                         .as_deref()
                         .ok_or_else(|| error("cloud_task_model_required"))?,
                 )
                 .ok_or_else(|| error("cloud_task_model_not_installed"))?;
-            if catalog.resolve_model(&model.id).is_some()
-                && request
-                    .reasoning
-                    .is_some_and(|r| !model.reasoning_levels.contains(&r))
+            if request
+                .reasoning
+                .is_some_and(|r| !model.reasoning_levels.contains(&r))
             {
                 return Err(error("cloud_task_model_reasoning_invalid"));
             }
-            if let Some(name) = super::invalid_model_option(&model, &request.model_options) {
+            if let Some(name) = super::invalid_model_option(model, &request.model_options) {
                 tracing::warn!(
                     agent = ?harness,
                     model = %model.id,
@@ -818,7 +816,9 @@ impl RuntimeControl {
                         .demand_runtime_update(tx, row, wire::MESSAGE_ACCESS_MODE_CAPABILITY, now)
                         .await);
                 }
-                self.set_task_runtime_mode_tx(tx, row, &policy, revision, mode, now)
+                let mut updated = policy.clone();
+                updated.runtime_mode = mode;
+                self.save_task_policy_tx(tx, row, &updated, revision, revision, now)
                     .await?;
             }
             let requested = if *harness == zuse_protocol::HarnessId::Zuse {
@@ -937,6 +937,12 @@ impl RuntimeControl {
             runtime_binding: Some(wire::RuntimeBinding {
                 version: wire::VERSION,
                 policy_revision: revision,
+                model_catalog: (revision > 1
+                    && super::super::runtime_capable(
+                        row,
+                        zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY,
+                    ))
+                .then(|| Self::catalog_update(&policy, revision)),
                 interrupt_command_id: interrupt.as_ref().map(|target| target.command_id.clone()),
                 interrupt_message_id: interrupt.as_ref().map(|target| target.message_id.clone()),
                 cwd_relative: match payload {

@@ -897,22 +897,10 @@ impl RuntimeControl {
             .map(Value::from)
             .unwrap_or(Value::Null);
         if task_commands::command_mode(&row) {
-            let (policy, _) = self.task_policy_tx(&mut tx, &row).await?;
-            if policy.catalog.id == zuse_protocol::HarnessId::Zuse {
-                response["nativeCatalogVersion"] = json!(
-                    std::env::var("ZUSE_CODEX_CATALOG_VERSION").unwrap_or_else(|_| {
-                        zuse_protocol::cloud_catalog::CODEX_CATALOG_VERSION.into()
-                    })
-                );
-            }
-            let mut catalogs = policy.catalogs.clone();
-            let initial = if policy.agent == "claude-code" {
-                "claude"
-            } else {
-                &policy.agent
-            };
-            catalogs.entry(initial.into()).or_insert(policy.catalog);
-            response["managedAgentCatalogs"] = serde_json::to_value(catalogs)
+            let (policy, revision) = self.task_policy_tx(&mut tx, &row).await?;
+            let snapshot = Self::catalog_update(&policy, revision);
+            response["commandPolicyRevision"] = json!(snapshot.policy_revision);
+            response["managedAgentCatalogs"] = serde_json::to_value(snapshot.catalogs)
                 .map_err(|_| ApiError::unavailable("cloud_task_model_catalog_missing"))?;
         }
         if let Some(intent) = intent {
@@ -971,7 +959,9 @@ impl RuntimeControl {
                 response["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
                 response["commandAdmissionVersion"] =
                     json!(zuse_protocol::cloud_task_commands::VERSION);
-                response["commandPolicyRevision"] = json!(1);
+                if response["commandPolicyRevision"].is_null() {
+                    response["commandPolicyRevision"] = json!(1);
+                }
                 // A Zapper here starts each worker thread on its own computer.
                 response["zapperThreads"] = json!(true);
             }

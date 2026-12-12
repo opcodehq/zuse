@@ -95,21 +95,19 @@ impl RuntimeControl {
             &policy.agent,
             &policy.initial_model,
         )?;
+        policy.seal_initial_model()?;
+
         let model = policy
             .catalog
-            .launch_model(&policy.initial_model)
+            .resolve_model(&policy.initial_model)
             .ok_or_else(|| error("cloud_task_model_not_installed"))?;
         if policy
-            .catalog
-            .resolve_model(&policy.initial_model)
-            .is_some()
-            && policy
-                .reasoning
-                .is_some_and(|r| !model.reasoning_levels.contains(&r))
+            .reasoning
+            .is_some_and(|r| !model.reasoning_levels.contains(&r))
         {
             return Err(error("cloud_task_model_reasoning_invalid"));
         }
-        if let Some(name) = invalid_model_option(&model, &policy.model_options) {
+        if let Some(name) = invalid_model_option(model, &policy.model_options) {
             tracing::warn!(
                 agent = %configured,
                 model = %model.id,
@@ -179,6 +177,7 @@ impl RuntimeControl {
                 runtime_binding: Some(wire::RuntimeBinding {
                     version: wire::VERSION,
                     policy_revision: 1,
+                    model_catalog: None,
                     interrupt_command_id: None,
                     interrupt_message_id: None,
                     cwd_relative: ".".into(),

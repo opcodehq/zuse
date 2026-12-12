@@ -2597,7 +2597,22 @@ impl CloudApi {
                         &["v1", "cloud", "context"],
                     )
                     .await?;
-                json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"legacyProviderAgentCatalogs":value["legacyProviderAgentCatalogs"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]})
+                let mut context = json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]});
+                if let Some(workspace) = params["workspaceId"].as_str() {
+                    let task = self
+                        .request_scoped(
+                            &token,
+                            &["v1", "cloud", "workspaces", workspace, "model-catalog"],
+                            None,
+                            organization.as_deref(),
+                            &[],
+                        )
+                        .await?;
+                    context["taskWorkspaceId"] = json!(workspace);
+                    context["taskAgentCatalog"] = task["catalog"].clone();
+                    context["taskModelCatalogRevision"] = task["policyRevision"].clone();
+                }
+                context
             }
             zuse_protocol::methods::CLOUD_CREATE => {
                 let mut params = params;
