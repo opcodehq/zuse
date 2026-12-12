@@ -175,6 +175,7 @@ pub(super) async fn exercise(
             request(
                 "steer-current",
                 w::Action::SteerNow {
+                    explicit: false,
                     queue_id: "q-steer".into(),
                     revision: 1,
                     based_on: None,
@@ -215,6 +216,7 @@ pub(super) async fn exercise(
                 request(
                     "stale-steer",
                     w::Action::SteerNow {
+                        explicit: false,
                         queue_id: "q-stale-steer".into(),
                         revision: 1,
                         based_on: Some(zuse_protocol::session_commands::CommandBasedOn {

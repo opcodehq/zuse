@@ -203,3 +203,85 @@ fn only_explicit_foreground_runs_request_wake_and_background_actions_preserve_sl
         );
     }
 }
+
+#[test]
+fn queued_row_steer_is_explicit_and_only_startup_refusals_retry_briefly() {
+    let mut p = json!({"cloudCommandId":"steer-row","chatId":"session-a","id":"q","revision":1});
+    let request = normalize(methods::STEER_QUEUED_MESSAGE_NOW, &p).unwrap();
+    assert!(matches!(
+        request.action,
+        wire::Action::SteerNow { explicit: true, .. }
+    ));
+    let mut legacy = serde_json::to_value(&request).unwrap();
+    legacy["action"].as_object_mut().unwrap().remove("explicit");
+    let legacy: wire::Request = serde_json::from_value(legacy).unwrap();
+    assert!(matches!(
+        legacy.action,
+        wire::Action::SteerNow {
+            explicit: false,
+            ..
+        }
+    ));
+    assert!(
+        serde_json::to_value(&legacy).unwrap()["action"]
+            .get("explicit")
+            .is_none()
+    );
+    p["explicit"] = json!(false);
+    assert!(matches!(
+        normalize(methods::STEER_QUEUED_MESSAGE_NOW, &p)
+            .unwrap()
+            .action,
+        wire::Action::SteerNow {
+            explicit: false,
+            ..
+        }
+    ));
+    let elapsed = std::time::Duration::from_secs;
+    assert!(retry_starting_steer(
+        &request.action,
+        Some("cloud_task_steer_turn_required"),
+        elapsed(0)
+    ));
+    assert!(retry_starting_steer(
+        &request.action,
+        Some("cloud_task_steer_turn_required"),
+        elapsed(9)
+    ));
+    assert!(!retry_starting_steer(
+        &request.action,
+        Some("cloud_task_steer_turn_required"),
+        elapsed(10)
+    ));
+    assert!(!retry_starting_steer(
+        &request.action,
+        Some("cloud_task_steer_turn_changed"),
+        elapsed(0)
+    ));
+    assert!(!retry_starting_steer(
+        &wire::Action::SendNow {
+            queue_id: "q".into(),
+            revision: 1
+        },
+        Some("cloud_task_steer_turn_required"),
+        elapsed(0)
+    ));
+}
+
+#[test]
+fn queued_steer_refusals_explain_the_next_action() {
+    for (code, fragment) in [
+        ("cloud_task_steer_turn_required", "still starting"),
+        ("cloud_task_steer_turn_changed", "turn changed"),
+        ("cloud_task_queue_author_review_required", "Edit and save"),
+        (
+            "cloud_task_active_selection_unavailable",
+            "settings are unavailable",
+        ),
+        ("cloud_task_steer_harness_changed", "different agent"),
+    ] {
+        let message = action_failure_message(code);
+        assert!(message.contains(fragment), "{code}: {message}");
+        assert!(!message.contains("not confirmed"));
+    }
+}

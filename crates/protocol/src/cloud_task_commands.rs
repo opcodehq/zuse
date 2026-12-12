@@ -277,6 +277,8 @@ pub enum Action {
     SendNow { queue_id: String, revision: i64 },
     #[serde(rename_all = "camelCase")]
     SteerNow {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        explicit: bool,
         queue_id: String,
         revision: i64,
         #[serde(default)]

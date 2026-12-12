@@ -1477,7 +1477,7 @@ impl Composer {
         self.cloud.cached.is_some()
     }
     /// Bound to a cloud task, which sends with its own saved settings.
-    pub(super) fn native_cloud_task(&self) -> bool {
+    pub(crate) fn native_cloud_task(&self) -> bool {
         self.cloud.native.is_some()
     }
     /// A cloud message whose delivery isn't confirmed keeps its request.
