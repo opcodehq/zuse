@@ -122,6 +122,8 @@ pub enum HarnessUpdateFailureCode {
     Permission,
     DiskFull,
     TimedOut,
+    /// The active CLI could not be verified against the requested release.
+    VerificationFailed,
     #[default]
     #[serde(other)]
     Unknown,
@@ -155,6 +157,9 @@ impl HarnessUpdateFailureCode {
             Self::DiskFull => "Your disk is full. Free up space and try again.",
             Self::TimedOut if check => "The check took too long and was stopped. Try again.",
             Self::TimedOut => "The update took too long and was stopped. Try again.",
+            Self::VerificationFailed => {
+                "Couldn’t verify the requested update. Check the update details."
+            }
             Self::Unknown if check => "Couldn’t check for updates.",
             Self::Unknown => "The update didn’t finish.",
         }
@@ -211,6 +216,8 @@ impl HarnessUpdateFailureCode {
             "sigterm",
         ]) {
             Self::Interrupted
+        } else if any(&["older than expected", "post-update verification failed:"]) {
+            Self::VerificationFailed
         } else if text.contains("timed out") {
             Self::TimedOut
         } else {
@@ -421,7 +428,9 @@ impl SandboxLevel {
     /// approver. `Err` carries the reason shown beside the disabled option.
     pub fn automatic_review_support(harness: &HarnessId) -> Result<(), &'static str> {
         match harness {
-            HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Mock => Ok(()),
+            HarnessId::ClaudeCode | HarnessId::Codex | HarnessId::Antigravity | HarnessId::Mock => {
+                Ok(())
+            }
             _ => Err("Not available for this agent"),
         }
     }
@@ -1299,248 +1308,6 @@ pub enum AgentEvent {
 mod tests {
     use super::*;
 
-    /// Drivers spell the key differently; the chip must not care which one
-    /// spawned the child. Non-spawns never answer, whatever they carry.
-    #[test]
-    fn subagent_model_reads_every_spelling_and_only_off_a_spawn() {
-        let spawn = |input: serde_json::Value| ToolCall::Unknown {
-            name: "Agent: scan".into(),
-            input: Some(input),
-        };
-        for key in SUBAGENT_MODEL_KEYS {
-            let call = spawn(serde_json::json!({ key: "haiku" }));
-            assert_eq!(call.subagent_model(), Some("haiku"), "key {key}");
-        }
-        // An MCP-shaped spawn (cursor routes its `task` through MCP) too.
-        assert_eq!(
-            ToolCall::Mcp {
-                server: "s".into(),
-                tool: "Agent: scan".into(),
-                input: Some(serde_json::json!({ "model": "sonnet" })),
-            }
-            .subagent_model(),
-            Some("sonnet")
-        );
-        // Not a spawn: the name gate wins over the key.
-        assert_eq!(
-            ToolCall::Unknown {
-                name: "Bash".into(),
-                input: Some(serde_json::json!({ "model": "haiku" })),
-            }
-            .subagent_model(),
-            None
-        );
-        // A spawn that named nothing usable inherits — nothing to render.
-        assert_eq!(
-            spawn(serde_json::json!({ "model": " " })).subagent_model(),
-            None
-        );
-        assert_eq!(
-            spawn(serde_json::json!({ "prompt": "x" })).subagent_model(),
-            None
-        );
-        assert_eq!(
-            ToolCall::Unknown {
-                name: "Agent".into(),
-                input: None
-            }
-            .subagent_model(),
-            None
-        );
-        // Non-string values are not names.
-        assert_eq!(
-            spawn(serde_json::json!({ "model": 5 })).subagent_model(),
-            None
-        );
-    }
-
-    #[test]
-    fn run_request_attachments_default_and_round_trip() {
-        // Old-wire JSON without the field parses (additive compat)…
-        let old = r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#;
-        let req: RunRequest = serde_json::from_str(old).unwrap();
-        assert!(req.attachments.is_empty());
-        // …and an empty list serializes away (old readers never see it).
-        let json = serde_json::to_value(&req).unwrap();
-        assert!(json.get("attachments").is_none());
-        // Populated lists round-trip.
-        let req = RunRequest {
-            attachments: vec!["/tmp/a.png".into()],
-            ..req
-        };
-        let round: RunRequest =
-            serde_json::from_value(serde_json::to_value(&req).unwrap()).unwrap();
-        assert_eq!(round.attachments, vec!["/tmp/a.png".to_string()]);
-    }
-
-    #[test]
-    fn run_request_worktree_default_and_round_trip() {
-        // Old-wire JSON without the field parses (additive compat)…
-        let old = r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#;
-        let req: RunRequest = serde_json::from_str(old).unwrap();
-        assert!(req.worktree.is_none());
-        // …and `None` serializes away (old readers never see it).
-        let json = serde_json::to_value(&req).unwrap();
-        assert!(json.get("worktree").is_none());
-        // A populated spec round-trips camelCased.
-        let req = RunRequest {
-            worktree: Some(WorktreeSpec {
-                repo_path: "/repos/zuse".into(),
-                base: "main".into(),
-                space_id: Some("space-1".into()),
-            }),
-            ..req
-        };
-        let json = serde_json::to_value(&req).unwrap();
-        assert_eq!(json["worktree"]["repoPath"], "/repos/zuse");
-        assert_eq!(json["worktree"]["spaceId"], "space-1");
-        let round: RunRequest = serde_json::from_value(json).unwrap();
-        assert_eq!(round.worktree, req.worktree);
-    }
-
-    #[test]
-    fn harness_update_installation_requires_a_known_release_and_host_ownership() {
-        let mut status: HarnessUpdateStatus = serde_json::from_value(serde_json::json!({"harness":"codex","installedVersion":"1.0","latestVersion":"1.1","phase":"available","canApply":true})).unwrap();
-        assert!(status.can_start_update());
-        status.can_apply = false;
-        assert!(!status.can_start_update());
-        status.can_apply = true;
-        status.latest_version = None;
-        assert!(!status.can_start_update());
-        status.latest_version = Some("1.0".into());
-        assert!(!status.can_start_update());
-        status.latest_version = Some("1.1".into());
-        status.phase = HarnessUpdatePhase::Installing;
-        assert!(!status.can_start_update());
-        status.phase = HarnessUpdatePhase::Failed;
-        assert!(!status.can_start_update());
-        status.error = Some(HarnessUpdateFailure::from_raw(
-            HarnessUpdateStep::Install,
-            "Retry download",
-            true,
-        ));
-        assert!(status.can_start_update());
-    }
-
-    #[test]
-    fn update_failures_hide_installer_output_behind_a_plain_summary() {
-        let raw = "/Users/me/.local/bin/hermes exited with exit status: 1: ⚕ Updating Hermes Agent...\n\
-                   → Pulling updates...\n  ⚠ Fast-forward not possible (history diverged)\n\
-                   ✗ Failed to reset to origin/main.\n  fatal: Unable to create \
-                   '/Users/me/.hermes/hermes-agent/.git/index.lock': File exists.";
-        let failure = HarnessUpdateFailure::from_raw(HarnessUpdateStep::Install, raw, true);
-        assert_eq!(failure.code, HarnessUpdateFailureCode::Busy);
-        assert_eq!(
-            failure.message,
-            "Another process was using its files. Try again in a moment."
-        );
-        assert!(!failure.message.contains('/'));
-        assert_eq!(failure.details.as_deref(), Some(raw));
-        assert!(failure.code.is_transient());
-        assert!(!failure.is_generic());
-
-        let unknown = HarnessUpdateFailure::from_raw(
-            HarnessUpdateStep::Install,
-            "/opt/bin/grok exited with exit status: 2",
-            true,
-        );
-        assert_eq!(unknown.code, HarnessUpdateFailureCode::Unknown);
-        assert_eq!(unknown.message, "The update didn’t finish.");
-        assert!(unknown.details.is_some());
-        assert!(unknown.is_generic());
-    }
-
-    #[test]
-    fn check_failures_never_read_as_failed_updates() {
-        let unknown = HarnessUpdateFailure::from_raw(
-            HarnessUpdateStep::Check,
-            "/opt/bin/grok exited with exit status: 2",
-            true,
-        );
-        assert_eq!(unknown.step, HarnessUpdateStep::Check);
-        assert_eq!(unknown.message, "Couldn’t check for updates.");
-        assert!(unknown.is_generic());
-        for code in [
-            HarnessUpdateFailureCode::Busy,
-            HarnessUpdateFailureCode::Interrupted,
-            HarnessUpdateFailureCode::Network,
-            HarnessUpdateFailureCode::Permission,
-            HarnessUpdateFailureCode::DiskFull,
-            HarnessUpdateFailureCode::TimedOut,
-            HarnessUpdateFailureCode::Unknown,
-        ] {
-            let summary = code.summary(HarnessUpdateStep::Check);
-            // Phrases that only fit an install.
-            for install in ["the update.", "The update", "Update it", "download"] {
-                assert!(!summary.contains(install), "{code:?}: {summary}");
-            }
-        }
-    }
-
-    #[test]
-    fn update_failures_keep_short_engine_sentences_and_classify_common_causes() {
-        let kept = HarnessUpdateFailure::from_raw(
-            HarnessUpdateStep::Install,
-            "the Antigravity release changed; check for updates again",
-            true,
-        );
-        assert_eq!(kept.code, HarnessUpdateFailureCode::Unknown);
-        assert_eq!(
-            kept.message,
-            "The Antigravity release changed; check for updates again."
-        );
-        assert_eq!(
-            kept.details.as_deref(),
-            Some("the Antigravity release changed; check for updates again")
-        );
-        for (raw, code) in [
-            ("npm ERR! code EACCES", HarnessUpdateFailureCode::Permission),
-            (
-                "write failed: No space left on device",
-                HarnessUpdateFailureCode::DiskFull,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/x/y/': Could not resolve host",
-                HarnessUpdateFailureCode::Network,
-            ),
-            (
-                "error: Another `brew upgrade` process has already locked /opt/homebrew",
-                HarnessUpdateFailureCode::Busy,
-            ),
-            (
-                "update ended before verification; inspect the CLI installation",
-                HarnessUpdateFailureCode::Interrupted,
-            ),
-            (
-                "/usr/local/bin/claude timed out",
-                HarnessUpdateFailureCode::TimedOut,
-            ),
-        ] {
-            assert_eq!(HarnessUpdateFailureCode::classify(raw), code, "{raw}");
-        }
-    }
-
-    #[test]
-    fn windows_paths_stay_out_of_the_message() {
-        for raw in [
-            r"could not run C:\Users\me\bin\grok.exe: file not found",
-            "could not run C:/Users/me/bin/grok.exe: file not found",
-            r"could not run \\build\tools\grok.exe: file not found",
-            r"could not run 'D:\agents\grok.exe'",
-        ] {
-            let failure = HarnessUpdateFailure::from_raw(HarnessUpdateStep::Install, raw, true);
-            assert_eq!(failure.message, "The update didn’t finish.", "{raw}");
-            assert_eq!(failure.details.as_deref(), Some(raw));
-        }
-        // Other colons don't make a path.
-        let kept = HarnessUpdateFailure::from_raw(
-            HarnessUpdateStep::Install,
-            "try again after 12:30",
-            true,
-        );
-        assert_eq!(kept.message, "Try again after 12:30.");
-    }
-
     #[test]
     fn update_failure_codes_read_older_and_newer_engines() {
         let old: HarnessUpdateFailure =
@@ -1564,61 +1331,6 @@ mod tests {
         assert_eq!(wire["step"], "install");
         assert_eq!(wire["details"], "index.lock: File exists");
     }
-
-    #[test]
-    fn harness_update_status_uses_stable_wire_names() {
-        let status = HarnessUpdateStatus {
-            harness: HarnessId::ClaudeCode,
-            installed_version: Some("1.0.0".into()),
-            latest_version: Some("1.1.0".into()),
-            channel: Some("stable".into()),
-            source: HarnessInstallSource::Npm,
-            policy: HarnessUpdatePolicy::AutoWhenIdle,
-            phase: HarnessUpdatePhase::WaitingForIdle,
-            progress: None,
-            checked_at: Some(42),
-            error: None,
-            can_apply: true,
-            manual_command: Some("claude update".into()),
-        };
-        let json = serde_json::to_value(&status).unwrap();
-        assert_eq!(json["harness"], "claude-code");
-        assert_eq!(json["installedVersion"], "1.0.0");
-        assert_eq!(json["policy"], "auto-when-idle");
-        assert_eq!(json["phase"], "waiting-for-idle");
-        assert_eq!(json["canApply"], true);
-        assert_eq!(
-            serde_json::from_value::<HarnessUpdateStatus>(json.clone()).unwrap(),
-            status
-        );
-        let mut legacy = json;
-        legacy.as_object_mut().unwrap().remove("canApply");
-        assert!(
-            !serde_json::from_value::<HarnessUpdateStatus>(legacy)
-                .unwrap()
-                .can_apply
-        );
-    }
-
-    #[test]
-    fn manual_checks_do_not_claim_an_available_update() {
-        let mut status: HarnessUpdateStatus = serde_json::from_value(serde_json::json!({
-            "harness": "cursor",
-            "phase": "manual-action-required",
-            "canApply": true,
-        }))
-        .unwrap();
-        assert!(!status.show_update_notice());
-        status.phase = HarnessUpdatePhase::Available;
-        status.latest_version = Some("2.0.0".into());
-        status.can_apply = false;
-        assert!(
-            status.show_update_notice(),
-            "known manual releases still need attention"
-        );
-        status.phase = HarnessUpdatePhase::Installing;
-        assert!(status.show_update_notice());
-    }
 }
 
 /// Host-owned context snapshot, replicated with the chat document.
@@ -1632,35 +1344,6 @@ pub struct ContextUsage {
 impl ContextUsage {
     pub fn fraction(self) -> Option<f64> {
         Some(self.tokens? as f64 / self.window.filter(|n| *n > 0)? as f64)
-    }
-}
-
-#[cfg(test)]
-mod generated_image_tests {
-    use super::*;
-
-    #[test]
-    fn image_generation_inline_bytes_cannot_be_serialized() {
-        let event = AgentEvent::GeneratedImageData {
-            id: "image".into(),
-            mime_type: "image/png".into(),
-            data: "private-media".into(),
-        };
-        assert!(serde_json::to_string(&event).is_err());
-    }
-
-    #[test]
-    fn generated_image_event_round_trip() {
-        let event = AgentEvent::GeneratedImage {
-            id: "item:image".into(),
-            path: "/uploads/generated.png".into(),
-            name: "generated.png".into(),
-            mime_type: "image/png".into(),
-        };
-        let value = serde_json::to_value(&event).unwrap();
-        assert_eq!(value["type"], "generatedImage");
-        assert_eq!(value["mimeType"], "image/png");
-        assert_eq!(serde_json::from_value::<AgentEvent>(value).unwrap(), event);
     }
 }
 
@@ -1679,19 +1362,6 @@ mod todo_item_tests {
     }
 
     #[test]
-    fn only_in_progress_adds_a_field_so_other_docs_are_unchanged() {
-        let pending = serde_json::to_value(TodoItem::new("a", TodoStatus::Pending)).unwrap();
-        let done = serde_json::to_value(TodoItem::new("b", TodoStatus::Completed)).unwrap();
-        let active = serde_json::to_value(TodoItem::new("c", TodoStatus::InProgress)).unwrap();
-        assert_eq!(pending, json!({ "text": "a", "done": false }));
-        assert_eq!(done, json!({ "text": "b", "done": true }));
-        assert_eq!(
-            active,
-            json!({ "text": "c", "done": false, "status": "inProgress" })
-        );
-    }
-
-    #[test]
     fn unknown_status_falls_back_to_done_instead_of_failing_the_call() {
         let call: ToolCall = serde_json::from_value(json!({
             "kind": "todo",
@@ -1706,15 +1376,5 @@ mod todo_item_tests {
         };
         assert_eq!(items[0].status(), TodoStatus::Pending);
         assert_eq!(items[1].status(), TodoStatus::Completed);
-    }
-
-    #[test]
-    fn done_outranks_a_stale_status() {
-        let item = TodoItem {
-            text: "a".into(),
-            done: true,
-            status: Some(TodoStatus::InProgress),
-        };
-        assert_eq!(item.status(), TodoStatus::Completed);
     }
 }

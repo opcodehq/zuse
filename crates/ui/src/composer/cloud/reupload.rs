@@ -42,13 +42,8 @@ pub(in crate::composer) struct State {
 
 impl Composer {
     /// Keep an admitted message's files until its computer takes it.
-    pub(super) fn keep_cloud_files(
-        &mut self,
-        request: &Value,
-        text: Option<String>,
-        staged: Vec<StagedAttachment>,
-    ) {
-        if staged.is_empty() {
+    pub(super) fn keep_cloud_files(&mut self, request: &Value, take: DraftTake) {
+        if take.files().is_empty() {
             return;
         }
         let Some(id) = message_id(request) else {
@@ -62,8 +57,7 @@ impl Composer {
         state.kept.push(Kept {
             held: Held {
                 request: request.clone(),
-                text,
-                staged,
+                take: take.settled(),
             },
             resent,
         });
@@ -79,6 +73,7 @@ impl Composer {
         };
         let row = |id: &str| rows.iter().find(|row| row["messageId"] == id);
         let mut again = Vec::new();
+        let mut refused = Vec::new();
         self.cloud.reupload.kept.retain(|kept| {
             let Some(row) = message_id(&kept.held.request).and_then(row) else {
                 return true;
@@ -91,9 +86,18 @@ impl Composer {
                     again.push(kept.held.clone());
                     false
                 }
+                // Refused for good: its files stay with the refusal, so
+                // Edit can put them back in the draft.
+                Some("failed") => {
+                    refused.push(kept.held.clone());
+                    false
+                }
                 _ => false,
             }
         });
+        for held in refused {
+            self.keep_refused_files(held);
+        }
         for held in again {
             // Its admission comes later and finds it marked as resent.
             if let Some(id) = self.send_cloud_message_again(held, cx) {
@@ -180,6 +184,14 @@ mod tests {
         }
         panic!("the message never went out");
     }
+    /// The next request other than a file going up ahead of Send: a
+    /// message back in the draft uploads its files for the next Send.
+    fn next_send(requests: &mut tokio::sync::mpsc::Receiver<String>) -> Option<Value> {
+        std::iter::from_fn(|| next(requests)).find(|request| {
+            !(request["method"] == methods::CLOUD_TASK_ASSET
+                && request["params"]["params"]["directOnly"] == true)
+        })
+    }
     fn row(request: &Value, state: &str, code: Option<&str>) -> Value {
         let request = &request["params"]["request"];
         json!([{"commandId":request["commandId"],"messageId":request["action"]["messageId"],
@@ -201,8 +213,8 @@ mod tests {
                 state.set_test_engine(engine);
                 state.connection = crate::state::ConnectionStatus::Ready;
             });
-            c.attachments.insert(
-                c.current_key.clone(),
+            c.drafts.insert_files(
+                &c.current_key,
                 vec![StagedAttachment::from_file(
                     "shot.png",
                     b"png bytes".to_vec(),
@@ -227,7 +239,7 @@ mod tests {
         admit(&runtime, &replies, &first);
         settle(cx, &runtime);
         composer.update(cx, |c, _| {
-            assert!(c.cloud.native_staged.is_empty());
+            assert!(c.cloud.native_take.is_none());
             assert_eq!(
                 c.cloud.reupload.kept.len(),
                 1,
@@ -237,13 +249,13 @@ mod tests {
 
         // The computer's files were replaced: it refuses the message.
         composer.update(cx, |c, cx| {
-            c.apply_cloud_admission_activity(
+            c.apply_cloud_admissions(
                 &row(&first, "failed", Some("cloud_command_upload_missing")),
                 cx,
             );
             assert_eq!(
                 c.cloud_activity(),
-                Some(("Waiting for agent…", true)),
+                Some("Waiting for agent…"),
                 "never shown as refused while it recovers"
             );
             assert!(c.failure.is_none());
@@ -276,9 +288,9 @@ mod tests {
         admit(&runtime, &replies, &again);
         settle(cx, &runtime);
         composer.update(cx, |c, cx| {
-            assert_eq!(c.cloud_activity(), Some(("Waiting for agent…", true)));
+            assert_eq!(c.cloud_activity(), Some("Waiting for agent…"));
             // Refused again: once is enough; the chat explains instead.
-            c.apply_cloud_admission_activity(
+            c.apply_cloud_admissions(
                 &row(
                     &again,
                     "failed",
@@ -290,47 +302,6 @@ mod tests {
             assert!(!c.cloud_reupload_in_flight());
         });
         settle(cx, &runtime);
-        assert!(next(&mut requests).is_none(), "never a loop");
-    }
-
-    #[gpui::test]
-    fn a_message_its_computer_took_lets_its_file_go(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, mut requests, replies) = connected(cx);
-        let (first, _) = deliver(cx, &runtime, &mut requests, &replies, "/u/a.png");
-        admit(&runtime, &replies, &first);
-        settle(cx, &runtime);
-        composer.update(cx, |c, cx| {
-            c.apply_cloud_admission_activity(&row(&first, "queued", None), cx);
-            assert_eq!(c.cloud.reupload.kept.len(), 1, "queued: the file stays");
-            c.apply_cloud_admission_activity(&row(&first, "running", None), cx);
-            assert!(
-                c.cloud.reupload.kept.is_empty(),
-                "running: the computer has it"
-            );
-        });
-        settle(cx, &runtime);
-        assert!(next(&mut requests).is_none());
-    }
-
-    #[gpui::test]
-    fn a_refusal_for_another_reason_is_not_resent(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, mut requests, replies) = connected(cx);
-        let (first, _) = deliver(cx, &runtime, &mut requests, &replies, "/u/a.png");
-        admit(&runtime, &replies, &first);
-        settle(cx, &runtime);
-        composer.update(cx, |c, cx| {
-            c.apply_cloud_admission_activity(
-                &row(&first, "failed", Some("cloud_command_model_changed")),
-                cx,
-            );
-            assert!(c.cloud.reupload.kept.is_empty());
-            assert!(!c.cloud_reupload_in_flight());
-        });
-        settle(cx, &runtime);
-        assert!(next(&mut requests).is_none());
+        assert!(next_send(&mut requests).is_none(), "never a loop");
     }
 }

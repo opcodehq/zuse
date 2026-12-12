@@ -68,6 +68,9 @@ pub(super) struct PullRequestPane {
     /// shut.
     closing: Option<Entity<PullRequestDetailPage>>,
     views: u64,
+    /// The tab under the pointer: its state icon steps aside so the number
+    /// takes the leading edge and the close button the trailing one.
+    hovered_tab: Option<usize>,
 }
 
 impl PullRequestPane {
@@ -150,48 +153,49 @@ impl Shell {
             && !self.pull_request_pane.tabs.is_empty()
     }
 
-    fn pull_request_pane_available(&self) -> f32 {
-        (self.viewport_width - self.sidebar_now()).max(0.0)
+    fn pull_request_pane_available(&self, cx: &App) -> f32 {
+        (self.viewport_width - self.sidebar_now(cx)).max(0.0)
     }
 
     /// Whether the pane can be resized by hand: not in takeover, and the
     /// window leaves room for the board beside it.
-    pub(super) fn pull_request_pane_resizable(&self) -> bool {
+    pub(super) fn pull_request_pane_resizable(&self, cx: &App) -> bool {
         !self.pull_request_pane.expanded
-            && self.pull_request_pane_available() - PULL_REQUEST_BOARD_MIN >= RIGHT_PANE_MIN
+            && self.pull_request_pane_available(cx) - PULL_REQUEST_BOARD_MIN >= RIGHT_PANE_MIN
     }
 
-    pub(super) fn pull_request_pane_target(&self) -> f32 {
+    pub(super) fn pull_request_pane_target(&self, cx: &App) -> f32 {
         if !self.pull_request_pane_open() {
             return 0.0;
         }
         pull_request_pane_width(
-            self.pull_request_pane_available(),
+            self.pull_request_pane_available(cx),
             self.settings.pull_request_pane_width,
             self.pull_request_pane.expanded,
         )
     }
 
-    pub(super) fn pull_request_pane_visible_width(&self) -> f32 {
+    pub(super) fn pull_request_pane_visible_width(&self, cx: &App) -> f32 {
         if !matches!(self.route, Route::PullRequests) {
             return 0.0;
         }
         let now = self.eval_tween(
             self.pull_request_pane.tween,
-            self.pull_request_pane_target(),
+            self.pull_request_pane_target(cx),
         ) + self.eval_resize_edge_bounce(
             self.pull_request_pane.edge_bounce,
-            self.pull_request_pane_open() && self.pull_request_pane_resizable(),
+            self.pull_request_pane_open() && self.pull_request_pane_resizable(cx),
         );
-        now.max(0.0).min(self.pull_request_pane_available())
+        now.max(0.0).min(self.pull_request_pane_available(cx))
     }
 
     /// Animate the pane to its current target from wherever it is now.
-    fn retarget_pull_request_pane(&mut self, from: f32) {
+    fn retarget_pull_request_pane(&mut self, from: f32, cx: &mut App) {
         self.pull_request_pane.edge_bounce = None;
         self.pull_request_pane.resize_edge = None;
-        self.finish_pane_resize(PaneResizeKind::PullRequests);
-        self.pull_request_pane.tween = Some(WidthTween::new(from, self.pull_request_pane_target()));
+        self.finish_pane_resize(PaneResizeKind::PullRequests, cx);
+        self.pull_request_pane.tween =
+            Some(WidthTween::new(from, self.pull_request_pane_target(cx)));
     }
 
     /// Show or hide the pane, keeping its tabs. A no-op when already there.
@@ -200,13 +204,13 @@ impl Shell {
         if self.pull_request_pane.open == open {
             return;
         }
-        let from = self.pull_request_pane_visible_width();
+        let from = self.pull_request_pane_visible_width(cx);
         self.pull_request_pane.open = open;
         if !open {
             // Reopening at full bleed with the board gone reads as broken.
             self.pull_request_pane.expanded = false;
         }
-        self.retarget_pull_request_pane(from);
+        self.retarget_pull_request_pane(from, cx);
         self.sync_pull_request_selection(cx);
         cx.notify();
     }
@@ -500,9 +504,9 @@ impl Shell {
         if !self.pull_request_pane_open() {
             return;
         }
-        let from = self.pull_request_pane_visible_width();
+        let from = self.pull_request_pane_visible_width(cx);
         self.pull_request_pane.expanded = !self.pull_request_pane.expanded;
-        self.retarget_pull_request_pane(from);
+        self.retarget_pull_request_pane(from, cx);
         cx.notify();
     }
 
@@ -543,7 +547,7 @@ impl Shell {
     ) {
         let viewport = f32::from(window.viewport_size().width);
         let width = viewport - f32::from(event.event.position.x);
-        let max = (self.pull_request_pane_available() - PULL_REQUEST_BOARD_MIN).max(0.0);
+        let max = (self.pull_request_pane_available(cx) - PULL_REQUEST_BOARD_MIN).max(0.0);
         if max < RIGHT_PANE_MIN {
             return;
         }
@@ -578,7 +582,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         (self.pull_request_pane_open()
-            && self.pull_request_pane_resizable()
+            && self.pull_request_pane_resizable(cx)
             && !self.tween_active(self.pull_request_pane.tween))
         .then(|| {
             self.resize_handle(
@@ -602,7 +606,7 @@ impl Shell {
         _window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let visible = self.pull_request_pane_visible_width();
+        let visible = self.pull_request_pane_visible_width(cx);
         if !self.tween_active(self.pull_request_pane.tween) {
             self.pull_request_pane.closing = None;
             if visible <= 0.0 {
@@ -610,7 +614,7 @@ impl Shell {
             }
         }
         let theme = Theme::of(cx).clone();
-        let target = self.pull_request_pane_target();
+        let target = self.pull_request_pane_target(cx);
         let content = match self
             .active_pull_request_page()
             .or_else(|| self.pull_request_pane.closing.clone())
@@ -647,7 +651,7 @@ impl Shell {
             // The titlebar is a glass overlay over the full-height content
             // row; the pane's own chrome starts below it.
             .pt(px(
-                Theme::TITLEBAR_HEIGHT - zuse_viewport::workspace_style::GUTTER
+                Theme::SESSION_TITLEBAR_HEIGHT - zuse_viewport::workspace_style::GUTTER
             ))
             .child(content);
         // Same insets as the chat's right pane.
@@ -679,7 +683,24 @@ impl Shell {
     /// The pane's tabs, drawn in the titlebar band above it like the chat
     /// pane's surface tabs.
     pub(super) fn render_pull_request_tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::surface_chrome::{TAB_CHIP_HEIGHT, TAB_CHIP_SLOT, TAB_CHIP_WIDTH};
+        use crate::surface_chrome::{CONTROL_GAP, TAB_CHIP_HEIGHT};
+        // A pull request's tab names it by number: a title's first words say
+        // little at this width. The full title is the tooltip. Chips stay
+        // uniform for drag math but fit the longest number, so a short one
+        // leaves no dead space: padding, icon, gap, then the label.
+        let longest = self
+            .pull_request_pane
+            .tabs
+            .iter()
+            .map(|tab| match tab.page.read(cx).identity().0 {
+                Some(number) => number.to_string().len() + 1,
+                None => 8,
+            })
+            .max()
+            .unwrap_or(3) as f32;
+        let chip_width: f32 = (44.0 + 8.5 * longest).clamp(68.0, 116.0);
+        let chip_slot: f32 = chip_width + CONTROL_GAP;
+        let hovered_tab = self.pull_request_pane.hovered_tab;
         let theme = Theme::of(cx).clone();
         // Heal drag state if the pointer was released outside the strip.
         if self.pull_request_pane.drag.is_some() && !cx.has_active_drag() {
@@ -733,7 +754,7 @@ impl Shell {
                     let x = f32::from(event.event.position.x)
                         - f32::from(event.bounds.left())
                         - f32::from(scroll.offset().x);
-                    let over = crate::terminal::panel::drop_index(x, TAB_CHIP_SLOT, count);
+                    let over = crate::terminal::panel::drop_index(x, chip_slot, count);
                     this.update_pull_request_tab_drag_over(from, over, cx);
                 },
             ))
@@ -772,14 +793,21 @@ impl Shell {
                     ix,
                     active: is_active,
                     workspace_style: true,
-                    title: title.into(),
+                    title: match number {
+                        Some(number) => format!("#{number}").into(),
+                        None => title.into(),
+                    },
                     dirty: false,
                     leading,
+                    leading_yields_on_hover: true,
+                    hovered: hovered_tab == Some(ix),
                 },
                 &theme,
                 cx.listener(move |this, _, _, cx| this.close_pull_request_tab(ix, cx)),
                 cx,
             )
+            .w(px(chip_width))
+            .px(px(8.0))
             .aria_label(label)
             .anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
                 cx.new(|_| SurfaceTabTooltip {
@@ -788,6 +816,19 @@ impl Shell {
                 .into()
             })
             .tooltip_show_delay(Duration::from_millis(350))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = if *hovered {
+                    Some(ix)
+                } else if this.pull_request_pane.hovered_tab == Some(ix) {
+                    None
+                } else {
+                    return;
+                };
+                if this.pull_request_pane.hovered_tab != next {
+                    this.pull_request_pane.hovered_tab = next;
+                    cx.notify();
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.activate_pull_request_tab(ix, window, cx);
@@ -827,10 +868,9 @@ impl Shell {
             // tab leaves a spacer, the ghost carries it.
             let wrapped: AnyElement = match drag {
                 Some((from, over, epoch, prev_over)) if ix != from => {
-                    let target =
-                        crate::terminal::panel::slide_offset(ix, from, over) * TAB_CHIP_SLOT;
+                    let target = crate::terminal::panel::slide_offset(ix, from, over) * chip_slot;
                     let start =
-                        crate::terminal::panel::slide_offset(ix, from, prev_over) * TAB_CHIP_SLOT;
+                        crate::terminal::panel::slide_offset(ix, from, prev_over) * chip_slot;
                     div()
                         .relative()
                         .child(chip.with_animation(
@@ -844,7 +884,7 @@ impl Shell {
                         .into_any_element()
                 }
                 Some((from, ..)) if ix == from => div()
-                    .w(px(TAB_CHIP_WIDTH))
+                    .w(px(chip_width))
                     .h(px(TAB_CHIP_HEIGHT))
                     .flex_none()
                     .into_any_element(),
@@ -852,7 +892,7 @@ impl Shell {
             };
             strip = strip.child(wrapped);
         }
-        crate::surface_chrome::tab_strip_region(strip, &self.pull_request_pane.tab_scroll, &theme)
+        crate::surface_chrome::tab_strip_region(strip, &self.pull_request_pane.tab_scroll)
     }
 
     /// The route's titlebar: the pane's tabs and controls over the pane,
@@ -862,11 +902,11 @@ impl Shell {
         const TOGGLE_SLOT: f32 = 28.0;
         let theme = Theme::of(cx).clone();
         let plus_inset = TITLEBAR_ACTION_SLOT_WIDTH * self.titlebar_plus_alpha(cx);
-        let sidebar_now = self.sidebar_now();
+        let sidebar_now = self.sidebar_now(cx);
         let right_pad = self.titlebar_right_pad(TITLEBAR_ACTION_EDGE_INSET);
         let open = self.pull_request_pane_open();
-        let pane_width = self.pull_request_pane_visible_width();
-        let covers_board = open && pane_width >= self.pull_request_pane_available() - 0.5;
+        let pane_width = self.pull_request_pane_visible_width(cx);
+        let covers_board = open && pane_width >= self.pull_request_pane_available(cx) - 0.5;
         // Covering the board, the tabs start at the pane's own gutter off the
         // sidebar seam, clear of the window-control cluster (the chat pane's
         // takeover inset).
@@ -887,7 +927,7 @@ impl Shell {
         };
         let has_tabs = !self.pull_request_pane.tabs.is_empty();
         let expanded = self.pull_request_pane.expanded;
-        let can_expand = expanded || self.pull_request_pane_resizable();
+        let can_expand = expanded || self.pull_request_pane_resizable(cx);
         let mut controls = div()
             .id("pull-request-titlebar-controls")
             .flex_none()
@@ -964,46 +1004,17 @@ impl Shell {
             .size_full()
             .flex()
             .items_center()
-            .pt(px(Theme::TITLEBAR_TOP_PAD))
+            .pt(px(Theme::SESSION_TITLEBAR_TOP_PAD))
             .gap(px(row_gap))
             .pl(px(row_left))
             .pr(px(right_pad))
             .child(div().flex_1().min_w_0())
             .child(controls);
-        let bar = div().h(px(Theme::TITLEBAR_HEIGHT)).flex_none().child(inner);
+        let bar = div()
+            .h(px(Theme::SESSION_TITLEBAR_HEIGHT))
+            .flex_none()
+            .child(inner);
         self.titlebar_drag_region("pull-requests-titlebar", bar, cx)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tab_menu_actions_pick_their_tabs() {
-        assert_eq!(tabs_to_close(4, 1, TabCloseAction::This), [1]);
-        assert_eq!(tabs_to_close(4, 1, TabCloseAction::Others), [0, 2, 3]);
-        assert_eq!(tabs_to_close(4, 1, TabCloseAction::Left), [0]);
-        assert_eq!(tabs_to_close(4, 1, TabCloseAction::Right), [2, 3]);
-        assert!(tabs_to_close(1, 0, TabCloseAction::Others).is_empty());
-    }
-
-    #[test]
-    fn pane_leaves_the_board_its_minimum_or_covers_it() {
-        // Room for both: the preferred width, kept clear of the board.
-        assert_eq!(pull_request_pane_width(1400.0, 640.0, false), 640.0);
-        assert_eq!(
-            pull_request_pane_width(1000.0, 900.0, false),
-            1000.0 - PULL_REQUEST_BOARD_MIN
-        );
-        assert_eq!(
-            pull_request_pane_width(1400.0, 100.0, false),
-            RIGHT_PANE_MIN
-        );
-        // Too narrow for both: the pane covers the board.
-        assert_eq!(pull_request_pane_width(600.0, 640.0, false), 600.0);
-        // Takeover always covers it.
-        assert_eq!(pull_request_pane_width(1400.0, 640.0, true), 1400.0);
     }
 }

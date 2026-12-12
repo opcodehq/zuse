@@ -26,6 +26,12 @@ impl Composer {
         let (chat_id, work) = {
             let state = self.state.read(cx);
             let chat_id = state.selected_chat.clone()?;
+            // The host's last report, not live work: the Device offline row
+            // speaks for it instead.
+            if state.chat_device_offline(&chat_id, now) {
+                self.tray.background_stops.clear();
+                return None;
+            }
             let tasks = zuse_protocol::view::background_tasks(state.session_for(&chat_id), now);
             (
                 chat_id,

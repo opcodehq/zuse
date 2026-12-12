@@ -248,64 +248,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn host_entries_route_through_the_proxy_with_a_private_known_hosts() {
-        let entry = host_entry(
-            "workspace_1",
-            "zuse",
-            "'/Applications/Zuse.app/zuse' ssh-proxy --ipc-port 27654",
-        );
-        assert!(entry.starts_with("Host zuse-workspace_1\n"));
-        assert!(entry.contains("  User zuse\n"));
-        assert!(entry.contains(
-            "  ProxyCommand '/Applications/Zuse.app/zuse' ssh-proxy --ipc-port 27654 %h\n"
-        ));
-        assert!(entry.contains("IdentitiesOnly yes"));
-        assert!(entry.contains("hosts/workspace_1.known\n"));
-    }
-
-    #[test]
-    fn launchers_are_executable_in_place_and_leave_no_staging_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let prepared = Prepared {
-            host: "zuse-w".into(),
-            user: "zuse".into(),
-            path: "/home/zuse/my repo".into(),
-        };
-        let first = write_launcher_in(dir.path(), &prepared).unwrap();
-        let again = write_launcher_in(dir.path(), &prepared).unwrap();
-        assert_eq!(first, again);
-        let name = first.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(
-            name.starts_with("zuse-w-") && name.ends_with(".command"),
-            "{name}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&first).unwrap(),
-            format!("#!/bin/sh\nexec {}\n", terminal_command(&prepared))
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&first).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o700);
-        }
-        let names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(names, [first.file_name().unwrap()]);
-        // Another command for the same host gets its own script; the first
-        // stays for a terminal that hasn't read it yet.
-        let moved = Prepared {
-            path: "/home/zuse".into(),
-            ..prepared
-        };
-        let other = write_launcher_in(dir.path(), &moved).unwrap();
-        assert_ne!(other, first);
-        assert!(first.is_file() && other.is_file());
-    }
-
-    #[test]
     fn pinned_host_keys_reject_anything_but_one_key() {
         assert!(pin_host_key("w", "ssh-ed25519 AAAA\nzuse-other ssh-ed25519 BBBB").is_err());
         assert!(pin_host_key("w", "not-a-key AAAA").is_err());

@@ -18,8 +18,6 @@
 }
 .zp-sidebar {
   padding: 8px;
-  max-height: 35vh;
-  overflow: auto;
   flex-shrink: 0;
   border-bottom: 0;
 }
@@ -74,6 +72,9 @@
 .zp-sidebar-row:focus-within .zp-sidebar-more {
   opacity: 1;
 }
+@media (hover: none), (pointer: coarse) {
+  .zp-sidebar-more { opacity: 1; }
+}
 .zp-badge {
   font-size: 10px;
   border-radius: 4px;
@@ -126,30 +127,6 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
-}
-.zp-context {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 14px;
-  border-bottom: 0;
-  gap: 8px;
-}
-.zp-context-name {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: none;
-  border: 0;
-  color: var(--text);
-  cursor: pointer;
-  font-size: 12px;
-  min-width: 0;
-}
-.zp-context-name strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .zp-inspector {
   display: flex;
@@ -540,9 +517,6 @@
     flex-basis: 380px;
     max-width: 50%;
   }
-  .zp-context-name > .zp-muted {
-    display: none;
-  }
 }
 @media (max-width: 800px) {
   .zp-page {
@@ -569,9 +543,6 @@
   }
   .zp-form-grid {
     grid-template-columns: 1fr;
-  }
-  .zp-sidebar {
-    max-height: 40vh;
   }
 }
 .zp-message-sender {
@@ -656,9 +627,6 @@
 .zp-inspector-body { padding: 4px 18px 24px; }
 .zp-tabs { padding: 0 12px 12px; }
 .zp-tabs button[aria-current] { background: var(--wash); }
-.zp-context { height: 40px; padding: 0 12px; flex: none; }
-.zp-context .btn { background: transparent; color: var(--text-muted); }
-.zp-context-name strong { font-weight: 500; }
 .zp-purpose { color: var(--text-muted); margin: 12px 0; font-size: 12px; }
 .zp-stats { margin: 16px 0 20px; gap: 20px; }
 .zp-stats > button { cursor: pointer; border-radius: 5px; }
@@ -749,12 +717,6 @@
 .zp-overview-status[data-status="active"] i { background: var(--success); }
 .zp-overview-status[data-status="paused"] i { background: var(--warning); }
 /* Open decisions on the Overview: plain rows that open the answer form. */
-.zp-decisions > button { display: flex; width: 100%; gap: 8px; align-items: center; border: 0; background: transparent; color: var(--text); padding: 7px 4px; text-align: left; cursor: pointer; border-radius: 6px; }
-.zp-decisions > button:hover { background: var(--wash); }
-.zp-decisions > button > svg { color: var(--text-muted); }
-.zp-decisions > button > div { flex: 1; min-width: 0; }
-.zp-decisions strong { font-size: 12px; font-weight: 400; }
-.zp-decisions > button > span:last-child { font-size: 11px; color: var(--text-muted); }
 .zp-count { color: var(--text-faint); font-weight: 400; margin-left: 4px; }
 .zp-repository-chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .zp-repository-chips > span { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px; font-size: 11px; color: var(--text-muted); background: var(--wash); }
@@ -799,7 +761,7 @@
 .zp-delete-scope { font-size: var(--text-sm); color: var(--text-muted); }
 .zp-delete-scope p { margin: 0 0 6px; }
 .zp-delete-scope ul { margin: 0; padding-left: 18px; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text); }
-@media (max-width: 520px) { .zp-tree-more { opacity: 1; } }
+@media (max-width: 520px), (hover: none), (pointer: coarse) { .zp-tree-more { opacity: 1; } }
 
 .zp-tree-conflict { color: var(--warning); }
 .zp-file-role { flex-shrink: 0; font-size: var(--text-xs); color: var(--text-muted); }
@@ -813,3 +775,31 @@
 .zp-thread-mark[data-tone="needsYou"] { color: var(--issue-needs-you); }
 .zp-thread-mark[data-tone="blocked"] { color: var(--issue-blocked); }
 .zp-thread-mark[data-tone="done"] { color: var(--issue-done); }
+
+/* Overview sections: a grey header bar with title, count and a chevron that folds the rows. */
+.zp-ov { display: flex; flex-direction: column; gap: 14px; }
+.zp-ov-section { display: flex; flex-direction: column; gap: 2px; }
+.zp-ov-header { display: flex; align-items: center; height: 32px; padding-right: 6px; border-radius: 7px; background: var(--wash); }
+.zp-ov-toggle { flex: 1; display: flex; align-items: center; gap: 7px; height: 100%; padding: 0 10px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+.zp-ov-count { color: var(--text-faint); }
+.zp-ov-toggle [data-icon] { color: var(--text-faint); }
+.zp-ov-action { border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 12px; padding: 3px 6px; border-radius: 6px; cursor: pointer; }
+.zp-ov-action:hover { background: var(--wash); color: var(--text); }
+.zp-ov-rows { display: flex; flex-direction: column; gap: 2px; }
+.zp-ov-needs, .zp-ov-thread, .zp-ov-file { display: flex; width: 100%; gap: 10px; align-items: center; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; padding: 7px 10px; border-radius: 6px; cursor: pointer; }
+.zp-ov-needs { align-items: flex-start; }
+.zp-ov-needs:hover, .zp-ov-thread:hover, .zp-ov-file:hover { background: var(--wash); }
+.zp-ov-glyph { flex: none; display: flex; padding-top: 2px; color: var(--issue-needs-you); }
+.zp-ov-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.zp-ov-lines strong { font-weight: 400; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zp-ov-lines small, .zp-ov-side small, .zp-ov-thread small, .zp-ov-file small { font-size: 11.5px; color: var(--text-muted); }
+.zp-ov-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; padding-top: 2px; }
+.zp-ov-side small, .zp-ov-file small { color: var(--text-faint); }
+.zp-ov-priority { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
+.zp-ov-priority i { width: 2.5px; border-radius: 1px; background: var(--card-border); }
+.zp-ov-priority i:nth-child(1) { height: 4px; } .zp-ov-priority i:nth-child(2) { height: 7px; } .zp-ov-priority i:nth-child(3) { height: 10px; }
+.zp-ov-priority i[data-on] { background: var(--text-muted); }
+.zp-ov-thread-title, .zp-ov-file small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zp-ov-file > span:not([data-icon]) { flex: none; }
+.zp-ov-file [data-icon] { color: var(--text-muted); }
+.zp-ov .zp-issue-list { gap: 2px; }

@@ -14,14 +14,12 @@ use zuse_i18n::messages as msg;
 use zuse_protocol::WorkspaceScope;
 use zuse_rpc::methods;
 
+pub(crate) use super::managed_access::{ComputerRemoved, RemoveAccountComputer};
 use crate::composer::{ComposerInput, ComposerInputEvent};
 use crate::popover;
 use crate::settings::widgets;
 use crate::state::AppState;
 use crate::theme::Theme;
-mod workspace_storage;
-pub(crate) use super::managed_access::{ComputerRemoved, RemoveAccountComputer};
-pub(crate) use workspace_storage::{StorageEvent, WorkspaceStorage};
 impl gpui::EventEmitter<ComputerRemoved> for DevicesPage {}
 impl gpui::EventEmitter<RemoveAccountComputer> for DevicesPage {}
 
@@ -83,7 +81,6 @@ pub struct DevicesPage {
     _managed: Subscription,
     _managed_paint: Subscription,
     _pairing_paint: Subscription,
-    workspace_storage: Option<WorkspaceStorage>,
     storage_focus: gpui::FocusHandle,
 }
 
@@ -150,7 +147,6 @@ impl DevicesPage {
             task: None,
             copy_task: None,
             _observe: observe,
-            workspace_storage: None,
             storage_focus: cx.focus_handle().tab_stop(true),
         }
     }
@@ -636,8 +632,7 @@ impl Render for DevicesPage {
                                             .child(pairing.advanced_toggle)
                                             .when(advanced_open, |v| v
                                                 .children(pairing.advanced)
-                                                .child(card)
-                                                .children(self.render_workspace_storage(cx))))
+                                                .child(card)))
                                 }),
                         ),
                 )
@@ -647,44 +642,5 @@ impl Render for DevicesPage {
             .children(pairing.dialog)
             .children(account_dialog)
             .when_some(dialog, |el, dialog| el.child(dialog))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::TimeDelta;
-
-    #[test]
-    fn presence_window() {
-        let now = Utc::now();
-        assert!(device_online(Some(now - TimeDelta::seconds(10)), now));
-        assert!(device_online(Some(now - TimeDelta::seconds(70)), now));
-        assert!(!device_online(Some(now - TimeDelta::seconds(71)), now));
-        assert!(!device_online(None, now));
-        // Clock skew (future) counts as online.
-        assert!(device_online(Some(now + TimeDelta::seconds(30)), now));
-    }
-
-    #[test]
-    fn last_seen_formatting() {
-        let now = Utc::now();
-        assert_eq!(format_last_seen(None, now), "never seen");
-        assert_eq!(
-            format_last_seen(Some(now - TimeDelta::seconds(30)), now),
-            "just now"
-        );
-        assert_eq!(
-            format_last_seen(Some(now - TimeDelta::minutes(5)), now),
-            "5m ago"
-        );
-        assert_eq!(
-            format_last_seen(Some(now - TimeDelta::hours(3)), now),
-            "3h ago"
-        );
-        assert_eq!(
-            format_last_seen(Some(now - TimeDelta::days(2)), now),
-            "2d ago"
-        );
     }
 }

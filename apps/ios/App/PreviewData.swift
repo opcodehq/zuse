@@ -5,7 +5,7 @@
   extension WorkspaceModel {
     static func previewModelCatalog() throws -> [ModelProvider] {
       let json =
-        #"{"providers":{"Preview":{"displayName":"OpenAI · sample","defaultModelId":"sample-balanced","models":[{"id":"sample-balanced","label":"GPT-4.1","optionDescriptors":[{"id":"reasoning","kind":"select","defaultId":"medium","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High"},{"id":"max","label":"Max"}]}]},{"id":"sample-fast","label":"GPT-4.1 mini"},{"id":"sample-reasoning","label":"o3"},{"id":"sample-code","label":"o4-mini"}]},"sample-anthropic":{"displayName":"Anthropic · sample","models":[{"id":"sample-sonnet","label":"Claude Sonnet 4"},{"id":"sample-opus","label":"Claude Opus 4"}]},"sample-google":{"displayName":"Google · sample","models":[{"id":"sample-pro","label":"Gemini 2.5 Pro"},{"id":"sample-flash","label":"Gemini 2.5 Flash"}]}}}"#
+        #"{"providers":{"Preview":{"displayName":"OpenAI · sample","defaultModelId":"sample-balanced","models":[{"id":"sample-balanced","label":"GPT-6.1 Sol","optionDescriptors":[{"id":"reasoning","kind":"select","defaultId":"medium","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium"},{"id":"high","label":"High"},{"id":"max","label":"Max"}]}]},{"id":"sample-fast","label":"GPT-6.1 mini"},{"id":"sample-reasoning","label":"o3"},{"id":"sample-code","label":"o4-mini"}]},"sample-anthropic":{"displayName":"Anthropic · sample","models":[{"id":"sample-sonnet","label":"Claude Sonnet 4"},{"id":"sample-opus","label":"Claude Opus 4"}]},"sample-google":{"displayName":"Google · sample","models":[{"id":"sample-pro","label":"Gemini 2.5 Pro"},{"id":"sample-flash","label":"Gemini 2.5 Flash"}]}}}"#
       return try ModelProvider.parse(JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)))
     }
     func choosePreviewModel(_ model: String) {
@@ -17,13 +17,15 @@
         id: current.id, projectId: current.projectId, title: current.title,
         providerId: (try? Self.previewModelCatalog().first {
           $0.models.contains { $0.id == model }
-        }?.id) ?? current.providerId, model: model, worktreeId: current.worktreeId)
+        }?.id) ?? current.providerId, model: model, worktreeId: current.worktreeId,
+        threadId: current.threadId)
       selectedSession = updated
       if let index = sessions.firstIndex(where: { $0.id == current.id }) {
         sessions[index] = updated
       }
     }
     func loadPreview(selected: SessionRow? = nil) throws {
+      if let old = selectedSession, selected != nil { keepSessionPage(old.id) }
       let session =
         selected
         ?? SessionRow(
@@ -57,26 +59,38 @@
             id: "preview-\(index + 6)", projectId: "preview-project", title: title,
             providerId: "Preview", model: "sample-balanced", worktreeId: nil)
         }
+        if ProcessInfo.processInfo.arguments.contains("--panes-preview") {
+          // The first chat has two more sessions.
+          focused?.addedSessions = [
+            ("preview-session", "Dark mode for pricing"), ("preview-new-session", "New chat"),
+          ].map { id, title in
+            SessionRow(
+              id: id, projectId: "preview-project", title: title, providerId: "Preview",
+              model: "sample-balanced", worktreeId: nil, threadId: "preview-0")
+          }
+        }
         archivedSessions = [
           SessionRow(
             id: "preview-archived", projectId: "preview-project", title: "Try the old sidebar",
             providerId: "Preview", model: "sample-balanced", worktreeId: nil)
         ]
       }
-      projects = [ProjectRow(id: "preview-project", name: "Zuse · Preview")]
+      projects = [ProjectRow(id: "preview-project", name: "Atlas")]
       if ProcessInfo.processInfo.arguments.contains("--home-preview") {
         // Two checkouts named "zuse" from different owners (so both read `owner/repo`), and a
         // website whose Zuse Cloud chats join its section.
+        let store = ProcessInfo.processInfo.arguments.contains("--store-preview")
+        let sample = Self.previewOwner
         projects = [
           ProjectRow(
-            id: "preview-project", name: "zuse", repositoryId: "commit:5e1f0c2a",
-            remoteRepository: "github.com/swarajbachu/zuse"),
+            id: "preview-project", name: store ? "atlas" : "zuse", repositoryId: "commit:5e1f0c2a",
+            remoteRepository: "github.com/\(sample)/\(store ? "atlas" : "zuse")"),
           ProjectRow(
             id: "preview-website", name: "website", repositoryId: "commit:9b7d41e3",
-            remoteRepository: "github.com/opcodehq/website"),
+            remoteRepository: "github.com/\(sample)/website"),
           ProjectRow(
-            id: "preview-fork", name: "zuse", repositoryId: "commit:a83c77d0",
-            remoteRepository: "github.com/opcodehq/zuse"),
+            id: "preview-fork", name: store ? "mobile" : "zuse", repositoryId: "commit:a83c77d0",
+            remoteRepository: "github.com/\(sample)\(store ? "/mobile" : "-fork/zuse")"),
         ]
         sessions += [
           SessionRow(
@@ -103,6 +117,8 @@
       let arguments = ProcessInfo.processInfo.arguments
       // Long transcripts use the legacy record shape, which older hosts still send.
       let count = arguments.contains("--large-transcript") ? 10_000 : 0
+      // Replies many screens tall, among questions of a line.
+      let tall = arguments.contains("--tall-replies")
       var messages: [JSONValue] = (0..<count).map { index in
         let user = index % 3 == 0
         let text =
@@ -125,7 +141,11 @@
         return .object([
           "id": .string("preview-\(index)"), "sessionId": .string(session.id),
           "role": .string(user ? "user" : "assistant"),
-          "content": .object(["_tag": .string(user ? "user" : "assistant"), "text": .string(text)]),
+          "content": .object([
+            "_tag": .string(user ? "user" : "assistant"),
+            "text": .string(
+              tall && !user ? Array(repeating: text, count: 8).joined(separator: "\n\n") : text),
+          ]),
           "createdAt": .string("2026-10-18T00:00:00Z"),
         ])
       }
@@ -181,7 +201,13 @@
         let running = arguments.contains("--running-preview") || streaming
         var fold = CanonicalTranscript()
         try fold.apply(
-          .object(["reset": .array(PreviewConversation.entries(running: running))]))
+          .object([
+            "reset": .array(
+              selected?.threadId == nil
+                ? PreviewConversation.entries(running: running)
+                : session.id == "preview-session"
+                  ? PreviewConversation.cloudEntries(finished: true) : [])
+          ]))
         transcript = Transcript()
         transcript.replaceCanonical(
           fold.messages(sessionID: session.id), interactions: fold.interactions)
@@ -253,6 +279,58 @@
           connectionState = "Connecting…"
         }
       }
+      // `--cloud-startup-preview=<waiting|machine|agent|slow|failed|working|done|waking|
+      // loading>`: a cloud chat that was just created and is coming up, stuck or failed; at work;
+      // finished; waking with its conversation saved here, or without it.
+      if let stage = arguments.first(where: { $0.hasPrefix("--cloud-startup-preview=") })?
+        .dropFirst(24)
+      {
+        let launch: [Substring: (phase: String, seconds: Double)] = [
+          "waiting": ("allocating", 2), "machine": ("booting", 6),
+          "agent": ("syncing-repository", 14),
+          "slow": ("booting", 58), "failed": ("failed", 40),
+        ]
+        projects = [ProjectRow(id: session.projectId, name: "acme/web")]
+        selectedSession = SessionRow(
+          id: session.id, projectId: session.projectId,
+          title: launch[stage] == nil ? "Dark mode for pricing" : "New chat",
+          providerId: session.providerId, model: session.model, worktreeId: nil)
+        transcript = Transcript()
+        switch stage {
+        case _ where launch[stage] != nil:
+          previewLaunch(PreviewConversation.cloudPrompt, sessionID: session.id)
+          let (phase, seconds) = launch[stage] ?? ("booting", 0)
+          previewCloudStartup = .launching(
+            CloudStartupProgress(
+              workspace: .object([
+                "startupPhase": .string(phase == "failed" ? "booting" : phase),
+                "allocationRecovery": phase == "failed"
+                  ? .object([
+                    "state": .string("rejected"), "operationId": .string("op"),
+                    "retryAvailable": .bool(true),
+                  ]) : .null,
+              ]), repository: "acme/web",
+              agent: "Codex"), since: Date(timeIntervalSinceNow: -seconds))
+        case "loading":
+          previewCloudStartup = .waking
+          connectionState = "Synchronizing…"
+        default:
+          var fold = CanonicalTranscript()
+          let working = stage == "working"
+          try fold.apply(
+            .object(["reset": .array(PreviewConversation.cloudEntries(finished: !working))]))
+          transcript.replaceCanonical(
+            fold.messages(sessionID: session.id), interactions: fold.interactions)
+          if working {
+            transcript.applyCanonicalRuntime(
+              .object([
+                "chatId": .string(session.id), "status": .string("working"),
+                "updatedAt": .string(Date().formatted(.iso8601)),
+              ]), sessionID: session.id)
+          }
+          previewCloudStartup = stage == "waking" ? .waking : nil
+        }
+      }
       if ProcessInfo.processInfo.arguments.contains("--model-picker-preview") {
         draft = "Review the changes"
       }
@@ -291,7 +369,10 @@
 
     /// `--home-preview`'s Zuse Cloud chats: two on the website the computer has checked out (so
     /// they share its section), one archived, and one on a repository only Zuse Cloud has.
+    /// An owner nobody on GitHub has, so samples show no one's picture.
+    private static let previewOwner = "atlas-sample-workspace"
     static func previewHomeCloudChats() -> [CloudChat] {
+      let sample = previewOwner
       let rows = [
         previewWorkspace(
           "home-1", project: "proj_site", title: "Ship the pricing page", branch: "pricing",
@@ -308,12 +389,12 @@
       ]
       let projects = try? JSONValue.array([
         .object([
-          "projectId": .string("proj_site"), "displayName": .string("opcodehq/website"),
-          "repositoryIdentity": .string("github.com/opcodehq/website"),
+          "projectId": .string("proj_site"), "displayName": .string("\(sample)/website"),
+          "repositoryIdentity": .string("github.com/\(sample)/website"),
         ]),
         .object([
-          "projectId": .string("proj_api"), "displayName": .string("swarajbachu/api"),
-          "repositoryIdentity": .string("github.com/swarajbachu/api"),
+          "projectId": .string("proj_api"), "displayName": .string("\(sample)/api"),
+          "repositoryIdentity": .string("github.com/\(sample)/api"),
         ]),
       ]).decode([CloudProject].self)
       return (try? CloudClient.chats(rows, projects: projects, scope: .all)) ?? []

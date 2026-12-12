@@ -306,7 +306,7 @@ fn read_states(profile: &Path) -> Vec<(PathBuf, State)> {
 
 /// Where chats' folders go: `ZUSE_CLOUD_SYNC_ROOT` when set, otherwise
 /// `~/zuse/cloud`.
-fn folders_root() -> Result<PathBuf> {
+pub(crate) fn folders_root() -> Result<PathBuf> {
     if let Some(root) = std::env::var_os("ZUSE_CLOUD_SYNC_ROOT").map(PathBuf::from)
         && root.is_absolute()
     {
@@ -340,7 +340,12 @@ fn segment_name(value: &str) -> String {
 /// The folder for a chat of `repository` (`host/owner/repo`) under `root`:
 /// `<owner>-<repo>/<the chat id's last 8 letters and digits>`, with a number
 /// added when something else is already there.
-fn folder_for(root: &Path, repository: &str, chat: &str, taken: &dyn Fn(&Path) -> bool) -> PathBuf {
+pub(crate) fn folder_for(
+    root: &Path,
+    repository: &str,
+    chat: &str,
+    taken: &dyn Fn(&Path) -> bool,
+) -> PathBuf {
     let mut parts = repository.rsplit('/');
     let repo = parts.next().unwrap_or("repository");
     let owner = parts.next();
@@ -387,69 +392,6 @@ pub(crate) fn synced_path(
                 .is_some_and(|checkpoint| repo::holds(&state.path, checkpoint)))
         .then_some(state.path)
     })
-}
-
-/// Make `path` a folder synced to a chat (tests of the connector's report).
-/// The returned closure moves it onto a branch, as a user would.
-#[cfg(test)]
-pub(crate) fn record_synced_for_test(
-    profile: &Path,
-    account: &str,
-    workspace: &str,
-    chat: &str,
-    path: &Path,
-) -> impl Fn() {
-    let run = |args: &[&str]| {
-        let mut command = std::process::Command::new("git");
-        for name in repo::REPOSITORY_VARIABLES {
-            command.env_remove(name);
-        }
-        assert!(
-            command
-                .arg("-C")
-                .arg(path)
-                .args(args)
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@example.com")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@example.com")
-                .status()
-                .unwrap()
-                .success()
-        );
-    };
-    run(&["init", "-q"]);
-    run(&["commit", "-q", "--allow-empty", "-m", "base"]);
-    run(&["checkout", "-q", "--detach"]);
-    let checkpoint = repo::head(path).unwrap();
-    let mut state = State::folder(
-        account,
-        workspace,
-        chat,
-        path.to_owned(),
-        "github.com/example/repo",
-        None,
-        None,
-    );
-    state.head = Some(checkpoint.clone());
-    state.checkpoint = Some(checkpoint);
-    write_state(&state_file(profile, path), &state).unwrap();
-    let path = path.to_owned();
-    move || {
-        let mut command = std::process::Command::new("git");
-        for name in repo::REPOSITORY_VARIABLES {
-            command.env_remove(name);
-        }
-        assert!(
-            command
-                .arg("-C")
-                .arg(&path)
-                .args(["switch", "-q", "-c", "elsewhere"])
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
 }
 
 /// Who reports a chat's synced folder to the cloud (the computer connector).
@@ -1527,10 +1469,11 @@ async fn cycle(
 
 /// The connected repository a cloud workspace was started from, as
 /// `host/owner/repo` (lowercase), and its clone URL when Cloud knows one.
-async fn repository(
+pub(crate) async fn repository(
     api: &CloudApi,
     auth: &Auth,
     account: &str,
+    organization: Option<&str>,
     row: &Value,
 ) -> Result<(String, Option<String>)> {
     let token = auth
@@ -1538,11 +1481,11 @@ async fn repository(
         .await
         .map_err(|_| anyhow::anyhow!("Sign in to sync this chat."))?;
     ensure!(
-        authorized(auth, account),
+        auth.user_id().as_deref() == Some(account) && auth.state().org_id() == organization,
         "The account changed. Select the chat again."
     );
     let catalog = api
-        .request(&token, &["v1", "cloud", "context"], None)
+        .request_scoped(&token, &["v1", "cloud", "context"], None, organization, &[])
         .await?;
     let project = catalog["projects"]
         .as_array()
@@ -1560,7 +1503,7 @@ async fn repository(
 }
 
 /// One spelling for a repository: lowercase `host/owner/repo`.
-fn normalize(identity: &str) -> String {
+pub(crate) fn normalize(identity: &str) -> String {
     let mut value = identity.trim().to_ascii_lowercase();
     for scheme in ["https://", "http://", "ssh://", "git://"] {
         if let Some(rest) = value.strip_prefix(scheme) {
@@ -1725,7 +1668,7 @@ pub async fn handle(auth: Auth, method: &str, params: Value) -> Result<Value> {
         row.rpc_protocol.as_deref() == Some("zuse-rpc-v1"),
         "Update this cloud computer before syncing its files."
     );
-    let (repository, url) = repository(&api, &auth, &account, &value).await?;
+    let (repository, url) = repository(&api, &auth, &account, None, &value).await?;
     // The user's clone of the repository lends its objects to the chat's
     // folder; it is checked again when the folder is made.
     let source = params["sourcePath"]

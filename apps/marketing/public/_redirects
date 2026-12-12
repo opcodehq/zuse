@@ -1,0 +1,9 @@
+# The /docs pages moved to docs.zuse.sh; these match the previous site's redirects.
+/docs/repository-settings https://docs.zuse.sh/projects/repository-settings 308
+/docs/schemas https://docs.zuse.sh/reference/schemas 308
+/docs/scripts https://docs.zuse.sh/projects/scripts 308
+/docs/settings https://docs.zuse.sh/reference/settings 308
+/docs/worktree-includes https://docs.zuse.sh/projects/file-includes 308
+/docs/zuse-skill https://docs.zuse.sh/reference/bundled-skill 308
+/docs https://docs.zuse.sh/ 308
+/docs/* https://docs.zuse.sh/:splat 308

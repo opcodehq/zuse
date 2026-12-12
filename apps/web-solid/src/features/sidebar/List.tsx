@@ -1,21 +1,23 @@
 // The virtualized session list: Pinned, custom sections, then project, device or flat rows.
 // Every item has an exact height from the model, so nothing is measured.
+import { CloudActivityRow } from "./CloudActivityRow";
 import { state } from "@/core/store";
-import { view } from "@/core/view";
+import { sidebarVisible, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { createVirtualizer, defaultRangeExtractor } from "@/ui/virtualizer";
 import { ContextMenu } from "@kobalte/core/context-menu";
 import { type JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onCleanup, onSettled, Show, Switch, untrack } from "solid-js";
 import { newChat } from "./actions";
 import { dropHandlers } from "./drag";
 import { EntriesMenu, MenuEntries, projectEntries, sectionEntries } from "./menus";
-import { type Item, layout, projectRemotes, representative, shelfLabel, spaceName } from "./model";
+import { type Item, layout, setSettledLimit, projectRemotes, representative, shelfLabel, spaceName } from "./model";
 import { nextActivityWake } from "./activity";
-import { dragging, query } from "./overlay";
+import { dragging, query, renaming } from "./overlay";
 import { changeSection } from "./pins";
 import { option, setOption, toggleCollapsed, toggleShelf } from "./prefs";
-import { ProjectAvatar, Row } from "./Row";
+import { CloudRow, ProjectAvatar, Row } from "./Row";
+import { RowHover } from "./RowHover";
 import { now, refreshClock } from "./util";
 
 type ItemOf<K extends Item["kind"]> = Extract<Item, { kind: K }>;
@@ -224,12 +226,15 @@ function ItemView(props: { item: Item; search: boolean }) {
   return (
     <div style={{ "padding-top": `${props.item.top}px`, height: `${props.item.size}px` }}>
       <Switch>
+        <Match when={props.item.kind === "cloud" && props.item}>{item => <CloudActivityRow entry={item().entry} height={item().size - item().top} />}</Match>
+        <Match when={props.item.kind === "more"}><button type="button" class="sb-head-toggle sb-focus" onClick={() => setSettledLimit(value => value + 25)}>Show more</button></Match>
         <Match when={props.item.kind === "row" && props.item}>{(item) => <Row item={item()} search={props.search} />}</Match>
         <Match when={props.item.kind === "group" && props.item}>{(item) => <GroupHeader item={item()} />}</Match>
         <Match when={props.item.kind === "section" && props.item}>{(item) => <SectionHeader item={item()} />}</Match>
         <Match when={props.item.kind === "shelf" && props.item}>{(item) => <ShelfHeader item={item()} />}</Match>
         <Match when={props.item.kind === "pinned" && props.item}>{(item) => <PinnedHeader item={item()} />}</Match>
         <Match when={props.item.kind === "note" && props.item}>{(item) => <Note item={item()} />}</Match>
+        <Match when={props.item.kind === "cloudThread" && props.item}>{(item) => <CloudRow item={item()} />}</Match>
       </Switch>
     </div>
   );
@@ -239,13 +244,12 @@ const PADDING_START = 4;
 const PADDING_END = 16;
 const LIST_PADDING = PADDING_START + PADDING_END;
 
-export function List() {
-  let scroller!: HTMLDivElement;
-  const [atTop, setAtTop] = createSignal(true);
+/** The list is the tail of the sidebar slab: `scroller` is the slab, `margin` the height of the content above the list, `height` the slab height. */
+export function List(props: { scroller: () => HTMLElement | undefined; margin: number; height: number }) {
   const model = createMemo(() => layout({ at: now(), query: query(), dragging: !!dragging() }));
-  // The Activity spacer takes whatever height the list leaves, so the lower shelves rest at the
-  // bottom when there is room and everything scrolls naturally when there isn't.
-  const [viewport, setViewport] = createSignal(0);
+  // The Activity spacer takes whatever height the slab leaves below the content above the list, so
+  // the lower shelves rest at the bottom when there is room and everything scrolls naturally when there isn't.
+  const viewport = () => props.height - props.margin;
   const items = createMemo(() => {
     const list = model().items;
     if (!list.some((item) => item.kind === "spacer")) return list;
@@ -258,7 +262,10 @@ export function List() {
     get count() {
       return items().length;
     },
-    getScrollElement: () => scroller,
+    getScrollElement: () => props.scroller() ?? null,
+    get scrollMargin() {
+      return props.margin;
+    },
     estimateSize: (index) => items()[index]?.size ?? 28,
     // A fresh key function per layout is what makes the virtualizer re-measure: a reorder or a
     // height change at the same count would otherwise keep stale keys and offsets.
@@ -267,13 +274,14 @@ export function List() {
       return (index: number) => staticList[index]?.key ?? index;
     },
     overscan: 12,
-    // The dragged row stays mounted: removing a drag source cancels the browser's drag.
-    rangeExtractor: (range) => {
-      const indexes = defaultRangeExtractor(range);
-      const id = dragging();
-      if (!id) return indexes;
-      const at = items().findIndex((item) => item.kind === "row" && item.chatId === id);
-      return at < 0 || indexes.includes(at) ? indexes : [...indexes, at].sort((a, b) => a - b);
+    // Keep drag sources and the rename field mounted when they scroll out of view.
+    get rangeExtractor() {
+      const dragId = dragging();
+      const renameId = renaming();
+      const keep = items().flatMap((item, index) =>
+        (item.kind === "row" && (item.chatId === dragId || item.chatId === renameId)) ||
+        (item.kind === "cloud" && item.entry.id === dragId) ? [index] : []);
+      return (range: Parameters<typeof defaultRangeExtractor>[0]) => [...new Set([...defaultRangeExtractor(range), ...keep])].sort((a, b) => a - b);
     },
     // Vertical padding lives here, not in CSS, so scrolled-to rows land exactly; the scroll
     // padding keeps them clear of the edge fades. The top matches desktop's SIDEBAR_LIST_PAD_TOP.
@@ -295,17 +303,47 @@ export function List() {
   });
   const visibleKeys = createMemo(() => [...placement().keys()], { equals: (a, b) => a.length === b.length && a.every((k, i) => k === b[i]) });
 
-  // Keep the open chat in view when something other than a click selects it.
+  // Wait until the sidebar is visible before restoring the selected chat.
+  // Content above the list can change while the sidebar is hidden.
+  const [mounted, setMounted] = createSignal(false);
+  onSettled(() => { setMounted(true); });
+  let firstSelection = true;
+  let lastSelection: string | null | undefined;
+  let selectionFrame: number | undefined;
   createEffect(() => {
     const id = view.selectedChatId;
     const open = id ? state.chats[id] : undefined;
-    return open?.threadId ?? id;
-  }, (id) => {
-    if (!id) return;
-    const index = items().findIndex((item) => item.kind === "row" && item.chatId === id);
-    if (index >= 0) virtualizer.scrollToIndex(index, { align: "auto" });
+    const selected = open?.threadId ?? id;
+    return {
+      id: selected,
+      index: selected ? items().findIndex((item) => (item.kind === "row" && item.chatId === selected) || (item.kind === "cloud" && item.entry.id === selected)) : -1,
+      ready: mounted() && props.height > 0 && sidebarVisible(),
+      margin: props.margin,
+    };
+  }, ({ id, index, ready }) => {
+    cancelAnimationFrame(selectionFrame ?? 0);
+    if (!ready || id === lastSelection) return;
+    if (!id) {
+      firstSelection = false;
+      lastSelection = null;
+      return;
+    }
+    if (index < 0) return;
+    // Center the restored chat once. Later selections only need to be visible.
+    selectionFrame = requestAnimationFrame(() => {
+      virtualizer.scrollToIndex(index, { align: firstSelection ? "center" : "auto" });
+      firstSelection = false;
+      lastSelection = id;
+    });
   });
-  createEffect(query, () => { void (scroller && (scroller.scrollTop = 0)); }, { defer: true });
+  onCleanup(() => cancelAnimationFrame(selectionFrame ?? 0));
+  // A new query shows the first result. When the content above the list is taller than the slab, scroll to the search box instead of the very top, so it stays in view.
+  createEffect(query, () => {
+    const slab = props.scroller();
+    if (!slab) return;
+    const search = slab.querySelector<HTMLElement>(".sb-search");
+    slab.scrollTop = search && props.margin > props.height ? search.offsetTop : 0;
+  }, { defer: true });
 
   // Activity: look again when the nearest exit grace ends, so a finished thread leaves Working
   // even when no new data arrives.
@@ -315,11 +353,6 @@ export function List() {
     if (next !== null) wakeTimer = setTimeout(refreshClock, Math.max(0, next - Date.now()) + 30);
   });
   onCleanup(() => clearTimeout(wakeTimer));
-  if (typeof ResizeObserver !== "undefined") {
-    const observer = new ResizeObserver(() => setViewport(scroller?.clientHeight ?? 0));
-    queueMicrotask(() => scroller && (observer.observe(scroller), setViewport(scroller.clientHeight)));
-    onCleanup(() => observer.disconnect());
-  }
 
   /** Up/Down move between rows and headings; virtualized targets are scrolled in first. */
   const onKeyDown = (event: KeyboardEvent) => {
@@ -339,17 +372,14 @@ export function List() {
     while (index >= 0 && index < list.length && !focusable(index));
     if (index < 0 || index >= list.length) return;
     virtualizer.scrollToIndex(index, { align: "auto" });
-    requestAnimationFrame(() => scroller.querySelector<HTMLElement>(`[data-index="${index}"] .sb-focus`)?.focus());
+    requestAnimationFrame(() => props.scroller()?.querySelector<HTMLElement>(`[data-index="${index}"] .sb-focus`)?.focus());
   };
 
   return (
     <div
-      ref={scroller}
-      class="sb-scroll"
-      data-top={atTop() ? "true" : undefined}
+      class="sb-list"
       role="navigation"
       aria-label={model().mode === "search" ? "Search results" : model().mode === "activity" ? "Activity" : "Threads"}
-      onScroll={() => setAtTop(scroller.scrollTop <= 0)}
       onKeyDown={onKeyDown}
     >
       <div style={{ height: `${virtualizer.getTotalSize()}px`, position: "relative" }}>
@@ -357,13 +387,14 @@ export function List() {
           {(key) => {
             const place = () => placement().get(key);
             return (
-              <div class="sb-vitem" data-index={place()?.index} style={{ transform: `translateY(${place()?.start ?? 0}px)` }}>
+              <div class="sb-vitem" data-index={place()?.index} style={{ transform: `translateY(${(place()?.start ?? 0) - props.margin}px)` }}>
                 <Show when={byKey().get(key)}>{(item) => <ItemView item={item()} search={model().mode === "search"} />}</Show>
               </div>
             );
           }}
         </For>
       </div>
+      <RowHover list={props.scroller} />
     </div>
   );
 }

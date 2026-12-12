@@ -1,7 +1,6 @@
-import { reasoningDither } from "./reasoningDither";
 // Agent, model and effort picker: the toolbar's model pill and its popover.
 // The popover mirrors crates/ui/src/pickers/model_menu.rs with crates/viewport/src/model_picker_style.rs (provider rail,
-// search, grouped rows), plus the separate 240px card from crates/ui/src/pickers/model_detail.rs.
+// search, grouped rows), plus the separate detail card from crates/ui/src/pickers/model_detail.rs.
 import { navigate, setView, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { Spinner, toast } from "@/ui/primitives";
@@ -10,8 +9,9 @@ import { Popover } from "@kobalte/core/popover";
 import { Tooltip as KTooltip } from "@kobalte/core/tooltip";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
-import { BrandMark } from "./assets";
-import { ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, clampReasoning, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
+import { BrandMark, ditherBackground } from "./assets";
+import { PreviewSlider } from "./PreviewSlider";
+import { pickerLabels, pickerLabelKey, setPickerLabel, ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, clampReasoning, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
 import { focusComposer } from "./drafts";
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -25,7 +25,10 @@ const harnessName = (h: HarnessInfo) => (h.id === PROXY ? PROXY_ENTRY_NAME : h.n
 /** Settings → Providers on `device`, opened at Claude Code's CLIProxyAPI. */
 export const openProxySettings = (device?: string | null) => navigate({ kind: "settings", section: "providers", device: device ?? undefined, focus: PROXY });
 const accountName = (account: ChatAccount) => account.displayName?.trim() || account.email?.split("@")[0] || account.organization || "Account";
-const accountBadge = (account: ChatAccount) => accountName(account).split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join("");
+const savedLabel = (key: string) => {const labels=pickerLabels(targetDeviceId());return labels?.status === "ready" ? labels.value[key] : undefined;};
+// Labels are words now ("Work"); a rail badge fits their first letters.
+const badgeText = (label: string) => [...label].length <= 2 ? label : label.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => [...part][0]!.toUpperCase()).join("");
+const accountBadge = (account: ChatAccount) => { const saved = savedLabel(pickerLabelKey(account.harness,account.id)); return saved ? badgeText(saved) : accountName(account).split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => part[0]!.toUpperCase()).join(""); };
 interface ProviderChoice { key: string; harness: HarnessInfo; account?: ChatAccount; name: string }
 const choiceKey = (harness: string, account?: ChatAccount) => account ? `${harness}|${account.id}` : harness;
 const rowKey = (row: Row) => choiceKey(row.harness.id, row.account);
@@ -65,7 +68,7 @@ function effortOf(r: Resolved, change: typeof apply = apply): Effort | null {
     selected,
     pick: (index) => {
       const choice = option.choices[index];
-      if (choice && index !== selected) apply({ option: { id: option.id, value: choice.id, isDefault: choice.id === option.defaultChoice } });
+      if (choice && index !== selected) change({ option: { id: option.id, value: choice.id, isDefault: choice.id === option.defaultChoice } });
     },
   };
 }
@@ -102,12 +105,14 @@ export function ModelPill() {
   const selectedAccountLabel = () => selectedAccount() ? accountLabel(selectedAccount()!) : r().options[ACCOUNT_OPTION] ? "Account unavailable" : undefined;
   const fast = () => !!fastOf(r())?.on;
   const label = () => r().modelLabel ?? r().harnessInfo?.name ?? (r().noAgents ? "No agents available" : undefined);
+  // The label and reasoning level are hidden on a narrow card, so the tooltip carries them.
+  const summary = () => [label(), r().reasoning && r().ladder.length ? reasoningLabel(r().reasoning!) : undefined, selectedAccountLabel()].filter(Boolean).join(" · ");
   return (
     <Popover open={open()} onOpenChange={next => { if (next) returnFocus = false; setOpen(next); }} placement="top-end" gutter={8}>
       <Popover.Trigger
         class="cmp-model"
         aria-label={label() ? `Model: ${label()}${selectedAccountLabel() ? `, ${selectedAccountLabel()}` : ""}${r().reasoning ? `, ${reasoningLabel(r().reasoning!)} reasoning` : ""}` : "Choose a model"}
-        title={`${selectedAccountLabel() ? `${selectedAccountLabel()} · ` : ""}Switch model (${mac ? "⌥P" : "Alt+P"})`}
+        title={`${summary() ? `${summary()} · ` : ""}Switch model (${mac ? "⌥P" : "Alt+P"})`}
       >
         <Show when={r().harness} fallback={<Show when={!r().noAgents}><Spinner label="Loading agents" /></Show>}>
           <span class="cmp-account-mark">
@@ -320,6 +325,7 @@ function PickerBody(props: { close: () => void }) {
             </button>
             <For each={choices()}>
               {(choice, index) => (<>
+                <EditableRailLabel enabled={!!choice.account || choice.harness.id === PROXY} labelKey={pickerLabelKey(choice.harness.id,choice.account?.id)} badge={choice.account ? accountBadge(choice.account) : savedLabel(choice.harness.id) ?? ""}>
                 <button
                   type="button"
                   role="tab"
@@ -334,9 +340,10 @@ function PickerBody(props: { close: () => void }) {
                     <span class="cmp-account-badge">{accountBadge(choice.account!)}</span>
                   </Show>
                   <Show when={choice.harness.id === PROXY}>
-                    <span class="cmp-proxy-badge" aria-hidden="true"><Icon name="link" size={8} /></span>
+                    <span class="cmp-proxy-badge" aria-hidden="true"><Show when={savedLabel(PROXY)} fallback={<Icon name="link" size={8} />}>{badgeText(savedLabel(PROXY) ?? "")}</Show></span>
                   </Show>
                 </button>
+                </EditableRailLabel>
                 <Show when={offersProxySetup() && choice.harness.id === CLAUDE && choices()[index() + 1]?.harness.id !== CLAUDE}>
                   <button
                     type="button"
@@ -446,7 +453,7 @@ function PickerBody(props: { close: () => void }) {
           </div>
         </Show>
       </Show>
-      </div><Show when={rows()[active()]}>{row => <ModelDetail row={row()} />}</Show>
+      </div><Show when={rows()[active()]}>{row => <ModelDetail row={row()} selected={isSelected(row())} />}</Show>
     </div>
   );
 }
@@ -609,7 +616,7 @@ function contextOf(model: Model, options: Record<string,string>) {
   }
   return null;
 }
-function ModelDetail(props: { row: Row }) {
+function ModelDetail(props: { row: Row; selected: boolean }) {
   const resolved = createMemo<Resolved>(() => {
     const current = resolve();
     if (current.harness === props.row.harness.id && current.modelId === props.row.model.id) return current;
@@ -618,7 +625,10 @@ function ModelDetail(props: { row: Row }) {
     const ladder = props.row.model.reasoningLevels?.length ? props.row.model.reasoningLevels : props.row.harness.reasoningLevels ?? [];
     return {...current,harness:props.row.harness.id,harnessInfo:props.row.harness,model:props.row.model,modelId:props.row.model.id,modelLabel:props.row.model.label,ladder,reasoning:clampReasoning(memory.reasoning[key] ?? memory.reasoning[props.row.harness.id],ladder),options:memory.options[key] ?? {}};
   });
-  const change: typeof apply = value => { const current=resolve(); apply({...value,...(props.row.account ? {accountId:props.row.account.id} : {}),...(current.harness !== props.row.harness.id ? {harness:props.row.harness.id} : {}),...(current.harness !== props.row.harness.id || current.modelId !== props.row.model.id ? {model:props.row.model.id} : {})}); };
+  const change: typeof apply = value => {
+    if (!props.selected) return;
+    apply(value);
+  };
   const effort = createMemo(() => effortOf(resolved(), change));
   const fast = createMemo(() => fastOf(resolved(), change));
   const context = createMemo(() => contextOf(props.row.model,resolved().options));
@@ -635,92 +645,45 @@ function ModelDetail(props: { row: Row }) {
   return <aside class="cmp-model-detail" aria-label="Model details">
     <header class="cmp-detail-header"><BrandMark harness={props.row.harness.id} size={16} /><strong>{props.row.model.label}</strong><span title={props.row.account ? accountLabel(props.row.account) : undefined}>{props.row.account ? accountName(props.row.account) : harnessName(props.row.harness)}</span></header>
     <div class="cmp-detail-body">
-      <Show when={effort()}>{e => <><div class="cmp-detail-reasoning"><span>Reasoning</span><span>{e().labels[e().selected]}</span></div><EffortSlider effort={e()} /></>}</Show>
+      <Show when={!props.selected}><p class="cmp-detail-reasoning">Select this model to change its settings.</p></Show>
+      <Show when={props.selected && effort()}>{e => <><div class="cmp-detail-reasoning"><span>Reasoning</span></div><PreviewSlider labels={e().labels} selected={e().selected} onChange={i=>e().pick(i)} /></>}</Show>
+      <Show when={props.selected && fast()}>{f => <button type="button" class="cmp-fast-switch" role="switch" aria-label="Fast mode" aria-checked={f().on ? "true" : "false"} onClick={()=>f().flip()}>
+        <span>Fast mode</span><span class="toggle" data-on={f().on ? "true" : "false"} style={{"background-image":f().on ? ditherBackground([137,202,33],32,20,10) : undefined}} aria-hidden="true" />
+      </button>}</Show>
       <div class="cmp-detail-controls">
-        <Show when={fast()}>{f => <Tip content={f().on ? "Fast mode · On" : "Fast mode · Off"}><button type="button" class="cmp-detail-toggle" aria-label="Fast mode" aria-pressed={f().on ? "true":"false"} onClick={()=>f().flip()}><Icon name="dither-bolt" size={16} /></button></Tip>}</Show>
-        <Tip content={favorite() ? "Remove from favorites" : "Add to favorites"}><button type="button" class="cmp-detail-toggle" aria-label="Favorite" aria-pressed={favorite()?"true":"false"} onClick={toggleFavorite}><Icon name="dither-bookmark" size={16} /></button></Tip>
-        <Tip content={isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model · New chats start here" : "Set as default"}><button type="button" class="cmp-detail-toggle" aria-label="Default model" aria-pressed={isDefaultModel(props.row.harness.id,props.row.model.id)?"true":"false"} onClick={toggleDefault}><Icon name="dither-flag" size={16} /></button></Tip>
-        <Show when={context()}>{c => <div class="cmp-detail-context" role="radiogroup" aria-label="Context window" onKeyDown={event => { const value = ({ArrowLeft:c().off,ArrowRight:c().on,Home:c().off,End:c().on} as Record<string,string>)[event.key]; if (value) { event.preventDefault(); event.stopPropagation(); change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}}); } }}><For each={[c().off,c().on]}>{value=><button type="button" role="radio" aria-checked={c().selected===value?"true":"false"} onClick={()=>change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}})}>{c().option.choices.find(choice=>choice.id===value)?.label ?? value.toUpperCase()}</button>}</For></div>}</Show>
+        <Tip content={isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model · New chats start here" : "Set as default"}><button type="button" class="cmp-detail-default" aria-label="Default model" aria-pressed={isDefaultModel(props.row.harness.id,props.row.model.id)?"true":"false"} onClick={toggleDefault}><Icon name="dither-flag" size={14} /><span>{isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model" : "Use as default"}</span></button></Tip>
+        <Show when={props.selected && context()}>{c => <div class="cmp-detail-context" role="radiogroup" aria-label="Context window" onKeyDown={event => { const value = ({ArrowLeft:c().off,ArrowRight:c().on,Home:c().off,End:c().on} as Record<string,string>)[event.key]; if (value) { event.preventDefault(); event.stopPropagation(); change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}}); } }}><For each={[c().off,c().on]}>{value=><button type="button" role="radio" aria-checked={c().selected===value?"true":"false"} onClick={()=>change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}})}>{c().option.choices.find(choice=>choice.id===value)?.label ?? value.toUpperCase()}</button>}</For></div>}</Show>
       </div>
-      <Settings resolved={resolved()} change={change} />
+      <Show when={props.selected}><Settings resolved={resolved()} change={change} /></Show>
+      <button type="button" class="cmp-favorite-action" aria-label="Favorite" aria-pressed={favorite()?"true":"false"} onClick={toggleFavorite}><Icon name="dither-bookmark" size={16}/><span>{favorite()?"Favorited":"Favorite"}</span></button>
     </div>
   </aside>;
 }
 
-const THUMB_INSET = 12;
-
-function EffortSlider(props: { effort: Effort }) {
-  let el: HTMLDivElement | undefined;
-  const [drag, setDrag] = createSignal<number | null>(null);
-  const [width, setWidth] = createSignal(216);
-  onSettled(() => {
-    if (!el) return;
-    const measure = () => setWidth(el!.getBoundingClientRect().width);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  });
-  const count = () => props.effort.labels.length;
-  const last = () => Math.max(1, count() - 1);
-  const fraction = () => props.effort.selected / last();
-  const current = () => props.effort.labels[props.effort.selected] ?? "Default";
-  const fillWidth = () => Math.min(width(), THUMB_INSET + fraction() * (width() - THUMB_INSET * 2) + 11);
-  const cells = createMemo(() => reasoningDither(fillWidth()));
-  const fractionAt = (x: number) => {
-    const box = el!.getBoundingClientRect();
-    return Math.min(1, Math.max(0, (x - box.left - THUMB_INSET) / Math.max(1, box.width - THUMB_INSET * 2)));
+function EditableRailLabel(props: {enabled: boolean; labelKey: string; badge: string; children: JSX.Element}) {
+  const [editing,setEditing] = createSignal(false);
+  const [label,setLabel] = createSignal("");
+  const [error,setError] = createSignal("");
+  const [saving,setSaving] = createSignal(false);
+  let anchor!: HTMLDivElement;
+  const edit = () => {if(!props.enabled) return;setLabel(props.badge);setError("");setEditing(true);};
+  const save = async () => {
+    if(saving()) return;
+    setSaving(true);setError("");
+    try {await setPickerLabel(props.labelKey,label());setEditing(false);}
+    catch(error) {setError(errorText(error));}
+    finally {setSaving(false);}
   };
-  const pickAt = (x: number) => {
-    const f = fractionAt(x);
-    if (drag() !== null) setDrag(count() > 1 ? f : 0);
-    props.effort.pick(Math.round(f * (count() - 1)));
-  };
-  const onKeyDown = (event: KeyboardEvent) => {
-    const at = props.effort.selected;
-    const end = count() - 1;
-    const next = { ArrowLeft: at - 1, ArrowDown: at - 1, ArrowRight: at + 1, ArrowUp: at + 1, Home: 0, End: end }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    event.stopPropagation();
-    props.effort.pick(Math.min(end, Math.max(0, next)));
-  };
-  return (
-    <Tip content={current()}>
-      <div
-        ref={el}
-        class="cmp-effort"
-        role="slider"
-        tabindex={0}
-        aria-label={`Reasoning effort: ${current()}`}
-        aria-valuemin={0}
-        aria-valuemax={count() - 1}
-        aria-valuenow={props.effort.selected}
-        aria-valuetext={current()}
-        data-dragging={(drag() !== null) ? "true" : "false"}
-        style={{ "--f": String(fraction()) }}
-        onKeyDown={onKeyDown}
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          event.preventDefault();
-          el!.focus();
-          el!.setPointerCapture(event.pointerId);
-          setDrag(fractionAt(event.clientX));
-          pickAt(event.clientX);
-        }}
-        onPointerMove={(event) => drag() !== null && pickAt(event.clientX)}
-        onPointerUp={() => setDrag(null)}
-        onPointerCancel={() => setDrag(null)}
-      >
-        <span class="cmp-effort-track" />
-        <span class="cmp-effort-fill" style={{width:`${fillWidth()}px`}}><svg class="cmp-effort-texture" aria-hidden="true" viewBox={`0 0 ${fillWidth()} 20`} width="100%" height="20"><For each={cells()}>{cell => <rect x={cell.x} y={cell.y} width={cell.width} height="2" fill="currentColor" opacity={cell.opacity} />}</For></svg></span>
-        <span class="cmp-effort-stops">
-          <For keyed={false} each={props.effort.labels}>{(_, index) => <span style={{visibility:index > props.effort.selected ? "visible":"hidden"}} />}</For>
-        </span>
-        <span class="cmp-effort-rail">
-          <span class="cmp-effort-thumb" />
-        </span>
-      </div>
-    </Tip>
-  );
+  return <Popover open={editing()} onOpenChange={setEditing} placement="right-start" gutter={8} modal={false}>
+    <Popover.Anchor ref={anchor} class="cmp-rail-label-anchor"
+      onContextMenu={(e: MouseEvent)=>{e.preventDefault();edit();}}
+      onKeyDown={(e: KeyboardEvent)=>{if(e.key === "F2"){e.preventDefault();e.stopPropagation();edit();}}}>{props.children}</Popover.Anchor>
+    <Popover.Portal><Popover.Content class="cmp-popover cmp-account-label-popup" aria-label="Edit account label" onCloseAutoFocus={e=>{e.preventDefault();anchor?.querySelector('button')?.focus();}}>
+      <form class="cmp-account-editor" onSubmit={e=>{e.preventDefault();void save();}} onKeyDown={e=>e.stopPropagation()}>
+        <label>Account label<input ref={element=>queueMicrotask(()=>element.focus())} aria-label="Account label" value={label()} onInput={e=>setLabel(e.currentTarget.value)} placeholder="Work, Personal…" /></label>
+        <Show when={error()}><p role="alert">{error()}</p></Show>
+        <div><button type="submit" disabled={saving()}>Save</button><button type="button" onClick={()=>setEditing(false)}>Cancel</button></div>
+      </form>
+    </Popover.Content></Popover.Portal>
+  </Popover>;
 }

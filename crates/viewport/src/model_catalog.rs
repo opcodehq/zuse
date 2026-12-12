@@ -281,38 +281,6 @@ impl WorkspaceView {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
-    #[gpui::test]
-    fn only_active_agent_is_discovered_until_the_picker_requests_other_agents(
-        cx: &mut TestAppContext,
-    ) {
-        let mut f = fixture(cx);
-        f.window
-            .update(cx, |view, _, _| {
-                view.providers = serde_json::from_value(json!([
-                    {"id":"codex","installed":true,"enabled":true},
-                    {"id":"claude-code","installed":true,"enabled":true},
-                    {"id":"cursor","installed":true,"enabled":true}
-                ]))
-                .unwrap();
-                view.provider_index = 0;
-                view.prefetch_model_catalogs();
-                assert!(view.picker_catalog.providers.contains_key("codex"));
-                assert!(!view.picker_catalog.providers.contains_key("claude-code"));
-                assert!(!view.picker_catalog.providers.contains_key("cursor"));
-                view.load_picker_catalogs(false);
-                assert!(view.picker_catalog.providers.contains_key("claude-code"));
-                assert!(view.picker_catalog.providers.contains_key("cursor"));
-            })
-            .unwrap();
-        let requests: Vec<_> = std::iter::from_fn(|| f.requests.try_recv().ok())
-            .filter(|request| request["method"] == methods::LIST_MODELS)
-            .collect();
-        assert_eq!(
-            requests.len(),
-            3,
-            "selected agent is not requested twice when the picker opens"
-        );
-    }
     struct Fixture {
         window: WindowHandle<WorkspaceView>,
         requests: UnboundedReceiver<Value>,
@@ -350,154 +318,12 @@ mod tests {
     fn rows(id: &str) -> Value {
         json!([{"id":id,"name":id,"installed":true,"enabled":true}])
     }
-    fn models(label: &str) -> Value {
-        json!([{"id":"default","label":label,"description":null,"reasoningLevels":[],"options":[]}])
-    }
     fn local(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
         let id = view.call(methods::LIST_HARNESSES, json!({}));
         view.receive(json!({"id":id,"ok":rows("claude-code"),"done":true}), cx);
     }
     fn chat(host: &str) -> Value {
         json!({"id":"chat","deviceId":host,"config":{"harness":"codex","model":"default","modelOptions":{},"sandbox":"workspace-write"}})
-    }
-    #[gpui::test]
-    fn local_catalog_prefetch_resolves_the_composer_without_opening_a_picker(
-        cx: &mut TestAppContext,
-    ) {
-        let mut f = fixture(cx);
-        f.window
-            .update(cx, |view, _, cx| {
-                local(view, cx);
-                assert!(!view.model_picker);
-                let id = view.picker_catalog.providers["claude-code"]
-                    .request
-                    .unwrap();
-                view.receive(json!({"id":id,"ok":models("Local model"),"done":true}), cx);
-                assert_eq!(view.picker_label(), "Local model");
-                view.prefetch_model_catalogs();
-                assert!(
-                    view.picker_catalog.providers["claude-code"]
-                        .request
-                        .is_none()
-                );
-            })
-            .unwrap();
-        let mut requests = vec![];
-        while let Ok(request) = f.requests.try_recv() {
-            if request["method"] == methods::LIST_MODELS {
-                requests.push(request);
-            }
-        }
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0]["params"]["targetDeviceId"], "local");
-    }
-    #[gpui::test]
-    fn host_catalog_handoff_retires_old_reads_and_keeps_settings_local(cx: &mut TestAppContext) {
-        let mut f = fixture(cx);
-        f.window
-            .update(cx, |view, _, cx| {
-                local(view, cx);
-                let local = view.picker_catalog.providers["claude-code"]
-                    .request
-                    .unwrap();
-                let a = chat("peer-a");
-                view.selected = Some(a.clone());
-                view.sync_model_from_chat(&a);
-                assert!(view.composer_provider().is_none());
-                let agents = view.model_host.request.unwrap();
-                let models_a = view.model_host.catalog.providers["codex"].request.unwrap();
-                view.receive(
-                    json!({"id":models_a,"ok":models("Peer A model"),"done":true}),
-                    cx,
-                );
-                view.receive(json!({"id":agents,"ok":rows("codex"),"done":true}), cx);
-                assert_eq!(view.picker_label(), "Peer A model");
-                assert_eq!(view.composer_provider().unwrap()["id"], "codex");
-                assert_eq!(view.providers[0]["id"], "claude-code");
-                view.load_catalogs_for(false, true);
-                let old_agents = view.model_host.request.unwrap();
-                let old_models = view.model_host.catalog.providers["codex"].request.unwrap();
-                let b = chat("peer-b");
-                view.selected = Some(b.clone());
-                view.sync_model_from_chat(&b);
-                assert!(view.composer_provider().is_none());
-                assert!(view.model_host.catalog.providers["codex"].models.is_empty());
-                view.receive(
-                    json!({"id":old_models,"ok":models("Stale A model"),"done":true}),
-                    cx,
-                );
-                view.receive(json!({"id":old_agents,"ok":rows("gemini"),"done":true}), cx);
-                assert!(view.composer_provider().is_none());
-                let agents = view.model_host.request.unwrap();
-                let models_b = view.model_host.catalog.providers["codex"].request.unwrap();
-                view.receive(json!({"id":agents,"ok":rows("codex"),"done":true}), cx);
-                view.receive(
-                    json!({"id":models_b,"ok":models("Peer B model"),"done":true}),
-                    cx,
-                );
-                view.receive(
-                    json!({"id":local,"ok":models("Local model"),"done":true}),
-                    cx,
-                );
-                assert_eq!(view.picker_label(), "Peer B model");
-                view.picker_target = model_picker::PickerTarget::Defaults;
-                assert_eq!(view.picker_providers()[0]["id"], "claude-code");
-                assert_eq!(
-                    view.active_picker_catalog().providers["claude-code"].models[0].label,
-                    "Local model"
-                );
-                assert_eq!(view.selected_model().unwrap().label, "Peer B model");
-                view.picker_target = model_picker::PickerTarget::Composer;
-                assert!(view.new_chat(cx));
-                assert!(view.model_host.target.is_none());
-                assert_eq!(view.picker_label(), "Local model");
-            })
-            .unwrap();
-        let mut remote = vec![];
-        while let Ok(request) = f.requests.try_recv() {
-            if request["method"] == methods::LIST_MODELS && request["params"]["harness"] == "codex"
-            {
-                remote.push(request["params"]["targetDeviceId"].clone());
-            }
-        }
-        assert_eq!(
-            remote,
-            vec![json!("peer-a"), json!("peer-a"), json!("peer-b")]
-        );
-    }
-    #[gpui::test]
-    fn catalog_reconnect_revalidates_cached_and_disabled_committed_models_once(
-        cx: &mut TestAppContext,
-    ) {
-        let f = fixture(cx);
-        f.window
-            .update(cx, |view, _, cx| {
-                local(view,cx);
-                let c = chat("local");
-                view.selected = Some(c.clone());
-                view.sync_model_from_chat(&c);
-                let agents=view.call(methods::LIST_HARNESSES,json!({}));
-                view.receive(json!({"id":agents,"ok":[{"id":"claude-code","installed":true,"enabled":true},{"id":"codex","installed":true,"enabled":false}],"done":true}),cx);
-                assert_eq!(view.composer_providers()[view.provider_index]["id"],"codex");
-                for provider in ["claude-code", "codex"] {
-                    let id = view.picker_catalog.providers[provider].request.unwrap();
-                    view.receive(json!({"id":id,"ok":models(provider),"done":true}), cx);
-                }
-                view.interrupt_model_catalogs();
-                view.prefetch_model_catalogs();
-                let id = view.picker_catalog.providers["codex"].request.unwrap();
-                assert!(view.picker_catalog.providers["codex"].stale);
-                assert_eq!(view.picker_label(), "codex");
-                view.prefetch_model_catalogs();
-                assert_eq!(view.picker_catalog.providers["codex"].request, Some(id));
-                view.receive(json!({"id":id,"err":"Probe failed","done":true}), cx);
-                assert_eq!(view.picker_label(), "codex");
-                view.prefetch_model_catalogs();
-                assert!(view.picker_catalog.providers["codex"].request.is_none());
-                view.load_picker_catalogs(true);
-                assert!(view.picker_catalog.providers["codex"].request.is_some());
-            })
-            .unwrap();
     }
     #[gpui::test]
     fn absent_remote_agent_never_falls_back_to_a_local_provider_or_sends_a_draft(

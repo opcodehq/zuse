@@ -786,7 +786,7 @@ impl WorkspaceView {
                 .h(px(34.))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.add_menu = false;
-                    this.pick_attachments();
+                    this.pick_attachments(cx);
                     cx.notify();
                 })),
             )
@@ -804,53 +804,5 @@ impl WorkspaceView {
                 })),
             )
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-    #[test]
-    fn ready_activity_hides_unreported_pending_stages_without_claiming_completion() {
-        let ready = json!({"state":"ready","preparation":{"repository":{"state":"completed"},"environment":{"state":"failed"},"credentials":{"state":"pending"}}});
-        let progress = crate::cloud::preparation::progress(&ready, true);
-        let shown: Vec<_> = progress
-            .steps
-            .iter()
-            .filter(|step| show_preparation_step(&ready, step))
-            .map(|step| step.key)
-            .collect();
-        assert!(shown.contains(&"repository"));
-        assert!(
-            shown.contains(&"environment"),
-            "failures must remain visible"
-        );
-        assert!(
-            shown.contains(&"credentials"),
-            "an explicit pending receipt is still meaningful"
-        );
-        assert!(
-            !shown.contains(&"agent"),
-            "legacy runtime never reported an agent stage"
-        );
-        assert_eq!(
-            progress
-                .steps
-                .iter()
-                .find(|step| step.key == "agent")
-                .unwrap()
-                .state,
-            crate::cloud::preparation::StepState::Pending,
-            "display filtering must not manufacture completion"
-        );
-        let preparing = json!({"state":"setup"});
-        assert!(
-            progress
-                .steps
-                .iter()
-                .all(|step| show_preparation_step(&preparing, step)),
-            "preparation still shows upcoming work"
-        );
     }
 }

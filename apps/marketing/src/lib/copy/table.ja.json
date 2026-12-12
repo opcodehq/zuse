@@ -1,0 +1,105 @@
+{
+	"all": "すべて",
+	"categories": {
+		"Cloud agent": "クラウドエージェント",
+		"Agent workspace": "エージェントワークスペース",
+		"Terminal agent": "ターミナルエージェント",
+		"IDE agent": "IDE エージェント",
+		"App builder": "アプリビルダー",
+		"Code review": "コードレビュー",
+		"Task runner": "タスクランナー",
+		"Multi-agent swarm": "マルチエージェント"
+	},
+	"features": {
+		"cloud": {
+			"short": "クラウド",
+			"long": "ホスト型クラウドエージェント",
+			"filter": "ホスト型クラウドエージェント"
+		},
+		"remote": {
+			"short": "リモート",
+			"long": "自分のリモートマシンで実行（SSH またはセルフホスト）",
+			"filter": "自分のリモートマシンで実行"
+		},
+		"orchestration": {
+			"short": "並列",
+			"long": "マルチエージェントまたは並列エージェント",
+			"filter": "マルチエージェントまたは並列エージェント"
+		},
+		"byo": {
+			"short": "BYO",
+			"long": "手持ちのサブスクリプションや API キーを利用可能",
+			"filter": "手持ちのサブスクリプションや API キーを利用可能"
+		},
+		"mcp": {
+			"short": "MCP",
+			"long": "Model Context Protocol に対応",
+			"filter": "MCP に対応"
+		},
+		"plugins": {
+			"short": "プラグイン",
+			"long": "プラグインまたは拡張機能",
+			"filter": "プラグインまたは拡張機能"
+		}
+	},
+	"web": "Web",
+	"sort": {
+		"default": "カテゴリ",
+		"reputation": "評判",
+		"name": "名前",
+		"agents": "対応エージェント数",
+		"since": "新しい順"
+	},
+	"yes": "あり",
+	"no": "なし",
+	"notVerified": "未確認",
+	"openSourceFilter": "オープンソース",
+	"freeCloudTier": "無料のクラウド枠",
+	"handTitle": "料金と機能は製品の公式サイトから",
+	"hand": "公式情報",
+	"anyAcpSuffix": "、任意の ACP エージェント",
+	"anyAcp": "任意の ACP エージェント",
+	"details": "詳細",
+	"integrations": "記載されている連携:",
+	"githubStars": "GitHub スター数",
+	"hnStories": "Hacker News の投稿数",
+	"lastPush": "最終プッシュ",
+	"sinceNote": "開始:",
+	"sources": "出典:",
+	"searchLabel": "製品を検索",
+	"searchPlaceholder": "名前、エージェント、説明（英語）で検索",
+	"sortLabel": "並べ替え",
+	"column": "列",
+	"hideStale": "アーカイブ済み・非アクティブ・終了済みを非表示",
+	"showing": "{total} 件中 {shown} 件を表示",
+	"categoriesAria": "カテゴリ",
+	"tableAria": "比較表（横にスクロールできます）",
+	"headers": {
+		"product": "製品",
+		"category": "カテゴリ",
+		"agents": "エージェント",
+		"agentsTitle": "製品のドキュメントに記載されているエージェントまたはハーネス",
+		"license": "オープンソース",
+		"licenseTitle": "オープンソースライセンス",
+		"price": "料金",
+		"freeCloud": "無料クラウド",
+		"freeCloudTitle": "ホスト型クラウドエージェントを $0 で実行できるか",
+		"reputation": "評判",
+		"reputationTitle": "0〜100。算出方法は下記を参照",
+		"since": "開始",
+		"notes": "メモ"
+	},
+	"period": "。",
+	"featuresGroup": "機能",
+	"platformsGroup": "プラットフォーム",
+	"resetAll": "すべてリセット",
+	"clearSearch": "検索をクリア",
+	"emptyTitle": "該当する製品がありません",
+	"emptyBody": "フィルターを減らすか、検索語を短くしてみてください。",
+	"stats": {
+		"tools": "比較したツール",
+		"hand": "公式情報",
+		"categories": "カテゴリ",
+		"checked": "更新日"
+	}
+}

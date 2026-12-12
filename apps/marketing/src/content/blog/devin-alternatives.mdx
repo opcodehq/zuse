@@ -1,0 +1,124 @@
+---
+title: "Devin alternatives in 2026: 9 options compared"
+description: "The best Devin alternatives as of December 2026: Zuse, Capy, Codex, Claude Code, Cursor, GitHub Copilot, Amp, OpenHands and Factory, with current pricing, who pays for tokens, and when to stay on Devin."
+date: "2026-12-03"
+category: "Guide"
+related: ["zuse-vs-devin", "open-source-coding-agent-alternative", "capy-alternative"]
+timeToRead: "11 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "What is the best Devin alternative?"
+    a: "It depends on why you are leaving. For the official Claude Code or Codex agents on hosted machines with open-source software, Zuse. For a team platform with unlimited seats, Capy. If you already pay for ChatGPT or Claude, the cloud modes of Codex or Claude Code. For GitHub-native issue-to-PR work, GitHub Copilot's cloud agent. To self-host everything, OpenHands."
+  - q: "How much does Devin cost in December 2026?"
+    a: "Devin's pricing page lists Free ($0, light quota, Devin Desktop), Pro ($20/month, adds Devin Cloud), Max ($200/month), Teams (a flat $80/month for up to 100 members drawing on shared credits) and custom Enterprise with VPC deployment."
+  - q: "Is there an open-source Devin alternative?"
+    a: "Yes. OpenHands has an MIT-licensed core you can self-host, and Zuse is an AGPL-3.0 workspace that runs Claude Code, Codex and other agents locally for free during its beta, with optional paid cloud computers. Our open source Devin alternative guide explains how to evaluate them."
+  - q: "Which Devin alternative uses my ChatGPT or Claude subscription?"
+    a: "Zuse, Capy, Amp and Factory can all use model subscriptions you already have, and Codex and Claude Code run on your ChatGPT or Claude plan directly. Devin Pro, Max and Teams can also use a ChatGPT plan."
+  - q: "Is Google Jules still a Devin alternative?"
+    a: "No. Google's Jules is no longer accepting new work, per its October 2026 changelog. See our Jules alternative guide for replacements."
+---
+
+**Short answer:** the best Devin alternative depends on what you want to change. **Zuse** if you want the official Claude Code, Codex or Grok agents running on hosted computers, with open-source software and no token markup ($1 for the first week, then $20/month). **Capy** if you want a team platform with unlimited seats. **Codex** or **Claude Code** if you already pay OpenAI or Anthropic. **GitHub Copilot** for issue-to-PR work inside GitHub from $10/month. **OpenHands** if you must self-host. Devin is still a strong choice, especially with its new flat $80/month Teams plan, GitLab and Bitbucket support, and VPC deployment.
+
+We build Zuse, so read this as a vendor's list and check the links. Prices as of 2–3 December 2026. For a head-to-head, read [Zuse vs Devin](/blog/zuse-vs-devin). For how to judge an open-source replacement, read [Open source Devin alternative: a guide to Zuse](/blog/open-source-coding-agent-alternative).
+
+## What Devin offers today
+
+Devin has changed a lot since it launched at $500/month in December 2024. Its [pricing page](https://devin.ai/pricing) now lists:
+
+| Plan | Price | Notes |
+| --- | --- | --- |
+| Free | $0 | Light quota, limited models, Devin Desktop with unlimited Tab completions |
+| Pro | $20/mo | Full model availability, cloud agents (Devin Cloud), extra usage at API pricing, can use your ChatGPT plan |
+| Max | $200/mo | Much higher quotas, Devin Bots |
+| Teams | $80/mo flat | Up to 100 members, shared on-demand credits with no per-member allowance, SAML/OIDC SSO |
+| Enterprise | Custom | SCIM, RBAC, VPC deployment, custom git providers |
+
+It connects to GitHub, GitLab and Bitbucket. Slack and Linear are on paid plans, and Microsoft Teams and Jira are listed for Enterprise.
+
+## Why people look for Devin alternatives
+
+- **They want the vendor's own agent.** Devin is its own agent on models from several labs. Some teams would rather run the official Claude Code or Codex on their own subscriptions.
+- **Open source.** Devin is closed source.
+- **Usage limits.** Pro refreshes daily and weekly, Max weekly, and Teams draws on shared credits. Heavy users hit limits and pay extra at API rates.
+- **They already pay for a model plan.** If ChatGPT or Claude already includes a cloud agent, a second subscription is hard to justify.
+
+## The 9 best Devin alternatives
+
+### 1. Zuse: official agents on hosted computers, open source
+
+[Zuse](/) is an [AGPL-3.0](https://github.com/opcodehq/zuse) workspace. Locally, it runs Claude Code, Codex, Cursor, OpenCode, Grok, Kiro, Pi and more, plus Devin's own CLI, in parallel chats with [Git worktrees](/blog/git-worktrees-for-every-chat), diffs and PR review. Local use is free during the beta, on macOS, Windows x64 and Linux x64 and ARM64.
+
+**Zuse Cloud** runs a chat on a computer Zuse runs and bills, using your own Codex, Claude or Grok account ([cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)). It costs $1 for the first week, then $20/month for 33,600 machine minutes (about 140 hours on a 4 vCPU / 16 GB computer), or $50/month for Cloud Max ([pricing](/pricing)). Zuse never bills model tokens.
+
+*Not the right fit if* you need GitLab or Bitbucket in the cloud (Zuse Cloud needs GitHub), one shared credit pool for a whole team, or VPC deployment.
+
+### 2. Capy: a team platform with unlimited seats
+
+[Capy](https://capy.ai) (Scrapybara, Inc.) runs "agent swarms": Captain agents that orchestrate hundreds of others, built-in code review, cloud microVMs and cloud phones. It is free on your own computers; Lite is $1 for the first week, then $20/month; Pro is $100/month and Max $200/month, each for one organization with unlimited members ([pricing](https://capy.ai/pricing)). It can use Claude, Codex, Copilot or SuperGrok subscriptions. Closed source, and GitHub only. See our [Capy alternative guide](/blog/capy-alternative).
+
+### 3. OpenAI Codex: if you already pay for ChatGPT
+
+Codex runs cloud tasks in OpenAI-hosted containers that share your ChatGPT plan's usage with local Codex. OpenAI lists cloud tasks for Plus, Pro, Business and Enterprise, not Free or Go ([ChatGPT pricing](https://learn.chatgpt.com/docs/pricing)). There is no extra subscription if you are already on Plus.
+
+### 4. Claude Code on the web: if you already pay for Claude
+
+Claude Code can run sessions in an Anthropic-managed VM, started from the web, the Claude apps or the CLI. They are included with paid Claude plans and count toward your plan's usage ([Claude pricing](https://claude.com/pricing)).
+
+### 5. Cursor cloud agents: if you live in Cursor
+
+Cursor's agents run in isolated cloud machines and can be started from the editor, the web, Slack, Linear or GitHub. Check [Cursor's docs](https://cursor.com/docs/cloud-agent) and [pricing](https://cursor.com/pricing) for which plans include them; usage is billed at the model's rate.
+
+### 6. GitHub Copilot cloud agent: issue to pull request inside GitHub
+
+Copilot works on an issue or prompt in a cloud environment and opens a pull request. Pro is $10/month, Pro+ $39/month and Max $100/month ([plans](https://github.com/features/copilot/plans)), and Copilot can also run third-party agents such as Claude Code and Codex. It is the simplest choice if your whole workflow is on GitHub.
+
+### 7. Amp: hosted or self-hosted sandboxes
+
+[Amp](https://ampcode.com) runs agents in cloud sandboxes called orbs, which can be Amp-hosted or self-hosted, with iOS and Mac apps and Slack, Linear and GitHub triggers. Hobby is free (Amp-hosted orbs pay as you go, self-hosted orbs free), and Individual is $20/month with 45,000 orb minutes. It can use your ChatGPT or Claude subscription ([pricing](https://ampcode.com/pricing)). See [Amp vs Zuse](/blog/amp-vs-zuse).
+
+### 8. OpenHands: self-host the whole thing
+
+[OpenHands](https://github.com/OpenHands/OpenHands) has an MIT-licensed core. Its Agent Canvas can run OpenHands, Claude Code, Codex, Gemini CLI or other ACP agents on local, Docker, VM, Modal or OpenHands Cloud backends. Self-hosting is free; Teams is $500/month for 10 users ([pricing](https://www.openhands.dev/pricing)). See [OpenHands vs Zuse](/blog/openhands-vs-zuse).
+
+### 9. Factory: Droids across CLI, desktop, Slack and Linear
+
+[Factory](https://factory.com) runs its Droid agents in the CLI, desktop, Slack, Linear and cloud environments. It is free with your own inference, Pro is $20/month, Max $200/month, and Teams $60/month plus $40 per member ([pricing](https://factory.com/pricing)).
+
+**Not on this list:** Google Jules [stopped accepting new work](https://jules.google/docs/changelog/2026-10-29/); see our [Jules alternative guide](/blog/jules-alternative). For local-only desktop apps without hosted machines, such as T3 Code, Orca or Conductor, see the [cloud coding agents directory](/cloud-coding-agents).
+
+## Comparison table
+
+Prices as of 2–3 December 2026.
+
+| | Entry paid price | Agent | Who pays for tokens | Open source | Git hosts (cloud) |
+| --- | --- | --- | --- | --- | --- |
+| Devin | Pro $20/mo; Teams $80/mo flat | Devin | Devin quota; extra at API pricing; ChatGPT plan on paid tiers | No | GitHub, GitLab, Bitbucket |
+| Zuse | Cloud $1 first week, then $20/mo | Official Codex, Claude, Grok (cloud); many more locally | Your accounts; Zuse never bills tokens | Yes, AGPL-3.0 | GitHub |
+| Capy | Lite $1 first week, then $20/mo | Capy's agent on many models | Included usage, credits or your subscriptions | No | GitHub |
+| Codex | ChatGPT Plus | Codex | ChatGPT plan | No | GitHub, GitLab (beta) |
+| Claude Code | Claude Pro | Claude Code | Claude plan | No | GitHub |
+| Cursor | See Cursor pricing | Cursor agent | Model rate | No | GitHub, GitLab, Bitbucket, Azure DevOps |
+| GitHub Copilot | Pro $10/mo | Copilot, Claude Code, Codex | Copilot plan | No | GitHub |
+| Amp | Free Hobby; Individual $20/mo | Amp | Your subscription or keys | No | GitHub, GitLab |
+| OpenHands | Free self-hosted; Teams $500/mo | OpenHands and ACP agents | Your keys | Yes, MIT core | GitHub, GitLab, Bitbucket |
+| Factory | Free BYO; Pro $20/mo | Droid | Your inference or plan | No | GitHub |
+
+A GitHub-only row means that's the platform listed on the vendor's site; some tools may support more. Check before you switch.
+
+## How to pick
+
+1. **Write down why you are leaving Devin:** price, openness, the agent itself, or limits.
+2. **Pick two options from this list** that answer that reason.
+3. **Run the same bounded task** on both, such as a failing test or a small feature, and compare the pull request, the diff and the checks rather than the demo. Our [review the evidence](/blog/review-the-evidence) guide has a checklist.
+4. **Price the whole stack:** software, compute and model tokens are often billed separately.
+
+## When to stay on Devin
+
+Stay if you rely on GitLab or Bitbucket, need VPC deployment or Enterprise controls such as SCIM and Teamspace isolation, or want a whole team on one flat $80/month plan. Devin's Desktop and Tab completions are also free.
+
+Compare all of them side by side in the [cloud coding agents directory](/cloud-coding-agents).

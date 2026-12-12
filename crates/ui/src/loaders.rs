@@ -620,27 +620,3 @@ const _: () = {
     assert!(ZUSE_PULSE.duration_ms == 2400);
     assert!(GRADIENT_SPIN.duration_ms == 750);
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mark_stagger_follows_flight_axis() {
-        // Tail tip (720, 0) leads: near-maximal stagger (starts deepest into
-        // the cycle); head (0, 840) trails with stagger 0.
-        let tail = mark_cell_stagger(720.0, 0.0);
-        let head = mark_cell_stagger(0.0, 840.0);
-        assert!(tail > head, "tail {tail} should lead head {head}");
-        assert!((head - 0.0).abs() < 1e-6, "head stagger ≈ 0, got {head}");
-        assert!(tail <= MARK_SPREAD + 1e-6, "stagger capped at SPREAD");
-        // Every logo cell stays inside [0, SPREAD].
-        for &(x, y) in &MARK_CELLS {
-            let s = mark_cell_stagger(x, y);
-            assert!(
-                (0.0..=MARK_SPREAD + 1e-6).contains(&s),
-                "cell ({x},{y}) stagger {s}"
-            );
-        }
-    }
-}

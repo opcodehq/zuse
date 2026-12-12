@@ -55,10 +55,15 @@ use crate::motion::{self, AnimationExt as _};
 use crate::state::AppState;
 use crate::syntax_cache::{DocumentHighlightKey, SyntaxHighlightCache};
 use crate::theme::Theme;
+use crate::turn_activity::{Line, TurnActivity};
 use zuse_syntax::LanguageId as Lang;
 
+mod annotation;
 mod find;
 mod image_generation;
+mod row_model;
+pub(crate) use row_model::{PreparedTranscript, TranscriptPreparation};
+use row_model::{RowModel, RowSource};
 
 // ---------------------------------------------------------------------------
 // Constants (mugen ports)
@@ -231,12 +236,14 @@ pub const SPRING_SETTLE_GRACE_MS: u64 = 500;
 /// Teleport when farther than this many viewports from the end; glide the rest.
 pub const GLIDE_MAX_VIEWPORTS: f32 = 2.5;
 /// A freshly-sent prompt rests this far below the transcript viewport's top.
-/// The titlebar overlays the full-height list, so its height is part of the
+/// The session header overlays the full-height list, so its height is part of the
 /// inset; the extra 10px matches the first row's breathing room.
-pub(crate) const OWN_SEND_TOP_INSET_PX: f32 = Theme::TITLEBAR_HEIGHT + 10.0;
+pub(crate) const OWN_SEND_TOP_INSET_PX: f32 = Theme::SESSION_TITLEBAR_HEIGHT + 10.0;
 /// The first row's top gap in a full-window transcript: it rests below the
-/// titlebar it fades under. A new chat's anchored first message sits here.
-pub(crate) const FIRST_ROW_TOP_GAP_PX: f32 = Theme::TITLEBAR_HEIGHT + Theme::SPACE_LG + 10.0;
+/// titlebar it fades under. A new chat's anchored first message sits here, at
+/// the same height a later sent prompt rests at, so the opening message reads
+/// near the top at a glance.
+pub(crate) const FIRST_ROW_TOP_GAP_PX: f32 = OWN_SEND_TOP_INSET_PX;
 /// Epsilon of extra height under the reservation. The runway ends AT the
 /// app's bottom — this is not scroll room (24px of it read as a janky
 /// overshoot-and-fight zone, user report) — it exists only to keep the held
@@ -306,11 +313,6 @@ impl StickSpring {
         distance > 0.5
     }
 
-    #[cfg(test)]
-    pub(crate) fn target_vel(&self) -> f32 {
-        self.target_vel
-    }
-
     /// Advance one tick. `pos`/`target` are scroll offsets in px (larger =
     /// closer to the bottom); `frames` is elapsed time in 60fps frames
     /// (clamped by the caller to [`SPRING_MAX_CATCHUP_FRAMES`]). Returns the
@@ -361,6 +363,8 @@ pub struct ToolItem {
     /// Stable document part identity, independent of arrival order.
     pub part_id: String,
     pub call: ToolCall,
+    computer_request: Option<String>,
+    computer_name: Option<String>,
     pub is_error: bool,
     pub resolved: bool,
     /// Expandable detail: a code-block of output lines, or a real diff
@@ -707,8 +711,34 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 }
             }
         }
-        Block::BlockQuote { children } => {
+        Block::Details {
+            summary, children, ..
+        } => {
+            let bold: Vec<InlineRun> = summary
+                .iter()
+                .map(|r| {
+                    let mut r = r.clone();
+                    r.style.bold = true;
+                    r
+                })
+                .collect();
+            wrap_styled_runs(&bold, indent, out);
+            for child in children {
+                thought_block_lines(child, indent + 2, out);
+            }
+        }
+        Block::BlockQuote { children } | Block::Callout { children, .. } => {
             let mark = out.len();
+            if let Block::Callout { kind, .. } = block {
+                let label = InlineRun {
+                    text: kind.label().to_owned(),
+                    style: InlineStyle {
+                        bold: true,
+                        ..InlineStyle::default()
+                    },
+                };
+                wrap_styled_runs(&[label], indent + 2, out);
+            }
             for (ix, child) in children.iter().enumerate() {
                 if ix > 0 {
                     out.push(Vec::new());
@@ -789,6 +819,8 @@ fn thought_item(part_id: &str, tree: &BlockTree, live: bool) -> ToolItem {
             name: "Thinking".into(),
             input: None,
         },
+        computer_request: None,
+        computer_name: None,
         is_error: false,
         resolved: !live,
         detail: (!lines.is_empty()).then(|| {
@@ -1193,6 +1225,9 @@ pub enum RowKind {
         /// [`Row::compact_fold`], not chips.
         compact_shell: bool,
     },
+    /// A context compaction: a divider between the history it folded and
+    /// what follows, never folded into a tool group.
+    Compaction(Compaction),
     /// A native workflow run: its own board row (phases × agent tiles),
     /// never folded into a tool group.
     WorkflowRun {
@@ -1216,11 +1251,63 @@ pub enum RowKind {
         source_chat_id: SharedString,
         source_title: SharedString,
     },
+    /// Where the chat moved between computers: a labeled divider,
+    /// "Moved to Cloud" or "Moved back to <device>".
+    Moved {
+        label: SharedString,
+    },
     /// The pull request this turn opened, followed live by
     /// [`crate::pull_request_card::PullRequestCard`].
     PullRequestCard {
         opened: crate::pull_request_card::OpenedPullRequest,
     },
+}
+
+/// How a context compaction stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Compaction {
+    Running,
+    /// Settled, with the context's size before and after when reported.
+    Done {
+        tokens: Option<(u64, u64)>,
+    },
+    Failed,
+}
+
+/// The call harnesses report a context compaction as.
+const COMPACTION_TOOL: &str = "Compact context";
+
+/// A compaction call's state. A turn that ended before the compaction
+/// settled reads as failed rather than running forever.
+fn compaction(
+    call: &ToolCall,
+    resolved: bool,
+    is_error: bool,
+    streaming: bool,
+    output: Option<&str>,
+) -> Option<Compaction> {
+    if !is_compaction_call(call) {
+        return None;
+    }
+    Some(match (resolved, is_error) {
+        (false, _) if streaming => Compaction::Running,
+        (false, _) | (true, true) => Compaction::Failed,
+        (true, false) => Compaction::Done {
+            tokens: output.and_then(compaction_tokens),
+        },
+    })
+}
+
+fn is_compaction_call(call: &ToolCall) -> bool {
+    matches!(call, ToolCall::Unknown { name, input: None } if name == COMPACTION_TOOL)
+}
+
+/// "Context reduced from 182000 to 24000 tokens." → `(182000, 24000)`.
+fn compaction_tokens(output: &str) -> Option<(u64, u64)> {
+    let mut numbers = output
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|run| run.parse().ok());
+    Some((numbers.next()?, numbers.next()?))
 }
 
 fn generated_image_devices(owner: &str, fallback: &[String]) -> Vec<String> {
@@ -1445,7 +1532,7 @@ fn zapper_full_prompt(
         Some(
             source @ (zuse_protocol::slack::MessageSource::Zapper { typed: false, .. }
             | zuse_protocol::slack::MessageSource::GitHub { .. }),
-        ) if !raw.trim().is_empty() && raw.trim() != source.text().trim() => {
+        ) if !raw.trim().is_empty() && Some(raw.trim()) != source.text().map(str::trim) => {
             Some(raw.to_owned().into())
         }
         _ => None,
@@ -1506,7 +1593,10 @@ pub fn rows_for_entry(
         if source.is_none() && zuse_protocol::presentation::image_note::is_image_note(&raw) {
             return rows;
         }
-        let raw = source.as_ref().map(|s| s.text().to_owned()).unwrap_or(raw);
+        let raw = source
+            .as_ref()
+            .and_then(|s| s.text().map(str::to_owned))
+            .unwrap_or(raw);
         // Attachment refs ride the plain text (the `withAttachments`
         // transport); split them back out for the thumbnail strip.
         let parsed = crate::attachments::parse_user_message_images(&raw);
@@ -1689,6 +1779,7 @@ pub fn rows_for_entry(
                 is_error,
                 resolved,
                 output,
+                computer_label,
                 diff,
                 output_ref,
                 output_bytes,
@@ -1711,6 +1802,10 @@ pub fn rows_for_entry(
                     } else {
                         call.clone()
                     },
+                    computer_request: computer_command(call)
+                        .and_then(|_| output.as_deref())
+                        .and_then(computer_request_id),
+                    computer_name: computer_label.clone(),
                     is_error: *is_error,
                     resolved: *resolved,
                     detail: tool_detail(output.as_deref(), diff.as_ref(), diff_stats.as_deref())
@@ -1754,6 +1849,29 @@ pub fn rows_for_entry(
                             assets: Arc::new(assets),
                             streaming,
                         },
+                        entry_id: entry_id.clone(),
+                        timestamp: None,
+                        copy_text: None,
+                        compact_fold: None,
+                    });
+                    continue;
+                }
+                if let Some(state) =
+                    compaction(call, *resolved, *is_error, streaming, output.as_deref())
+                {
+                    if !compact {
+                        flush_group(
+                            &mut rows,
+                            &mut pending_group,
+                            &mut group_ix,
+                            group_last_part_ix,
+                        );
+                    }
+                    rows.push(Row {
+                        id: format!("{}#{}", entry.id, item.part_id).into(),
+                        version: fnv1a(format!("{state:?}").as_bytes()),
+                        turn_start: false,
+                        kind: RowKind::Compaction(state),
                         entry_id: entry_id.clone(),
                         timestamp: None,
                         copy_text: None,
@@ -2012,7 +2130,10 @@ pub fn rows_for_entry(
                             turn_start: false,
                             kind: RowKind::ErrorChip {
                                 // Harness-generated; the chip is one line.
-                                message: single_line(message).into(),
+                                message: single_line(
+                                    crate::composer::tray::provider_error_message(entry, message),
+                                )
+                                .into(),
                             },
                             entry_id: entry_id.clone(),
                             timestamp: None,
@@ -2032,6 +2153,25 @@ pub fn rows_for_entry(
                             kind: RowKind::ForkMarker {
                                 source_chat_id: source_chat_id.clone().into(),
                                 source_title: single_line(source_title).into(),
+                            },
+                            entry_id: entry_id.clone(),
+                            timestamp: None,
+                            copy_text: None,
+                            compact_fold: None,
+                        });
+                    }
+                    MessagePart::Moved {
+                        id: part_id,
+                        destination,
+                        back,
+                    } => {
+                        let label = moved_label(destination, *back);
+                        rows.push(Row {
+                            id: format!("{}#{}", entry.id, part_id).into(),
+                            version: fnv1a(label.as_bytes()),
+                            turn_start: false,
+                            kind: RowKind::Moved {
+                                label: label.into(),
                             },
                             entry_id: entry_id.clone(),
                             timestamp: None,
@@ -2179,7 +2319,10 @@ pub fn rows_for_entry(
     // change when streaming flips off (chips).
     if !streaming
         && let Some(last) = rows.last_mut()
-        && !matches!(last.kind, RowKind::ForkMarker { .. })
+        && !matches!(
+            last.kind,
+            RowKind::ForkMarker { .. } | RowKind::Moved { .. }
+        )
     {
         last.timestamp = Some(entry.created_at);
         last.copy_text = assistant_copy_text(entry);
@@ -2221,9 +2364,12 @@ pub(crate) fn folds_turn(entry: &SessionMessageEntry, compact_mode: bool) -> boo
 
 fn is_compact_work_part(ix: usize, part: &MessagePart, reply_start: Option<usize>) -> bool {
     match part {
-        // Workflow runs keep their own board row outside the work fold.
+        // Workflow runs and compactions keep their own row outside the work
+        // fold.
         MessagePart::Tool { call, .. } => {
-            !call.is_workflow_run() && !image_generation::is_generation_call(call)
+            !call.is_workflow_run()
+                && !image_generation::is_generation_call(call)
+                && !is_compaction_call(call)
         }
         MessagePart::Reasoning { text, .. } => !text.trim().is_empty(),
         MessagePart::Text { text, .. } => {
@@ -2918,21 +3064,6 @@ fn format_kb(bytes: u64) -> String {
 // Working indicator flavour (pure; rendered by the shell strip)
 // ---------------------------------------------------------------------------
 
-/// The working trailer's "Sending…" bridge: true while an in-flight send is
-/// fresher than the session row's turn start — the row still carries the
-/// PREVIOUS turn (or none), so a timer would count the send round-trip and
-/// restart when the turn actually begins.
-pub fn sending_bridge(
-    send_started: Option<chrono::DateTime<chrono::Utc>>,
-    turn_started: Option<chrono::DateTime<chrono::Utc>>,
-) -> bool {
-    match (send_started, turn_started) {
-        (Some(send), Some(turn)) => turn <= send,
-        (Some(_), None) => true,
-        (None, _) => false,
-    }
-}
-
 /// Compact elapsed formatting, using at most two units up to days.
 pub fn format_elapsed(secs: i64) -> String {
     let secs = secs.max(0);
@@ -3132,143 +3263,6 @@ impl HighlightStore {
 // Transcript entity
 // ---------------------------------------------------------------------------
 
-/// Expensive presentation work belongs to the subscription's background job,
-/// never to a GPUI observer/render callback. Shared rows survive navigation.
-#[derive(Default)]
-pub(crate) struct TranscriptPreparation {
-    entries: Vec<SessionMessageEntry>,
-    cache: HashMap<String, Arc<Vec<Row>>>,
-    live_parsers: HashMap<String, IncrementalParser>,
-    tree_cache: HashMap<String, (usize, Arc<BlockTree>)>,
-    baseline: Option<zuse_doc::TranscriptBaseline>,
-}
-
-pub(crate) struct PreparedTranscript {
-    pub(crate) rows: HashMap<String, Arc<Vec<Row>>>,
-    pub(crate) historical: HashMap<String, Vec<Row>>,
-    fully_historical: HashSet<String>,
-    pub(crate) navigation_baseline: Arc<zuse_doc::TranscriptBaseline>,
-    pub(crate) bytes: usize,
-}
-
-impl TranscriptPreparation {
-    pub(crate) fn from_retained(
-        entries: Vec<SessionMessageEntry>,
-        prepared: Option<Arc<PreparedTranscript>>,
-    ) -> Self {
-        Self {
-            entries,
-            cache: prepared
-                .as_ref()
-                .map(|p| p.rows.clone())
-                .unwrap_or_default(),
-            baseline: prepared.map(|p| (*p.navigation_baseline).clone()),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn prepare(
-        &mut self,
-        update: &zuse_doc::TranscriptUpdate,
-    ) -> Result<Arc<PreparedTranscript>, zuse_doc::TranscriptDesync> {
-        match &update.frame {
-            zuse_doc::TranscriptFrame::Reset { .. } => {
-                self.cache.clear();
-                self.tree_cache.clear();
-                self.live_parsers.clear();
-            }
-            zuse_doc::TranscriptFrame::Delta {
-                upsert,
-                append,
-                remove,
-                ..
-            } => {
-                if !upsert.is_empty() {
-                    self.tree_cache.clear();
-                }
-                for id in upsert
-                    .iter()
-                    .map(|u| &u.entry.id)
-                    .chain(append.iter().map(|a| &a.entry))
-                    .chain(remove.iter())
-                {
-                    self.cache.remove(id);
-                }
-            }
-        }
-        zuse_doc::apply_transcript_frame(&mut self.entries, update.frame.clone())?;
-        if let Some(baseline) = &update.replay_baseline {
-            self.baseline = Some(baseline.clone());
-        }
-        let mut rows = HashMap::new();
-        let mut historical = HashMap::new();
-        let mut fully_historical = HashSet::new();
-        let mut bytes = 0;
-        for entry in &self.entries {
-            let built = if let Some(rows) = self.cache.get(&entry.id) {
-                rows.clone()
-            } else {
-                let streaming = entry.status == Some(MessageStatus::Streaming);
-                let built = Arc::new(rows_for_entry(
-                    entry,
-                    false,
-                    folds_turn(entry, false),
-                    &mut |key, text| {
-                        parse_for_row(
-                            streaming,
-                            key,
-                            text,
-                            &mut self.live_parsers,
-                            &mut self.tree_cache,
-                        )
-                        .0
-                    },
-                ));
-                self.cache.insert(entry.id.clone(), built.clone());
-                built
-            };
-            rows.insert(entry.id.clone(), built);
-            if self.baseline.as_ref().is_some_and(|b| b.covers(entry)) {
-                fully_historical.insert(entry.id.clone());
-            }
-            if let Some(baseline) = &self.baseline
-                && !fully_historical.contains(&entry.id)
-                && let Some(prefix) = baseline.historical_entry(entry)
-            {
-                historical.insert(
-                    entry.id.clone(),
-                    rows_for_entry(
-                        &prefix,
-                        false,
-                        folds_turn(&prefix, false),
-                        &mut |_, text| Arc::new(parse_full(text)),
-                    ),
-                );
-            }
-            bytes += std::mem::size_of::<SessionMessageEntry>()
-                + entry.id.len()
-                + entry
-                    .parts
-                    .iter()
-                    .map(|part| std::mem::size_of::<MessagePart>() + part.byte_len())
-                    .sum::<usize>();
-        }
-        self.cache.retain(|id, _| rows.contains_key(id));
-        Ok(Arc::new(PreparedTranscript {
-            rows,
-            historical,
-            fully_historical,
-            bytes,
-            navigation_baseline: Arc::new(zuse_doc::TranscriptBaseline::capture(&self.entries)),
-        }))
-    }
-}
-
-struct CachedRows {
-    fingerprint: u64,
-    rows: Vec<Row>,
-}
-
 #[derive(Default, Clone, Copy)]
 struct FoldState {
     /// User pin (click); `None` follows the auto-open rule.
@@ -3293,19 +3287,10 @@ struct FoldState {
     user_expansion_height: f32,
 }
 
-/// Reveal epochs for one live ordinary tool group. `None` means the row was
-/// already present when this transcript attached (or has finished revealing),
-/// so replaying history and scrolling a virtualized row back into view stay
-/// completely still.
+/// A collapsible tool group's body as last rendered: a change in `open`
+/// starts the fold tween from the rendered height.
 #[derive(Default)]
-struct ToolGroupReveal {
-    /// A newly streamed task header participates in the same height/fade/lift
-    /// reveal as its steps. Replayed headers leave this unset.
-    header_started_at: Option<Instant>,
-    starts: Vec<Option<Instant>>,
-    /// A title sweep begins with this group instead of inheriting the shared
-    /// loader clock at an arbitrary point midway across the label.
-    shimmer_started_at: Option<Instant>,
+struct ToolGroupBody {
     rendered_open: Option<bool>,
     rendered_height: f32,
 }
@@ -3554,11 +3539,6 @@ impl PendingQueuedTurns {
         });
         latest
     }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.items.len()
-    }
 }
 
 /// A stable per-chat viewport anchor. Row identity is preferred over its old
@@ -3747,17 +3727,13 @@ impl SavedViewportCache {
         self.recency.push_back(chat_id.to_string());
         Some(viewport)
     }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.by_chat.len()
-    }
 }
 
 pub struct Transcript {
     state: Entity<AppState>,
     list: ListState,
-    rows: Vec<Row>,
+    /// The rows on screen and the arrival state derived with them.
+    row_model: RowModel,
     last_source: Option<(Option<String>, TranscriptReplayState, u64)>,
     chat_id: Option<String>,
     /// The shell may retain this already-laid-out view briefly for its exit.
@@ -3773,14 +3749,14 @@ pub struct Transcript {
     /// only then may the working trailer render — a frozen snapshot must
     /// never spin, whatever its entries claim.
     doc_live: bool,
-    /// Work the chat's own session rows can't report yet, such as a cloud
-    /// computer starting or a first message on its way to the agent. While
-    /// set, the working line under the last message shows it.
-    external_activity: Option<SharedString>,
-    /// The newest messages never reached their executor (a cloud chat's
-    /// server stayed unreachable): the line under them says "Not sent" with
-    /// Retry instead of any working line.
-    external_not_sent: bool,
+    /// Where the chat's turn activity comes from when the app state alone
+    /// can't say: a cloud conversation's outbox, command records and
+    /// computer. Read during render only, never while that conversation is
+    /// being updated.
+    turn_source: Option<Rc<dyn Fn(&gpui::App) -> Option<TurnActivity>>>,
+    /// The working line the last row last carried; the list caches that
+    /// row's height, so a change remeasures it.
+    last_line: Line,
     /// The session notice the working row last showed, to repaint on change.
     last_notice: Option<String>,
     /// Memory-only viewport state for primary chats visited in this window.
@@ -3793,6 +3769,7 @@ pub struct Transcript {
     history_loader: Option<SharedString>,
     /// Mirrors the loader's in-flight state so a label change repaints.
     history_loading: bool,
+    saved_history: Option<bool>,
     /// First row id an automatic load was last requested from. A page that
     /// adds nothing leaves it unchanged, which falls back to a manual click
     /// instead of requesting the same page forever.
@@ -3817,20 +3794,12 @@ pub struct Transcript {
     /// states, and the user owns the viewport from there. Pinned instances
     /// don't need it (the pin branch already opens at the end).
     land_end_pending: bool,
-    row_cache: HashMap<String, CachedRows>,
-    live_parsers: HashMap<String, IncrementalParser>,
-    tree_cache: HashMap<String, (usize, Arc<BlockTree>)>,
     folds: HashMap<SharedString, FoldState>,
-    /// Entrance state follows stable groups through completion so fast calls
-    /// finish revealing. Replay rows have no entrance timestamps.
-    tool_group_reveals: HashMap<SharedString, ToolGroupReveal>,
+    /// Rendered fold state of collapsible tool groups, for their tweens.
+    tool_group_bodies: HashMap<SharedString, ToolGroupBody>,
     /// Workflow boards' interaction state (selected tile, expanded columns,
     /// script disclosure), by row id.
     workflow_boards: HashMap<SharedString, crate::workflow_board::BoardState>,
-    last_replay_baseline: Option<Arc<zuse_doc::TranscriptBaseline>>,
-    /// Parsed historical prefixes, used to seed text before a coalesced live
-    /// suffix is painted. The wire watermark contains lengths, not text.
-    historical_markdown: HashMap<SharedString, Row>,
     /// Detail folds (output/diff) per chip, keyed `"{row_id}#d{ix}"` — full
     /// [`FoldState`]s so detail bodies tween open/closed exactly like the
     /// group fold. Render-local like `folds` — never part of the row
@@ -3866,19 +3835,6 @@ pub struct Transcript {
     user_collapse_scroll_scheduled: bool,
     /// Streaming fade veils, one per live markdown row (dropped on completion).
     veils: HashMap<SharedString, Rc<RefCell<RowVeil>>>,
-    /// Live rows present in the transcript's REPLAY after (re)attaching to a
-    /// chat: their veils are created pre-seeded, so text that was already
-    /// streamed before the switch never fades in — only appends after it do
-    /// (mugen's `FadePainter.attach` baseline; user report: switching back to
-    /// a streaming session dissolved the entire reply).
-    veil_baseline: std::collections::HashSet<SharedString>,
-    /// Armed at attach, disarmed on the first sync whose transcript is
-    /// non-empty: the baseline must be captured from the doc REPLAY frame,
-    /// not the attach-time sync — selection clears the transcript and the
-    /// replay lands async, so capturing at attach seeded nothing and the
-    /// still-streaming reply faded in whole on every session switch (user
-    /// report, round 2).
-    veil_attach_pending: bool,
     /// Cross-frame flatten/shape-input cache (see [`RenderCache`]): fade
     /// frames reuse settled blocks' text+runs; the incremental parser's stable
     /// boundary invalidates only the live tail per commit.
@@ -3896,6 +3852,13 @@ pub struct Transcript {
     /// link-roots revision that resets `file_link_roots`.
     inline_code_links: crate::markdown::inline_code_links::InlineCodeLinkCache,
     rendered_rows: HashSet<SharedString>,
+    /// Recently rendered rows kept warm in `render_cache` / `user_markdown`
+    /// across short back-and-forth scrolls while keeping memory bounded.
+    recent_cache_order: VecDeque<SharedString>,
+    recent_cache_set: HashSet<SharedString>,
+    /// Bumped whenever `row_model` rows splice or the attached chat changes,
+    /// invalidating memoized rail tick positions.
+    rows_generation: u64,
     /// Last UI typography generation reflected in `list` item measurements.
     /// Family and size changes can alter prose wrapping without changing row
     /// identity, so the virtual list must explicitly discard cached heights.
@@ -3922,9 +3885,6 @@ pub struct Transcript {
     compact_fold_heights: HashMap<SharedString, Rc<Cell<f32>>>,
     /// Post-tween sweep that drops a closed work fold's retained body rows.
     compact_fold_settle: Option<Task<()>>,
-    /// Settled turns' worked duration in seconds, by entry id, shown beside
-    /// the reply's timestamp.
-    turn_worked_secs: HashMap<SharedString, i64>,
     highlights: HighlightStore,
     show_jump_button: bool,
     /// Distance from the bottom at the last observation (wheel event or spring
@@ -3965,6 +3925,8 @@ pub struct Transcript {
     scroll_anim: Option<Task<()>>,
     /// Last pointer sample while markdown selection owns a left-button drag.
     selection_drag_position: Option<Point<Pixels>>,
+    selection_focus: gpui::FocusHandle,
+    annotation: Option<annotation::SelectionAnnotation>,
     /// One-shot timer rescheduled only while the pointer remains in an edge
     /// zone. Dropping it on mouse-up stops all selection scroll work.
     selection_scroll_task: Option<Task<()>>,
@@ -4041,8 +4003,12 @@ pub struct Transcript {
     /// In-flight ReadAttachmentChunk loads, keyed by device, path and validation
     /// policy; results land in the global attachment cache.
     attachment_loads: HashMap<crate::attachments::AttachmentKey, Task<()>>,
+    /// Whether a computer was attached at the last state change; files wait
+    /// for one and load when it attaches.
+    engine_attached: bool,
     /// Inline `show_visual` visuals, keyed by row id.
     visuals: HashMap<SharedString, Entity<crate::visuals::VisualFrame>>,
+    html_visuals: HashMap<SharedString, Entity<crate::html_visual::HtmlVisual>>,
     /// Inline `show_ui` blocks, keyed by row id.
     ui_blocks: HashMap<SharedString, Entity<zuse_viewport::ui_block::UiBlockView>>,
     /// Follows the app's plugins once a block shows live plugin cards.
@@ -4079,6 +4045,9 @@ enum BlobFetch {
 /// Shell-facing events (the transcript itself hosts no surfaces).
 #[derive(Debug, Clone)]
 pub enum TranscriptEvent {
+    LoadEarlierHistory,
+    /// Staged alongside other context in the composer that owns this transcript.
+    StageContext(crate::context_items::ContextItem),
     /// A spawn chip's "Open subagent" affordance: open the subagent's
     /// transcript as a right-pane tab. `chat_id` is the doc the chip lives
     /// in (the frozen blob is keyed `{chat_id}/{doc_id}`); `frozen` means
@@ -4099,21 +4068,30 @@ pub enum TranscriptEvent {
     /// An assistant message's Fork menu: branch `chat_id` into `target`.
     /// The engine copies the conversation through its latest completed
     /// response (it has no per-message fork point).
-    ForkChat { chat_id: String, target: ForkTarget },
+    ForkChat {
+        chat_id: String,
+        target: ForkTarget,
+    },
     /// The find bar closed; focus returns to the composer.
     FindClosed,
     /// A UI block's form or follow-up: send `text` as the user's next
     /// message through this transcript's composer, then report back with
     /// [`Transcript::ui_block_reply_sent`].
-    SendUiBlockReply { row_id: SharedString, text: String },
+    SendUiBlockReply {
+        row_id: SharedString,
+        text: String,
+    },
     /// A plugin card's button (connect, manage, browse, sign in).
     UiBlockPlugin(zuse_viewport::ui_block::PluginAction),
-    /// The not-sent line's Retry (see [`Transcript::set_external_not_sent`]):
-    /// send the messages the server never took again.
+    /// The not-sent line's Retry ([`Line::NotSent`]): send the messages the
+    /// server never took again.
     RetryNotSent,
     /// The not-sent line's Remove: the first message the server never took
     /// leaves the chat and goes back to the draft with its files.
     RemoveNotSent,
+    /// The refused note's click: the draft the message went back to takes
+    /// focus.
+    FocusRefusedDraft,
 }
 
 /// Where a reply's Fork menu sends the copy.
@@ -4388,6 +4366,10 @@ impl Transcript {
         Self::build(state, None, true, cx)
     }
 
+    pub(crate) fn release_html_visuals(&mut self) {
+        self.html_visuals.clear();
+    }
+
     /// A read-only transcript over one SUBAGENT doc (right-pane tab). The
     /// caller starts the feed (`watch_subagent_doc` or the frozen snapshot);
     /// this instance only renders whatever lands under `doc_id`. `follow` =
@@ -4435,7 +4417,15 @@ impl Transcript {
             })
             .ok();
         });
-        let observe = cx.observe(&state, |this: &mut Self, _, cx| this.sync(cx));
+        let observe = cx.observe(&state, |this: &mut Self, state, cx| {
+            // Files waiting for the computer load once it attaches.
+            let attached = state.read(cx).engine().is_some();
+            if attached != this.engine_attached {
+                this.engine_attached = attached;
+                cx.notify();
+            }
+            this.sync(cx)
+        });
         cx.on_release(|this: &mut Self, cx| {
             this.close_diagram_zoom(cx);
             crate::image_media::release_media(this.diagrams.borrow_mut().drain(), cx);
@@ -4467,7 +4457,7 @@ impl Transcript {
         let mut this = Self {
             state,
             list,
-            rows: Vec::new(),
+            row_model: RowModel::default(),
             last_source: None,
             // Pre-set so `sync` never sees an attach edge — an override
             // instance must not reset (or re-pin) on selection changes.
@@ -4475,27 +4465,23 @@ impl Transcript {
             retain_on_deselect: false,
             land_end_pending: doc_override.is_some() && !follow,
             doc_live: doc_override.is_some() && follow,
-            external_activity: None,
-            external_not_sent: false,
+            turn_source: None,
+            last_line: Line::None,
             last_notice: None,
             doc_override,
             saved_viewports: SavedViewportCache::default(),
             history_loader: None,
             history_loading: false,
+            saved_history: None,
             history_auto_from: None,
             pending_viewport: None,
             viewport_generation: 0,
             viewport_finalize_pending: false,
             viewport_finalize_scheduled: false,
             viewport_layout_revision: 0,
-            row_cache: HashMap::new(),
-            live_parsers: HashMap::new(),
-            tree_cache: HashMap::new(),
             folds: HashMap::new(),
-            tool_group_reveals: HashMap::new(),
+            tool_group_bodies: HashMap::new(),
             workflow_boards: HashMap::new(),
-            last_replay_baseline: None,
-            historical_markdown: HashMap::new(),
             tool_details: HashMap::new(),
             bulk_tool_details: None,
             find: None,
@@ -4508,13 +4494,14 @@ impl Transcript {
             user_collapse_scroll: None,
             user_collapse_scroll_scheduled: false,
             veils: HashMap::new(),
-            veil_baseline: std::collections::HashSet::new(),
-            veil_attach_pending: true,
             render_cache: Rc::new(RefCell::new(RenderCache::default())),
             workspace_link: None,
             file_link_roots: Default::default(),
             inline_code_links: Default::default(),
             rendered_rows: HashSet::new(),
+            recent_cache_order: VecDeque::new(),
+            recent_cache_set: HashSet::new(),
+            rows_generation: 0,
             typography_generation: crate::typography::generation(cx),
             content_width: crate::settings::transcript_width(cx),
             #[cfg(feature = "browser-fixture")]
@@ -4525,7 +4512,6 @@ impl Transcript {
             compact_last_elapsed: HashMap::new(),
             compact_fold_heights: HashMap::new(),
             compact_fold_settle: None,
-            turn_worked_secs: HashMap::new(),
             highlights: HighlightStore::default(),
             show_jump_button: false,
             last_scroll_distance: 0.0,
@@ -4543,6 +4529,8 @@ impl Transcript {
             spring_scheduled: false,
             scroll_anim: None,
             selection_drag_position: None,
+            selection_focus: cx.focus_handle(),
+            annotation: None,
             selection_scroll_task: None,
             rail_enabled,
             bottom_clearance: 0.0,
@@ -4577,7 +4565,9 @@ impl Transcript {
             fork_menu_focus: cx.focus_handle(),
             image_copy: None,
             attachment_loads: HashMap::new(),
+            engine_attached: false,
             visuals: HashMap::new(),
+            html_visuals: HashMap::new(),
             ui_blocks: HashMap::new(),
             plugin_watch: None,
             machine_setup_watch: None,
@@ -4619,38 +4609,50 @@ impl Transcript {
         cx.notify();
     }
 
-    /// Show `label` in the working line until cleared. The chat's own live
-    /// turn, when there is one, still takes precedence.
-    #[cfg(test)]
-    pub(crate) fn external_activity_for_test(&self) -> Option<SharedString> {
-        self.external_activity.clone()
-    }
-
-    pub(crate) fn set_external_activity(
+    /// Read the chat's turn activity from `source` instead of the app state
+    /// alone (a cloud conversation's); `None` from it falls back.
+    pub(crate) fn set_turn_source(
         &mut self,
-        label: Option<SharedString>,
-        cx: &mut Context<Self>,
+        source: impl Fn(&gpui::App) -> Option<TurnActivity> + 'static,
     ) {
-        if self.external_activity != label {
-            self.external_activity = label;
-            // The working line grows the last row; the list caches its height.
-            self.remeasure_last_row();
-            cx.notify();
-        }
+        self.turn_source = Some(Rc::new(source));
     }
 
-    /// Show (or clear) the not-sent line under the last message.
-    pub(crate) fn set_external_not_sent(&mut self, not_sent: bool, cx: &mut Context<Self>) {
-        if self.external_not_sent != not_sent {
-            self.external_not_sent = not_sent;
-            self.remeasure_last_row();
-            cx.notify();
+    /// The working line under the last message, for this transcript's chat
+    /// or the subagent doc it follows.
+    fn working_line(&self, cx: &gpui::App) -> Line {
+        if let Some(doc_id) = &self.doc_override {
+            // A subagent doc has no Session row: the chat's activity would
+            // read the PARENT chat's live state into this tab. Liveness rides
+            // the doc itself instead: the sink's assistant entry streams
+            // until the subagent settles (run teardown finalizes abandoned
+            // sinks), and a trailing USER entry is a steer still awaiting its
+            // reply segment. Frozen snapshots never spin, whatever they claim.
+            if !self.doc_live {
+                return Line::None;
+            }
+            let state = self.state.read(cx);
+            return state
+                .sub_transcript(doc_id)
+                .last()
+                .filter(|last| {
+                    last.status == Some(MessageStatus::Streaming) || last.role == MessageRole::User
+                })
+                .map_or(Line::None, |last| Line::Working {
+                    since: chrono::DateTime::from_timestamp_millis(last.created_at),
+                    notice: None,
+                });
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn external_not_sent_for_test(&self) -> bool {
-        self.external_not_sent
+        let Some(chat_id) = self.chat_id.as_deref() else {
+            return Line::None;
+        };
+        self.turn_source
+            .as_ref()
+            .and_then(|source| source(cx))
+            .unwrap_or_else(|| {
+                TurnActivity::local(self.state.read(cx), chat_id, chrono::Utc::now())
+            })
+            .line
     }
 
     pub fn set_rail_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -4695,7 +4697,11 @@ impl Transcript {
     }
 
     pub(crate) fn rows(&self) -> &[Row] {
-        &self.rows
+        self.row_model.rows()
+    }
+
+    pub(crate) fn rows_generation(&self) -> u64 {
+        self.rows_generation
     }
 
     pub(crate) fn list_state(&self) -> &ListState {
@@ -4722,7 +4728,7 @@ impl Transcript {
             self.distance_from_bottom()
         };
         let Some(viewport) = SavedViewport::capture(
-            &self.rows,
+            &self.row_model.rows(),
             self.list.logical_scroll_top(),
             self.pinned,
             distance_from_bottom,
@@ -4741,11 +4747,11 @@ impl Transcript {
         if self.pending_viewport.is_none() {
             return false;
         }
-        if !self.rows.is_empty()
+        if !self.row_model.rows().is_empty()
             && let Some(restored) = self
                 .pending_viewport
                 .as_ref()
-                .and_then(|saved| saved.resolve(&self.rows, replay.allows_fallback()))
+                .and_then(|saved| saved.resolve(&self.row_model.rows(), replay.allows_fallback()))
         {
             self.pending_viewport = None;
             self.list.scroll_to(restored.offset);
@@ -4833,7 +4839,7 @@ impl Transcript {
     }
 
     fn remeasure_last_row(&mut self) {
-        if let Some(last) = self.rows.len().checked_sub(1) {
+        if let Some(last) = self.row_model.rows().len().checked_sub(1) {
             self.list.remeasure_items(last..last + 1);
             self.viewport_layout_revision = self.viewport_layout_revision.wrapping_add(1);
         }
@@ -4843,7 +4849,7 @@ impl Transcript {
     /// strip when it carries one. Moving the strip or the first-row gap
     /// between rows changes this, never the content's own height.
     fn row_lead(&self, ix: usize) -> f32 {
-        let Some(row) = self.rows.get(ix) else {
+        let Some(row) = self.row_model.rows().get(ix) else {
             return 0.0;
         };
         let strip = if self.history_loader.as_ref() == Some(&row.id) {
@@ -4866,7 +4872,10 @@ impl Transcript {
                 FIRST_ROW_TOP_GAP_PX
             }
         } else {
-            top_gap_for(ix.checked_sub(1).and_then(|i| self.rows.get(i)), row)
+            top_gap_for(
+                ix.checked_sub(1).and_then(|i| self.row_model.rows().get(i)),
+                row,
+            )
         }
     }
 
@@ -4882,11 +4891,14 @@ impl Transcript {
             return None;
         }
         let top = self.list.logical_scroll_top();
-        self.rows.get(top.item_ix).map(|row| HistoryAnchor {
-            row: row.id.clone(),
-            offset: top.offset_in_item,
-            lead: self.row_lead(top.item_ix),
-        })
+        self.row_model
+            .rows()
+            .get(top.item_ix)
+            .map(|row| HistoryAnchor {
+                row: row.id.clone(),
+                offset: top.offset_in_item,
+                lead: self.row_lead(top.item_ix),
+            })
     }
 
     /// Keep the earlier-history strip on the first loaded row. `anchor` and
@@ -4901,7 +4913,7 @@ impl Transcript {
         old_first: Option<SharedString>,
     ) -> bool {
         let position = |rows: &[Row], id: &SharedString| rows.iter().position(|row| &row.id == id);
-        let first = self.rows.first().map(|row| row.id.clone());
+        let first = self.row_model.rows().first().map(|row| row.id.clone());
         let next = if has_more { first.clone() } else { None };
         if next == self.history_loader && old_first == first {
             return false;
@@ -4912,7 +4924,7 @@ impl Transcript {
         let mut stale: Vec<usize> = [&previous, &next, &old_first]
             .into_iter()
             .flatten()
-            .filter_map(|id| position(&self.rows, id))
+            .filter_map(|id| position(&self.row_model.rows(), id))
             .collect();
         stale.sort_unstable();
         stale.dedup();
@@ -4922,7 +4934,7 @@ impl Transcript {
         let Some(anchor) = anchor else {
             return true;
         };
-        let Some(ix) = position(&self.rows, &anchor.row) else {
+        let Some(ix) = position(&self.row_model.rows(), &anchor.row) else {
             return true;
         };
         let offset = anchor.offset + px(self.row_lead(ix) - anchor.lead);
@@ -4946,6 +4958,9 @@ impl Transcript {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.pinned {
+            return div().h(px(HISTORY_LOADER_HEIGHT)).into_any_element();
+        }
         let auto = !self.history_loading && self.history_auto_from.as_ref() != Some(first_row);
         if auto {
             self.history_auto_from = Some(first_row.clone());
@@ -4980,7 +4995,23 @@ impl Transcript {
             .into_any_element()
     }
 
+    pub(crate) fn set_saved_history(&mut self, status: Option<bool>, cx: &mut Context<Self>) {
+        if self.saved_history != status {
+            self.saved_history = status;
+            self.sync(cx);
+            cx.notify();
+        }
+    }
+
     fn request_earlier_history(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).engine().is_none() && self.saved_history.is_some() {
+            let transcript = cx.entity();
+            cx.defer(move |cx| {
+                transcript.update(cx, |_, cx| cx.emit(TranscriptEvent::LoadEarlierHistory))
+            });
+            return;
+        }
+
         let state = self.state.clone();
         let doc = self.doc_override.clone();
         // Called while rendering rows: update app state after this frame.
@@ -5116,7 +5147,7 @@ impl Transcript {
     fn on_selection_mouse_down(
         &mut self,
         event: &gpui::MouseDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // Text listeners claim the drag before it bubbles here. Stop following
@@ -5125,6 +5156,8 @@ impl Transcript {
         if !crate::markdown::selection::is_dragging() {
             return;
         }
+        self.dismiss_selection_annotation(cx);
+        window.focus(&self.selection_focus, cx);
         self.selection_drag_position = Some(event.position);
         self.discard_pending_viewport();
         self.user_collapse_scroll = None;
@@ -5148,6 +5181,7 @@ impl Transcript {
             cx.write_to_primary(ClipboardItem::new_string(_text));
         }
         if was_selecting {
+            self.show_selection_annotation(cx);
             self.last_scroll_distance = self.distance_from_bottom();
             self.show_jump_button =
                 jump_visibility(self.show_jump_button, self.last_scroll_distance);
@@ -5229,7 +5263,8 @@ impl Transcript {
         // distance for the glide to cover.
         self.materialize_scroll_anchor();
         let prompt_ix = self
-            .rows
+            .row_model
+            .rows()
             .iter()
             .position(|row| row.turn_start && row.entry_id == message_id.as_str());
         self.own_turn = Some(OwnTurnAnchor {
@@ -5266,12 +5301,6 @@ impl Transcript {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn own_send_target(&self) -> Option<String> {
-        self.own_turn
-            .as_ref()
-            .map(|anchor| anchor.message_id.to_string())
-    }
     /// The prompt an own send is anchored to was replaced by the server's
     /// copy under another id: keep the anchor on it, with no jump.
     pub fn retarget_own_send(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
@@ -5294,7 +5323,8 @@ impl Transcript {
     ) {
         let materialized = self.chat_id.as_deref() == Some(chat_id.as_str())
             && self
-                .rows
+                .row_model
+                .rows()
                 .iter()
                 .any(|row| row.turn_start && row.entry_id == message_id.as_str());
         if materialized {
@@ -5314,7 +5344,7 @@ impl Transcript {
         };
         let Some(message_id) = self
             .pending_queued_turns
-            .take_latest_materialized(&chat_id, &self.rows)
+            .take_latest_materialized(&chat_id, &self.row_model.rows())
         else {
             return;
         };
@@ -5331,7 +5361,7 @@ impl Transcript {
             return;
         }
         let vp_top = f32::from(self.list.viewport_bounds().top());
-        for ix in 0..self.rows.len() {
+        for ix in 0..self.row_model.rows().len() {
             if let Some(bounds) = self.list.bounds_for_item(ix)
                 && f32::from(bounds.bottom()) > vp_top + 0.5
             {
@@ -5346,7 +5376,7 @@ impl Transcript {
         // their actual end position using the measured height tree instead.
         // Preserve a negative first-row offset for the blank space above a
         // short chat; clamping it to zero would jump as the minimum is added.
-        if !self.rows.is_empty() {
+        if !self.row_model.rows().is_empty() {
             let viewport_height = f32::from(self.list.viewport_bounds().size.height);
             self.list.scroll_by(px(-1.0));
             let content_height = -f32::from(self.list.scroll_px_offset_for_scrollbar().y) + 1.0;
@@ -5375,7 +5405,8 @@ impl Transcript {
 
     fn own_turn_anchor_ix(&self) -> Option<usize> {
         let anchor = self.own_turn.as_ref()?;
-        self.rows
+        self.row_model
+            .rows()
             .iter()
             .position(|row| row.turn_start && row.entry_id == anchor.message_id)
     }
@@ -5389,12 +5420,14 @@ impl Transcript {
             return;
         };
         let exists = self
-            .rows
+            .row_model
+            .rows()
             .iter()
             .any(|row| row.turn_start && row.entry_id == message_id);
         if !exists && self.own_turn_follows_first {
             let first = self
-                .rows
+                .row_model
+                .rows()
                 .iter()
                 .find(|row| row.turn_start && matches!(row.kind, RowKind::User { .. }))
                 .map(|row| row.entry_id.clone());
@@ -5430,29 +5463,51 @@ impl Transcript {
             // Revealing the prompt adds reading space; only reply growth
             // consumes the runway. Include the same expansion tween in the
             // reservation before layout, including its reverse on Show less.
-            let expansion = self.user_folds.get(&self.rows[ix].id).map_or(0.0, |fold| {
-                let target = if fold.open == Some(true) {
-                    fold.user_expansion_height
-                } else {
-                    0.0
-                };
-                match fold.toggled_at {
-                    Some(at) if !motion::reduced_motion(cx) && fold.duration_ms > 0 => {
-                        let raw = (at.elapsed().as_secs_f32() * 1000.0 / fold.duration_ms as f32)
-                            .clamp(0.0, 1.0);
-                        let progress = user_resize_spec(fold.user_expansion_height).progress(raw);
-                        motion::lerp(fold.user_expansion_height - target, target, progress)
-                    }
-                    _ => target,
-                }
-            });
+            let expansion =
+                self.user_folds
+                    .get(&self.row_model.rows()[ix].id)
+                    .map_or(0.0, |fold| {
+                        let target = if fold.open == Some(true) {
+                            fold.user_expansion_height
+                        } else {
+                            0.0
+                        };
+                        match fold.toggled_at {
+                            Some(at) if !motion::reduced_motion(cx) && fold.duration_ms > 0 => {
+                                let raw = (at.elapsed().as_secs_f32() * 1000.0
+                                    / fold.duration_ms as f32)
+                                    .clamp(0.0, 1.0);
+                                let progress =
+                                    user_resize_spec(fold.user_expansion_height).progress(raw);
+                                motion::lerp(fold.user_expansion_height - target, target, progress)
+                            }
+                            _ => target,
+                        }
+                    });
             self.list.set_tail_reservation(Some((
                 ix,
                 px(Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX - expansion),
             )));
         } else if self.own_turn.is_none() {
-            self.list.set_tail_reservation(None);
+            self.list.set_tail_reservation(self.resting_reservation());
         }
+    }
+
+    /// Once a turn's hold retires, its prompt keeps the space below it: a
+    /// short conversation rests at the top instead of sinking to the
+    /// composer, and a later resize (sidebar toggle, window drag) cannot drop
+    /// the last prompt back down (user report). Content taller than the
+    /// viewport consumes it, so long transcripts are unchanged.
+    fn resting_reservation(&self) -> Option<(usize, Pixels)> {
+        if self.doc_override.is_some() {
+            return None;
+        }
+        let ix = self
+            .row_model
+            .rows()
+            .iter()
+            .rposition(|row| row.turn_start && matches!(row.kind, RowKind::User { .. }))?;
+        Some((ix, px(Self::own_send_inset(ix) - OWN_SEND_SCROLL_SLACK_PX)))
     }
 
     fn scroll_own_turn_by(&self, delta: f32) {
@@ -5717,7 +5772,7 @@ impl Transcript {
         // is retained, but jumping should reveal the reply below that prompt.
         if self.own_turn_anchor_ix().is_some_and(|ix| {
             self.user_folds
-                .get(&self.rows[ix].id)
+                .get(&self.row_model.rows()[ix].id)
                 .is_some_and(|fold| fold.open == Some(true))
         }) {
             self.release_own_turn_hold();
@@ -5784,7 +5839,7 @@ impl Transcript {
     /// or anchored past the end) — states where the next layout hard-snaps to
     /// the new end instead of holding a pixel position.
     pub(crate) fn is_glued(&self) -> bool {
-        self.list.logical_scroll_top().item_ix >= self.rows.len()
+        self.list.logical_scroll_top().item_ix >= self.row_model.rows().len()
     }
 
     /// One spring frame: observe target growth, step the stepper, apply the
@@ -5876,7 +5931,7 @@ impl Transcript {
         {
             // A quick return can reuse this entity before the exit finishes.
             // Its next snapshot is still a replay, not newly arriving tools.
-            self.veil_attach_pending = true;
+            self.row_model.await_replay();
             return;
         }
         let (selected, replay) = {
@@ -5899,10 +5954,13 @@ impl Transcript {
             }
         };
 
-        let history = self
-            .state
-            .read(cx)
-            .native_history_status(self.doc_override.as_deref());
+        let history = if self.doc_override.is_none() && self.state.read(cx).engine().is_none() {
+            self.saved_history
+        } else {
+            self.state
+                .read(cx)
+                .native_history_status(self.doc_override.as_deref())
+        };
         let history_loading = history == Some(true);
         if history_loading != self.history_loading {
             self.history_loading = history_loading;
@@ -5928,7 +5986,7 @@ impl Transcript {
         if self.last_source.as_ref() == Some(&source) {
             // Paging metadata can change without a transcript revision.
             let anchor = self.history_anchor(history.is_some());
-            let first = self.rows.first().map(|row| row.id.clone());
+            let first = self.row_model.rows().first().map(|row| row.id.clone());
             if self.place_history_loader(history.is_some(), anchor, first) {
                 cx.notify();
             }
@@ -5941,8 +5999,7 @@ impl Transcript {
         // and replay may arrive in one sync; a retained same-chat entity can
         // also see a fresh pending subscription without changing chat_id.
         if attached || replay == TranscriptReplayState::Pending {
-            self.veil_baseline.clear();
-            self.veil_attach_pending = true;
+            self.row_model.restart_replay();
         }
         if attached {
             // Read the incoming snapshot before inserting the outgoing one:
@@ -5961,20 +6018,22 @@ impl Transcript {
                 self.own_turn_kick = false;
                 self.own_turn_last_tick = None;
             }
+            self.dismiss_selection_annotation(cx);
+            crate::markdown::selection::clear_surface(cx.entity_id().as_u64());
+            self.html_visuals.clear();
             self.chat_id = selected;
             self.recent_pdf = None;
-            self.rows.clear();
+            self.row_model = RowModel::default();
             self.tool_images.clear(cx);
-            self.row_cache.clear();
-            self.live_parsers.clear();
-            self.tree_cache.clear();
             self.folds.clear();
-            self.tool_group_reveals.clear();
-            self.last_replay_baseline = None;
-            self.historical_markdown.clear();
+            self.tool_group_bodies.clear();
             self.user_folds.clear();
             self.user_heights.clear();
             self.user_markdown.clear();
+            self.recent_cache_order.clear();
+            self.recent_cache_set.clear();
+            self.outline_menu.clear_cache();
+            self.rows_generation = self.rows_generation.wrapping_add(1);
             self.compact_fold_heights.clear();
             self.compact_fold_settle = None;
             self.user_hold_token = self.user_hold_token.wrapping_add(1);
@@ -6030,257 +6089,98 @@ impl Transcript {
             self.stop_selection_scroll();
         }
 
-        let mut new_rows: Vec<Row> = Vec::new();
-        // Borrow the transcript only while deriving rows. Cloning the entity
-        // handle lets rows_for mutate our caches without copying every text
-        // and tool payload on each app-state notification.
-        let (entries_empty, tail_streaming) = {
+        // Capture these before the model replaces the rows. When the user is
+        // truly live-following, retaining the end anchor keeps the in-flow
+        // working trailer at the same viewport position as transcript lines
+        // grow above it.
+        let was_empty = self.row_model.rows().is_empty();
+        let old_last = self.row_model.rows().len().checked_sub(1);
+        let history_anchor = self.history_anchor(history.is_some());
+        let old_first = self.row_model.rows().first().map(|row| row.id.clone());
+        let (change, live_following) = {
             let state = self.state.clone();
             let state = state.read(cx);
             let entries = match &self.doc_override {
                 Some(doc_id) => state.sub_transcript(doc_id),
                 None => state.transcript.as_slice(),
             };
-            let prepared = self
-                .chat_id
-                .as_ref()
-                .and_then(|id| state.prepared_transcripts.get(id));
-            for entry in entries {
-                if !self.compact_mode
-                    && let Some(rows) = prepared.and_then(|p| p.rows.get(&entry.id))
-                {
-                    let mut rows = rows.to_vec();
-                    self.stamp_worked_secs(entry, &mut rows);
-                    self.hide_closed_folds(&mut rows);
-                    new_rows.extend(rows);
-                } else {
-                    new_rows.extend(self.rows_for(entry, false));
-                }
-            }
-            if self.doc_override.is_none() {
-                for echo in state.pending_echoes() {
-                    new_rows.extend(self.rows_for(echo, true));
-                }
-            }
-            (
-                entries.is_empty(),
-                entries
-                    .last()
-                    .is_some_and(|e| e.status == Some(MessageStatus::Streaming)),
-            )
-        };
-
-        let baseline = self
-            .chat_id
-            .as_deref()
-            .and_then(|id| self.state.read(cx).transcript_baseline(id))
-            .cloned();
-        let baseline_changed = baseline.as_ref().is_some_and(|baseline| {
-            self.last_replay_baseline
-                .as_ref()
-                .is_none_or(|previous| !Arc::ptr_eq(previous, baseline))
-        });
-        let mut historical_tools: HashMap<SharedString, HashSet<String>> = HashMap::new();
-        let mut fully_historical: HashSet<SharedString> = HashSet::new();
-        if baseline_changed {
-            let baseline = baseline.as_ref().unwrap();
-            let state = self.state.read(cx);
-            let entries = match &self.doc_override {
-                Some(id) => state.sub_transcript(id),
-                None => &state.transcript,
+            let tail_streaming = entries
+                .last()
+                .is_some_and(|e| e.status == Some(MessageStatus::Streaming));
+            let live_following =
+                should_anchor_live_stream(self.pinned, self.distance_from_bottom(), tail_streaming);
+            let (folds, bulk) = (&self.folds, self.bulk_tool_details);
+            let fold_open = |id: &SharedString| {
+                let fold = folds.get(id).copied().unwrap_or_default();
+                // A closing fold keeps its body mounted through the TOOL_FOLD
+                // tween; the shell's settle sweep drops the rows afterwards.
+                fold.open.or(bulk) == Some(true)
+                    || fold
+                        .toggled_at
+                        .is_some_and(|at| at.elapsed() < FOLD_TWEEN_WINDOW)
             };
-            let previous_markdown = std::mem::take(&mut self.historical_markdown);
-            let prepared = self
-                .chat_id
-                .as_ref()
-                .and_then(|id| state.prepared_transcripts.get(id));
-            let mut historical_rows = Vec::new();
-            for entry in entries {
-                let covered = prepared.map_or_else(
-                    || baseline.covers(entry),
-                    |p| {
-                        Arc::ptr_eq(baseline, &p.navigation_baseline)
-                            || p.fully_historical.contains(&entry.id)
-                    },
-                );
-                if covered {
-                    fully_historical.insert(entry.id.clone().into());
-                    continue;
-                }
-                if !self.compact_mode
-                    && let Some(rows) = self
-                        .chat_id
-                        .as_ref()
-                        .and_then(|id| state.prepared_transcripts.get(id))
-                        .and_then(|p| p.historical.get(&entry.id))
-                {
-                    historical_rows.extend(rows.iter().cloned());
-                    continue;
-                }
-                let Some(historical) = baseline.historical_entry(entry) else {
-                    continue;
-                };
-                historical_rows.extend(rows_for_entry(
-                    &historical,
-                    false,
-                    folds_turn(&historical, self.compact_mode),
-                    &mut |_, text| Arc::new(parse_full(text)),
-                ));
-            }
-            // A normal opening snapshot is entirely historical. Share its
-            // parsed trees instead of parsing the whole transcript twice;
-            // only an entry mixing historical and live parts needs a prefix.
-            historical_rows.extend(
-                new_rows
-                    .iter()
-                    .filter(|row| {
-                        fully_historical.contains(&row.entry_id)
-                            && matches!(row.kind, RowKind::LiveMarkdown { .. })
-                    })
-                    .cloned(),
-            );
-            for row in historical_rows {
-                match &row.kind {
-                    RowKind::ToolGroup { tools, .. }
-                        if !fully_historical.contains(&row.entry_id) =>
-                    {
-                        historical_tools
-                            .entry(row.entry_id.clone())
-                            .or_default()
-                            .extend(tools.iter().map(|tool| tool.part_id.clone()));
-                    }
-                    RowKind::LiveMarkdown { .. } => {
-                        if previous_markdown
-                            .get(&row.id)
-                            .is_none_or(|old| old.version != row.version)
-                        {
-                            self.veils.remove(&row.id);
-                        }
-                        self.historical_markdown.insert(row.id.clone(), row);
-                    }
-                    _ => {}
-                }
-            }
-            self.last_replay_baseline = Some(baseline.clone());
-        }
-
-        // Give only rows that ARRIVE after the replay baseline an entrance.
-        // The first populated frame after a chat attach may already contain a
-        // live tool group; treating it as history prevents a whole existing
-        // task tree from reanimating on every chat switch.
-        let replay_baseline = self.veil_attach_pending && !entries_empty;
-        if replay_baseline {
+            let change = self.row_model.update(RowSource {
+                entries,
+                // A pinned subagent doc never sends, so it has no echoes.
+                echoes: match &self.doc_override {
+                    Some(_) => &[],
+                    None => state.pending_echoes(),
+                },
+                prepared: self
+                    .chat_id
+                    .as_ref()
+                    .and_then(|id| state.prepared_transcripts.get(id))
+                    .map(|prepared| &**prepared),
+                baseline: self
+                    .chat_id
+                    .as_deref()
+                    .and_then(|id| state.transcript_baseline(id)),
+                compact: self.compact_mode,
+                authoritative_empty: replay.authoritative_empty(),
+                last_elapsed: &self.compact_last_elapsed,
+                fold_open: &fold_open,
+                now: Instant::now(),
+            });
+            (change, live_following)
+        };
+        if change.replayed {
             // Retain explicit user pins, but never resume an old arrival or
             // closing animation when revisiting the retained transcript.
-            self.tool_group_reveals.clear();
+            self.tool_group_bodies.clear();
             for fold in self.folds.values_mut() {
                 fold.toggled_at = None;
             }
         }
-        let previous_tools: HashMap<SharedString, HashMap<String, Option<Instant>>> = self
-            .rows
-            .iter()
-            .filter(|row| !fully_historical.contains(&row.entry_id))
-            .filter_map(|row| match &row.kind {
-                RowKind::ToolGroup { tools, .. } => {
-                    let reveal = self.tool_group_reveals.get(&row.id);
-                    Some((
-                        row.id.clone(),
-                        tools
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, tool)| {
-                                (
-                                    tool.part_id.clone(),
-                                    reveal.and_then(|r| r.starts.get(ix).copied().flatten()),
-                                )
-                            })
-                            .collect(),
-                    ))
-                }
-                _ => None,
-            })
-            .collect();
-        let now = Instant::now();
-        let mut live_tool_groups = HashSet::new();
-        for row in &new_rows {
-            let RowKind::ToolGroup { tools, .. } = &row.kind else {
-                continue;
-            };
-            // Agent/spawn groups are standalone cards, not task trees —
-            // except under compact mode, where they collapse like the rest.
-            let compact_shell = matches!(
-                row.kind,
-                RowKind::ToolGroup {
-                    compact_shell: true,
-                    ..
-                }
-            );
-            if !compact_shell && !tool_group_collapses(tools) {
-                continue;
+        for id in &change.settled_groups {
+            if let Some(body) = self.tool_group_bodies.get_mut(id) {
+                body.rendered_open = None;
             }
-            live_tool_groups.insert(row.id.clone());
-            let historical = historical_tools.get(&row.entry_id);
-            let whole_group_historical =
-                fully_historical.contains(&row.entry_id) || (replay_baseline && baseline.is_none());
-            let is_historical = |tool: &ToolItem| {
-                whole_group_historical || historical.is_some_and(|ids| ids.contains(&tool.part_id))
-            };
-            let historical_count = if whole_group_historical {
-                tools.len()
-            } else {
-                tools.iter().filter(|tool| is_historical(tool)).count()
-            };
-            let previous = previous_tools.get(&row.id);
-            let is_new_group = historical_count == 0 && previous.is_none();
-            let reveal = self.tool_group_reveals.entry(row.id.clone()).or_default();
-            if baseline_changed && historical_count > 0 {
-                reveal.rendered_open = None;
-                if let Some(fold) = self.folds.get_mut(&row.id) {
-                    fold.toggled_at = None;
-                }
+            if let Some(fold) = self.folds.get_mut(id) {
+                fold.toggled_at = None;
             }
-            reveal.shimmer_started_at.get_or_insert(now);
-            if is_new_group {
-                reveal.header_started_at.get_or_insert(now);
-            }
-            if baseline_changed && historical_count == tools.len() {
-                reveal.header_started_at = None;
-            }
-            let first_row_delay = is_new_group.then_some(TOOL_FIRST_ROW_DELAY_MS).unwrap_or(0);
-            let mut arrival_ix = 0;
-            if whole_group_historical {
-                reveal.starts.clear();
-                reveal.starts.resize(tools.len(), None);
-                continue;
-            }
-            reveal.starts = tools
-                .iter()
-                .map(|tool| {
-                    if is_historical(tool) {
-                        return None;
-                    }
-                    if let Some(start) = previous.and_then(|tools| tools.get(&tool.part_id)) {
-                        return *start;
-                    }
-                    let start = now
-                        + Duration::from_millis(first_row_delay + arrival_ix * TOOL_ROW_STAGGER_MS);
-                    arrival_ix += 1;
-                    Some(start)
-                })
-                .collect();
         }
-        self.tool_group_reveals
-            .retain(|row_id, _| live_tool_groups.contains(row_id));
+        let model = &self.row_model;
+        self.tool_group_bodies
+            .retain(|id, _| model.arrival(id).is_some());
+        // Veils live exactly as long as their live row — drop them on the
+        // live→complete flip (any mid-fade chunk snaps to full, matching the
+        // row's version splice).
+        for id in &change.reseeded {
+            self.veils.remove(id);
+        }
+        self.veils.retain(|id, _| model.is_live_markdown(id));
 
         // Runtime scroll handles follow the stable code rows exactly. A live
         // block keeps its handle through completion; deleted/reindexed tail
         // blocks and the previous chat cannot accumulate stale handles.
-        let active_code_fences: HashSet<SharedString> = new_rows
-            .iter()
-            .flat_map(|row| match &row.kind {
-                RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix } => {
-                    tree.blocks
+        if !self.code_fences.is_empty() {
+            let active_code_fences: HashSet<SharedString> = model
+                .rows()
+                .iter()
+                .flat_map(|row| match &row.kind {
+                    RowKind::Markdown { tree, block_ix }
+                    | RowKind::LiveMarkdown { tree, block_ix } => tree
+                        .blocks
                         .get(*block_ix)
                         .map(|top| {
                             render::code_block_indices(&top.block, *block_ix)
@@ -6288,63 +6188,21 @@ impl Transcript {
                                 .map(|ix| format!("{}#code{ix}", row.id).into())
                                 .collect()
                         })
-                        .unwrap_or_default()
-                }
-                _ => Vec::new(),
-            })
-            .collect();
-        self.code_fences
-            .retain(|key, _| active_code_fences.contains(key));
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            self.code_fences
+                .retain(|key, _| active_code_fences.contains(key));
+        }
         // Diagram source toggles follow the same stable row identity.
         if self.diagrams.borrow().has_source_toggles() {
-            let row_ids: HashSet<&str> = new_rows.iter().map(|row| row.id.as_ref()).collect();
+            let row_ids: HashSet<&str> = model.rows().iter().map(|row| row.id.as_ref()).collect();
             self.diagrams.borrow_mut().retain_rows(&row_ids);
         }
 
-        // Text already streamed before this (re)attach is the veil BASELINE:
-        // its rows' veils seed instead of fading (render creates them from
-        // this set), so only post-switch appends animate. Captured from the
-        // first NON-EMPTY transcript after attach — the replay frame — never
-        // the attach-time sync, whose transcript is still empty (selection
-        // clears it; the doc watch refills it async).
-        if self.veil_attach_pending
-            && (!entries_empty || replay.authoritative_empty() || baseline_changed)
-        {
-            self.veil_attach_pending = false;
-            self.veil_baseline = new_rows
-                .iter()
-                .filter(|r| baseline.is_none() && matches!(r.kind, RowKind::LiveMarkdown { .. }))
-                .map(|r| r.id.clone())
-                .collect();
-        }
-
-        // Veils live exactly as long as their live row — drop them on the
-        // live→complete flip (any mid-fade chunk snaps to full, matching the
-        // row's version splice).
-        let active_markdown: HashSet<&SharedString> = new_rows
-            .iter()
-            .filter(|row| matches!(row.kind, RowKind::LiveMarkdown { .. }))
-            .map(|row| &row.id)
-            .collect();
-        self.veils.retain(|id, _| active_markdown.contains(id));
-        self.veil_baseline.retain(|id| active_markdown.contains(id));
-        self.historical_markdown
-            .retain(|id, _| active_markdown.contains(id));
-
-        // Capture this before the row splice changes the list's measured end.
-        // When the user is truly live-following, retaining the end anchor
-        // keeps the in-flow working trailer at the same viewport position as
-        // transcript lines grow above it. Nothing about the trailer's layout
-        // or coordinates changes.
-        let live_following =
-            should_anchor_live_stream(self.pinned, self.distance_from_bottom(), tail_streaming);
-        let was_empty = self.rows.is_empty();
-        let old_last = self.rows.len().checked_sub(1);
-        let history_anchor = self.history_anchor(history.is_some());
-        let old_first = self.rows.first().map(|row| row.id.clone());
-        match diff_rows(&self.rows, &new_rows) {
+        match change.splice {
             None => {
-                self.rows = new_rows;
                 if self.place_history_loader(history.is_some(), history_anchor, old_first) {
                     cx.notify();
                 }
@@ -6361,12 +6219,13 @@ impl Transcript {
                 return;
             }
             Some((old_range, count)) => {
+                self.rows_generation = self.rows_generation.wrapping_add(1);
                 // Any replaced row's cached flatten results are stale — and
                 // because live replies splice only the rows whose content hash
                 // changed (the tail), this is O(changed rows) per commit, never
                 // O(reply).
-                for row in &self.rows[old_range.clone()] {
-                    self.render_cache.borrow_mut().invalidate_row(&row.id);
+                for id in &change.replaced {
+                    self.render_cache.borrow_mut().invalidate_row(id);
                 }
                 if old_range.len() == count {
                     // In-place content change, same row count — notably the
@@ -6386,14 +6245,14 @@ impl Transcript {
                 self.viewport_layout_revision = self.viewport_layout_revision.wrapping_add(1);
             }
         }
-        self.rows = new_rows;
         self.place_history_loader(history.is_some(), history_anchor, old_first);
-        if old_last != self.rows.len().checked_sub(1) {
-            if let Some(ix) = old_last.filter(|&ix| ix < self.rows.len()) {
+        let rows = self.row_model.rows().len();
+        if old_last != rows.checked_sub(1) {
+            if let Some(ix) = old_last.filter(|&ix| ix < rows) {
                 // Bottom chrome moves to the new tail too.
                 self.list.remeasure_items(ix..ix + 1);
             }
-            if was_empty && self.own_turn.is_some() && !self.rows.is_empty() {
+            if was_empty && self.own_turn.is_some() && rows > 0 {
                 // There was no concrete row to materialize at send time.
                 // Start the echo at the bottom edge before adding its runway.
                 self.list.scroll_to(ListOffset {
@@ -6407,7 +6266,7 @@ impl Transcript {
         self.reconcile_own_turn_prompt();
         self.restore_pending_viewport(replay);
         self.promote_materialized_queued_turn(attached, cx);
-        if self.land_end_pending && !self.rows.is_empty() {
+        if self.land_end_pending && rows > 0 {
             // First content for an unpinned override tab: land at the end.
             // `scroll_to_end` is ITEM-anchored (past-the-end offset that the
             // next layout materializes) — a pixel scroll off `max_offset`
@@ -6421,7 +6280,7 @@ impl Transcript {
             self.own_turn_kick = true;
         }
         if self.pinned {
-            if live_following || baseline_changed {
+            if live_following || change.baseline_changed {
                 self.list.scroll_to_end();
                 self.spring.reset();
                 self.spring_last_tick = None;
@@ -6445,104 +6304,6 @@ impl Transcript {
             }
         }
         cx.notify();
-    }
-
-    fn compact_worked_secs_for(&self, entry: &SessionMessageEntry) -> Option<i64> {
-        if entry.role != MessageRole::Assistant {
-            return None;
-        }
-        if entry.status == Some(MessageStatus::Streaming) {
-            return None;
-        }
-        if let Some(ms) = entry.duration_ms {
-            return (ms > 0).then_some((ms / 1000).max(1));
-        }
-        self.compact_last_elapsed
-            .get(&entry.id)
-            .copied()
-            .filter(|&secs| secs > 0)
-    }
-
-    /// Cached row build for one entry (streaming entries bypass the cache).
-    fn rows_for(&mut self, entry: &SessionMessageEntry, pending: bool) -> Vec<Row> {
-        let streaming = entry.status == Some(MessageStatus::Streaming);
-        // Live entries always rebuild; don't allocate a fingerprint that the
-        // streaming path cannot use.
-        // The mode is part of the row split, so it keys the cache alongside
-        // the entry's own content (the high bit — `entry_fingerprint` never
-        // sets it: its accumulator is small relative to 2^63).
-        let fingerprint = if streaming {
-            0
-        } else {
-            entry_fingerprint(entry, pending) ^ ((self.compact_mode as u64) << 63)
-        };
-        let mut rows = if !streaming
-            && let Some(cached) = self.row_cache.get(&entry.id)
-            && cached.fingerprint == fingerprint
-        {
-            cached.rows.clone()
-        } else {
-            let live_parsers = &mut self.live_parsers;
-            let tree_cache = &mut self.tree_cache;
-            let mut parse = |key: &str, text: &str| -> Arc<BlockTree> {
-                // Render-cache invalidation rides on the row diff in `sync` (only
-                // rows whose content hash changed are spliced — the reparsed tail).
-                parse_for_row(streaming, key, text, live_parsers, tree_cache).0
-            };
-            rows_for_entry(
-                entry,
-                pending,
-                folds_turn(entry, self.compact_mode),
-                &mut parse,
-            )
-        };
-        self.stamp_worked_secs(entry, &mut rows);
-        if !streaming {
-            self.row_cache.insert(
-                entry.id.clone(),
-                CachedRows {
-                    fingerprint,
-                    rows: rows.clone(),
-                },
-            );
-        }
-        self.hide_closed_folds(&mut rows);
-        rows
-    }
-
-    /// Stamp a settled turn's duration on its fold header and remember it for
-    /// the reply's timestamp strip.
-    fn stamp_worked_secs(&mut self, entry: &SessionMessageEntry, rows: &mut [Row]) {
-        let Some(secs) = self.compact_worked_secs_for(entry) else {
-            return;
-        };
-        self.turn_worked_secs.insert(entry.id.clone().into(), secs);
-        for row in rows {
-            if let RowKind::ToolGroup {
-                worked_secs,
-                compact_shell: true,
-                ..
-            } = &mut row.kind
-            {
-                *worked_secs = Some(secs);
-            }
-        }
-    }
-
-    /// Drop folded work rows whose fold is closed (and not tweening shut).
-    fn hide_closed_folds(&self, rows: &mut Vec<Row>) {
-        rows.retain(|row| match &row.compact_fold {
-            None => true,
-            // A closing fold keeps its body mounted through the TOOL_FOLD
-            // tween; the shell's settle sweep drops the rows afterwards.
-            Some(id) => {
-                let fold = self.fold(id);
-                fold.open == Some(true)
-                    || fold
-                        .toggled_at
-                        .is_some_and(|at| at.elapsed() < FOLD_TWEEN_WINDOW)
-            }
-        });
     }
 
     /// Fetch a sidecar blob (full tool output or diff) and build its upgraded
@@ -6789,7 +6550,7 @@ impl Transcript {
         auto_open: bool,
         cx: &mut Context<Self>,
     ) {
-        let shell_ix = self.rows.iter().position(|row| {
+        let shell_ix = self.row_model.rows().iter().position(|row| {
             row.id == row_id
                 && matches!(
                     row.kind,
@@ -6860,7 +6621,8 @@ impl Transcript {
     /// Total natural height of the contiguous body rows following a compact
     /// shell header (`shell_ix` is the header's row index).
     fn compact_fold_total(&self, work_id: &SharedString, shell_ix: usize) -> f32 {
-        self.rows
+        self.row_model
+            .rows()
             .iter()
             .skip(shell_ix + 1)
             .take_while(|row| row.compact_fold.as_ref() == Some(work_id))
@@ -6886,7 +6648,7 @@ impl Transcript {
     fn protected_attachment_keys(&self, cx: &Context<Self>) -> HashSet<(String, String)> {
         let devices = self.attachment_device_ids(cx);
         let mut keys = std::collections::HashSet::new();
-        for row in &self.rows {
+        for row in self.row_model.rows() {
             // Generated images use bounded LRU retention, not history-wide protection.
             if let RowKind::User {
                 attachments,
@@ -6962,6 +6724,13 @@ impl Transcript {
             {
                 return AttachmentSnapshot::Loaded(image);
             }
+        }
+        // Only the attached computer serves a chat's files. Saved history
+        // shows them as waiting for it, and they load once it attaches.
+        if self.state.read(cx).engine().is_none() {
+            return AttachmentSnapshot::Error {
+                retry_in: Duration::MAX,
+            };
         }
         let mut any_loading = false;
         let mut min_retry: Option<Duration> = None;
@@ -7605,7 +7374,8 @@ impl Transcript {
             return;
         }
         let live: HashSet<&str> = self
-            .rows
+            .row_model
+            .rows()
             .iter()
             .filter(|row| {
                 matches!(
@@ -8016,7 +7786,7 @@ impl Transcript {
             .or_insert_with(|| (text.clone(), Arc::new(parse_full(text))));
         if cached.0 != *text {
             *cached = (text.clone(), Arc::new(parse_full(text)));
-            self.render_cache.borrow_mut().clear();
+            self.render_cache.borrow_mut().invalidate_row(row_id);
         }
         let tree = cached.1.clone();
         let link = self.link_ui(cx);
@@ -8558,10 +8328,14 @@ impl Transcript {
         row_id: &str,
         index: u32,
     ) -> Option<crate::workflow_board::AgentSnapshot> {
-        let tool = self.rows.iter().find_map(|row| match &row.kind {
-            RowKind::WorkflowRun { tool } if row.id.as_ref() == row_id => Some(tool.clone()),
-            _ => None,
-        })?;
+        let tool = self
+            .row_model
+            .rows()
+            .iter()
+            .find_map(|row| match &row.kind {
+                RowKind::WorkflowRun { tool } if row.id.as_ref() == row_id => Some(tool.clone()),
+                _ => None,
+            })?;
         let run = workflow_run_status(&tool);
         let progress = tool.call.workflow_progress();
         let (phase, agent) = crate::workflow_board::find_agent(progress.as_ref(), run, index)?;
@@ -8607,7 +8381,7 @@ impl Transcript {
     /// height change, exactly like any other layout-affecting row update.
     fn diagram_layout_changed(&mut self, rows: &[SharedString], cx: &mut Context<Self>) {
         let mut changed = false;
-        for (ix, row) in self.rows.iter().enumerate() {
+        for (ix, row) in self.row_model.rows().iter().enumerate() {
             if rows.contains(&row.id) {
                 self.list.remeasure_items(ix..ix + 1);
                 changed = true;
@@ -8851,7 +8625,8 @@ impl Transcript {
     ) -> AnyElement {
         let interactive = self.doc_override.is_none()
             && self
-                .rows
+                .row_model
+                .rows()
                 .last()
                 .is_some_and(|row| &row.entry_id == entry_id);
         let palette = ui_block_palette(Theme::of(cx));
@@ -8929,7 +8704,8 @@ impl Transcript {
     /// The machine image proposals this chat shows, oldest first: a setup
     /// chat's draft history, for the bar above its composer.
     pub fn machine_setup_proposals(&self) -> Vec<String> {
-        self.rows
+        self.row_model
+            .rows()
             .iter()
             .filter_map(|row| match &row.kind {
                 RowKind::UiBlock { spec } if spec.contains("MachineImageProposal") => {
@@ -9337,6 +9113,9 @@ impl Transcript {
             }
             // Show sent images as the same compact tiles used in the composer.
             let theme = Theme::of(cx).clone();
+            let waiting = matches!(state, AttachmentSnapshot::Error { .. })
+                && !sending
+                && self.state.read(cx).engine().is_none();
             let mut tile = div()
                 .id(SharedString::from(format!("{row_id}#att{aix}")))
                 .size(px(crate::composer::STRIP_THUMB))
@@ -9345,7 +9124,14 @@ impl Transcript {
                 .rounded(px(8.0))
                 .overflow_hidden()
                 .bg(crate::theme::ink(0.08))
-                .tip(att.name.clone());
+                .tip(if waiting {
+                    format!(
+                        "{} · shows when this chat's computer is connected",
+                        att.name
+                    )
+                } else {
+                    att.name.to_string()
+                });
             tile = match state {
                 AttachmentSnapshot::Loaded(image) => {
                     let items = gallery.clone();
@@ -9381,6 +9167,16 @@ impl Transcript {
                             .object_fit(ObjectFit::Cover),
                     )
                 }
+                AttachmentSnapshot::Error { .. } if waiting => tile
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(6.0))
+                    .text_center()
+                    .text_size(px(10.0))
+                    .line_height(px(12.0))
+                    .text_color(theme.text_muted)
+                    .child("Connect to view"),
                 AttachmentSnapshot::Error { .. } if !sending => tile
                     .border_1()
                     .border_dashed()
@@ -9465,8 +9261,39 @@ impl Transcript {
         }
     }
 
-    /// The not-sent line (see [`Self::set_external_not_sent`]): its click
-    /// asks the owner to send those messages again.
+    /// The refused note ([`Line::Refused`]): one faint line at the chat's
+    /// right edge; its click focuses the draft.
+    fn render_refused_note(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = Theme::of(cx).clone();
+        let (faint, muted) = (theme.text_muted.opacity(0.7), theme.text_muted);
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .justify_end()
+            .pt(px(Theme::SPACE_SM))
+            .child(
+                div()
+                    .id("refused-note")
+                    .debug_selector(|| "refused-note".into())
+                    .role(gpui::Role::Button)
+                    .aria_label("Your last message didn't send. Go to your draft")
+                    .cursor_pointer()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(faint)
+                    .hover(move |s| s.text_color(muted))
+                    .child(SharedString::from(
+                        "Your last message didn't send \u{2014} it's back in your draft \u{2193}",
+                    ))
+                    .on_click(
+                        cx.listener(|_, _, _, cx| cx.emit(TranscriptEvent::FocusRefusedDraft)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The not-sent line ([`Line::NotSent`]): its click asks the owner to
+    /// send those messages again.
     fn render_not_sent_line(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let action = |id: &'static str, label: &'static str, aria: &'static str| {
@@ -9508,98 +9335,50 @@ impl Transcript {
 
     fn render_working_trailer(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let now = chrono::Utc::now();
+        let elapsed = |since: Option<chrono::DateTime<chrono::Utc>>| {
+            since.map_or(0, |t| now.signed_duration_since(t).num_seconds().max(0))
+        };
+        let key = |since: Option<chrono::DateTime<chrono::Utc>>| {
+            since.map_or(0, |t| t.timestamp_millis())
+        };
         // `turn` (the turn's start, ms) keys the rolling word and timer, so a
         // new turn's labels appear fresh instead of rolling from the last
-        // turn's final values.
-        let (sending, queued, waiting, elapsed_secs, turn) =
-            if let Some(doc_id) = &self.doc_override {
-                // A subagent doc has no Session row — `indicator_for` would read
-                // the PARENT chat's live state into this tab. Liveness rides the
-                // doc itself instead: the sink's assistant entry streams until
-                // the subagent settles (run teardown finalizes abandoned sinks),
-                // and a trailing USER entry is a steer still awaiting its reply
-                // segment. Frozen snapshots never spin, whatever they claim.
-                if !self.doc_live {
-                    return None;
-                }
-                let state = self.state.read(cx);
-                let last = state.sub_transcript(doc_id).last()?;
-                let live =
-                    last.status == Some(MessageStatus::Streaming) || last.role == MessageRole::User;
-                if !live {
-                    return None;
-                }
-                let elapsed = ((now.timestamp_millis() - last.created_at).max(0) / 1000) as i64;
-                (false, false, 0, elapsed, last.created_at)
-            } else {
-                let chat_id = self.chat_id.clone()?;
-                // A cloud chat's messages the server never took: the line is
-                // their Retry, never a turn starting for them.
-                if self.external_not_sent {
-                    return Some(self.render_not_sent_line(cx));
-                }
-                // Failed-send state first: past the grace window the trailer IS
-                // the retry affordance, whatever the indicator fell back to.
-                if self.state.read(cx).send_undelivered(&chat_id, now) {
-                    let theme = Theme::of(cx).clone();
-                    return Some(
-                        div()
-                            .id("undelivered-retry")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(Theme::SPACE_SM))
-                            .pt(px(Theme::SPACE_LG))
-                            .text_size(crate::typography::text_xs())
-                            .text_color(theme.danger)
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.retry_send(cx)))
-                            .child(SharedString::from("Not delivered — click to retry"))
-                            .into_any_element(),
-                    );
-                }
-                let state = self.state.read(cx);
-                let turn_started = state.session_for(&chat_id).and_then(|s| s.started_at);
-                if state.indicator_for(&chat_id, now) != crate::state::Indicator::Working
-                    && let Some(label) = self.external_activity.clone()
-                {
-                    return Some(self.render_activity_line(label, None, None, false, cx));
-                }
-                if state.indicator_for(&chat_id, now) != crate::state::Indicator::Working {
-                    // The turn settled but subagents it spawned still stream:
-                    // the agent resumes when they report, so the trailer holds
-                    // as "Waiting for …" instead of reading the chat as done.
-                    let waiting = crate::state::running_subagents(state.session_for(&chat_id), now);
-                    if waiting == 0 {
-                        return None;
-                    }
-                    let turn = turn_started.map_or(0, |t| t.timestamp_millis());
-                    (false, false, waiting, 0, turn)
-                } else {
-                    // During the send→turn window the session row's `started_at`
-                    // still belongs to the PREVIOUS turn — a timer based on the
-                    // send counted the round-trip and then restarted when the
-                    // turn actually began (user report). Bridge it as "Sending…"
-                    // with no timer instead; the word + timer start with the
-                    // turn.
-                    let send_started = state.pending_send_started(&chat_id, now);
-                    let sending = sending_bridge(send_started, turn_started);
-                    // Degraded delivery path: the send is a durable local write
-                    // waiting on connectivity — say so instead of faking
-                    // progress. (The overlay holds while degraded, so this line
-                    // owns the surface until the ack or the failed state.)
-                    let queued = sending && state.chat_delivery_degraded(&chat_id);
-                    let elapsed = turn_started
-                        .map(|t| now.signed_duration_since(t).num_seconds().max(0))
-                        .unwrap_or(0);
-                    // While sending, the session row still carries the PREVIOUS
-                    // turn: the bridge keys on its own send instead, so it never
-                    // rolls out of that turn's word or an earlier send's.
-                    let turn = if sending { send_started } else { turn_started }
-                        .map_or(0, |t| t.timestamp_millis());
-                    (sending, queued, 0, elapsed, turn)
-                }
-            };
+        // turn's final values. While sending, the session row still carries
+        // the PREVIOUS turn: the bridge keys on its own send instead, so it
+        // never rolls out of that turn's word or an earlier send's.
+        let (sending, queued, waiting, elapsed_secs, turn, notice) = match self.working_line(cx) {
+            Line::None => return None,
+            Line::NotSent => return Some(self.render_not_sent_line(cx)),
+            Line::Refused => return Some(self.render_refused_note(cx)),
+            // Past the grace window the trailer IS the retry affordance.
+            Line::NotDelivered => {
+                let theme = Theme::of(cx).clone();
+                return Some(
+                    div()
+                        .id("undelivered-retry")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(Theme::SPACE_SM))
+                        .pt(px(Theme::SPACE_LG))
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.danger)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_send(cx)))
+                        .child(SharedString::from("Not delivered — click to retry"))
+                        .into_any_element(),
+                );
+            }
+            Line::Stage(label) => {
+                return Some(self.render_activity_line(label, None, None, false, cx));
+            }
+            Line::Sending { since } => (true, false, 0, 0, since.timestamp_millis(), None),
+            Line::Queued { since } => (true, true, 0, 0, since.timestamp_millis(), None),
+            Line::Subagents { count, since } => (false, false, count, 0, key(since), None),
+            Line::Working { since, notice } => {
+                (false, false, 0, elapsed(since), key(since), notice)
+            }
+        };
         if self.compact_mode && !sending && !queued && waiting == 0 && elapsed_secs > 0 {
             let entry_id = if let Some(doc_id) = &self.doc_override {
                 self.state
@@ -9623,12 +9402,6 @@ impl Transcript {
         // A transient status the agent reported (its model connection dropped
         // and it is reconnecting) replaces the word until it streams again;
         // the engine clears it on the next event or when the turn settles.
-        let notice = self
-            .chat_id
-            .as_deref()
-            .filter(|_| self.doc_override.is_none())
-            .and_then(|id| self.state.read(cx).session_for(id))
-            .and_then(|session| session.notice.clone());
         let word = working_word(queued, sending, waiting, notice, elapsed_secs);
         Some(self.render_activity_line(
             SharedString::from(word),
@@ -9697,7 +9470,7 @@ impl Transcript {
     }
 
     fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(row) = self.rows.get(ix).cloned() else {
+        let Some(row) = self.row_model.rows().get(ix).cloned() else {
             return gpui::Empty.into_any_element();
         };
         self.rendered_rows.insert(row.id.clone());
@@ -9716,7 +9489,7 @@ impl Transcript {
         // scrolls under PLUS the fade band above it, or the timestamp strip
         // (the row's lowest content) renders half-faded (or hidden) when the
         // transcript is pinned to the bottom.
-        let is_last = ix + 1 == self.rows.len();
+        let is_last = ix + 1 == self.row_model.rows().len();
         let bottom_pad = if is_last {
             self.bottom_clearance + Theme::TRANSCRIPT_FADE_BAND + 8.0
         } else {
@@ -9724,13 +9497,49 @@ impl Transcript {
         };
         // Live-run loader rides under the LAST row's content (above its
         // clearance pad), so it sits right beneath the working reply.
-        let trailer = (ix + 1 == self.rows.len())
+        let trailer = (ix + 1 == self.row_model.rows().len())
             .then(|| self.render_working_trailer(cx))
             .flatten();
         let history_loader = (self.history_loader.as_ref() == Some(&row.id))
             .then(|| self.render_history_loader(&row.id, &theme, cx));
 
         let inner: AnyElement = match &row.kind {
+            RowKind::Markdown { tree, block_ix } | RowKind::LiveMarkdown { tree, block_ix }
+                if self.doc_override.is_none()
+                    && self.chat_id.is_some()
+                    && tree
+                        .blocks
+                        .get(*block_ix)
+                        .and_then(|top| zuse_markdown::visualization::from_block(&top.block))
+                        .is_some() =>
+            {
+                let reference =
+                    zuse_markdown::visualization::from_block(&tree.blocks[*block_ix].block)
+                        .unwrap();
+                let chat = self.chat_id.clone().unwrap();
+                let frame = self
+                    .html_visuals
+                    .get(&row.id)
+                    .filter(|frame| frame.read(cx).path == reference.path)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let state = self.state.clone();
+                        let frame = cx.new(|cx| {
+                            crate::html_visual::HtmlVisual::new(reference.path, chat, state, cx)
+                        });
+                        let id = row.id.clone();
+                        cx.subscribe(
+                            &frame,
+                            move |this, _, _: &crate::html_visual::HtmlVisualLayoutChanged, cx| {
+                                this.diagram_layout_changed(std::slice::from_ref(&id), cx);
+                            },
+                        )
+                        .detach();
+                        self.html_visuals.insert(row.id.clone(), frame.clone());
+                        frame
+                    });
+                div().w_full().child(frame).into_any_element()
+            }
             RowKind::User {
                 sender,
                 text,
@@ -9750,6 +9559,9 @@ impl Transcript {
                 let text = text.clone();
                 let mentions = mentions.clone();
                 let pending = *pending;
+                // A teammate's message carries their name; the viewer's own
+                // messages stay plain, right-aligned bubbles.
+                let sender = zuse_viewport::zapper_issues::visible_sender(sender.clone(), cx);
                 // Chips ride ABOVE the bubble, right-aligned: context pills
                 // first, then attachments and mentioned files. A message with
                 // no text of its own shows no bubble at all.
@@ -9922,15 +9734,15 @@ impl Transcript {
                     // on screen, so the next veil seeds it rather than
                     // dissolving the reply in again.
                     self.veils.remove(&row.id);
-                    self.veil_baseline.insert(row.id.clone());
+                    self.row_model.seed_veil(row.id.clone());
                 }
                 let seed_history = !self.veils.contains_key(&row.id)
-                    && self.historical_markdown.contains_key(&row.id);
+                    && self.row_model.historical_markdown(&row.id).is_some();
                 let veil = (!reduced_motion).then(|| {
                     self.veils
                         .entry(row.id.clone())
                         .or_insert_with(|| {
-                            if seed_history || self.veil_baseline.contains(&row.id) {
+                            if seed_history || self.row_model.veil_seeded(&row.id) {
                                 Rc::new(RefCell::new(RowVeil::seeded()))
                             } else {
                                 Rc::default()
@@ -9944,7 +9756,8 @@ impl Transcript {
                 // keeps its source until the next block or completion, and
                 // per-token commits never start a render.
                 let settled = self
-                    .rows
+                    .row_model
+                    .rows()
                     .get(ix + 1)
                     .is_some_and(|next| next.entry_id == row.entry_id);
                 let opts = RenderOptions {
@@ -9961,8 +9774,10 @@ impl Transcript {
                     code,
                 };
                 if seed_history && let Some(veil) = &veil {
-                    let historical = &self.historical_markdown[&row.id];
-                    if let RowKind::LiveMarkdown { tree, block_ix } = &historical.kind
+                    if let Some(RowKind::LiveMarkdown { tree, block_ix }) = self
+                        .row_model
+                        .historical_markdown(&row.id)
+                        .map(|historical| &historical.kind)
                         && let Some(top) = tree.blocks.get(*block_ix)
                     {
                         // Use the renderer's own nested element keys and text
@@ -10019,6 +9834,13 @@ impl Transcript {
                 ..
             } => self.render_tool_group(&row.id, tools, summary, *live, *compact_shell, &theme, cx),
             RowKind::WorkflowRun { tool } => self.render_workflow_run(&row.id, tool, &theme, cx),
+            RowKind::Compaction(state) => {
+                let shimmer = (*state == Compaction::Running && !cx.reduce_motion()).then(|| {
+                    motion::pulse_lease(cx.entity_id(), cx);
+                    tool_title_shimmer_phase(shimmer_epoch(), Instant::now())
+                });
+                compaction_divider(*state, shimmer, &theme, cx)
+            }
             RowKind::InputChip { header, resolved } => {
                 input_chip(header.clone(), *resolved, &theme)
             }
@@ -10043,6 +9865,7 @@ impl Transcript {
             } => self.render_image_generation(&row.id, tool, assets, *streaming, cx),
             RowKind::ErrorChip { message } => error_chip(message.clone(), &theme),
             RowKind::ForkMarker { source_title, .. } => fork_marker(source_title.clone(), &theme),
+            RowKind::Moved { label } => labeled_rule(label.clone().into_any_element(), &theme),
             RowKind::PullRequestCard { opened } => {
                 self.render_pull_request_card(&row.id, opened, cx)
             }
@@ -10084,7 +9907,7 @@ impl Transcript {
             .fork_menu
             .get()
             .is_some_and(|menu| menu.entry_id == row.entry_id);
-        let worked_secs = self.turn_worked_secs.get(&row.entry_id).copied();
+        let worked_secs = self.row_model.worked_secs(&row.entry_id);
         // A subagent tab's opening prompt was not sent from here: it keeps
         // no hover lane, so the reply sits at the ordinary turn gap below it.
         let strip = row
@@ -10299,8 +10122,12 @@ impl Transcript {
                 gpui::Empty.into_any_element()
             };
         }
-        let (prefix, own, total) =
-            compact_fold_geometry(&self.rows, &self.compact_fold_heights, &work_id, ix);
+        let (prefix, own, total) = compact_fold_geometry(
+            &self.row_model.rows(),
+            &self.compact_fold_heights,
+            &work_id,
+            ix,
+        );
         let clip = (compact_body_height(fold, total, reduce_motion, now) - prefix).clamp(0.0, own);
         if own > 0.0 && clip >= own {
             return body.into_any_element();
@@ -10521,7 +10348,7 @@ impl Transcript {
         // rendered-height reset below must not clobber it with the shell's
         // own (unused) body tracking.
         if collapses && !compact_shell {
-            let reveal = self.tool_group_reveals.entry(row_id.clone()).or_default();
+            let reveal = self.tool_group_bodies.entry(row_id.clone()).or_default();
             if reveal
                 .rendered_open
                 .is_some_and(|previous| previous != open)
@@ -10565,8 +10392,8 @@ impl Transcript {
             let mut calls = tools.iter().filter(|tool| tool.kind == ToolItemKind::Call);
             match (calls.next(), calls.next()) {
                 (Some(only), None) => computer_command(&only.call).map(|(command, device)| {
+                    let found = computer_label(only, device.as_deref(), cx);
                     let command = single_line(&command);
-                    let found = computer_label(device.as_deref(), cx);
                     let verb = if live && !only.resolved {
                         "Running"
                     } else {
@@ -10798,9 +10625,9 @@ impl Transcript {
         let reveal_progress: Vec<f32> = (0..tools.len())
             .map(|ix| {
                 let start = self
-                    .tool_group_reveals
-                    .get(row_id)
-                    .and_then(|reveal| reveal.starts.get(ix))
+                    .row_model
+                    .arrival(row_id)
+                    .and_then(|arrival| arrival.starts.get(ix))
                     .copied()
                     .flatten();
                 tool_row_reveal_progress(start, now, reduce_motion)
@@ -10809,17 +10636,17 @@ impl Transcript {
         let connector_progress: Vec<f32> = (0..tools.len())
             .map(|ix| {
                 let start = self
-                    .tool_group_reveals
-                    .get(row_id)
-                    .and_then(|reveal| reveal.starts.get(ix))
+                    .row_model
+                    .arrival(row_id)
+                    .and_then(|arrival| arrival.starts.get(ix))
                     .copied()
                     .flatten();
                 tool_connector_reveal_progress(start, now, reduce_motion)
             })
             .collect();
         let header_reveal = tool_row_reveal_progress(
-            self.tool_group_reveals
-                .get(row_id)
+            self.row_model
+                .arrival(row_id)
                 .and_then(|reveal| reveal.header_started_at),
             now,
             reduce_motion,
@@ -10840,8 +10667,8 @@ impl Transcript {
         let target = if open { viewport_height } else { 0.0 };
         let shimmer_phase = if active && !reduce_motion {
             motion::pulse_lease(cx.entity_id(), cx);
-            self.tool_group_reveals
-                .get(row_id)
+            self.row_model
+                .arrival(row_id)
                 .and_then(|reveal| reveal.shimmer_started_at)
                 .map(|start| tool_title_shimmer_phase(start, now))
         } else {
@@ -11189,6 +11016,7 @@ impl Transcript {
                             continuation_reveal,
                             base_row_height,
                             theme,
+                            cx,
                         ))
                     })
                     .child(card.when(collapses && content_reveal < 1.0, |card| {
@@ -11221,7 +11049,7 @@ impl Transcript {
         } else {
             target
         };
-        if let Some(reveal) = self.tool_group_reveals.get_mut(row_id) {
+        if let Some(reveal) = self.tool_group_bodies.get_mut(row_id) {
             reveal.rendered_height = body_height;
         }
         let body: AnyElement = if !collapses {
@@ -11947,6 +11775,94 @@ fn error_chip(message: SharedString, theme: &Theme) -> AnyElement {
 
 /// A quiet fork seam. The source gets its own constrained line so long
 /// titles cannot widen a narrow side-chat pane. No message metadata lane.
+/// A context compaction as a quiet labeled rule: "Compacting context…"
+/// shimmers while it runs, then settles to "Context compacted" with the
+/// before → after size when the harness reports it.
+fn compaction_divider(
+    state: Compaction,
+    shimmer_phase: Option<f32>,
+    theme: &Theme,
+    cx: &gpui::App,
+) -> AnyElement {
+    use zuse_i18n::messages::chat as msg;
+    let l10n = crate::localization::localizer(cx);
+    let label = match state {
+        Compaction::Running => msg::compaction_running(&l10n),
+        Compaction::Done { .. } => msg::compaction_done(&l10n),
+        Compaction::Failed => msg::compaction_failed(&l10n),
+    };
+    let tokens = match state {
+        Compaction::Done {
+            tokens: Some((before, after)),
+        } => Some(msg::compaction_tokens(
+            &l10n,
+            // Generated message functions take their variables by name order.
+            crate::context_usage::format_tokens(after).as_str(),
+            crate::context_usage::format_tokens(before).as_str(),
+        )),
+        _ => None,
+    };
+    labeled_rule(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(shimmer_title(
+                label.into(),
+                shimmer_phase,
+                theme.text_muted,
+                theme.text_strong,
+                theme,
+            ))
+            .children(tokens.map(|tokens| div().text_color(theme.text_faint).child(tokens)))
+            .into_any_element(),
+        theme,
+    )
+}
+
+/// The label of a handoff seam.
+pub(crate) fn moved_label(destination: &str, back: bool) -> String {
+    let destination = single_line(destination);
+    let destination = if destination.trim().is_empty() {
+        if back { "this device" } else { "Cloud" }.to_owned()
+    } else {
+        destination
+    };
+    if back {
+        format!("Moved back to {destination}")
+    } else {
+        format!("Moved to {destination}")
+    }
+}
+
+/// A quiet centered label on a rule across the transcript: compactions and
+/// handoff seams.
+pub(crate) fn labeled_rule(label: AnyElement, theme: &Theme) -> AnyElement {
+    let rule = || div().flex_1().min_w_0().h(px(1.0)).bg(theme.separator());
+    div()
+        .py(px(10.0))
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(rule())
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .font_family(theme.font_sans_fixed.clone())
+                .text_size(px(TOOL_LABEL_SIZE))
+                .line_height(px(TOOL_LABEL_LINE_HEIGHT))
+                .text_color(theme.text_muted)
+                .child(label),
+        )
+        .child(rule())
+        .into_any_element()
+}
+
 fn fork_marker(source_title: SharedString, theme: &Theme) -> AnyElement {
     let rule = || div().flex_1().min_w_0().h(px(1.0)).bg(theme.border_strong);
     div()
@@ -12066,18 +11982,18 @@ const TURN_PREVIEW_ICONS: usize = 5;
 
 fn tool_icon_path(call: &ToolCall) -> &'static str {
     match call {
-        ToolCall::Exec { .. } => crate::icons::DITHER_TERMINAL,
-        ToolCall::ReadFile { .. } => crate::icons::DITHER_NOTE,
+        ToolCall::Exec { .. } => crate::icons::TERMINAL,
+        ToolCall::ReadFile { .. } => crate::icons::DOCUMENT,
         ToolCall::WriteFile { .. } | ToolCall::EditFile { .. } | ToolCall::ApplyPatch { .. } => {
-            crate::icons::DITHER_PEN
+            crate::icons::PEN
         }
-        ToolCall::Search { .. } | ToolCall::Glob { .. } => crate::icons::DITHER_SEARCH,
+        ToolCall::Search { .. } | ToolCall::Glob { .. } => crate::icons::MAGNIFER,
         ToolCall::WebFetch { .. } | ToolCall::WebSearch { .. } => crate::icons::TOOL_WEB,
         ToolCall::Todo { .. } => crate::icons::TOOL_TODO,
         call if is_agent_call(call) => crate::icons::TOOL_AGENT,
         ToolCall::Unknown { name, .. } if name == "Wait for agents" => crate::icons::TOOL_AGENT,
         call if zuse_protocol::view::is_zapper_call(call) => crate::icons::TOOL_ZAPPER,
-        call if computer_command(call).is_some() => crate::icons::DITHER_TERMINAL,
+        call if computer_command(call).is_some() => crate::icons::LAPTOP,
         ToolCall::Mcp { .. } => crate::icons::WIDGET,
         ToolCall::Unknown { .. } => crate::icons::TOOL_GENERIC,
     }
@@ -12371,7 +12287,7 @@ fn chip_header_row(
     let detail = match (tool.kind == ToolItemKind::Call)
         .then(|| computer_command(&tool.call))
         .flatten()
-        .and_then(|(_, device)| computer_label(device.as_deref(), cx))
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
     {
         Some((name, _)) => format!("{detail} · {name}"),
         None => detail,
@@ -12987,12 +12903,18 @@ fn activity_rail(
     continuation_reveal: f32,
     row_height: f32,
     theme: &Theme,
+    cx: &gpui::App,
 ) -> gpui::Div {
     let tint = if tool.is_error {
         theme.danger
     } else {
         theme.text_muted
     };
+    let computer_icon = (tool.kind == ToolItemKind::Call)
+        .then(|| computer_command(&tool.call))
+        .flatten()
+        .and_then(|(_, device)| computer_label(tool, device.as_deref(), cx))
+        .map(|(_, icon)| icon);
     let (_, branch_reveal) = tool_connector_parts(reveal, has_predecessor);
     activity_connectors(
         has_predecessor,
@@ -13004,12 +12926,14 @@ fn activity_rail(
         theme,
     )
     .child(
-        match (tool.kind == ToolItemKind::Call)
-            .then(|| plugin_tool_logo(&tool.call))
-            .flatten()
-        {
+        match (
+            computer_icon,
+            (tool.kind == ToolItemKind::Call)
+                .then(|| plugin_tool_logo(&tool.call))
+                .flatten(),
+        ) {
             // A plugin call shows its plugin's logo in place of the glyph.
-            Some(logo) => gpui::img(logo)
+            (None, Some(logo)) => gpui::img(logo)
                 .absolute()
                 .left(px(ACTIVITY_ICON_LEFT))
                 .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
@@ -13017,24 +12941,26 @@ fn activity_rail(
                 .rounded(px(3.0))
                 .opacity(branch_reveal)
                 .into_any_element(),
-            None => crate::icons::icon(match tool.kind {
-                ToolItemKind::Thought => crate::icons::BRAIN,
-                ToolItemKind::Note => crate::icons::PEN,
-                ToolItemKind::Call => tool_icon_path(&tool.call),
-            })
-            .absolute()
-            .left(px(ACTIVITY_ICON_LEFT))
-            .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
-            .size(px(ACTIVITY_ICON_SIZE))
-            .opacity(branch_reveal)
-            .text_color(tint)
-            .into_any_element(),
+            (computer_icon, _) => {
+                crate::icons::icon(computer_icon.unwrap_or_else(|| match tool.kind {
+                    ToolItemKind::Thought => crate::icons::BRAIN,
+                    ToolItemKind::Note => crate::icons::PEN,
+                    ToolItemKind::Call => tool_icon_path(&tool.call),
+                }))
+                .absolute()
+                .left(px(ACTIVITY_ICON_LEFT))
+                .top(px(row_height / 2.0 - ACTIVITY_ICON_SIZE / 2.0))
+                .size(px(ACTIVITY_ICON_SIZE))
+                .opacity(branch_reveal)
+                .text_color(tint)
+                .into_any_element()
+            }
         },
     )
 }
 
 /// A command an agent ran on one of the owner's computers: what it ran,
-/// and the computer it named (none means the chat's own computer).
+/// and its computer selector (an ID or name; none means the primary).
 pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String>)> {
     let (name, input) = match call {
         ToolCall::Mcp { tool, input, .. } => (tool.as_str(), input.as_ref()),
@@ -13050,13 +12976,41 @@ pub(crate) fn computer_command(call: &ToolCall) -> Option<(String, Option<String
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| "Computer task".to_owned());
-    Some((command, input["device_id"].as_str().map(str::to_owned)))
+    let computer = input["device_id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| {
+            input["computer"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+        });
+    Some((command, computer.map(str::to_owned)))
 }
 
-/// The name and icon of a command's computer, from the account's computers.
-fn computer_label(device: Option<&str>, cx: &gpui::App) -> Option<(String, &'static str)> {
-    cx.try_global::<crate::composer::computers::ComputerDirectory>()?
-        .label(device)
+/// The name and icon of a command's computer, from the account's computers
+/// or, in a shared chat, a teammate's ("Bruno's MacBook").
+fn computer_label(
+    tool: &ToolItem,
+    device: Option<&str>,
+    cx: &gpui::App,
+) -> Option<(String, &'static str)> {
+    cx.try_global::<crate::composer::computers::ComputerDirectory>()
+        .and_then(|directory| directory.label_for(device, tool.computer_request.as_deref()))
+        .or_else(|| {
+            tool.computer_name
+                .clone()
+                .map(|name| (name, crate::icons::MONITOR))
+        })
+}
+
+fn computer_request_id(output: &str) -> Option<String> {
+    let result: serde_json::Value = serde_json::from_str(output).ok()?;
+    let decoded = result["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    decoded.as_ref().unwrap_or(&result)["requestId"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The task tree's trunk and rounded elbow for one row, `width` wide; the
@@ -13172,6 +13126,7 @@ fn tool_chip(
                 continuation_reveal,
                 row_height,
                 theme,
+                cx,
             ))
         })
         .child(
@@ -13450,12 +13405,42 @@ impl Render for Transcript {
                 "transcript motion state"
             );
         }
+        const RECENT_RENDER_CACHE_ROWS: usize = 96;
+        for id in &self.rendered_rows {
+            if self.recent_cache_set.insert(id.clone()) {
+                self.recent_cache_order.push_back(id.clone());
+            }
+        }
+        let mut rotated = 0usize;
+        while self.recent_cache_order.len() > RECENT_RENDER_CACHE_ROWS
+            && rotated < self.recent_cache_order.len()
+        {
+            if let Some(oldest) = self.recent_cache_order.pop_front() {
+                if self.rendered_rows.contains(&oldest) {
+                    self.recent_cache_order.push_back(oldest);
+                    rotated += 1;
+                } else {
+                    self.recent_cache_set.remove(&oldest);
+                    rotated = 0;
+                }
+            }
+        }
         self.render_cache
             .borrow_mut()
-            .retain_rows(&self.rendered_rows);
+            .retain_rows(&self.recent_cache_set);
         self.user_markdown
+            .retain(|id, _| self.recent_cache_set.contains(id));
+        // Release embedded browser pages once their rows leave the viewport.
+        self.html_visuals
             .retain(|id, _| self.rendered_rows.contains(id));
         self.rendered_rows.clear();
+        // The working line rides in the last row, whose height the list
+        // caches: a different line remeasures it.
+        let line = self.working_line(cx);
+        if line != self.last_line {
+            self.last_line = line;
+            self.remeasure_last_row();
+        }
         let compact_mode = crate::settings::transcript_compact_mode(cx);
         if self.compact_mode != compact_mode {
             self.compact_mode = compact_mode;
@@ -13654,13 +13639,20 @@ impl Render for Transcript {
             // Fade scrolling content, leaving find and other overlays in the
             // normal paint tree so clipping, native input and stacking survive.
             crate::edge_fade::edge_faded(Theme::TRANSCRIPT_FADE_BAND, true, true, content)
-                .inset_top(Theme::TITLEBAR_HEIGHT)
+                .inset_top(Theme::SESSION_TITLEBAR_HEIGHT)
                 .band_bottom(bottom_band)
                 .into_any_element()
         } else {
             content.into_any_element()
         };
         let root = div()
+            .key_context("TranscriptSelection")
+            .track_focus(&self.selection_focus)
+            .on_action(|_: &crate::composer::Copy, _, cx| {
+                if let Some(text) = crate::markdown::selection::selected_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            })
             .relative()
             .size_full()
             .min_h_0()
@@ -13680,6 +13672,7 @@ impl Render for Transcript {
                 cx.entity_id().as_u64(),
             ))
             .child(content);
+        let root = root.children(self.render_selection_annotation(cx));
         let root = root.children(self.render_find_bar(cx));
         let root = root.children(self.render_image_menu(cx));
         // Full-size viewer for a clicked user-bubble thumbnail
@@ -13761,1559 +13754,19 @@ impl Render for Transcript {
 
 #[cfg(test)]
 mod tests {
-    /// A command on one of the owner's computers reads "Ran cargo build ·
-    /// <computer>", leading with that computer's icon; without a device ID
-    /// it ran on the chat's own computer.
-    #[gpui::test]
-    fn computer_commands_name_their_computer(cx: &mut gpui::TestAppContext) {
-        use crate::composer::computers::{Computer, ComputerDirectory};
-        let computer = |id: &str, name: &str, platform: &str| Computer {
-            device_id: id.into(),
-            name: name.into(),
-            platform: platform.into(),
-            ..Default::default()
-        };
-        cx.update(|cx| {
-            cx.set_global(ComputerDirectory {
-                computers: vec![
-                    computer("mac", "Alex's MacBook Pro", "macos"),
-                    computer("box", "Build box", "linux"),
-                ],
-                primary: Some("mac".into()),
-            })
-        });
-        let call = |name: &str, input: serde_json::Value| ToolCall::Mcp {
-            server: "zuse".into(),
-            tool: name.into(),
-            input: Some(input),
-        };
-        let own = call(
-            "run_on_computer",
-            serde_json::json!({"command":"cargo build"}),
-        );
-        let other = ToolCall::Unknown {
-            name: "mcp__zuse__run_on_computer".into(),
-            input: Some(serde_json::json!({"command":"make","device_id":"box"})),
-        };
-        assert_eq!(
-            computer_command(&own),
-            Some(("cargo build".to_owned(), None))
-        );
-        assert_eq!(
-            computer_command(&other),
-            Some(("make".to_owned(), Some("box".to_owned())))
-        );
-        assert_eq!(
-            computer_command(&call("list_attached_computers", serde_json::json!({}))),
-            None
-        );
-        assert_eq!(tool_icon_path(&own), crate::icons::DITHER_TERMINAL);
-        cx.update(|cx| {
-            assert_eq!(
-                computer_label(None, cx),
-                Some(("Alex's MacBook Pro".to_owned(), crate::icons::LAPTOP))
-            );
-            assert_eq!(
-                computer_label(Some("box"), cx),
-                Some(("Build box".to_owned(), crate::icons::MONITOR))
-            );
-        });
-    }
-
-    #[test]
-    fn zapper_tool_calls_get_the_zapper_icon() {
-        let mcp = |server: &str, tool: &str| ToolCall::Mcp {
-            server: server.into(),
-            tool: tool.into(),
-            input: None,
-        };
-        for tool in [
-            "zapper_command",
-            "zapper_events",
-            "zapper_files",
-            "zapper_issue",
-            "zapper_acknowledge",
-            "zapper_command",
-            "zapper_events",
-            "zapper_files",
-            "zapper_acknowledge",
-        ] {
-            assert_eq!(
-                tool_icon_path(&mcp("zuse", tool)),
-                crate::icons::TOOL_ZAPPER
-            );
-            assert_eq!(
-                tool_icon_path(&mcp("other", tool)),
-                crate::icons::TOOL_ZAPPER
-            );
-            let prefixed = ToolCall::Unknown {
-                name: format!("mcp__zuse__{tool}"),
-                input: None,
-            };
-            assert_eq!(tool_icon_path(&prefixed), crate::icons::TOOL_ZAPPER);
-        }
-        // Other MCP tools and plain unknown tools are unchanged.
-        assert_eq!(
-            tool_icon_path(&mcp("zuse", "list_chats")),
-            crate::icons::WIDGET
-        );
-        let other = ToolCall::Unknown {
-            name: "zapper_command".into(),
-            input: None,
-        };
-        assert_eq!(tool_icon_path(&other), crate::icons::TOOL_GENERIC);
-    }
-
-    #[test]
-    fn zapper_chip_title_uses_the_action_type() {
-        let call = ToolCall::Mcp {
-            server: "zuse".into(),
-            tool: "zapper_command".into(),
-            input: Some(serde_json::json!({ "action": { "type": "createIssue" } })),
-        };
-        assert_eq!(tool_chip_content(&call), ("Zapper", "createIssue".into()));
-    }
-
     use super::*;
 
-    #[test]
-    fn jump_button_stays_available_when_scrolling_down_until_near_bottom() {
-        let mut shown = false;
-        for distance in [500.0, 330.0, 319.0, 200.0, 100.0] {
-            shown = jump_visibility(shown, distance);
-            assert!(shown, "button vanished with {distance}px remaining");
-        }
-        assert!(!jump_visibility(shown, AT_BOTTOM_PX));
-        assert!(!jump_visibility(false, 319.0));
-        assert!(jump_visibility(false, 321.0));
-    }
-
-    #[gpui::test]
-    fn departing_transcript_is_retained_only_until_hidden(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-            let state = cx.new(|_| AppState::new());
-            let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
-            transcript.update(cx, |transcript, cx| {
-                transcript.retain_for_route_exit();
-                transcript.chat_id = Some("departing".into());
-                transcript.last_source = None;
-                transcript.rows = vec![viewport_row("row", "message")];
-                transcript.list.reset(1);
-                transcript.sync(cx);
-                assert_eq!(transcript.rows.len(), 1);
-                assert!(transcript.route_exit_pending(cx));
-                transcript.finish_route_exit(cx);
-                assert!(transcript.rows.is_empty());
-                assert!(transcript.chat_id.is_none());
-                assert!(!transcript.route_exit_pending(cx));
-            });
-        });
-    }
     use zuse_doc::MessagePart;
-
-    fn with_tool_group_navigation(
-        cx: &mut gpui::TestAppContext,
-        run: impl FnOnce(Entity<AppState>, Entity<Transcript>, &mut gpui::App),
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-            let state = cx.new(|_| AppState::new());
-            let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
-            transcript.update(cx, |this, _| this.retain_for_route_exit());
-            replay_tool_group(&state, &transcript, "chat-a", cx);
-            run(state, transcript, cx);
-        });
-    }
-
-    fn replay_tool_group(
-        state: &Entity<AppState>,
-        transcript: &Entity<Transcript>,
-        chat: &str,
-        cx: &mut gpui::App,
-    ) {
-        state.update(cx, |state, _| {
-            state.selected_chat = Some(chat.into());
-            state.transcript_replayed = true;
-            state.transcript = vec![assistant(
-                "tools",
-                MessageStatus::Complete,
-                vec![tool_part("call", "pwd")],
-            )];
-            state.transcript_revision += 1;
-        });
-        transcript.update(cx, |this, cx| this.sync(cx));
-    }
-
-    fn assert_replayed_group_is_closed(transcript: &Entity<Transcript>, cx: &mut gpui::App) {
-        transcript.update(cx, |this, cx| {
-            let row = this
-                .rows
-                .iter()
-                .find(|row| matches!(row.kind, RowKind::ToolGroup { .. }))
-                .unwrap()
-                .clone();
-            let RowKind::ToolGroup {
-                tools,
-                live,
-                summary,
-                ..
-            } = &row.kind
-            else {
-                unreachable!()
-            };
-            assert!(!live);
-            let _ =
-                this.render_tool_group(&row.id, tools, summary, *live, false, &Theme::dark(), cx);
-            let reveal = &this.tool_group_reveals[&row.id];
-            assert_eq!(
-                reveal.rendered_open,
-                Some(false),
-                "history flashed open on its first render"
-            );
-            assert_eq!(
-                reveal.rendered_height, 0.0,
-                "history replayed a stale closing tween"
-            );
-            assert!(reveal.header_started_at.is_none());
-            assert!(reveal.starts.iter().all(Option::is_none));
-        });
-    }
-
-    #[gpui::test]
-    fn toggle_all_tool_details_opens_then_closes_every_group(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |_, transcript, cx| {
-            let rendered_open = |transcript: &Entity<Transcript>, cx: &mut gpui::App| {
-                transcript.update(cx, |this, cx| {
-                    let row = this
-                        .rows
-                        .iter()
-                        .find(|row| matches!(row.kind, RowKind::ToolGroup { .. }))
-                        .unwrap()
-                        .clone();
-                    let RowKind::ToolGroup {
-                        tools,
-                        live,
-                        summary,
-                        ..
-                    } = &row.kind
-                    else {
-                        unreachable!()
-                    };
-                    let _ = this.render_tool_group(
-                        &row.id,
-                        tools,
-                        summary,
-                        *live,
-                        false,
-                        &Theme::dark(),
-                        cx,
-                    );
-                    this.tool_group_reveals[&row.id].rendered_open
-                })
-            };
-            assert_eq!(rendered_open(&transcript, cx), Some(false));
-            transcript.update(cx, |this, cx| this.toggle_all_tool_details(cx));
-            assert_eq!(rendered_open(&transcript, cx), Some(true));
-            // A click pins one group; the next bulk press overrides it.
-            let row_id = transcript.read(cx).rows[0].id.clone();
-            transcript.update(cx, |this, _| {
-                this.folds.entry(row_id.clone()).or_default().open = Some(true);
-            });
-            transcript.update(cx, |this, cx| this.toggle_all_tool_details(cx));
-            assert_eq!(rendered_open(&transcript, cx), Some(false));
-            assert_eq!(transcript.read(cx).bulk_tool_details, Some(false));
-        });
-    }
-
-    #[gpui::test]
-    fn find_counts_matches_across_rows_and_steps_with_wrap(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let state = cx.update(|cx| cx.new(|_| AppState::new()));
-        let (transcript, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
-        cx.update(|window, cx| {
-            state.update(cx, |state, _| {
-                state.selected_chat = Some("chat".into());
-                state.transcript_replayed = true;
-                state.transcript = vec![
-                    assistant(
-                        "a",
-                        MessageStatus::Complete,
-                        vec![text_part("t", "Apple pie.\n\nAn apple a day.")],
-                    ),
-                    assistant(
-                        "b",
-                        MessageStatus::Complete,
-                        vec![text_part("t", "```\nlet APPLE = 1;\n```")],
-                    ),
-                ];
-                state.transcript_revision += 1;
-            });
-            transcript.update(cx, |this, cx| {
-                this.sync(cx);
-                this.open_find(window, cx);
-                assert!(this.find_open());
-                this.set_find_query("apple", cx);
-                // "Apple", "apple" across two paragraphs, "APPLE" in code.
-                assert_eq!(this.find_state(), Some((3, Some(0))));
-                this.step_find(-1, cx);
-                assert_eq!(this.find_state(), Some((3, Some(2))));
-                this.step_find(1, cx);
-                assert_eq!(this.find_state(), Some((3, Some(0))));
-                this.set_find_query("pear", cx);
-                assert_eq!(this.find_state(), Some((0, None)));
-                this.close_find(cx);
-                assert!(!this.find_open());
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn tool_groups_stay_closed_on_populated_chat_attach(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            for chat in ["chat-b", "chat-a", "chat-b"] {
-                // Selection and cached replay can coalesce into a single sync.
-                replay_tool_group(&state, &transcript, chat, cx);
-                assert_replayed_group_is_closed(&transcript, cx);
-            }
-        });
-    }
-
-    #[gpui::test]
-    fn tool_groups_stay_closed_after_rapid_new_chat_navigation(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            for finish_exit in [false, true] {
-                transcript.update(cx, |this, _| {
-                    // Navigate away during the previous close animation.
-                    this.folds.insert(
-                        "tools#g0".into(),
-                        FoldState {
-                            open: Some(false),
-                            from: 120.0,
-                            toggled_at: Some(Instant::now()),
-                            ..Default::default()
-                        },
-                    );
-                });
-                state.update(cx, |state, cx| state.select_chat(None, cx));
-                transcript.update(cx, |this, cx| {
-                    this.sync(cx);
-                    if finish_exit {
-                        this.finish_route_exit(cx);
-                    }
-                });
-                state.update(cx, |state, cx| state.select_chat(Some("chat-a".into()), cx));
-                transcript.update(cx, |this, cx| this.sync(cx));
-                replay_tool_group(&state, &transcript, "chat-a", cx);
-                assert_replayed_group_is_closed(&transcript, cx);
-            }
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_revisit_skips_batched_history_but_animates_live_arrivals(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use zuse_doc::transcript_delta::{TranscriptFrame, diff_transcript};
-
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            let apply_frame = |frame, replay_baseline, cx: &mut gpui::App| {
-                state.update(cx, |state, cx| {
-                    state
-                        .receive_transcript_update(
-                            zuse_doc::TranscriptUpdate {
-                                frame,
-                                replay_baseline,
-                                context_usage: None,
-                            },
-                            cx,
-                        )
-                        .unwrap();
-                });
-                transcript.update(cx, |this, cx| this.sync(cx));
-            };
-            let cached = vec![assistant(
-                "tools",
-                MessageStatus::Streaming,
-                vec![tool_part("call", "pwd")],
-            )];
-            apply_frame(
-                TranscriptFrame::reset(&cached),
-                Some(zuse_doc::TranscriptBaseline::capture(&cached)),
-                cx,
-            );
-            state.update(cx, |state, cx| state.select_chat(Some("chat-b".into()), cx));
-            transcript.update(cx, |this, cx| this.sync(cx));
-
-            // The agent does this work while A is away. On return, a stale
-            // local snapshot can arrive before remote catch-up deltas. Keep
-            // the same streaming message/group throughout: its status alone
-            // cannot distinguish historical tools from new live arrivals.
-            let mut first_batch = cached.clone();
-            first_batch[0].parts.extend([
-                tool_part("away-1", "ls"),
-                tool_part("away-2", "git status --short"),
-            ]);
-            let mut second_batch = first_batch.clone();
-            second_batch[0].parts.extend([
-                tool_part("away-3", "git diff --stat"),
-                tool_part("away-4", "git log -1"),
-            ]);
-
-            state.update(cx, |state, cx| state.select_chat(Some("chat-a".into()), cx));
-            transcript.update(cx, |this, cx| this.sync(cx));
-            assert!(
-                !transcript.read(cx).rows.is_empty(),
-                "revisited transcript must have visible rows before the new watch responds"
-            );
-            apply_frame(
-                TranscriptFrame::reset(&cached),
-                Some(zuse_doc::TranscriptBaseline::capture(&cached)),
-                cx,
-            );
-            let row_id: SharedString = "tools#g0".into();
-            {
-                let reveal = &transcript.read(cx).tool_group_reveals[&row_id];
-                assert_eq!(reveal.starts.len(), 1);
-                assert!(reveal.header_started_at.is_none());
-                assert!(reveal.starts.iter().all(Option::is_none));
-            }
-
-            // Drive the production update reducer with the historical cutoff
-            // supplied by the engine on each backfill batch. Inspect epochs
-            // without sleeping or advancing
-            // frames, so slow test machines cannot hide a replayed entrance.
-            let mut historical_entrances = Vec::new();
-            for (previous, next) in [(&cached, &first_batch), (&first_batch, &second_batch)] {
-                let frame = diff_transcript(previous, next);
-                assert!(matches!(&frame, TranscriptFrame::Delta { .. }));
-                apply_frame(frame, Some(zuse_doc::TranscriptBaseline::capture(next)), cx);
-                let reveal = &transcript.read(cx).tool_group_reveals[&row_id];
-                assert_eq!(reveal.starts.len(), next[0].parts.len());
-                assert!(reveal.header_started_at.is_none());
-                historical_entrances.push(reveal.starts.iter().flatten().count());
-            }
-
-            // Once caught up, a genuinely new tool in that same group still
-            // needs its entrance. Check this before reporting accumulated
-            // history failures, so both halves of the contract are exercised.
-            let mut live = second_batch.clone();
-            live[0].parts.push(tool_part("live-call", "git diff"));
-            apply_frame(diff_transcript(&second_batch, &live), None, cx);
-            let reveal = &transcript.read(cx).tool_group_reveals[&row_id];
-            assert_eq!(reveal.starts.len(), 6);
-            assert!(
-                reveal.starts[5].is_some(),
-                "a new live tool must retain its entrance after catch-up"
-            );
-            assert!(reveal.header_started_at.is_none());
-            assert_eq!(
-                historical_entrances,
-                vec![0, 0],
-                "tools accumulated while away must not acquire entrance animations in either catch-up batch"
-            );
-        });
-    }
-
-    #[test]
-    fn background_preparation_reuses_unchanged_rows_and_replaces_same_length_text() {
-        let mut worker = TranscriptPreparation::default();
-        let original = vec![
-            assistant(
-                "a",
-                MessageStatus::Complete,
-                vec![MessagePart::Text {
-                    id: "p".into(),
-                    text: "alpha".into(),
-                }],
-            ),
-            assistant("b", MessageStatus::Complete, vec![tool_part("t", "pwd")]),
-        ];
-        let first = worker
-            .prepare(&zuse_doc::TranscriptUpdate {
-                frame: zuse_doc::TranscriptFrame::reset(&original),
-                context_usage: None,
-                replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&original)),
-            })
-            .unwrap();
-        let mut changed = original.clone();
-        changed[0].parts = vec![MessagePart::Text {
-            id: "p".into(),
-            text: "omega".into(),
-        }];
-        let next = worker
-            .prepare(&zuse_doc::TranscriptUpdate {
-                frame: zuse_doc::diff_transcript(&original, &changed),
-                context_usage: None,
-                replay_baseline: None,
-            })
-            .unwrap();
-        assert!(Arc::ptr_eq(&first.rows["b"], &next.rows["b"]));
-        assert!(!Arc::ptr_eq(&first.rows["a"], &next.rows["a"]));
-        assert!(diff_rows(&first.rows["a"], &next.rows["a"]).is_some());
-    }
-
-    #[gpui::test]
-    fn prepared_whale_open_and_revisit_do_not_build_rows_on_ui(cx: &mut gpui::TestAppContext) {
-        let (update, prepared, preparation_ms) = std::thread::spawn(|| {
-            let entries = if let Ok(path) = std::env::var("ZUSE_WHALE_SNAPSHOT") {
-                let doc = zuse_doc::SessionDoc::init("fixture").unwrap();
-                doc.doc().import(&std::fs::read(path).unwrap()).unwrap();
-                zuse_doc::join_continuation_entries(doc.read_entries().unwrap())
-            } else {
-                vec![assistant("whale-turn", MessageStatus::Complete, (0..5000).map(|i| {
-                    MessagePart::Text { id: format!("part-{i}"), text: format!("## Result {i}\n\n**Markdown** with `code` and [links](https://example.com).\n") }
-                }).collect())]
-            };
-            let update = zuse_doc::TranscriptUpdate {
-                replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&entries)),
-                frame: zuse_doc::TranscriptFrame::Reset { reset: entries.into() },
-                context_usage: None,
-            };
-            let start = Instant::now();
-            let prepared = TranscriptPreparation::default().prepare(&update).unwrap();
-            (update, prepared, start.elapsed().as_millis())
-        }).join().unwrap();
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            state.update(cx, |state, cx| state.select_chat(Some("whale".into()), cx));
-            transcript.update(cx, |this, cx| this.sync(cx));
-            FORBID_ROW_PREPARATION.with(|flag| flag.set(true));
-            let start = Instant::now();
-            state.update(cx, |state, cx| {
-                state
-                    .receive_opening_transcript_update(update, false, cx)
-                    .unwrap();
-                state
-                    .prepared_transcripts
-                    .insert("whale".into(), prepared.clone());
-            });
-            transcript.update(cx, |this, cx| this.sync(cx));
-            let open_ms = start.elapsed().as_millis();
-            assert!(!transcript.read(cx).rows.is_empty());
-            assert!(
-                transcript
-                    .read(cx)
-                    .tool_group_reveals
-                    .values()
-                    .all(|r| r.starts.iter().all(Option::is_none))
-            );
-            let start = Instant::now();
-            state.update(cx, |state, cx| state.select_chat(None, cx));
-            transcript.update(cx, |this, cx| this.sync(cx));
-            state.update(cx, |state, cx| state.select_chat(Some("whale".into()), cx));
-            transcript.update(cx, |this, cx| this.sync(cx));
-            let revisit_ms = start.elapsed().as_millis();
-            assert!(Arc::ptr_eq(
-                &state.read(cx).prepared_transcripts["whale"],
-                &prepared
-            ));
-            assert!(
-                transcript
-                    .read(cx)
-                    .tool_group_reveals
-                    .values()
-                    .all(|r| r.starts.iter().all(Option::is_none))
-            );
-            FORBID_ROW_PREPARATION.with(|flag| flag.set(false));
-            eprintln!(
-                "background_preparation_ms={preparation_ms} ui_open_ms={open_ms} ui_revisit_ms={revisit_ms}"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn opening_tail_full_history_and_cached_revisit_never_replay_tool_entrances(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            state.update(cx, |state, cx| state.select_chat(Some("whale".into()), cx));
-            transcript.update(cx, |this, cx| this.sync(cx));
-            let preview = vec![assistant(
-                "turn",
-                MessageStatus::Streaming,
-                vec![tool_part("tail-tool", "pwd")],
-            )];
-            let full = vec![assistant(
-                "turn",
-                MessageStatus::Streaming,
-                vec![
-                    tool_part("older-tool", "ls"),
-                    MessagePart::Text {
-                        id: "separator".into(),
-                        text: "Earlier result".into(),
-                    },
-                    tool_part("tail-tool", "pwd"),
-                ],
-            )];
-            let apply = |entries: &[SessionMessageEntry], pending, cx: &mut gpui::App| {
-                state.update(cx, |state, cx| {
-                    state
-                        .receive_opening_transcript_update(
-                            zuse_doc::TranscriptUpdate {
-                                frame: zuse_doc::TranscriptFrame::reset(entries),
-                                replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(
-                                    entries,
-                                )),
-                                context_usage: None,
-                            },
-                            pending,
-                            cx,
-                        )
-                        .unwrap();
-                });
-                transcript.update(cx, |this, cx| this.sync(cx));
-            };
-            let assert_settled = |expected_tools, cx: &mut gpui::App| {
-                let this = transcript.read(cx);
-                assert_eq!(
-                    this.tool_group_reveals
-                        .values()
-                        .map(|r| r.starts.len())
-                        .sum::<usize>(),
-                    expected_tools
-                );
-                for reveal in this.tool_group_reveals.values() {
-                    assert!(
-                        reveal.header_started_at.is_none(),
-                        "historical header replayed"
-                    );
-                    assert!(
-                        reveal.starts.iter().all(Option::is_none),
-                        "historical tool replayed"
-                    );
-                }
-            };
-            apply(&preview, true, cx);
-            assert_settled(1, cx);
-            // Prepending history moves the tail tool from group 0 to group 1.
-            // Its new row identity must not turn it into a live entrance.
-            apply(&full, false, cx);
-            assert_settled(2, cx);
-            for _ in 0..3 {
-                state.update(cx, |state, cx| state.select_chat(Some("away".into()), cx));
-                transcript.update(cx, |this, cx| this.sync(cx));
-                state.update(cx, |state, cx| state.select_chat(Some("whale".into()), cx));
-                transcript.update(cx, |this, cx| this.sync(cx));
-                assert_settled(2, cx);
-                apply(&preview, true, cx); // ignored because the cache is complete
-                assert_settled(2, cx);
-                apply(&full, false, cx);
-                assert_settled(2, cx);
-            }
-            let mut live = full.clone();
-            live[0].parts.push(tool_part("new-live-tool", "git status"));
-            state.update(cx, |state, cx| {
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame: zuse_doc::diff_transcript(&full, &live),
-                            replay_baseline: None,
-                            context_usage: None,
-                        },
-                        cx,
-                    )
-                    .unwrap();
-            });
-            transcript.update(cx, |this, cx| this.sync(cx));
-            let this = transcript.read(cx);
-            let tail = &this.tool_group_reveals[&SharedString::from("turn#g1")];
-            assert!(tail.header_started_at.is_none());
-            assert!(
-                tail.starts[0].is_none(),
-                "existing tool must remain settled"
-            );
-            assert!(tail.starts[1].is_some(), "new live tool must still animate");
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_replay_cutoff_survives_coalesced_live_updates(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            let history = vec![assistant(
-                "tools",
-                MessageStatus::Streaming,
-                vec![tool_part("call", "pwd"), tool_part("away", "ls")],
-            )];
-            let mut live = history.clone();
-            live[0].parts.push(tool_part("live", "git diff"));
-            live.push(assistant(
-                "new-live-group",
-                MessageStatus::Streaming,
-                vec![tool_part("new", "git status")],
-            ));
-            state.update(cx, |state, cx| {
-                let frame = zuse_doc::diff_transcript(&state.transcript, &history);
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame,
-                            context_usage: None,
-                            replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(&history)),
-                        },
-                        cx,
-                    )
-                    .unwrap();
-                // Both updates land before the transcript observes/render them.
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame: zuse_doc::diff_transcript(&history, &live),
-                            context_usage: None,
-                            replay_baseline: None,
-                        },
-                        cx,
-                    )
-                    .unwrap();
-            });
-            transcript.update(cx, |this, cx| {
-                this.sync(cx);
-                let reveal = &this.tool_group_reveals[&SharedString::from("tools#g0")];
-                assert!(reveal.header_started_at.is_none());
-                assert!(reveal.starts[..2].iter().all(Option::is_none));
-                assert!(
-                    reveal.starts[2].is_some(),
-                    "live tail was swallowed by the replay"
-                );
-                let new_group = &this.tool_group_reveals[&SharedString::from("new-live-group#g0")];
-                assert!(new_group.header_started_at.is_some());
-                assert!(new_group.starts[0].is_some());
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_interleaved_history_preserves_live_animation_epochs(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            let apply = |entries: &[SessionMessageEntry], baseline, cx: &mut gpui::App| {
-                state.update(cx, |state, cx| {
-                    let frame = zuse_doc::diff_transcript(&state.transcript, entries);
-                    state
-                        .receive_transcript_update(
-                            zuse_doc::TranscriptUpdate {
-                                frame,
-                                replay_baseline: baseline,
-                                context_usage: None,
-                            },
-                            cx,
-                        )
-                        .unwrap();
-                });
-                transcript.update(cx, |this, cx| this.sync(cx));
-            };
-            // Two live tools are already animating when older work arrives
-            // before and between them in the same group.
-            let mut entries = vec![assistant(
-                "mixed",
-                MessageStatus::Streaming,
-                vec![tool_part("live-a", "pwd"), tool_part("live-b", "pwd")],
-            )];
-            apply(&entries, None, cx);
-            let row: SharedString = "mixed#g0".into();
-            let starts = transcript.read(cx).tool_group_reveals[&row].starts.clone();
-            assert!(starts.iter().all(Option::is_some));
-            let header = transcript.read(cx).tool_group_reveals[&row].header_started_at;
-            entries[0].parts.insert(0, tool_part("old-a", "pwd"));
-            entries[0].parts.insert(2, tool_part("old-b", "pwd"));
-            let mut historical = entries.clone();
-            historical[0].parts.retain(|p| p.id().starts_with("old"));
-            apply(
-                &entries,
-                Some(zuse_doc::TranscriptBaseline::capture(&historical)),
-                cx,
-            );
-            let reveal = &transcript.read(cx).tool_group_reveals[&row];
-            assert_eq!(reveal.starts, vec![None, starts[0], None, starts[1]]);
-            assert_eq!(reveal.header_started_at, header);
-            // A further mixed frame must animate only its new live activity.
-            entries[0].parts.push(tool_part("old-c", "pwd"));
-            historical[0].parts.push(tool_part("old-c", "pwd"));
-            entries[0].parts.push(tool_part("live-c", "pwd"));
-            apply(
-                &entries,
-                Some(zuse_doc::TranscriptBaseline::capture(&historical)),
-                cx,
-            );
-            let reveal = &transcript.read(cx).tool_group_reveals[&row];
-            assert_eq!(reveal.starts[..5], [None, starts[0], None, starts[1], None]);
-            assert!(reveal.starts[5].is_some());
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_first_live_arrival_after_empty_replay_animates(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            state.update(cx, |state, cx| {
-                state.select_chat(Some("new-chat".into()), cx);
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame: zuse_doc::TranscriptFrame::reset(&[]),
-                            context_usage: None,
-                            replay_baseline: Some(Default::default()),
-                        },
-                        cx,
-                    )
-                    .unwrap();
-            });
-            transcript.update(cx, |this, cx| this.sync(cx));
-            let live = vec![assistant(
-                "first",
-                MessageStatus::Streaming,
-                vec![tool_part("first-call", "pwd")],
-            )];
-            state.update(cx, |state, cx| {
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame: zuse_doc::diff_transcript(&[], &live),
-                            context_usage: None,
-                            replay_baseline: None,
-                        },
-                        cx,
-                    )
-                    .unwrap();
-            });
-            transcript.update(cx, |this, cx| {
-                this.sync(cx);
-                let reveal = &this.tool_group_reveals[&SharedString::from("first#g0")];
-                assert!(reveal.header_started_at.is_some());
-                assert!(reveal.starts[0].is_some());
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_live_reset_does_not_become_history(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            let mut live = state.read(cx).transcript.clone();
-            for ix in 0..5 {
-                live.push(assistant(
-                    &format!("live-{ix}"),
-                    MessageStatus::Streaming,
-                    vec![tool_part("call", "pwd")],
-                ));
-            }
-            state.update(cx, |state, cx| {
-                let frame = zuse_doc::diff_transcript(&state.transcript, &live);
-                assert!(matches!(&frame, zuse_doc::TranscriptFrame::Reset { .. }));
-                state
-                    .receive_transcript_update(
-                        zuse_doc::TranscriptUpdate {
-                            frame,
-                            context_usage: None,
-                            replay_baseline: None,
-                        },
-                        cx,
-                    )
-                    .unwrap();
-            });
-            transcript.update(cx, |this, cx| {
-                this.sync(cx);
-                for ix in 0..5 {
-                    let reveal =
-                        &this.tool_group_reveals[&SharedString::from(format!("live-{ix}#g0"))];
-                    assert!(reveal.header_started_at.is_some());
-                    assert!(reveal.starts[0].is_some());
-                }
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn tool_group_navigation_keeps_user_pins_and_new_arrivals(cx: &mut gpui::TestAppContext) {
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            transcript.update(cx, |this, _| {
-                this.folds.insert(
-                    "tools#work".into(),
-                    FoldState {
-                        open: Some(true),
-                        ..Default::default()
-                    },
-                );
-            });
-            state.update(cx, |state, cx| state.select_chat(None, cx));
-            transcript.update(cx, |this, cx| this.sync(cx));
-            // Cached replay can land without an intervening pending frame.
-            replay_tool_group(&state, &transcript, "chat-a", cx);
-            transcript.update(cx, |this, cx| {
-                let row = this.rows[0].clone();
-                // A settled turn folds under its work header; the user's
-                // pin on that header survives the replay.
-                let RowKind::ToolGroup {
-                    tools,
-                    live,
-                    summary,
-                    compact_shell,
-                    ..
-                } = &row.kind
-                else {
-                    panic!("expected tools")
-                };
-                assert!(*compact_shell);
-                let _ = this.render_tool_group(
-                    &row.id,
-                    tools,
-                    summary,
-                    *live,
-                    *compact_shell,
-                    &Theme::dark(),
-                    cx,
-                );
-                assert_eq!(this.folds[&row.id].open, Some(true));
-            });
-            state.update(cx, |state, _| {
-                state.transcript.push(assistant(
-                    "live-tools",
-                    MessageStatus::Streaming,
-                    vec![tool_part("new-call", "ls")],
-                ));
-                state.transcript_revision += 1;
-            });
-            transcript.update(cx, |this, cx| {
-                this.sync(cx);
-                let row = this.rows.last().unwrap().clone();
-                let RowKind::ToolGroup {
-                    tools,
-                    live,
-                    summary,
-                    ..
-                } = &row.kind
-                else {
-                    panic!("expected tools")
-                };
-                assert!(*live);
-                let _ = this.render_tool_group(
-                    &row.id,
-                    tools,
-                    summary,
-                    *live,
-                    false,
-                    &Theme::dark(),
-                    cx,
-                );
-                let reveal = &this.tool_group_reveals[&row.id];
-                assert!(reveal.header_started_at.is_some());
-                assert!(reveal.starts.iter().all(Option::is_some));
-                // The live tail starts collapsed like any other group.
-                assert_eq!(reveal.rendered_open, Some(false));
-            });
-        });
-    }
-
-    #[test]
-    fn connector_intersection_is_tessellated_only_once() {
-        let mut path = PathBuilder::fill().with_style(gpui::PathStyle::Fill(
-            gpui::FillOptions::default().with_fill_rule(gpui::FillRule::NonZero),
-        ));
-        activity_ribbon(
-            &mut path,
-            &[point(px(0.0), px(0.0)), point(px(0.0), px(10.0))],
-        );
-        activity_ribbon(
-            &mut path,
-            &[point(px(-5.0), px(5.0)), point(px(5.0), px(5.0))],
-        );
-        let path = path.build().unwrap();
-        let area: f32 = path
-            .vertices
-            .chunks_exact(3)
-            .map(|triangle| {
-                let a = triangle[0].xy_position;
-                let b = triangle[1].xy_position;
-                let c = triangle[2].xy_position;
-                (f32::from(b.x - a.x) * f32::from(c.y - a.y)
-                    - f32::from(b.y - a.y) * f32::from(c.x - a.x))
-                .abs()
-                    / 2.0
-            })
-            .sum();
-        assert!(
-            (area - 19.0).abs() < 0.001,
-            "overlap must contribute once: {area}"
-        );
-    }
-
-    #[test]
-    fn file_badge_icon_well_counter_shades_each_appearance() {
-        for (mut theme, base) in [
-            (Theme::dark(), crate::theme::grey(48)),
-            (Theme::light(), crate::theme::grey(230)),
-        ] {
-            theme.surface_treatment = zuse_theme::SurfaceTreatment::Opaque;
-            let badge = crate::theme::flatten(theme.ink(0.06), base);
-            let icon_well = crate::theme::flatten(crate::file_icons::well_bg(&theme), badge);
-            let contrast = crate::theme::contrast_ratio(icon_well, badge);
-
-            match theme.appearance {
-                crate::theme::Appearance::Dark => assert!(icon_well.l < badge.l),
-                crate::theme::Appearance::Light => assert!(icon_well.l > badge.l),
-            }
-            assert!(contrast > 1.04, "icon well must remain visible: {contrast}");
-            assert!(
-                contrast < 1.20,
-                "icon well must not become a harsh split surface: {contrast}"
-            );
-        }
-    }
-
-    #[test]
-    fn selection_scroll_ramps_at_viewport_edges() {
-        let bounds = Bounds::new(
-            gpui::point(px(10.0), px(20.0)),
-            gpui::size(px(300.0), px(200.0)),
-        );
-        assert_eq!(
-            selection_scroll_step(bounds, gpui::point(px(20.0), px(120.0))),
-            0.0
-        );
-        assert!(selection_scroll_step(bounds, gpui::point(px(20.0), px(20.0))) < 0.0);
-        assert!(selection_scroll_step(bounds, gpui::point(px(20.0), px(220.0))) > 0.0);
-        assert!(
-            selection_scroll_step(bounds, gpui::point(px(20.0), px(220.0)))
-                > selection_scroll_step(bounds, gpui::point(px(20.0), px(200.0)))
-        );
-    }
 
     // ---- streaming parse wiring (the transcript side, not the parser) ----
 
-    #[test]
-    fn live_row_parse_work_is_bounded_per_commit() {
-        // Drive the EXACT wiring `rows_for` uses (`parse_for_row`) with the
-        // prefix-extending commit snapshots the doc watch delivers, and prove
-        // the per-commit parse work stays O(reparsed tail): a full-reparse
-        // wiring would feed ~N/2 × final_len bytes through the parser across N
-        // commits; the incremental path stays within a small multiple of the
-        // final length regardless of N.
-        let mut live_parsers = HashMap::new();
-        let mut tree_cache = HashMap::new();
-        let paragraph = "A paragraph of streaming prose that keeps arriving.\n\n";
-        let commits = 120usize;
-        let mut text = String::new();
-        let mut total_parsed = 0usize;
-        for i in 0..commits {
-            // Each commit appends ~half a paragraph (crosses block boundaries).
-            let chunk = &paragraph[..paragraph.len() / 2];
-            text.push_str(if i % 2 == 0 {
-                chunk
-            } else {
-                &paragraph[paragraph.len() / 2..]
-            });
-            let (tree, outcome) =
-                parse_for_row(true, "e1#p1", &text, &mut live_parsers, &mut tree_cache);
-            assert!(!tree.blocks.is_empty());
-            let ParseOutcome::Incremental {
-                parsed_bytes,
-                stable_prefix_blocks,
-            } = outcome
-            else {
-                panic!("streaming commit must take the incremental path");
-            };
-            total_parsed += parsed_bytes;
-            // Per commit: never a full reparse once the doc has grown past the
-            // tail window (last two complete blocks + the partial trailing
-            // one + the delta ≤ 3 paragraphs here).
-            assert!(
-                parsed_bytes <= 3 * paragraph.len(),
-                "commit {i}: parsed {parsed_bytes} bytes — not bounded by the tail window"
-            );
-            // The stable prefix grows with the doc — settled blocks are never
-            // re-touched (this is what keeps render caches valid).
-            assert!(stable_prefix_blocks + 2 >= tree.blocks.len().saturating_sub(1));
-        }
-        // Across the whole stream: work is commits × O(tail), an order of
-        // magnitude under the ~commits × len/2 a full-reparse wiring costs.
-        let final_len = text.len();
-        let full_reparse_cost = commits * final_len / 2;
-        assert!(total_parsed <= commits * 3 * paragraph.len());
-        assert!(
-            total_parsed * 10 < full_reparse_cost,
-            "total parsed {total_parsed} vs full-reparse ~{full_reparse_cost}"
-        );
-
-        // Live→complete handoff: the completed part adopts the live parser's
-        // exact tree without parsing a single byte.
-        let (_, outcome) = parse_for_row(false, "e1#p1", &text, &mut live_parsers, &mut tree_cache);
-        assert_eq!(outcome, ParseOutcome::Handoff);
-        // And the settled cache serves repeats with no work at all.
-        let (_, outcome) = parse_for_row(false, "e1#p1", &text, &mut live_parsers, &mut tree_cache);
-        assert_eq!(outcome, ParseOutcome::Cached);
-    }
-
     // ---- stick-to-bottom spring ----
 
-    #[test]
-    fn stationary_spring_does_not_keep_requesting_frames() {
-        let mut spring = StickSpring::new();
-        let mut pos = 600.0;
-        for _ in 0..120 {
-            let next = spring.step(pos, 600.0, 1.0);
-            assert_eq!(next, pos);
-            assert!(!StickSpring::needs_frame(600.0 - next));
-            pos = next;
-        }
-        // Real growth must still wake and complete the same smooth glide.
-        let target = 900.0;
-        let mut moving_frames = 0;
-        while StickSpring::needs_frame(target - pos) && moving_frames < 600 {
-            let next = spring.step(pos, target, 1.0);
-            assert!(next >= pos && next <= target);
-            pos = next;
-            moving_frames += 1;
-        }
-        assert_eq!(pos, target);
-        assert!(moving_frames > 1 && moving_frames < 600);
-        assert!(!StickSpring::needs_frame(0.0));
-    }
-
-    #[test]
-    fn estimated_height_growth_at_the_bottom_cannot_keep_spring_awake() {
-        let mut spring = StickSpring::new();
-        // Virtualized height estimates can grow while the viewport remains
-        // anchored to exactly the same final row. This previously kept the
-        // feed-forward velocity and the redraw loop alive after completion.
-        for frame in 0..120 {
-            let target = 10000.0 + frame as f32 * 400.0;
-            let next = spring.step(target, target, 1.0);
-            assert_eq!(next, target);
-            assert!(!StickSpring::needs_frame(target - next));
-        }
-        assert!(spring.target_vel() > 1.0, "exercise a nonzero estimate");
-    }
-
-    #[test]
-    fn spring_converges_to_a_fixed_target() {
-        let mut spring = StickSpring::new();
-        let target = 400.0;
-        let mut pos = 0.0;
-        let mut frames = 0;
-        while pos < target && frames < 600 {
-            pos = spring.step(pos, target, 1.0);
-            frames += 1;
-        }
-        assert_eq!(pos, target, "spring must land exactly on the target");
-        assert!(
-            frames < 300,
-            "400px should converge within 5s of frames, took {frames}"
-        );
-        // Once landed it stays landed (and idles out).
-        for _ in 0..120 {
-            pos = spring.step(pos, target, 1.0);
-            assert_eq!(pos, target);
-        }
-        assert!(spring.is_idle(), "no residual motion at rest");
-    }
-
-    #[test]
-    fn spring_never_overshoots_or_oscillates() {
-        let mut spring = StickSpring::new();
-        let target = 250.0;
-        let mut pos = 0.0;
-        let mut last = pos;
-        for _ in 0..600 {
-            pos = spring.step(pos, target, 1.0);
-            assert!(pos <= target, "overshoot: {pos} > {target}");
-            assert!(
-                pos >= last - 1e-3,
-                "oscillation: position moved backwards {last} -> {pos}"
-            );
-            last = pos;
-        }
-        assert_eq!(pos, target);
-    }
-
-    #[test]
-    fn spring_feed_forward_tracks_constant_growth() {
-        // Target grows 2px/frame (≈120px/s — a typical stream). After warmup
-        // the EMA feed-forward must carry the viewport at the same rate with a
-        // bounded, stable lag — a glide, not 0,0,0,Npx steps.
-        let growth = 2.0;
-        let mut spring = StickSpring::new();
-        let mut target = 600.0;
-        let mut pos = 600.0;
-        let mut deltas: Vec<f32> = Vec::new();
-        for frame in 0..400 {
-            target += growth;
-            let next = spring.step(pos, target, 1.0);
-            if frame >= 200 {
-                deltas.push(next - pos);
-            }
-            pos = next;
-        }
-        // Steady state: per-frame movement ≈ growth rate…
-        let mean = deltas.iter().sum::<f32>() / deltas.len() as f32;
-        assert!(
-            (mean - growth).abs() < 0.2,
-            "steady-state speed {mean} should track growth {growth}"
-        );
-        // …with no stepping (every frame moves, none jumps).
-        for d in &deltas {
-            assert!(*d > 0.0, "viewport stalled mid-stream");
-            assert!(*d < growth * 3.0, "viewport jumped: {d}px in one frame");
-        }
-        // The EMA growth estimate itself has locked on.
-        assert!((spring.target_vel() - growth).abs() < 0.3);
-        // Lag stays bounded by the chase lead.
-        assert!(target - pos <= SPRING_CHASE_MAX_LEAD + growth);
-    }
-
-    #[test]
-    fn spring_feed_forward_resets_when_target_shrinks() {
-        let mut spring = StickSpring::new();
-        let mut pos = 0.0;
-        for i in 1..=50 {
-            pos = spring.step(pos, 100.0 + i as f32 * 4.0, 1.0);
-        }
-        assert!(spring.target_vel() > 1.0);
-        // A collapse (target shrinks by more than 1px) drops the estimate.
-        spring.step(pos.min(120.0), 120.0, 1.0);
-        assert_eq!(spring.target_vel(), 0.0);
-    }
-
-    #[test]
-    fn spring_catchup_frames_glide_instead_of_teleporting() {
-        // A 5-frame hitch advances roughly as far as 5 single steps would —
-        // sub-stepped, still clamped at the target.
-        let target = 300.0;
-        let mut a = StickSpring::new();
-        let mut pos_a = 0.0;
-        for _ in 0..5 {
-            pos_a = a.step(pos_a, target, 1.0);
-        }
-        let mut b = StickSpring::new();
-        let pos_b = b.step(0.0, target, 5.0);
-        assert!((pos_a - pos_b).abs() < 1.0, "{pos_a} vs {pos_b}");
-        assert!(pos_b <= target);
-    }
-
-    #[test]
-    fn restick_is_direction_aware() {
-        // Scrolling away from the bottom never resticks, even inside the band
-        // (a 20px wheel notch from the pinned bottom must break the pin).
-        assert!(!Transcript::should_restick(20.0, 0.0));
-        assert!(!Transcript::should_restick(69.0, 30.0));
-        // Returning toward the bottom resticks once inside the 70px band…
-        assert!(Transcript::should_restick(69.0, 120.0));
-        assert!(Transcript::should_restick(0.0, 30.0));
-        // …but not while still outside it.
-        assert!(!Transcript::should_restick(200.0, 300.0));
-        // No movement — leave the pin alone.
-        assert!(!Transcript::should_restick(50.0, 50.0));
-    }
-
-    #[test]
-    fn only_a_stream_at_the_bottom_gets_a_hard_end_anchor() {
-        assert!(should_anchor_live_stream(true, 0.0, true));
-        assert!(should_anchor_live_stream(true, AT_BOTTOM_PX, true));
-
-        // A user who has moved away from the end keeps control of the
-        // viewport, even if the transcript is still streaming.
-        assert!(!should_anchor_live_stream(true, AT_BOTTOM_PX + 0.1, true));
-        assert!(!should_anchor_live_stream(false, 0.0, true));
-
-        // Ordinary transcript updates retain the existing spring behavior.
-        assert!(!should_anchor_live_stream(true, 0.0, false));
-    }
-
-    fn viewport_row(id: &str, entry_id: &str) -> Row {
-        Row {
-            id: id.into(),
-            version: 0,
-            turn_start: true,
-            kind: RowKind::ErrorChip {
-                message: SharedString::default(),
-            },
-            entry_id: entry_id.into(),
-            timestamp: None,
-            copy_text: None,
-            compact_fold: None,
-        }
-    }
-
-    #[test]
-    fn viewport_anchor_tracks_a_stable_row_across_replay() {
-        let rows = vec![
-            viewport_row("a", "entry-a"),
-            viewport_row("b", "entry-b"),
-            viewport_row("c", "entry-c"),
-        ];
-        let anchor = ViewportAnchor::capture(
-            &rows,
-            ListOffset {
-                item_ix: 1,
-                offset_in_item: px(23.0),
-            },
-        )
-        .expect("visible row");
-
-        let replay = vec![
-            viewport_row("new", "entry-new"),
-            viewport_row("a", "entry-a"),
-            viewport_row("b", "entry-b"),
-            viewport_row("c", "entry-c"),
-        ];
-        let restored = anchor.resolve(&replay).expect("restored row");
-        assert_eq!(restored.item_ix, 2);
-        assert_eq!(restored.offset_in_item, px(23.0));
-    }
-
-    #[test]
-    fn viewport_anchor_has_entry_and_index_fallbacks() {
-        let rows = vec![
-            viewport_row("a", "entry-a"),
-            viewport_row("b", "entry-b"),
-            viewport_row("old-block", "entry-c"),
-        ];
-        let anchor = ViewportAnchor::capture(
-            &rows,
-            ListOffset {
-                item_ix: 2,
-                offset_in_item: px(31.0),
-            },
-        )
-        .expect("visible row");
-
-        let reshaped = vec![
-            viewport_row("a", "entry-a"),
-            viewport_row("b", "entry-b"),
-            viewport_row("inserted", "entry-new"),
-            viewport_row("new-block", "entry-c"),
-        ];
-        let same_entry = anchor.resolve(&reshaped).expect("entry fallback");
-        assert_eq!(same_entry.item_ix, 3);
-        assert_eq!(same_entry.offset_in_item, px(0.0));
-
-        let entry_removed = vec![viewport_row("a", "entry-a"), viewport_row("b", "entry-b")];
-        let clamped = anchor.resolve(&entry_removed).expect("index fallback");
-        assert_eq!(clamped.item_ix, 1);
-        assert_eq!(clamped.offset_in_item, px(0.0));
-    }
-
-    #[test]
-    fn optimistic_echo_cannot_consume_a_historical_viewport_before_replay() {
-        let history = vec![viewport_row("historical", "historical-entry")];
-        let saved = SavedViewport::capture(&history, ListOffset::default(), false, 480.0, None)
-            .expect("historical viewport");
-        let echo_only = vec![viewport_row("echo", "echo-entry")];
-
-        assert!(
-            saved.resolve(&echo_only, false).is_none(),
-            "an unrelated echo is not an authoritative index fallback"
-        );
-        assert_eq!(
-            saved
-                .resolve(&echo_only, true)
-                .expect("populated replay may use an index fallback")
-                .offset
-                .item_ix,
-            0
-        );
-        assert!(TranscriptReplayState::Empty.authoritative_empty());
-        assert!(!TranscriptReplayState::Empty.allows_fallback());
-        assert!(!TranscriptReplayState::Pending.allows_fallback());
-        assert!(TranscriptReplayState::Populated.allows_fallback());
-
-        let echo_viewport =
-            SavedViewport::capture(&echo_only, ListOffset::default(), false, 0.0, None)
-                .expect("echo viewport");
-        assert!(
-            echo_viewport.resolve(&echo_only, false).is_some(),
-            "the exact optimistic row is safe before replay"
-        );
-    }
-
-    #[test]
-    fn saved_viewport_preserves_and_releases_an_active_turn_runway() {
-        let rows = vec![viewport_row("prompt", "prompt")];
-        let own_turn = OwnTurnAnchor {
-            chat_id: "chat-a".into(),
-            message_id: "prompt".into(),
-            held: true,
-            positioned: true,
-            seen_prompt: true,
-        };
-        let saved = SavedViewport::capture(
-            &rows,
-            ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.0),
-            },
-            false,
-            0.0,
-            Some(&own_turn),
-        )
-        .expect("active chat viewport");
-        let SavedViewport::Anchored {
-            own_turn: Some(saved_turn),
-            ..
-        } = &saved
-        else {
-            panic!("an active turn must keep its runway with the viewport");
-        };
-        assert!(saved_turn.held);
-        assert!(saved_turn.positioned);
-
-        let restored = saved
-            .resolve(&rows, false)
-            .expect("exact queued echo survives an empty replay");
-        let restored_turn = restored.own_turn.expect("valid restored runway");
-        assert!(!restored_turn.held);
-        assert!(!restored_turn.positioned);
-        assert!(restored_turn.seen_prompt);
-
-        let list_state = ListState::new(rows.len(), ListAlignment::Bottom, px(0.0));
-        list_state.reset(0);
-        list_state.splice(0..0, rows.len());
-        list_state.scroll_to(restored.offset);
-        assert_eq!(list_state.logical_scroll_top().item_ix, 0);
-        assert_eq!(list_state.logical_scroll_top().offset_in_item, px(0.0));
-
-        assert!(
-            SavedViewport::capture(&[], ListOffset::default(), false, 0.0, Some(&own_turn))
-                .is_none(),
-            "an empty rapid-switch replay must not overwrite the older snapshot"
-        );
-    }
-
-    #[test]
-    fn own_turn_waits_for_its_first_echo_then_retires_if_it_disappears() {
-        let mut turn = OwnTurnAnchor {
-            chat_id: "chat-a".into(),
-            message_id: "prompt".into(),
-            held: true,
-            positioned: false,
-            seen_prompt: false,
-        };
-
-        assert!(turn.observe_prompt(false), "fresh send waits one state gap");
-        assert!(turn.observe_prompt(true), "echo activates the runway");
-        assert!(turn.seen_prompt);
-        assert!(
-            !turn.observe_prompt(false),
-            "failed echo retires the activated runway"
-        );
-    }
-
-    #[test]
-    fn queued_turn_waits_for_its_bubble_without_replacing_the_live_turn() {
-        let live_rows = vec![viewport_row("live", "live-prompt")];
-        let mut pending = PendingQueuedTurns::default();
-        pending.register("chat-a".into(), "queued-prompt".into());
-
-        assert_eq!(
-            pending.take_latest_materialized("chat-a", &live_rows),
-            None,
-            "queue-panel insertion alone must not claim a transcript anchor"
-        );
-        assert_eq!(pending.len(), 1, "the queued id remains armed");
-
-        let materialized = vec![
-            viewport_row("live", "live-prompt"),
-            viewport_row("queued", "queued-prompt"),
-        ];
-        assert_eq!(
-            pending.take_latest_materialized("chat-a", &materialized),
-            Some("queued-prompt".into()),
-            "the stable id promotes only when its real bubble appears"
-        );
-        assert_eq!(pending.len(), 0);
-    }
-
-    #[test]
-    fn newest_materialized_queue_turn_owns_a_batched_transcript_frame() {
-        let mut pending = PendingQueuedTurns::default();
-        pending.register("chat-a".into(), "queued-a".into());
-        pending.register("chat-b".into(), "other-chat".into());
-        pending.register("chat-a".into(), "queued-b".into());
-        let rows = vec![viewport_row("a", "queued-a"), viewport_row("b", "queued-b")];
-
-        assert_eq!(
-            pending.take_latest_materialized("chat-a", &rows),
-            Some("queued-b".into())
-        );
-        assert_eq!(pending.len(), 1, "another chat's candidate is preserved");
-    }
-
-    #[test]
-    fn restored_viewport_discards_a_failed_optimistic_turn() {
-        let outgoing = vec![viewport_row("prompt", "prompt")];
-        let own_turn = OwnTurnAnchor {
-            chat_id: "chat-a".into(),
-            message_id: "prompt".into(),
-            held: true,
-            positioned: true,
-            seen_prompt: true,
-        };
-        let saved = SavedViewport::capture(
-            &outgoing,
-            ListOffset::default(),
-            false,
-            420.0,
-            Some(&own_turn),
-        )
-        .expect("outgoing viewport");
-
-        // The failed echo vanished while A was hidden. The ordinary viewport
-        // still restores by index, but no stale runway may intercept jump.
-        let replay = vec![viewport_row("older", "older")];
-        let restored = saved.resolve(&replay, true).expect("index fallback");
-        assert!(restored.own_turn.is_none());
-        assert_eq!(restored.offset.item_ix, 0);
-        assert_eq!(restored.distance_from_bottom, 420.0);
-    }
-
-    #[test]
-    fn pinned_viewports_follow_tail_and_the_cache_is_bounded() {
-        let rows = vec![viewport_row("row", "entry")];
-        let pinned = SavedViewport::capture(&rows, ListOffset::default(), true, 999.0, None)
-            .expect("pinned viewport");
-        assert!(matches!(pinned, SavedViewport::FollowTail));
-
-        let mut cache = SavedViewportCache::default();
-        for ix in 0..MAX_SAVED_VIEWPORTS + 8 {
-            cache.insert(format!("chat-{ix}"), SavedViewport::FollowTail);
-        }
-        assert_eq!(cache.len(), MAX_SAVED_VIEWPORTS);
-        assert!(cache.get_cloned_and_touch("chat-0").is_none());
-        assert!(
-            cache
-                .get_cloned_and_touch(&format!("chat-{}", MAX_SAVED_VIEWPORTS + 7))
-                .is_some()
-        );
-    }
-
-    #[test]
-    fn reopening_the_oldest_cached_chat_protects_it_from_the_next_eviction() {
-        let mut cache = SavedViewportCache::default();
-        for ix in 0..MAX_SAVED_VIEWPORTS {
-            cache.insert(format!("chat-{ix}"), SavedViewport::FollowTail);
-        }
-
-        assert!(cache.get_cloned_and_touch("chat-0").is_some());
-        cache.insert("outgoing-new".into(), SavedViewport::FollowTail);
-
-        assert!(cache.by_chat.contains_key("chat-0"));
-        assert!(!cache.by_chat.contains_key("chat-1"));
-        assert!(cache.by_chat.contains_key("outgoing-new"));
-    }
-
-    fn parse(_: &str, text: &str) -> Arc<BlockTree> {
-        Arc::new(parse_full(text))
-    }
-
-    fn assistant(id: &str, status: MessageStatus, parts: Vec<MessagePart>) -> SessionMessageEntry {
+    pub(super) fn assistant(
+        id: &str,
+        status: MessageStatus,
+        parts: Vec<MessagePart>,
+    ) -> SessionMessageEntry {
         SessionMessageEntry {
             id: id.into(),
             role: MessageRole::Assistant,
@@ -15326,413 +13779,10 @@ mod tests {
         }
     }
 
-    fn text_part(id: &str, text: &str) -> MessagePart {
+    pub(super) fn text_part(id: &str, text: &str) -> MessagePart {
         MessagePart::Text {
             id: id.into(),
             text: text.into(),
-        }
-    }
-
-    fn reasoning_part(id: &str, text: &str) -> MessagePart {
-        MessagePart::Reasoning {
-            id: id.into(),
-            text: text.into(),
-        }
-    }
-
-    #[test]
-    fn generated_image_owner_candidates_and_same_length_corrections() {
-        assert_eq!(
-            generated_image_devices("owner", &["host".into(), "local".into(), "owner".into()]),
-            vec!["owner", "host", "local"]
-        );
-        assert_eq!(
-            generated_image_devices("", &["host".into(), "host".into(), "".into()]),
-            vec!["host"]
-        );
-        let entries: Vec<SessionMessageEntry> =
-            serde_json::from_str(include_str!("../tests/fixtures/generated-images.json")).unwrap();
-        let entry = &entries[0];
-        let original = entry_fingerprint(entry, false);
-        let row_version = rows_for_entry(entry, false, false, &mut parse)[0].version;
-        for field in 0..4 {
-            let mut changed = entry.clone();
-            if field == 0 {
-                changed.device_id = "another-owner".into();
-            } else if let MessagePart::Image {
-                path,
-                name,
-                mime_type,
-                ..
-            } = &mut changed.parts[0]
-            {
-                match field {
-                    1 => *path = path.replace("loaded", "edited"),
-                    2 => *name = "corrected.png".into(),
-                    _ => *mime_type = "image/gif".into(),
-                }
-            }
-            assert_ne!(entry_fingerprint(&changed, false), original);
-            assert_ne!(
-                rows_for_entry(&changed, false, false, &mut parse)[0].version,
-                row_version
-            );
-        }
-        for entry in entries {
-            let rows = rows_for_entry(&entry, false, false, &mut parse);
-            assert_eq!(rows.len(), 1);
-            assert!(rows[0].turn_start);
-            assert_eq!(
-                rows[0].timestamp.is_some(),
-                entry.status == Some(MessageStatus::Complete)
-            );
-            assert!(rows[0].copy_text.is_none());
-        }
-    }
-
-    #[gpui::test]
-    fn expanded_tool_call_text_drag_selects(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-        });
-        let command = "cat /workspace/src/main.rs";
-        struct Detail;
-        impl Render for Detail {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let theme = Theme::of(cx).clone();
-                div()
-                    .w(px(600.0))
-                    .child(render::selection_frame_reset_for(7))
-                    .child(detail_body(
-                        &ToolDetail::Output {
-                            lines: vec!["cat /workspace/src/main.rs".into()],
-                            truncated_by: 0,
-                        },
-                        None,
-                        "probe",
-                        &theme,
-                        crate::changes::DiffMode::Unified,
-                    ))
-            }
-        }
-        let (_, cx) = cx.add_window_view(|_, _| Detail);
-        cx.run_until_parked();
-        let bounds = render::selection_test_bounds("probe-0");
-        let start = bounds.origin + gpui::point(px(1.0), bounds.size.height / 2.0);
-        let end = start + gpui::point(bounds.size.width + px(40.0), px(0.0));
-        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
-        assert_eq!(
-            crate::markdown::selection::selected_text().as_deref(),
-            Some(command)
-        );
-        crate::markdown::selection::clear_if_owner("probe-0");
-    }
-
-    /// A reply's Fork opens a two-row menu: Enter takes the highlighted row
-    /// (a new tab first), arrows move it, Escape closes without forking.
-    #[gpui::test]
-    fn fork_menu_offers_a_tab_or_a_thread_from_the_keyboard(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let state = cx.new(|_| AppState::new());
-        let window = cx.add_window(|_, cx| Transcript::new(state, cx));
-        let transcript = window.root(cx).unwrap();
-        let forks = Rc::new(RefCell::new(Vec::new()));
-        let _subscription = cx.update({
-            let forks = forks.clone();
-            |cx| {
-                cx.subscribe(&transcript, move |_, event: &TranscriptEvent, _| {
-                    if let TranscriptEvent::ForkChat { chat_id, target } = event {
-                        forks.borrow_mut().push((chat_id.clone(), *target));
-                    }
-                })
-            }
-        });
-        let key = |name: &str| gpui::KeyDownEvent {
-            keystroke: gpui::Keystroke::parse(name).unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        };
-        window
-            .update(cx, |this, window, cx| {
-                this.toggle_fork_menu("a1".into(), "main".into(), window, cx);
-                assert!(this.fork_menu_focus.is_focused(window));
-                assert_eq!(this.fork_menu.as_open().unwrap().active, Some(0));
-                this.fork_menu_key(&key("enter"), cx);
-                assert!(!this.fork_menu.is_open());
-            })
-            .unwrap();
-        assert_eq!(
-            forks.borrow().as_slice(),
-            [("main".to_string(), ForkTarget::Conversation)]
-        );
-        window
-            .update(cx, |this, window, cx| {
-                this.fork_menu = Default::default();
-                this.toggle_fork_menu("a1".into(), "main".into(), window, cx);
-                this.fork_menu_key(&key("down"), cx);
-                this.fork_menu_key(&key("enter"), cx);
-                this.fork_menu = Default::default();
-                this.toggle_fork_menu("a1".into(), "main".into(), window, cx);
-                this.fork_menu_key(&key("escape"), cx);
-                assert!(!this.fork_menu.is_open());
-            })
-            .unwrap();
-        assert_eq!(
-            forks.borrow().as_slice(),
-            [
-                ("main".to_string(), ForkTarget::Conversation),
-                ("main".to_string(), ForkTarget::Thread),
-            ]
-        );
-    }
-
-    #[gpui::test]
-    fn generated_image_click_opens_lightbox_and_escape_restores_focus(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let state = cx.new(|_| AppState::new());
-        let transcript = cx.new(|cx| Transcript::new(state, cx));
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(64, 48)
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .unwrap();
-        crate::attachments::store_loaded_for(
-            &crate::attachments::AttachmentKey::new(
-                "preview-owner",
-                "/fixture/preview.png",
-                Some("image/png"),
-            ),
-            "generated.png".into(),
-            Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                bytes.into_inner(),
-            )),
-        );
-        struct PreviewFixture(Entity<Transcript>);
-        impl Render for PreviewFixture {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                if self.0.read(cx).attachment_preview.is_some() {
-                    self.0.clone().into_any_element()
-                } else {
-                    self.0.update(cx, |this, cx| {
-                        this.render_generated_image(
-                            &"preview".into(),
-                            "preview-owner",
-                            "/fixture/preview.png",
-                            "generated.png",
-                            "image/png",
-                            cx,
-                        )
-                    })
-                }
-            }
-        }
-        let (fixture, cx) = cx.add_window_view(|_, _| PreviewFixture(transcript.clone()));
-        cx.run_until_parked();
-        cx.simulate_click(gpui::point(px(20.0), px(20.0)), gpui::Modifiers::default());
-        let return_focus = transcript.read_with(cx, |this, _| {
-            assert!(this.attachment_preview.is_some());
-            this.attachment_preview_return_focus
-                .clone()
-                .expect("preview remembers the image button focus")
-        });
-        // Paint the production transcript, including its shared lightbox and
-        // close callback, so Escape exercises actual focus restoration.
-        fixture.update(cx, |_, cx| cx.notify());
-        cx.run_until_parked();
-        cx.simulate_keystrokes("escape");
-        transcript.read_with(cx, |this, _| assert!(this.attachment_preview.is_none()));
-        cx.update(|window, _| assert!(return_focus.is_focused(window)));
-    }
-
-    #[gpui::test]
-    fn markdown_image_click_opens_host_image_in_lightbox(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let state = cx.new(|_| {
-            let mut state = AppState::new();
-            state.local_device_id = Some("markdown-image-host".into());
-            state
-        });
-        let transcript = cx.new(|cx| Transcript::new(state, cx));
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(64, 48)
-            .write_to(&mut bytes, image::ImageFormat::Png)
-            .unwrap();
-        crate::attachments::store_loaded_for(
-            &crate::attachments::AttachmentKey::new(
-                "markdown-image-host",
-                "/tmp/update-preview/update-states.png",
-                None,
-            ),
-            "update-states.png".into(),
-            Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                bytes.into_inner(),
-            )),
-        );
-        struct MarkdownImageFixture(Entity<Transcript>);
-        impl Render for MarkdownImageFixture {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |this, cx| {
-                    let media = this.diagram_media(cx);
-                    (media.image.unwrap())(
-                        &crate::markdown::parser::InlineImage {
-                            source: "/tmp/update-preview/update-states.png".into(),
-                            alt: "Downloading and ready-to-restart preview".into(),
-                            title: String::new(),
-                            link: None,
-                        },
-                        "markdown-image-preview".into(),
-                        Theme::of(cx),
-                    )
-                })
-            }
-        }
-        let (_, cx) = cx.add_window_view(|_, _| MarkdownImageFixture(transcript.clone()));
-        cx.run_until_parked();
-        cx.simulate_click(gpui::point(px(10.0), px(10.0)), gpui::Modifiers::default());
-        transcript.read_with(cx, |this, _| {
-            assert!(this.attachment_preview.is_some());
-            assert_eq!(this.attachment_gallery.len(), 1);
-            assert!(!this.gallery_opening);
-        });
-    }
-
-    fn linked_file_ui(roots: Vec<crate::workspace_links::FileLinkRoot>) -> render::LinkUi {
-        render::LinkUi {
-            source_session: Some("cloud-chat".into()),
-            source_local: false,
-            file_roots: Some(Rc::new(roots)),
-            handler: Rc::new(|_, _, _| render::LinkOutcome::Rejected),
-        }
-    }
-
-    fn link_click(target: &str, action: render::LinkAction) -> render::LinkActivation {
-        render::LinkActivation {
-            target: render::LinkTarget::new("label", target),
-            action,
-            source_session: Some("cloud-chat".into()),
-        }
-    }
-
-    #[test]
-    fn links_to_files_on_the_chats_machine_are_classified_before_web_routing() {
-        use crate::workspace_links::FileLinkRoot;
-        use render::LinkAction::{Copy, External, Internal, Primary};
-        let ui = linked_file_ui(vec![
-            FileLinkRoot {
-                chat: Some("cloud-chat".into()),
-                root: "/home/zuse/workspace".into(),
-                local: false,
-            },
-            FileLinkRoot {
-                chat: None,
-                root: "/projects/app".into(),
-                local: false,
-            },
-        ]);
-        let image = |path: &str| {
-            Some(LinkedFile::Image {
-                path: path.into(),
-                chat: Some("cloud-chat".into()),
-            })
-        };
-        let other = |path: &str| Some(LinkedFile::Other(path.into()));
-        for (target, action, expected) in [
-            // The reported links: an image and pages the agent wrote.
-            (
-                "/home/zuse/workspace/artifacts/web-preview/sign-in.png",
-                Primary,
-                image("/home/zuse/workspace/artifacts/web-preview/sign-in.png"),
-            ),
-            (
-                "/home/zuse/workspace/artifacts/web-preview/onboarding.html",
-                Primary,
-                other("/home/zuse/workspace/artifacts/web-preview/onboarding.html"),
-            ),
-            // A relative link joins the chat's checkout on its machine.
-            (
-                "artifacts/shot.JPG",
-                Internal,
-                image("/home/zuse/workspace/artifacts/shot.JPG"),
-            ),
-            // Images outside a chat checkout keep the read-only file preview.
-            (
-                "/projects/app/logo.png",
-                Primary,
-                other("/projects/app/logo.png"),
-            ),
-            ("/tmp/report.png", Primary, other("/tmp/report.png")),
-            // Web links, copies and unresolvable paths are not files here.
-            ("https://example.com/shot.png", Primary, None),
-            ("/home/zuse/workspace/shot.png", Copy, None),
-            ("/home/zuse/workspace/shot.png", External, None),
-            ("../secret.png", Primary, None),
-        ] {
-            assert_eq!(
-                linked_file(&ui, &link_click(target, action)),
-                expected,
-                "{target} {action:?}"
-            );
-        }
-        // A surface without file roots offers no file links at all.
-        let mut bare = ui.clone();
-        bare.file_roots = None;
-        assert_eq!(
-            linked_file(&bare, &link_click("/home/zuse/workspace/a.png", Primary)),
-            None
-        );
-    }
-
-    struct LinkedImageRpc {
-        calls: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
-        bytes: Vec<u8>,
-    }
-
-    #[async_trait::async_trait]
-    impl zuse_rpc::RpcService for LinkedImageRpc {
-        async fn handle(
-            &self,
-            method: &str,
-            params: serde_json::Value,
-        ) -> Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-            use base64::Engine as _;
-            if method != zuse_protocol::methods::READ_ATTACHMENT_CHUNK {
-                return Err(zuse_rpc::RpcError::Failed("unsupported".into()));
-            }
-            self.calls.lock().unwrap().push(params.clone());
-            if params["path"]
-                .as_str()
-                .is_some_and(|path| path.contains("missing"))
-            {
-                return Err(zuse_rpc::RpcError::Failed("No such file".into()));
-            }
-            zuse_rpc::RpcReply::value(&serde_json::json!({
-                "name": "sign-in.png",
-                "mimeType": "image/png",
-                "data": base64::engine::general_purpose::STANDARD.encode(&self.bytes),
-                "nextOffset": self.bytes.len(),
-                "done": true,
-            }))
         }
     }
 
@@ -15806,105 +13856,74 @@ mod tests {
         });
     }
 
-    fn wait_for(cx: &mut gpui::VisualTestContext, mut done: impl FnMut() -> bool) {
-        for _ in 0..400 {
-            cx.run_until_parked();
-            if done() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        panic!("timed out");
-    }
-
     #[gpui::test]
-    fn a_cloud_chats_image_link_opens_the_viewer_from_the_computer(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        cx.executor().allow_parking();
+    fn saved_history_loads_only_above_messages_after_scrolling_up(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             gpui_base::init(cx);
             cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            crate::settings::init(Default::default(), dir.path(), cx);
         });
-        let mut png = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgba8(32, 24)
-            .write_to(&mut png, image::ImageFormat::Png)
-            .unwrap();
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let state = cloud_chat_state(cx, "cloud-computer-viewer");
+        let state = cloud_chat_state(cx, "history-host");
         state.update(cx, |state, _| {
-            state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                zuse_rpc::memory_client(Arc::new(LinkedImageRpc {
-                    calls: calls.clone(),
-                    bytes: png.into_inner(),
-                })),
-            ))
+            state.apply_transcript(vec![assistant(
+                "latest",
+                MessageStatus::Complete,
+                vec![text_part("body", "Latest message")],
+            )])
         });
-        let (transcript, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
-        let forwarded = recording_link_handler(&transcript, cx);
-
-        let image = "/home/zuse/workspace/artifacts/web-preview/sign-in.png";
-        click_transcript_link(&transcript, image, cx);
-        wait_for(cx, || {
-            matches!(
-                crate::attachments::attachment_snapshot("cloud-computer-viewer", image),
-                crate::attachments::AttachmentSnapshot::Loaded(_)
-            )
+        let view = cx.new(|cx| Transcript::new(state.clone(), cx));
+        let requests = Rc::new(RefCell::new(0));
+        let received = requests.clone();
+        let _observer = cx.new(|cx| {
+            cx.subscribe(&view, move |_: &mut (), _, event, _| {
+                if matches!(event, TranscriptEvent::LoadEarlierHistory) {
+                    *received.borrow_mut() += 1;
+                }
+            })
+            .detach();
         });
-        transcript.update_in(cx, |this, window, cx| this.resolve_gallery(window, cx));
-        {
-            let calls = calls.lock().unwrap();
-            assert_eq!(calls.len(), 1, "the image is read once");
-            assert_eq!(calls[0]["path"], image);
-            // The computer's engine serves its own file: no relay target, and
-            // never a read of this desktop's disk.
-            assert!(calls[0].get("targetDeviceId").is_none());
-        }
-        transcript.read_with(cx, |this, _| {
-            assert!(this.attachment_preview.is_some(), "the viewer shows it");
-            assert!(!this.gallery_opening);
+        view.update(cx, |view, cx| {
+            view.set_saved_history(Some(false), cx);
+            assert!(view.pinned);
+            let first = view
+                .history_loader
+                .clone()
+                .expect("loader belongs to the first message");
+            assert_eq!(
+                Some(&first),
+                view.row_model.rows().first().map(|row| &row.id)
+            );
+            drop(view.render_history_loader(&first, &Theme::dark(), cx));
+            assert!(
+                view.history_auto_from.is_none(),
+                "opening at the bottom must not request earlier messages"
+            );
         });
-        assert!(
-            forwarded.borrow().is_empty(),
-            "an image never falls through to the desktop's file routing"
-        );
-
-        // Another file goes on to the file preview, which reads through the
-        // same chat; web links keep their normal handling.
-        let page = "/home/zuse/workspace/artifacts/web-preview/onboarding.html";
-        click_transcript_link(&transcript, page, cx);
-        click_transcript_link(&transcript, "https://example.com/docs", cx);
-        assert_eq!(*forwarded.borrow(), [page, "https://example.com/docs"]);
-
-        // A file that is gone opens in a tab, which says so with a retry,
-        // instead of a notice or a dead click.
-        transcript.update(cx, |this, _| this.attachment_preview = None);
-        let missing = "/home/zuse/workspace/artifacts/missing.png";
-        click_transcript_link(&transcript, missing, cx);
-        wait_for(cx, || {
-            matches!(
-                crate::attachments::attachment_snapshot("cloud-computer-viewer", missing),
-                crate::attachments::AttachmentSnapshot::Error { .. }
-            )
-        });
-        transcript.update_in(cx, |this, window, cx| this.resolve_gallery(window, cx));
         cx.run_until_parked();
-        transcript.read_with(cx, |this, _| {
-            assert!(!this.gallery_opening, "no endless wait");
-            assert!(this.attachment_gallery.is_empty());
+        assert_eq!(*requests.borrow(), 0);
+        view.update(cx, |view, cx| {
+            view.pinned = false; // The user's upward scroll releases the bottom pin.
+            let first = view.history_loader.clone().unwrap();
+            drop(view.render_history_loader(&first, &Theme::dark(), cx));
         });
+        cx.run_until_parked();
+        assert_eq!(*requests.borrow(), 1);
+        view.update(cx, |view, cx| {
+            let first = view.history_loader.clone().unwrap();
+            drop(view.render_history_loader(&first, &Theme::dark(), cx));
+            view.set_saved_history(None, cx);
+            assert!(
+                view.history_loader.is_none(),
+                "exhausted history removes the loader"
+            );
+        });
+        cx.run_until_parked();
         assert_eq!(
-            *forwarded.borrow(),
-            [page, "https://example.com/docs", missing],
-            "the unreadable image goes on to its tab"
+            *requests.borrow(),
+            1,
+            "repainting the same first message must not page twice"
         );
-        cx.update(|_, cx| assert!(crate::toast::messages(cx).is_empty()));
     }
 
     #[gpui::test]
@@ -15965,1062 +13984,7 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn an_asleep_cloud_chats_file_links_open_in_a_tab(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        // History is on screen, but the computer's engine is not connected.
-        let state = cloud_chat_state(cx, "cloud-computer-offline");
-        let (transcript, cx) = cx.add_window_view(|_, cx| Transcript::new(state.clone(), cx));
-        let forwarded = recording_link_handler(&transcript, cx);
-        // Images and other files alike go straight to a tab, which wakes the
-        // computer; nothing waits in the viewer and no notice appears.
-        let image = "/home/zuse/workspace/sign-in.png";
-        let page = "/home/zuse/workspace/onboarding.html";
-        click_transcript_link(&transcript, image, cx);
-        click_transcript_link(&transcript, page, cx);
-        click_transcript_link(&transcript, "https://example.com/", cx);
-        assert_eq!(*forwarded.borrow(), [image, page, "https://example.com/"]);
-        transcript.read_with(cx, |this, _| {
-            assert!(this.attachment_gallery.is_empty());
-            assert!(!this.gallery_opening);
-        });
-
-        // An inline image takes the same tab.
-        transcript.update_in(cx, |this, window, cx| {
-            let file = this.inline_image_file("artifacts/shot.png", cx);
-            let path = file.path().to_owned();
-            assert!(!this.open_linked_file(file, None, window, cx));
-            this.open_in_file_tab(path, None, window, cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            forwarded.borrow().last().map(String::as_str),
-            Some("/home/zuse/workspace/artifacts/shot.png")
-        );
-        // A resolved path is escaped, so the resolver's decode restores it
-        // exactly instead of splitting at `#` or decoding a literal `%20`.
-        transcript.update_in(cx, |this, window, cx| {
-            this.open_in_file_tab(
-                "/home/zuse/workspace/notes#2 %20.png".into(),
-                None,
-                window,
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            forwarded.borrow().last().map(String::as_str),
-            Some("/home/zuse/workspace/notes%232%20%2520.png")
-        );
-        cx.update(|_, cx| assert!(crate::toast::messages(cx).is_empty()));
-    }
-
-    #[test]
-    fn inline_images_lead_with_a_photo_and_read_like_file_links() {
-        let theme = Theme::dark();
-        // The label is foreground text with a muted underline, as every other
-        // file link: never the accent colour.
-        let mut label = inline_image_label(&theme);
-        let style = gpui::Styled::text_style(&mut label);
-        assert_eq!(style.color, Some(theme.text));
-        assert_ne!(style.color, Some(theme.accent));
-        let underline = style.underline.expect("the label is underlined");
-        assert_eq!(underline.color, Some(theme.text_muted));
-        // The icon is the photo a link to the same file shows; a source
-        // without an image extension still leads with a photo.
-        let photo = zuse_icons::file_icon_path("shot.png");
-        for source in [
-            "/home/zuse/workspace/artifacts/reasoning-slider.png",
-            "artifacts/shot.png?raw=1",
-            "https://example.com/render",
-            "data:image/png;base64,AAAA",
-        ] {
-            assert_eq!(
-                zuse_icons::file_icon_path(inline_image_icon_path(source)),
-                photo,
-                "{source}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn gallery_steps_with_arrows_and_tool_images_open_once_loaded(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let state = cx.new(|_| AppState::new());
-        let transcript = cx.new(|cx| Transcript::new(state, cx));
-        let png = |w, h| {
-            let mut bytes = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::new_rgba8(w, h)
-                .write_to(&mut bytes, image::ImageFormat::Png)
-                .unwrap();
-            Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                bytes.into_inner(),
-            ))
-        };
-        let (first, second) = (png(64, 48), png(30, 60));
-        // The second image is a tool screenshot read from its device.
-        crate::attachments::store_loaded_for(
-            &crate::attachments::AttachmentKey::new("gallery-host", "/tmp/shot.png", None),
-            "shot.png".into(),
-            second.clone(),
-        );
-        let (_, cx) = cx.add_window_view(|_, _| PreviewFixture(transcript.clone()));
-        struct PreviewFixture(Entity<Transcript>);
-        impl Render for PreviewFixture {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                self.0.clone()
-            }
-        }
-        cx.update(|window, cx| {
-            transcript.update(cx, |this, cx| {
-                let entries = vec![
-                    GalleryEntry {
-                        source: None,
-                        preview: Some(crate::attachments::PreviewImage::new(
-                            "a.png",
-                            first.clone(),
-                        )),
-                    },
-                    GalleryEntry {
-                        source: Some((vec!["gallery-host".into()], "/tmp/shot.png".into())),
-                        preview: None,
-                    },
-                ];
-                this.open_gallery_entries(entries, 0, window, cx);
-            })
-        });
-        cx.run_until_parked();
-        let shown = |cx: &mut gpui::VisualTestContext| {
-            transcript.read_with(cx, |this, _| {
-                this.attachment_preview.as_ref().map(|p| p.image.clone())
-            })
-        };
-        assert!(shown(cx).is_some_and(|image| Arc::ptr_eq(&image, &first)));
-        cx.simulate_keystrokes("right");
-        cx.run_until_parked();
-        assert!(shown(cx).is_some_and(|image| Arc::ptr_eq(&image, &second)));
-        // The last image does not wrap around.
-        cx.simulate_keystrokes("right");
-        cx.run_until_parked();
-        assert!(shown(cx).is_some_and(|image| Arc::ptr_eq(&image, &second)));
-        cx.simulate_keystrokes("left");
-        cx.run_until_parked();
-        assert!(shown(cx).is_some_and(|image| Arc::ptr_eq(&image, &first)));
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        transcript.read_with(cx, |this, _| {
-            assert!(this.attachment_preview.is_none());
-            assert!(this.attachment_gallery.is_empty());
-        });
-    }
-
-    #[gpui::test]
-    fn generated_image_fixture_uses_cache_and_retries(cx: &mut gpui::TestAppContext) {
-        use crate::attachments::*;
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-            let state = cx.new(|_| AppState::new());
-            let transcript = cx.new(|cx| Transcript::new(state, cx));
-            let entries: Vec<SessionMessageEntry> =
-                serde_json::from_str(include_str!("../tests/fixtures/generated-images.json"))
-                    .unwrap();
-            let mut bytes = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::new_rgba8(64, 48)
-                .write_to(&mut bytes, image::ImageFormat::Png)
-                .unwrap();
-            let image = Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
-                bytes.into_inner(),
-            ));
-            store_loaded_for(
-                &AttachmentKey::new(
-                    "fixture-owner",
-                    "/fixture/generated-loaded.png",
-                    Some("image/png"),
-                ),
-                "generated.png".into(),
-                image,
-            );
-            assert!(begin_load_for(&AttachmentKey::new(
-                "fixture-owner",
-                "/fixture/generated-loading.png",
-                Some("image/png")
-            )));
-            store_error_for(&AttachmentKey::new(
-                "fixture-owner",
-                "/fixture/generated-unavailable.png",
-                Some("image/png"),
-            ));
-            transcript.update(cx, |this, cx| {
-                this.rows = entries
-                    .iter()
-                    .flat_map(|entry| rows_for_entry(entry, false, false, &mut parse))
-                    .collect();
-                for (ix, expected) in ["loaded", "loading", "error"].into_iter().enumerate() {
-                    let RowKind::GeneratedImage {
-                        owner,
-                        path,
-                        mime_type,
-                        ..
-                    } = &this.rows[ix].kind
-                    else {
-                        panic!("image row")
-                    };
-                    let (owner, path, mime_type) = (owner.clone(), path.clone(), mime_type.clone());
-                    let devices = this.generated_attachment_device_ids(&owner, cx);
-                    let snapshot = this.attachment_state(&devices, &path, Some(&mime_type), cx);
-                    match expected {
-                        "loaded" => assert!(matches!(snapshot, AttachmentSnapshot::Loaded(_))),
-                        "loading" => assert!(matches!(snapshot, AttachmentSnapshot::Loading)),
-                        _ => assert!(matches!(snapshot, AttachmentSnapshot::Error { .. })),
-                    }
-                }
-                assert!(
-                    this.attachment_loads.is_empty(),
-                    "cache repaint must not fetch"
-                );
-                assert_eq!(this.attachment_retries.len(), 1);
-                let keys = this.protected_attachment_keys(cx);
-                for entry in &entries {
-                    let MessagePart::Image { path, .. } = &entry.parts[0] else {
-                        unreachable!()
-                    };
-                    assert!(!keys.contains(&("fixture-owner".into(), path.clone())));
-                }
-                this.refresh_protected_attachments(cx);
-                this.rows.clear();
-                assert!(this.protected_attachment_keys(cx).is_empty());
-                this.refresh_protected_attachments(cx);
-            });
-        });
-    }
-
-    #[test]
-    fn generated_image_builds_one_row_outside_tools_and_copy() {
-        let image = MessagePart::Image {
-            id: "i:image".into(),
-            path: "/uploads/i.png".into(),
-            name: "generated.png".into(),
-            mime_type: "image/png".into(),
-        };
-        let entry = assistant("a", MessageStatus::Complete, vec![image.clone()]);
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].turn_start);
-        assert!(rows[0].copy_text.is_none());
-        assert!(matches!(&rows[0].kind, RowKind::GeneratedImage { owner, .. } if owner == "dev"));
-        let entry = assistant(
-            "a",
-            MessageStatus::Complete,
-            vec![
-                text_part("t", "before"),
-                tool_part("i", "generate"),
-                image,
-                text_part("t2", "after"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        assert_eq!(rows.len(), 4);
-        assert!(matches!(rows[1].kind, RowKind::ToolGroup { .. }));
-        assert!(matches!(rows[2].kind, RowKind::GeneratedImage { .. }));
-    }
-
-    fn workflow_part(
-        progress: Option<&zuse_protocol::WorkflowProgress>,
-        status: Option<SubagentStatus>,
-    ) -> MessagePart {
-        MessagePart::Tool {
-            id: "wf".into(),
-            call: ToolCall::workflow_run(None, Some("audit"), progress),
-            is_error: false,
-            resolved: true,
-            output: None,
-            diff: None,
-            output_ref: None,
-            output_bytes: None,
-            diff_ref: None,
-            diff_stats: None,
-            subagent_ref: None,
-            subagent_status: status,
-            subagent_tail: None,
-        }
-    }
-
-    #[test]
-    fn workflow_run_is_its_own_board_row_that_resplices_on_progress() {
-        use zuse_protocol::{WorkflowAgentProgress, WorkflowAgentState, WorkflowProgress};
-        let progress = WorkflowProgress {
-            phases: vec![],
-            agents: vec![WorkflowAgentProgress {
-                index: 1,
-                label: "scan".into(),
-                state: WorkflowAgentState::Running,
-                phase_index: None,
-                phase_title: None,
-                model: None,
-                started_at: Some(1),
-                duration_ms: None,
-                prompt_preview: None,
-                result_preview: None,
-                error: None,
-            }],
-        };
-        let rows_of = |part: MessagePart, compact: bool| {
-            let entry = assistant(
-                "a",
-                MessageStatus::Complete,
-                vec![
-                    tool_part("r1", "ls"),
-                    part,
-                    tool_part("r2", "pwd"),
-                    text_part("t", "done"),
-                ],
-            );
-            rows_for_entry(&entry, false, compact, &mut parse)
-        };
-        let running = rows_of(
-            workflow_part(Some(&progress), Some(SubagentStatus::Running)),
-            false,
-        );
-        assert_eq!(running.len(), 4);
-        assert!(matches!(running[0].kind, RowKind::ToolGroup { .. }));
-        let RowKind::WorkflowRun { tool } = &running[1].kind else {
-            panic!("board row expected");
-        };
-        assert_eq!(
-            workflow_run_status(tool),
-            crate::workflow_board::RunStatus::Working
-        );
-        assert!(matches!(running[2].kind, RowKind::ToolGroup { .. }));
-        // A new snapshot and the settle each re-splice the board.
-        let bare = rows_of(workflow_part(None, Some(SubagentStatus::Running)), false);
-        let settled = rows_of(
-            workflow_part(Some(&progress), Some(SubagentStatus::Done)),
-            false,
-        );
-        assert_eq!(running[1].id, bare[1].id);
-        assert_ne!(running[1].version, bare[1].version);
-        assert_ne!(running[1].version, settled[1].version);
-        // Compact mode folds the tools but keeps the board visible.
-        let compact = rows_of(workflow_part(Some(&progress), None), true);
-        let boards = compact
-            .iter()
-            .filter(|row| matches!(row.kind, RowKind::WorkflowRun { .. }))
-            .filter(|row| row.compact_fold.is_none())
-            .count();
-        assert_eq!(boards, 1);
-        // A legacy chip (no lifecycle, no snapshot) reads by its resolution.
-        let legacy = rows_of(workflow_part(None, None), false);
-        let RowKind::WorkflowRun { tool } = &legacy[1].kind else {
-            panic!("board row expected");
-        };
-        assert_eq!(
-            workflow_run_status(tool),
-            crate::workflow_board::RunStatus::Done
-        );
-    }
-
-    #[test]
-    fn reasoning_joins_the_tool_group_accordion() {
-        // Thought → tool → thought → tool folds into ONE group row (user
-        // request: the thought process lives inside the combined accordion),
-        // and the collapsed summary names the thinking.
-        let entry = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![
-                reasoning_part("r0", "planning the first step"),
-                tool_part("t1", "ls"),
-                reasoning_part("r2", "now the second step"),
-                tool_part("t3", "pwd"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        assert_eq!(rows.len(), 1, "one combined accordion row");
-        let RowKind::ToolGroup { tools, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert_eq!(tools.len(), 4);
-        assert_eq!(tools[0].kind, ToolItemKind::Thought);
-        assert_eq!(tools[2].kind, ToolItemKind::Thought);
-        assert_eq!(tools[1].kind, ToolItemKind::Call);
-        assert_eq!(tools[3].kind, ToolItemKind::Call);
-        // Thought chips carry their text as a styled-line detail with an
-        // ANALYTIC height, so the group's fold tween covers them.
-        assert!(matches!(
-            tools[0].detail.as_deref(),
-            Some(ToolDetail::Thought { lines, .. }) if !lines.is_empty()
-        ));
-        // Thoughts ride inside the group uncounted; the calls are counted.
-        assert_eq!(summary_text(&tools), "Ran 2 commands");
-
-        // A lone thought is still an accordion (with the group tween), named
-        // plainly.
-        let entry = assistant(
-            "a2",
-            MessageStatus::Complete,
-            vec![reasoning_part("r0", "just thinking")],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        assert_eq!(rows.len(), 1);
-        let RowKind::ToolGroup { tools, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert_eq!(summary_text(&tools), "Thinking");
-
-        // Empty reasoning renders nothing.
-        let entry = assistant(
-            "a3",
-            MessageStatus::Complete,
-            vec![reasoning_part("r0", "   ")],
-        );
-        assert!(rows_for_entry(&entry, false, false, &mut parse).is_empty());
-    }
-
-    #[test]
-    fn live_thought_streams_open_and_settles_closed() {
-        let entry = assistant(
-            "a1",
-            MessageStatus::Streaming,
-            vec![reasoning_part("r0", "thinking hard")],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::ToolGroup { tools, live, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        // The live tail is the live group; the chip itself is unresolved
-        // (defaults open) until the part stops being the tail.
-        assert!(*live);
-        assert!(!tools[0].resolved);
-
-        let entry = assistant(
-            "a2",
-            MessageStatus::Streaming,
-            vec![
-                reasoning_part("r0", "thinking hard"),
-                text_part("t1", "answer"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::ToolGroup { tools, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert!(tools[0].resolved, "a followed thought is settled");
-    }
-
-    fn compact_visible(rows: &[Row]) -> Vec<&Row> {
-        rows.iter()
-            .filter(|row| row.compact_fold.is_none())
-            .collect()
-    }
-
-    #[test]
-    fn compact_mode_folds_the_whole_turn_into_one_collapsed_group() {
-        // Collapsed: work header + reply. Expanded: header + the compact-off
-        // layout for work parts (thoughts/tools as groups, narration as
-        // markdown) + reply.
-        let entry = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![
-                reasoning_part("r0", "thinking about it"),
-                tool_part("t1", "ls"),
-                text_part("n1", "checking the layout now"),
-                tool_part("t2", "pwd"),
-                text_part("r1", "All done — here is the answer."),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        let visible = compact_visible(&rows);
-        assert_eq!(visible.len(), 2, "collapsed: work header + the reply");
-        let RowKind::ToolGroup {
-            tools,
-            live,
-            compact_shell,
-            ..
-        } = &visible[0].kind
-        else {
-            panic!("expected a tool group");
-        };
-        assert!(*compact_shell);
-        assert!(!*live, "the work group never opens itself");
-        assert_eq!(tools.len(), 4);
-        assert_eq!(tools[0].kind, ToolItemKind::Thought);
-        assert_eq!(tools[1].kind, ToolItemKind::Call);
-        assert_eq!(tools[2].kind, ToolItemKind::Note);
-        assert_eq!(tools[3].kind, ToolItemKind::Call);
-        assert!(matches!(visible[1].kind, RowKind::Markdown { .. }));
-        assert_eq!(summary_text(tools), "Ran 2 commands");
-
-        assert!(rows.iter().any(|row| {
-            row.compact_fold.is_some() && matches!(row.kind, RowKind::Markdown { .. })
-        }));
-        assert!(rows.iter().any(|row| {
-            row.compact_fold.is_some()
-                && matches!(
-                    &row.kind,
-                    RowKind::ToolGroup {
-                        compact_shell: false,
-                        ..
-                    }
-                )
-        }));
-        let RowKind::ToolGroup { worked_secs, .. } = &visible[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert_eq!(*worked_secs, None, "no duration stamped on the fixture");
-    }
-
-    #[test]
-    fn compact_mode_carries_worked_for_duration_on_the_work_group() {
-        let mut entry = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![tool_part("t0", "ls"), text_part("r0", "done")],
-        );
-        entry.duration_ms = Some(310_000);
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        let RowKind::ToolGroup { worked_secs, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert_eq!(*worked_secs, Some(310));
-        assert_eq!(format_elapsed(310), "5m 10s");
-
-        let streaming = assistant("a1", MessageStatus::Streaming, vec![tool_part("t0", "ls")]);
-        let mut streaming = streaming;
-        streaming.duration_ms = Some(310_000);
-        let rows = rows_for_entry(&streaming, false, true, &mut parse);
-        let RowKind::ToolGroup { worked_secs, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert_eq!(
-            *worked_secs, None,
-            "live compact groups keep the working trailer, not a settled duration"
-        );
-
-        let mut zero = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![tool_part("t0", "ls"), text_part("r0", "done")],
-        );
-        zero.duration_ms = Some(0);
-        let rows = rows_for_entry(&zero, false, true, &mut parse);
-        let RowKind::ToolGroup { worked_secs, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert_eq!(
-            *worked_secs, None,
-            "a zero stamp is a real finish, not a missing field to guess from"
-        );
-
-        let missing = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![tool_part("t0", "ls"), text_part("r0", "done")],
-        );
-        let rows = rows_for_entry(&missing, false, true, &mut parse);
-        let RowKind::ToolGroup { worked_secs, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert_eq!(
-            *worked_secs, None,
-            "pre-durationMs history keeps the tool summary"
-        );
-    }
-
-    #[test]
-    fn compact_mode_keeps_reply_rows_and_skips_empty_groups() {
-        // A reply-only turn renders exactly like the ordinary split — no
-        // empty accordion.
-        let entry = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![text_part("t0", "just an answer")],
-        );
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        assert_eq!(rows.len(), 1);
-        assert!(matches!(rows[0].kind, RowKind::Markdown { .. }));
-
-        // Consecutive trailing texts all stay visible — only earlier
-        // narration folds.
-        let entry = assistant(
-            "a2",
-            MessageStatus::Complete,
-            vec![
-                tool_part("t0", "ls"),
-                text_part("r0", "first half"),
-                text_part("r1", "second half"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        let visible = compact_visible(&rows);
-        assert_eq!(visible.len(), 3, "work header + two reply parts");
-        assert!(matches!(visible[0].kind, RowKind::ToolGroup { .. }));
-        assert!(matches!(visible[1].kind, RowKind::Markdown { .. }));
-        assert!(matches!(visible[2].kind, RowKind::Markdown { .. }));
-        assert!(
-            rows.iter().any(|row| {
-                row.compact_fold.is_some()
-                    && matches!(
-                        &row.kind,
-                        RowKind::ToolGroup {
-                            compact_shell: false,
-                            ..
-                        }
-                    )
-            }),
-            "expanded work restores the ordinary tool group"
-        );
-    }
-
-    #[test]
-    fn compact_mode_stays_collapsed_while_streaming() {
-        // Streaming surfaces nothing under compact mode — in-progress text is
-        // narration until the turn settles, so it folds with the rest and the
-        // whole turn is one closed accordion.
-        let entry = assistant(
-            "a1",
-            MessageStatus::Streaming,
-            vec![
-                reasoning_part("r0", "thinking"),
-                tool_part("t1", "ls"),
-                text_part("r1", "streaming the answer"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        let visible = compact_visible(&rows);
-        assert_eq!(visible.len(), 1, "the streaming text tail folds too");
-        let RowKind::ToolGroup { tools, live, .. } = &visible[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert!(!*live);
-        assert_eq!(tools.len(), 3);
-        assert_eq!(tools[2].kind, ToolItemKind::Note);
-        assert!(rows.iter().any(|row| {
-            row.compact_fold.is_some()
-                && matches!(
-                    row.kind,
-                    RowKind::LiveMarkdown { .. } | RowKind::Markdown { .. }
-                )
-        }));
-
-        // On settle the same parts surface the reply as its own row.
-        let done = assistant("a1", MessageStatus::Complete, entry.parts.clone());
-        let rows = rows_for_entry(&done, false, true, &mut parse);
-        let visible = compact_visible(&rows);
-        assert_eq!(visible.len(), 2);
-        assert!(matches!(visible[0].kind, RowKind::ToolGroup { .. }));
-        assert!(matches!(visible[1].kind, RowKind::Markdown { .. }));
-    }
-
-    #[test]
-    fn compact_mode_keeps_input_and_error_chips_visible() {
-        // Interactive/error rows are not work steps — they stay outside the
-        // fold so a blocking question or a failure still surfaces.
-        let entry = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![
-                tool_part("t0", "ls"),
-                MessagePart::Error {
-                    id: "e1".into(),
-                    message: "boom".into(),
-                },
-                tool_part("t1", "pwd"),
-                text_part("r0", "the answer"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        let visible = compact_visible(&rows);
-        assert_eq!(visible.len(), 3);
-        assert!(matches!(visible[0].kind, RowKind::ToolGroup { .. }));
-        assert!(matches!(visible[1].kind, RowKind::ErrorChip { .. }));
-        assert!(matches!(visible[2].kind, RowKind::Markdown { .. }));
-        assert!(visible[1].compact_fold.is_none());
-        let RowKind::ToolGroup { tools, .. } = &visible[0].kind else {
-            unreachable!();
-        };
-        assert_eq!(tools.len(), 2, "the error didn't split the work group");
-    }
-
-    fn visual_part(id: &str) -> MessagePart {
-        MessagePart::Visual {
-            id: id.into(),
-            path: format!("/visuals/{id}.luau"),
-            title: "Chart".into(),
-        }
-    }
-
-    #[test]
-    fn settled_turns_fold_and_live_turns_stay_open() {
-        let parts = vec![tool_part("t0", "ls"), text_part("r0", "done")];
-        let settled = assistant("a1", MessageStatus::Complete, parts.clone());
-        let live = assistant("a2", MessageStatus::Streaming, parts);
-        assert!(folds_turn(&settled, false));
-        assert!(!folds_turn(&live, false));
-        assert!(folds_turn(&live, true), "compact mode folds live turns too");
-    }
-
-    #[test]
-    fn settled_turn_header_counts_calls_and_messages() {
-        let entry = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![
-                reasoning_part("r0", "thinking"),
-                tool_part("t1", "ls"),
-                text_part("n1", "checking"),
-                tool_part("t2", "pwd"),
-                text_part("r1", "the answer"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        let RowKind::ToolGroup { summary, .. } = &rows[0].kind else {
-            panic!("expected the work header");
-        };
-        assert_eq!(
-            *summary,
-            ToolGroupSummary::Turn {
-                calls: 2,
-                messages: 2,
-                failed: 0,
-            }
-        );
-    }
-
-    #[test]
-    fn folded_turn_lifts_visuals_below_the_reply() {
-        let entry = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![
-                tool_part("t0", "ls"),
-                visual_part("v0"),
-                tool_part("t1", "pwd"),
-                text_part("r0", "the answer"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        let visible = compact_visible(&rows);
-        assert_eq!(visible.len(), 3);
-        assert!(matches!(visible[0].kind, RowKind::ToolGroup { .. }));
-        assert!(matches!(visible[1].kind, RowKind::Markdown { .. }));
-        assert!(matches!(visible[2].kind, RowKind::Visual { .. }));
-        assert!(visible[1].timestamp.is_none());
-        assert!(visible[2].timestamp.is_some(), "the strip closes the turn");
-        assert!(visible[0].turn_start);
-
-        // Unfolded turns keep visuals where the agent published them.
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        assert!(matches!(rows[1].kind, RowKind::Visual { .. }));
-    }
-
-    #[test]
-    fn a_visual_only_turn_keeps_its_timestamp() {
-        let entry = assistant("a1", MessageStatus::Complete, vec![visual_part("v0")]);
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].turn_start);
-        assert!(rows[0].timestamp.is_some());
-    }
-
-    #[test]
-    fn compact_fold_geometry_reports_prefix_own_and_total() {
-        // tool + narration + tool → three folded body rows (group, markdown,
-        // group) between the shell header and the reply.
-        let entry = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![
-                tool_part("t1", "ls"),
-                text_part("n1", "checking the layout"),
-                tool_part("t2", "pwd"),
-                text_part("r0", "the answer"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, true, &mut parse);
-        let work_id: SharedString = "a1#work".into();
-        let folded_ixs: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.compact_fold.is_some())
-            .map(|(ix, _)| ix)
-            .collect();
-        assert_eq!(folded_ixs.len(), 3, "fixture produces three body rows");
-        let mut heights = HashMap::new();
-        for (ix, row_ix) in folded_ixs.iter().enumerate() {
-            heights.insert(
-                rows[*row_ix].id.clone(),
-                Rc::new(Cell::new(100.0 * (ix + 1) as f32)),
-            );
-        }
-        let (prefix, own, total) = compact_fold_geometry(&rows, &heights, &work_id, folded_ixs[1]);
-        assert_eq!(prefix, 100.0);
-        assert_eq!(own, 200.0);
-        assert_eq!(total, 600.0);
-        // A row tagged to a DIFFERENT fold is not part of the run.
-        let mut rows = rows.clone();
-        rows.push(Row {
-            compact_fold: Some("other#work".into()),
-            ..rows[folded_ixs[2]].clone()
-        });
-        let (_, _, total) = compact_fold_geometry(&rows, &heights, &work_id, folded_ixs[1]);
-        assert_eq!(total, 600.0);
-    }
-
-    #[test]
-    fn compact_body_height_tweens_from_seeded_height_to_target() {
-        let now = Instant::now();
-        let opening = FoldState {
-            open: Some(true),
-            from: 0.0,
-            toggled_at: Some(now),
-            ..Default::default()
-        };
-        assert_eq!(compact_body_height(opening, 300.0, false, now), 0.0);
-        let mid = compact_body_height(opening, 300.0, false, now + TOOL_FOLD.total() / 2);
-        assert!(mid > 150.0, "ease-out runs ahead of linear: {mid}");
-        assert!(mid < 300.0);
-        let landed = now + TOOL_FOLD.total() + Duration::from_millis(1);
-        assert_eq!(compact_body_height(opening, 300.0, false, landed), 300.0);
-        assert_eq!(
-            compact_body_height(opening, 300.0, true, now),
-            300.0,
-            "reduced motion jumps straight to the target"
-        );
-        // A reversal seeds `from` with the budget in flight; the tween then
-        // walks it down rather than restarting at the full height.
-        let closing = FoldState {
-            open: Some(false),
-            from: 120.0,
-            toggled_at: Some(now),
-            ..Default::default()
-        };
-        let mid = compact_body_height(closing, 300.0, false, now + TOOL_FOLD.total() / 2);
-        assert!(mid > 0.0 && mid < 120.0, "mid-close: {mid}");
-        assert_eq!(compact_body_height(closing, 300.0, false, landed), 0.0);
-    }
-
-    #[gpui::test]
-    fn compact_fold_keeps_body_mounted_through_the_close_tween(cx: &mut gpui::TestAppContext) {
-        let mut handle = None;
-        with_tool_group_navigation(cx, |state, transcript, cx| {
-            state.update(cx, |state, _| {
-                state.transcript = vec![assistant(
-                    "a1",
-                    MessageStatus::Complete,
-                    vec![
-                        reasoning_part("r0", "thinking"),
-                        tool_part("t1", "ls"),
-                        text_part("r0", "the reply"),
-                    ],
-                )];
-                state.transcript_revision += 1;
-            });
-            transcript.update(cx, |this, cx| {
-                this.compact_mode = true;
-                this.last_source = None;
-                this.sync(cx);
-            });
-            let work_id: SharedString = "a1#work".into();
-            let folded = |this: &Transcript| {
-                this.rows
-                    .iter()
-                    .filter(|row| row.compact_fold.is_some())
-                    .count()
-            };
-            transcript.update(cx, |this, _| {
-                assert_eq!(folded(this), 0, "collapsed fold mounts no body rows")
-            });
-            transcript.update(cx, |this, cx| {
-                this.toggle_fold(work_id.clone(), 0.0, false, cx);
-                assert_eq!(this.folds[&work_id].open, Some(true));
-                assert_eq!(this.folds[&work_id].from, 0.0);
-                assert!(folded(this) > 0, "opening mounts the body rows");
-                // A settled-open fold carries its measured total into the
-                // close tween's start.
-                for row in this.rows.iter().filter(|row| row.compact_fold.is_some()) {
-                    this.compact_fold_heights
-                        .insert(row.id.clone(), Rc::new(Cell::new(100.0)));
-                }
-                let total = 100.0 * folded(this) as f32;
-                this.folds.get_mut(&work_id).unwrap().toggled_at =
-                    Some(Instant::now() - FOLD_TWEEN_WINDOW);
-                this.toggle_fold(work_id.clone(), 0.0, false, cx);
-                assert_eq!(this.folds[&work_id].open, Some(false));
-                assert_eq!(
-                    this.folds[&work_id].from, total,
-                    "closing tweens from the body's measured height"
-                );
-                assert!(
-                    folded(this) > 0,
-                    "the body stays mounted through the close tween"
-                );
-                assert!(this.compact_fold_settle.is_some());
-                // Reopening mid-tween continues from the budget in flight.
-                this.folds.get_mut(&work_id).unwrap().toggled_at =
-                    Some(Instant::now() - TOOL_FOLD.total() / 2);
-                this.toggle_fold(work_id.clone(), 0.0, false, cx);
-                let from = this.folds[&work_id].from;
-                let expected = motion::lerp(total, 0.0, TOOL_FOLD.curve.eval(0.5));
-                assert!(
-                    (from - expected).abs() < 1.0,
-                    "reversal resumes from the in-flight budget: {from} ≈ {expected}"
-                );
-                assert_eq!(this.folds[&work_id].open, Some(true));
-            });
-            // Close again, expire the retention window, and let the settle
-            // sweep's sync drop the rows. The sweep's scheduled task needs the
-            // app borrow, so it has to run after this update returns.
-            transcript.update(cx, |this, cx| {
-                this.toggle_fold(work_id.clone(), 0.0, false, cx);
-                assert!(folded(this) > 0);
-                this.folds.get_mut(&work_id).unwrap().toggled_at =
-                    Some(Instant::now() - FOLD_TWEEN_WINDOW - Duration::from_millis(50));
-            });
-            handle = Some(transcript);
-        });
-        let transcript = handle.unwrap();
-        cx.executor()
-            .advance_clock(FOLD_TWEEN_WINDOW + Duration::from_millis(100));
-        cx.run_until_parked();
-        transcript.update(cx, |this, _| {
-            let folded = this
-                .rows
-                .iter()
-                .filter(|row| row.compact_fold.is_some())
-                .count();
-            assert_eq!(folded, 0, "the settle sweep drops closed rows")
-        });
-    }
-
-    fn thought_of(text: &str) -> Vec<Vec<InlineRun>> {
-        thought_lines(&parse_full(text))
-    }
-
-    fn line_chars(line: &[InlineRun]) -> usize {
-        line.iter().map(|r| r.text.chars().count()).sum()
-    }
-
-    fn line_string(line: &[InlineRun]) -> String {
-        line.iter().map(|r| r.text.as_str()).collect()
-    }
-
-    #[test]
-    fn codex_summary_paragraphs_render_as_separate_styled_lines() {
-        let lines = thought_of("**Implementing file badges**\n\n**Preparing fixture screenshots**");
-        assert_eq!(
-            lines
-                .iter()
-                .map(|line| line_string(line))
-                .collect::<Vec<_>>(),
-            [
-                "Implementing file badges",
-                "",
-                "Preparing fixture screenshots"
-            ]
-        );
-        for ix in [0, 2] {
-            assert!(
-                lines[ix]
-                    .iter()
-                    .filter(|run| !run.text.is_empty())
-                    .all(|run| run.style.bold)
-            );
-        }
-    }
-
-    #[test]
-    fn thought_wrap_is_word_aware_and_bounded() {
-        let lines = thought_of("one two three");
-        assert_eq!(lines.len(), 1);
-        assert_eq!(line_string(&lines[0]), "one two three");
-        let long = "word ".repeat(200);
-        let lines = thought_of(&long);
-        assert!(lines.iter().all(|l| line_chars(l) <= THOUGHT_WRAP_COLS));
-        assert!(lines.len() > 5);
-        let pathological = "x".repeat(300);
-        let lines = thought_of(&pathological);
-        assert!(lines.iter().all(|l| line_chars(l) <= THOUGHT_WRAP_COLS));
-        // A word glued across style boundaries wraps as ONE unit — no line
-        // may split inside `**bold**tail`.
-        let glued = format!("{} **bold**tail", "word ".repeat(30));
-        let lines = thought_of(&glued);
-        let joined: Vec<String> = lines.iter().map(|l| line_string(l)).collect();
-        assert!(joined.iter().any(|l| l.ends_with("boldtail")), "{joined:?}");
-    }
-
-    #[test]
-    fn thought_markdown_styles_instead_of_literal_markers() {
-        // The exact user report: `**bold**` markers showed as glyphs.
-        let lines = thought_of("**Planning rollback** then *checking* `parse` [docs](https://d)");
-        assert_eq!(lines.len(), 1);
-        let flat = line_string(&lines[0]);
-        assert!(
-            !flat.contains('*') && !flat.contains('`') && !flat.contains('['),
-            "{flat}"
-        );
-        let line = &lines[0];
-        assert!(
-            line.iter()
-                .any(|r| r.style.bold && r.text.contains("Planning rollback")),
-            "bold run survives: {line:?}"
-        );
-        assert!(
-            line.iter()
-                .any(|r| r.style.italic && r.text.contains("checking"))
-        );
-        assert!(
-            line.iter()
-                .any(|r| r.style.code && r.text.contains("parse"))
-        );
-        assert!(
-            line.iter()
-                .any(|r| r.style.link.is_some() && r.text.contains("docs"))
-        );
-    }
-
-    #[test]
-    fn thought_blocks_flatten_structurally() {
-        let lines = thought_of("# Head\n\npara\n\n- one\n- two\n\n```rust\nlet x = 1;\n```");
-        let flat: Vec<String> = lines.iter().map(|l| line_string(l)).collect();
-        // Heading renders bold, same size (one 18px row).
-        assert!(
-            lines[0]
-                .iter()
-                .any(|r| r.style.bold && r.text.contains("Head"))
-        );
-        // Blank separator rows between top-level blocks; tight list inside.
-        assert_eq!(flat[1], "");
-        assert_eq!(flat[2], "para");
-        assert_eq!(flat[4], "• one");
-        assert_eq!(flat[5], "• two");
-        // Code lines verbatim, styled as code (mono at render).
-        assert!(
-            lines
-                .last()
-                .unwrap()
-                .iter()
-                .any(|r| r.style.code && r.text == "let x = 1;"),
-            "{flat:?}"
-        );
-    }
-
-    fn tool_part(id: &str, command: &str) -> MessagePart {
+    pub(super) fn tool_part(id: &str, command: &str) -> MessagePart {
         MessagePart::Tool {
             id: id.into(),
             call: ToolCall::Exec {
@@ -17032,6 +13996,7 @@ mod tests {
             diff: None,
             output_ref: None,
             output_bytes: None,
+            computer_label: None,
             diff_ref: None,
             diff_stats: None,
             subagent_ref: None,
@@ -17040,4067 +14005,167 @@ mod tests {
         }
     }
 
-    #[test]
-    fn running_command_keeps_its_label_when_narration_follows() {
-        let mut command = tool_part("cmd", "cargo build");
-        if let MessagePart::Tool { resolved, .. } = &mut command {
-            *resolved = false;
-        }
-        let mut entry = assistant(
-            "a1",
-            MessageStatus::Streaming,
-            vec![command, text_part("note", "Checking the build output.")],
-        );
-        for compact in [false, true] {
-            let rows = rows_for_entry(&entry, false, compact, &mut parse);
-            let RowKind::ToolGroup { summary, live, .. } = &rows[0].kind else {
-                panic!("expected a tool group");
-            };
-            assert!(summary.is_running());
-            if !compact {
-                assert!(*live, "the pending command stays live behind narration");
-            }
-            assert_eq!(
-                summary.text(&zuse_i18n::Localizer::new(zuse_i18n::Locale::En)),
-                "Running command…"
-            );
-        }
-        // Interrupted history must not keep an unresolved call shimmering.
-        entry.status = Some(MessageStatus::Complete);
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::ToolGroup { summary, live, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert!(!*live);
-        assert!(!summary.is_running());
-
-        // A completed command returns to the quiet summary during narration.
-        entry.status = Some(MessageStatus::Streaming);
-        if let MessagePart::Tool { resolved, .. } = &mut entry.parts[0] {
-            *resolved = true;
-        }
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::ToolGroup { summary, live, .. } = &rows[0].kind else {
-            panic!("expected a tool group");
-        };
-        assert!(!*live);
-        assert!(!summary.is_running());
-    }
-
-    #[test]
-    fn image_generation_cards_stay_visible_and_own_their_results_in_both_modes() {
-        for compact in [false, true] {
-            let mut part = tool_part("gen", "unused");
-            if let MessagePart::Tool { call, .. } = &mut part {
-                *call = ToolCall::Unknown {
-                    name: "Generate image".into(),
-                    input: Some(serde_json::json!({"prompt":"A landscape","image":"input.png"})),
-                };
-            }
-            let image = MessagePart::Image {
-                id: "gen:image".into(),
-                path: "/uploads/result.png".into(),
-                name: "result.png".into(),
-                mime_type: "image/png".into(),
-            };
-            let entry = assistant(
-                "images",
-                MessageStatus::Complete,
-                vec![part, image, text_part("reply", "Done.")],
-            );
-            let rows = rows_for_entry(&entry, false, compact, &mut parse);
-            let cards: Vec<_> = rows
-                .iter()
-                .filter(|r| matches!(r.kind, RowKind::ImageGeneration { .. }))
-                .collect();
-            assert_eq!(cards.len(), 1);
-            assert!(cards[0].compact_fold.is_none());
-            let RowKind::ImageGeneration { tool, assets, .. } = &cards[0].kind else {
-                unreachable!()
-            };
-            assert_eq!(assets.len(), 1);
-            assert!(
-                tool.images.is_empty(),
-                "input images must not masquerade as generated output"
-            );
-            assert!(
-                !rows
-                    .iter()
-                    .any(|r| matches!(r.kind, RowKind::GeneratedImage { .. }))
-            );
-        }
-    }
-
-    #[test]
-    fn image_generation_cards_track_running_failure_interruption_and_replay() {
-        let mut part = tool_part("gen", "unused");
-        if let MessagePart::Tool { call, resolved, .. } = &mut part {
-            *call = ToolCall::Mcp {
-                server: "images".into(),
-                tool: "generate_image".into(),
-                input: None,
-            };
-            *resolved = false;
-        }
-        let mut entry = assistant("images", MessageStatus::Streaming, vec![part]);
-        let live = rows_for_entry(&entry, false, true, &mut parse);
-        let RowKind::ImageGeneration {
-            streaming, tool, ..
-        } = &live[0].kind
+    fn compaction_part(id: &str, resolved: bool, output: Option<&str>) -> MessagePart {
+        let MessagePart::Tool {
+            id,
+            is_error,
+            output_ref,
+            output_bytes,
+            diff_ref,
+            diff_stats,
+            subagent_ref,
+            subagent_status,
+            subagent_tail,
+            ..
+        } = tool_part(id, "")
         else {
-            panic!("visible running card")
-        };
-        assert!(*streaming && !tool.resolved);
-        entry.status = Some(MessageStatus::Aborted);
-        let stopped = rows_for_entry(&entry, false, true, &mut parse);
-        assert_eq!(live[0].id, stopped[0].id);
-        assert_ne!(live[0].version, stopped[0].version);
-        let RowKind::ImageGeneration { streaming, .. } = &stopped[0].kind else {
             unreachable!()
         };
-        assert!(!streaming);
-        if let MessagePart::Tool {
-            resolved, is_error, ..
-        } = &mut entry.parts[0]
-        {
-            *resolved = true;
-            *is_error = true;
-        }
-        let failed = rows_for_entry(&entry, false, true, &mut parse);
-        let RowKind::ImageGeneration { tool, .. } = &failed[0].kind else {
-            unreachable!()
-        };
-        assert!(tool.is_error);
-        assert_eq!(failed[0].id, live[0].id);
-    }
-
-    const MD: &str = "# Title\n\npara one\n\n```rust\nlet x = 1;\n```";
-
-    #[test]
-    fn live_entry_splits_per_block_with_id_continuity() {
-        // Live rows split per block exactly like completed ones (the list
-        // virtualizes them — the fading tail is the only per-frame work).
-        let live = assistant("m1", MessageStatus::Streaming, vec![text_part("t0", MD)]);
-        let live_rows = rows_for_entry(&live, false, false, &mut parse);
-        assert_eq!(live_rows.len(), 3, "one live row per top-level block");
-        assert!(
-            live_rows
-                .iter()
-                .all(|r| matches!(r.kind, RowKind::LiveMarkdown { .. }))
-        );
-        assert_eq!(live_rows[0].id.as_ref(), "m1#t0.0");
-        assert_eq!(live_rows[2].id.as_ref(), "m1#t0.2");
-
-        let done = assistant("m1", MessageStatus::Complete, vec![text_part("t0", MD)]);
-        let done_rows = rows_for_entry(&done, false, false, &mut parse);
-        assert_eq!(done_rows.len(), 3, "three top-level blocks");
-        // Every block row keeps its id across the flip — no flicker on handoff.
-        for (live, done) in live_rows.iter().zip(&done_rows) {
-            assert_eq!(live.id, done.id);
-            // The flip changes the version even at identical text (the
-            // streaming bit), forcing a splice.
-            assert_ne!(live.version, done.version);
-        }
-        assert!(matches!(
-            done_rows[0].kind,
-            RowKind::Markdown { block_ix: 0, .. }
-        ));
-    }
-
-    #[test]
-    fn live_commit_changes_only_tail_row_versions() {
-        // Streaming commit: appending to the last block leaves every settled
-        // block row's (id, version) untouched — the diff splices only the tail.
-        let t1 = "para one\n\npara two\n\npara three";
-        let t2 = "para one\n\npara two\n\npara three grows here";
-        let live1 = assistant("m1", MessageStatus::Streaming, vec![text_part("t0", t1)]);
-        let live2 = assistant("m1", MessageStatus::Streaming, vec![text_part("t0", t2)]);
-        let r1 = rows_for_entry(&live1, false, false, &mut parse);
-        let r2 = rows_for_entry(&live2, false, false, &mut parse);
-        assert_eq!(r1.len(), 3);
-        assert_eq!(r2.len(), 3);
-        assert_eq!(r1[0].version, r2[0].version, "settled block untouched");
-        assert_eq!(r1[1].version, r2[1].version, "settled block untouched");
-        assert_ne!(r1[2].version, r2[2].version, "tail block respliced");
-        assert_eq!(diff_rows(&r1, &r2), Some((2..3, 1)));
-    }
-
-    #[test]
-    fn split_sibling_gaps_match_live_internal_spacing() {
-        // The live row spaces its internal blocks by MD_BLOCK_GAP; after the
-        // live→split handoff the same boundaries are inter-row gaps. They must
-        // be identical or the whole message jumps at completion.
-        let done = assistant(
-            "m1",
-            MessageStatus::Complete,
-            vec![
-                text_part("t0", MD),
-                tool_part("a", "ls"),
-                text_part("t1", "tail para"),
-            ],
-        );
-        let rows = rows_for_entry(&done, false, false, &mut parse);
-        // Rows: t0.0, t0.1, t0.2 (three MD blocks), g0, t1.0.
-        assert_eq!(rows.len(), 5);
-        // Sibling markdown blocks from the same part: md block gap.
-        assert_eq!(top_gap_for(Some(&rows[0]), &rows[1]), render::MD_BLOCK_GAP);
-        assert_eq!(top_gap_for(Some(&rows[1]), &rows[2]), render::MD_BLOCK_GAP);
-        // Markdown → tool group and tool group → next part: a tight
-        // boundary, since the group's summary row pads itself.
-        assert_eq!(top_gap_for(Some(&rows[2]), &rows[3]), Theme::SPACE_XS);
-        assert_eq!(top_gap_for(Some(&rows[3]), &rows[4]), Theme::SPACE_XS);
-        // Turn starts get the turn gap regardless.
-        assert_eq!(top_gap_for(None, &rows[0]), Theme::SPACE_LG);
-    }
-
-    #[test]
-    fn consecutive_tools_fold_into_groups_between_text() {
-        let entry = assistant(
-            "m2",
-            MessageStatus::Complete,
-            vec![
-                text_part("t0", "before"),
-                tool_part("a", "ls"),
-                tool_part("b", "pwd"),
-                text_part("t1", "after"),
-                tool_part("c", "make"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_ref()).collect();
-        assert_eq!(ids, ["m2#t0.0", "m2#g0", "m2#t1.0", "m2#g1"]);
-        let RowKind::ToolGroup { tools, .. } = &rows[1].kind else {
-            panic!("group expected")
-        };
-        assert_eq!(tools.len(), 2);
-        assert!(rows[0].turn_start && !rows[1].turn_start);
-    }
-
-    fn agent_part(id: &str, description: &str) -> MessagePart {
         MessagePart::Tool {
-            id: id.into(),
+            id,
             call: ToolCall::Unknown {
-                name: format!("Agent: {description}"),
-                input: Some(serde_json::json!({ "description": description })),
+                name: COMPACTION_TOOL.into(),
+                input: None,
             },
-            is_error: false,
-            resolved: true,
-            output: None,
+            is_error,
+            resolved,
+            output: output.map(Into::into),
             diff: None,
-            output_ref: None,
-            output_bytes: None,
-            diff_ref: None,
-            diff_stats: None,
-            subagent_ref: Some(format!("chat--sub--{id}")),
-            subagent_status: Some(SubagentStatus::Running),
-            subagent_tail: None,
-        }
-    }
-
-    #[test]
-    fn agent_calls_split_out_of_ordinary_tool_groups() {
-        // Agent/spawn chips must not share a collapse with Reads/Runs: a
-        // lone Agent used to hide behind "Called 1 tool", and a mixed
-        // group hid the running subagent until the user opened the fold.
-        let entry = assistant(
-            "m-agent",
-            MessageStatus::Complete,
-            vec![
-                text_part("t0", "before"),
-                tool_part("a", "ls"),
-                tool_part("b", "pwd"),
-                agent_part("s1", "Map URL import ingest path"),
-                tool_part("c", "make"),
-                agent_part("s2", "Audit the fold path"),
-                agent_part("s3", "Verify the commit cadence"),
-                text_part("t1", "after"),
-            ],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_ref()).collect();
-        assert_eq!(
-            ids,
-            [
-                "m-agent#t0.0",
-                "m-agent#g0",
-                "m-agent#g1",
-                "m-agent#g2",
-                "m-agent#g3",
-                "m-agent#t1.0",
-            ]
-        );
-
-        let RowKind::ToolGroup { tools, live, .. } = &rows[1].kind else {
-            panic!("ordinary group expected")
-        };
-        assert_eq!(tools.len(), 2);
-        assert!(tool_group_collapses(tools));
-        assert!(!*live);
-
-        let RowKind::ToolGroup { tools, .. } = &rows[2].kind else {
-            panic!("agent group expected")
-        };
-        assert_eq!(tools.len(), 1);
-        assert!(!tool_group_collapses(tools));
-        assert!(is_agent_tool(&tools[0]));
-
-        let RowKind::ToolGroup { tools, .. } = &rows[3].kind else {
-            panic!("ordinary group expected")
-        };
-        assert_eq!(tools.len(), 1);
-        assert!(tool_group_collapses(tools));
-
-        let RowKind::ToolGroup { tools, .. } = &rows[4].kind else {
-            panic!("consecutive agents share a group")
-        };
-        assert_eq!(tools.len(), 2);
-        // Two agents fold under one "2 subagents" header.
-        assert!(tool_group_collapses(tools));
-        assert!(tools.iter().all(is_agent_tool));
-        assert_eq!(summary_text(tools), "2 of 2 running");
-    }
-
-    #[test]
-    fn stray_subagent_ref_on_a_run_chip_stays_an_ordinary_tool() {
-        // Docs written before the claude-driver fix carry subagent refs on
-        // ordinary Run chips (a background shell's task_notification was
-        // mis-tagged as subagent traffic). The ref alone must not change the
-        // chip's genus: it folds with its neighbors and renders as a plain
-        // tool, never as a spawn link to a doc that was never created.
-        let mut stray = tool_part("b", "git clone …");
-        if let MessagePart::Tool {
+            output_ref,
+            output_bytes,
+            computer_label: None,
+            diff_ref,
+            diff_stats,
             subagent_ref,
             subagent_status,
-            ..
-        } = &mut stray
-        {
-            *subagent_ref = Some("chat--sub--b".into());
-            *subagent_status = Some(SubagentStatus::Done);
+            subagent_tail,
         }
-        let entry = assistant(
-            "m-stray",
-            MessageStatus::Complete,
-            vec![tool_part("a", "ls"), stray, tool_part("c", "make")],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        assert_eq!(rows.len(), 1, "one folded group, no agent split");
-        let RowKind::ToolGroup { tools, .. } = &rows[0].kind else {
-            panic!("tool group expected")
-        };
-        assert_eq!(tools.len(), 3);
-        assert!(tool_group_collapses(tools));
-        assert!(tools.iter().all(|t| !is_agent_tool(t)));
-        assert!(tools.iter().all(|t| !is_spawn_link(t)));
+    }
+
+    fn compaction_rows(entry: &SessionMessageEntry, compact: bool) -> Vec<Row> {
+        rows_for_entry(entry, false, compact, &mut |_, _| {
+            unreachable!("no text parts")
+        })
+    }
+
+    fn compactions(rows: &[Row]) -> Vec<Compaction> {
+        rows.iter()
+            .filter_map(|row| match row.kind {
+                RowKind::Compaction(state) => Some(state),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
-    fn lone_completed_agent_stays_uncollapsed() {
-        let entry = assistant(
-            "m-lone",
-            MessageStatus::Complete,
-            vec![agent_part("s1", "scan repo")],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        assert_eq!(rows.len(), 1);
-        let RowKind::ToolGroup { tools, live, .. } = &rows[0].kind else {
-            panic!("agent group expected")
-        };
-        assert_eq!(tools.len(), 1);
-        assert!(!tool_group_collapses(tools), "no 'Called 1 tool' wrap");
-        assert!(
-            !*live,
-            "live is a streaming flag; agent rows ignore it at paint"
-        );
-    }
-
-    #[test]
-    fn pre_spawn_agent_name_is_enough_to_split() {
-        // Before the engine stamps subagent_ref the chip is already named
-        // "Agent: …" — that genus must split, or the spawn hides until the
-        // first tagged event.
-        let mut part = agent_part("s1", "scan repo");
-        if let MessagePart::Tool {
-            subagent_ref,
-            subagent_status,
-            ..
-        } = &mut part
-        {
-            *subagent_ref = None;
-            *subagent_status = None;
+    fn compaction_is_a_divider_outside_the_tool_fold() {
+        let parts = vec![
+            tool_part("t1", "ls"),
+            compaction_part(
+                "c1",
+                true,
+                Some("Context reduced from 182000 to 24000 tokens."),
+            ),
+            tool_part("t2", "pwd"),
+        ];
+        for (status, compact) in [
+            (MessageStatus::Streaming, false),
+            (MessageStatus::Complete, false),
+            (MessageStatus::Complete, true),
+        ] {
+            let entry = assistant("a", status, parts.clone());
+            let rows = compaction_rows(&entry, compact);
+            assert_eq!(
+                compactions(&rows),
+                [Compaction::Done {
+                    tokens: Some((182_000, 24_000))
+                }],
+                "{status:?} compact={compact}"
+            );
+            let folded = rows
+                .iter()
+                .filter_map(|row| match &row.kind {
+                    RowKind::ToolGroup { tools, .. } => Some(tools.iter()),
+                    _ => None,
+                })
+                .flatten()
+                .any(|tool| is_compaction_call(&tool.call));
+            assert!(!folded, "{status:?} compact={compact}");
         }
-        let entry = assistant(
-            "m-pre",
-            MessageStatus::Complete,
-            vec![tool_part("a", "ls"), part],
-        );
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        assert_eq!(rows.len(), 2);
-        let RowKind::ToolGroup { tools, .. } = &rows[0].kind else {
-            panic!()
-        };
-        assert!(tool_group_collapses(tools));
-        let RowKind::ToolGroup { tools, .. } = &rows[1].kind else {
-            panic!()
-        };
-        assert!(!tool_group_collapses(tools));
-        assert!(is_agent_call(&tools[0].call));
     }
 
     #[test]
-    fn trailing_group_is_live_only_while_streaming() {
-        let parts = vec![text_part("t0", "hi"), tool_part("a", "ls")];
-        let streaming = assistant("m3", MessageStatus::Streaming, parts.clone());
-        let rows = rows_for_entry(&streaming, false, false, &mut parse);
-        let RowKind::ToolGroup { live, .. } = rows[1].kind else {
-            panic!()
-        };
-        assert!(live, "trailing group is live while streaming");
+    fn a_moved_chat_reads_where_it_moved_as_a_divider() {
+        for (destination, back, label) in [
+            ("Cloud", false, "Moved to Cloud"),
+            ("Studio Linux", true, "Moved back to Studio Linux"),
+            ("", true, "Moved back to this device"),
+        ] {
+            let entry = SessionMessageEntry {
+                role: MessageRole::System,
+                ..assistant(
+                    "moved:chat",
+                    MessageStatus::Complete,
+                    vec![MessagePart::Moved {
+                        id: "moved:chat".into(),
+                        destination: destination.into(),
+                        back,
+                    }],
+                )
+            };
+            let rows = compaction_rows(&entry, false);
+            let labels: Vec<_> = rows
+                .iter()
+                .filter_map(|row| match &row.kind {
+                    RowKind::Moved { label } => Some(label.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(labels, [label]);
+            // A seam, not a message: no timestamp or copy strip under it.
+            assert!(rows.iter().all(|row| row.timestamp.is_none()));
+        }
+    }
 
-        let complete = assistant("m3", MessageStatus::Complete, parts);
-        let rows = rows_for_entry(&complete, false, false, &mut parse);
-        let RowKind::ToolGroup { live, .. } = rows[1].kind else {
-            panic!()
-        };
-        assert!(!live);
-
-        // A non-trailing group is settled.
-        let mid = assistant(
-            "m4",
+    #[test]
+    fn compaction_runs_only_while_its_turn_streams() {
+        let running = assistant(
+            "a",
             MessageStatus::Streaming,
-            vec![tool_part("a", "ls"), text_part("t0", "hi")],
+            vec![compaction_part("c1", false, None)],
         );
-        let rows = rows_for_entry(&mid, false, false, &mut parse);
-        let RowKind::ToolGroup { live, .. } = rows[0].kind else {
-            panic!()
-        };
-        assert!(!live);
-    }
-
-    #[test]
-    fn user_rows_and_echo_versions() {
-        let mut entry = assistant("u1", MessageStatus::Complete, vec![]);
-        entry.role = MessageRole::User;
-        entry.status = None;
-        entry.parts = vec![text_part("t0", "hello")];
-        let confirmed = rows_for_entry(&entry, false, false, &mut parse);
-        let echoed = rows_for_entry(&entry, true, false, &mut parse);
-        assert_eq!(confirmed.len(), 1);
-        assert_eq!(confirmed[0].id, echoed[0].id);
-        // Pending → confirmed changes the version so the row re-renders.
-        assert_ne!(confirmed[0].version, echoed[0].version);
-        assert!(matches!(
-            &echoed[0].kind,
-            RowKind::User { pending: true, .. }
-        ));
-    }
-
-    #[test]
-    fn a_saved_cli_image_note_draws_no_user_bubble() {
-        let mut entry = assistant("u1", MessageStatus::Complete, vec![]);
-        entry.role = MessageRole::User;
-        entry.parts = vec![text_part(
-            "t0",
-            "[Image: original 1290x2796, displayed at 923x2000. Multiply coordinates by 1.40 to map to original image.]",
-        )];
-        assert!(rows_for_entry(&entry, false, false, &mut parse).is_empty());
-        entry.parts = vec![text_part("t0", "[Image: source: /tmp/a.png]\n\nfix this")];
-        assert_eq!(rows_for_entry(&entry, false, false, &mut parse).len(), 1);
+        assert_eq!(
+            compactions(&compaction_rows(&running, false)),
+            [Compaction::Running]
+        );
+        let stopped = assistant(
+            "a",
+            MessageStatus::Complete,
+            vec![compaction_part("c1", false, None)],
+        );
+        assert_eq!(
+            compactions(&compaction_rows(&stopped, true)),
+            [Compaction::Failed]
+        );
+        assert_eq!(compaction_tokens("Context compacted."), None);
     }
 
     // Exercise the real Transcript handlers with GPUI's Linux headless
     // platform; no renderer, display server, or test-only dependency needed.
-    #[cfg(target_os = "linux")]
-    mod user_fold_scroll {
-        use super::*;
-
-        fn with_transcript(test: impl FnOnce(&mut Transcript, &mut Context<Transcript>) + 'static) {
-            gpui_platform::headless().run(move |cx| {
-                let state = cx.new(|_| AppState::new());
-                let transcript = cx.new(|cx| Transcript::new(state, cx));
-                transcript.update(cx, test);
-                // Quit after the platform loop starts; calloop resets its
-                // stop flag on entry, so quitting in the launch hook hangs.
-                cx.spawn(async move |cx| {
-                    cx.update(|cx| cx.quit());
-                })
-                .detach();
-            });
-        }
-
-        #[test]
-        fn earlier_history_page_keeps_the_reader_in_place() {
-            with_transcript(|this, _| {
-                // The reader sits 50px into the first loaded row, which
-                // carries both the first-row gap and the history strip.
-                this.rows = vec![viewport_row("b", "b"), viewport_row("c", "c")];
-                this.list.reset(2);
-                this.pinned = false;
-                this.history_loader = Some("b".into());
-                this.list.scroll_to(ListOffset {
-                    item_ix: 0,
-                    offset_in_item: px(50.0),
-                });
-                let first_lead = this.row_lead(0);
-                let anchor = this.history_anchor(true);
-                assert_eq!(
-                    anchor,
-                    Some(HistoryAnchor {
-                        row: "b".into(),
-                        offset: px(50.0),
-                        lead: first_lead,
-                    })
-                );
-
-                // An older page lands above it.
-                let old_first = this.rows.first().map(|row| row.id.clone());
-                this.rows = ["z", "a", "b", "c"]
-                    .into_iter()
-                    .map(|id| viewport_row(id, id))
-                    .collect();
-                this.list.splice(0..0, 2);
-                assert!(this.place_history_loader(true, anchor, old_first));
-                assert_eq!(this.history_loader.as_deref(), Some("z"));
-                let inner_lead = top_gap_for(this.rows.get(1), &this.rows[2]);
-                assert_eq!(this.row_lead(2), inner_lead);
-                let top = this.list.logical_scroll_top();
-                assert_eq!(top.item_ix, 2, "the same message stays on screen");
-                assert_eq!(
-                    top.offset_in_item,
-                    px(50.0 + inner_lead - first_lead),
-                    "the strip and first-row gap that left the row are absorbed"
-                );
-
-                // The last page clears the strip without moving content.
-                this.list.scroll_to(ListOffset {
-                    item_ix: 0,
-                    offset_in_item: px(80.0),
-                });
-                let anchor = this.history_anchor(false);
-                let first = this.rows.first().map(|row| row.id.clone());
-                assert!(this.place_history_loader(false, anchor, first.clone()));
-                assert_eq!(this.history_loader, None);
-                assert_eq!(
-                    this.list.logical_scroll_top().offset_in_item,
-                    px(80.0 - HISTORY_LOADER_HEIGHT)
-                );
-                assert!(
-                    !this.place_history_loader(false, None, first),
-                    "a settled transcript is left alone"
-                );
-            });
-        }
-
-        struct CachedTranscript(Entity<Transcript>);
-
-        impl Render for CachedTranscript {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                self.0
-                    .clone()
-                    .cached(gpui::StyleRefinement::default().size_full())
-            }
-        }
-
-        fn with_window(
-            test: impl FnOnce(Entity<Transcript>, gpui::WindowHandle<CachedTranscript>, &mut gpui::App)
-            + 'static,
-        ) {
-            gpui_platform::headless().run(move |cx| {
-                cx.set_global(Theme::dark());
-                let state = cx.new(|_| AppState::new());
-                let window = cx
-                    .open_window(
-                        gpui::WindowOptions {
-                            window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
-                                Point::default(),
-                                gpui::size(px(1000.0), px(800.0)),
-                            ))),
-                            ..Default::default()
-                        },
-                        |_, cx| {
-                            let transcript = cx.new(|cx| Transcript::new(state, cx));
-                            cx.new(|_| CachedTranscript(transcript))
-                        },
-                    )
-                    .unwrap();
-                let transcript = window.entity(cx).unwrap().read(cx).0.clone();
-                test(transcript, window, cx);
-                cx.spawn(async move |cx| {
-                    cx.update(|cx| cx.quit());
-                })
-                .detach();
-            });
-        }
-
-        fn draw(window: gpui::WindowHandle<CachedTranscript>, cx: &mut gpui::App) {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.refresh();
-                let _ = window.draw(cx);
-            })
-            .unwrap();
-        }
-
-        #[test]
-        fn user_markdown_renders_formatted_text_and_measures_its_full_height() {
-            with_window(|transcript, window, cx| {
-                let mut user = prompt("prompt");
-                user.parts = vec![text_part(
-                    "text",
-                    "**Head:** `4af052ad`\n\nSecond paragraph.",
-                )];
-                transcript.update(cx, |this, cx| {
-                    feed(this, vec![user.clone()], cx);
-                    this.rail_enabled = false;
-                    cx.notify();
-                });
-                draw(window, cx);
-                draw(window, cx);
-                let (text, _, _) = render::selection_test_snapshot("prompt:0");
-                assert_eq!(text.as_ref(), "Head: 4af052ad");
-                let height = transcript.read(cx).user_heights["prompt"].get();
-                assert!(height > USER_LINE_HEIGHT * 2.0, "include the paragraph gap");
-                let original = transcript.read(cx).user_markdown["prompt"].1.clone();
-                draw(window, cx);
-                assert!(Arc::ptr_eq(
-                    &original,
-                    &transcript.read(cx).user_markdown["prompt"].1
-                ));
-
-                // Editing a sent message must replace its cached parse even
-                // when the new source has the same byte length.
-                user.parts = vec![text_part(
-                    "text",
-                    "**Base:** `mainmain`\n\nSecond paragraph.",
-                )];
-                transcript.update(cx, |this, cx| {
-                    feed(this, vec![user], cx);
-                    cx.notify();
-                });
-                draw(window, cx);
-                draw(window, cx);
-                let (text, _, _) = render::selection_test_snapshot("prompt:0");
-                assert_eq!(text.as_ref(), "Base: mainmain");
-                assert!(!Arc::ptr_eq(
-                    &original,
-                    &transcript.read(cx).user_markdown["prompt"].1
-                ));
-            });
-        }
-
-        #[test]
-        fn workflow_board_row_renders_inside_list_layout() {
-            with_window(|transcript, window, cx| {
-                let entry = assistant(
-                    "workflow",
-                    MessageStatus::Complete,
-                    vec![workflow_part(None, Some(SubagentStatus::Running))],
-                );
-                transcript.update(cx, |this, cx| {
-                    this.rows = rows_for_entry(&entry, false, false, &mut parse);
-                    assert!(
-                        this.rows
-                            .iter()
-                            .any(|row| matches!(row.kind, RowKind::WorkflowRun { .. }))
-                    );
-                    this.list.reset(this.rows.len());
-                    this.rail_enabled = false;
-                    cx.notify();
-                });
-                // The second frame has measured bounds, like any settled chat.
-                draw(window, cx);
-                draw(window, cx);
-            });
-        }
-
-        #[test]
-        fn workflow_agent_rows_open_in_the_right_pane() {
-            use zuse_protocol::{
-                WorkflowAgentProgress, WorkflowAgentState, WorkflowPhase, WorkflowProgress,
-            };
-            with_window(|transcript, window, cx| {
-                let progress = WorkflowProgress {
-                    phases: vec![WorkflowPhase {
-                        index: 0,
-                        title: "Review".into(),
-                    }],
-                    agents: vec![WorkflowAgentProgress {
-                        index: 4,
-                        label: "review:auth".into(),
-                        state: WorkflowAgentState::Done,
-                        phase_index: Some(0),
-                        phase_title: None,
-                        model: Some("opus".into()),
-                        started_at: Some(1_000),
-                        duration_ms: Some(2_000),
-                        prompt_preview: Some("Check the auth flow".into()),
-                        result_preview: Some("No issues".into()),
-                        error: None,
-                    }],
-                };
-                let entry = assistant(
-                    "workflow",
-                    MessageStatus::Complete,
-                    vec![workflow_part(Some(&progress), Some(SubagentStatus::Done))],
-                );
-                let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
-                let sink = opened.clone();
-                let _events = cx.subscribe(&transcript, move |_, event, _| {
-                    if let TranscriptEvent::OpenWorkflowAgent {
-                        row_id,
-                        agent_index,
-                        title,
-                    } = event
-                    {
-                        sink.borrow_mut()
-                            .push((row_id.clone(), *agent_index, title.clone()));
-                    }
-                });
-                let row_id = transcript.update(cx, |this, cx| {
-                    this.rows = rows_for_entry(&entry, false, false, &mut parse);
-                    this.list.reset(this.rows.len());
-                    this.rail_enabled = false;
-                    cx.notify();
-                    this.rows
-                        .iter()
-                        .find(|row| matches!(row.kind, RowKind::WorkflowRun { .. }))
-                        .map(|row| row.id.clone())
-                        .unwrap()
-                });
-                draw(window, cx);
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    let snapshot = this.workflow_agent(&row_id, 4).expect("agent found");
-                    assert_eq!(snapshot.workflow.as_ref(), "audit");
-                    assert_eq!(snapshot.phase.as_deref(), Some("Review"));
-                    // "review:auth" under "Review" reads as "auth".
-                    assert_eq!(snapshot.agent.label, "auth");
-                    assert_eq!(snapshot.agent.model.as_deref(), Some("opus"));
-                    assert!(this.workflow_agent(&row_id, 9).is_none());
-                    this.workflow_board_action(
-                        &row_id,
-                        crate::workflow_board::BoardAction::Open(4),
-                        cx,
-                    );
-                });
-                assert_eq!(*opened.borrow(), vec![(row_id, 4, "auth".to_string())]);
-            });
-        }
-
-        #[test]
-        fn conversation_width_reflows_streaming_text_without_restarting_animations() {
-            with_window(|transcript, window, cx| {
-                let dir = tempfile::tempdir().unwrap();
-                crate::settings::init(Default::default(), dir.path(), cx);
-                let text = "Streaming content should wrap at the configured conversation width. "
-                    .repeat(80);
-                let mut entries = vec![assistant(
-                    "reply",
-                    MessageStatus::Streaming,
-                    vec![text_part("body", &text)],
-                )];
-                transcript.update(cx, |this, cx| {
-                    feed(this, entries.clone(), cx);
-                    this.rail_enabled = false;
-                    this.pinned = false;
-                    this.list.scroll_to(ListOffset {
-                        item_ix: 0,
-                        offset_in_item: px(0.0),
-                    });
-                });
-                draw(window, cx);
-                let original_veil =
-                    transcript.read(cx).veils[&SharedString::from("reply#body.0")].clone();
-                crate::settings::set_transcript_width(560.0, cx);
-                draw(window, cx);
-                let narrow = transcript
-                    .read(cx)
-                    .list
-                    .bounds_for_item(0)
-                    .unwrap()
-                    .size
-                    .height;
-                crate::settings::set_transcript_width(1200.0, cx);
-                draw(window, cx);
-                let this = transcript.read(cx);
-                let wide = this.list.bounds_for_item(0).unwrap().size.height;
-                assert!(
-                    wide < narrow,
-                    "width change must remeasure wrapped rows: {wide:?} vs {narrow:?}"
-                );
-                assert!(Rc::ptr_eq(
-                    &original_veil,
-                    &this.veils[&SharedString::from("reply#body.0")]
-                ));
-                assert!(!this.pinned);
-                assert_eq!(this.list.logical_scroll_top().item_ix, 0);
-                assert!(this.list.logical_scroll_top().offset_in_item.abs() <= px(1.0));
-                let bounds = render::selection_test_bounds("reply#body.0:0");
-                assert!(
-                    bounds.size.width <= px(904.0),
-                    "content must fit a 1000px viewport with 48px gutters"
-                );
-                entries[0].parts.push(tool_part("live-tool", "pwd"));
-                transcript.update(cx, |this, cx| {
-                    feed(this, entries, cx);
-                    assert!(
-                        this.tool_group_reveals[&SharedString::from("reply#g0")].starts[0]
-                            .is_some()
-                    );
-                    this.pinned = true;
-                    this.list.scroll_to(ListOffset {
-                        item_ix: this.list.item_count(),
-                        offset_in_item: px(0.0),
-                    });
-                });
-                crate::settings::set_transcript_width(560.0, cx);
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                assert!(transcript.read(cx).distance_from_bottom() <= 1.0);
-            });
-        }
-
-        #[test]
-        fn replay_keeps_unpainted_opening_text_seeded_and_new_text_live() {
-            with_window(|transcript, window, cx| {
-                let history = vec![assistant(
-                    "reply",
-                    MessageStatus::Streaming,
-                    vec![text_part("body", "historial fuera de pantalla")],
-                )];
-                transcript.update(cx, |this, cx| {
-                    this.state.update(cx, |state, cx| {
-                        state.select_chat(Some("chat".into()), cx);
-                        state
-                            .receive_transcript_update(
-                                zuse_doc::TranscriptUpdate {
-                                    frame: zuse_doc::TranscriptFrame::reset(&history),
-                                    context_usage: None,
-                                    replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(
-                                        &history,
-                                    )),
-                                },
-                                cx,
-                            )
-                            .unwrap();
-                    });
-                    this.sync(cx);
-                    assert!(this.veils.is_empty(), "opening text has not been painted");
-                });
-                let recovered = assistant(
-                    "recovered",
-                    MessageStatus::Complete,
-                    vec![text_part("old", "otro bloque histórico")],
-                );
-                let mut next = history.clone();
-                next[0].parts.push(text_part("fresh", "texto en vivo"));
-                next.push(recovered.clone());
-                let mut cutoff = history.clone();
-                cutoff.push(recovered);
-                transcript.update(cx, |this, cx| {
-                    this.state.update(cx, |state, cx| {
-                        state
-                            .receive_transcript_update(
-                                zuse_doc::TranscriptUpdate {
-                                    frame: zuse_doc::diff_transcript(&history, &next),
-                                    context_usage: None,
-                                    // The RPC must retain its opening cutoff when
-                                    // publishing subsequent changed-part history.
-                                    replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(
-                                        &cutoff,
-                                    )),
-                                },
-                                cx,
-                            )
-                            .unwrap();
-                    });
-                    this.sync(cx);
-                });
-                cx.update_window(window.into(), |_, window, cx| {
-                    transcript.update(cx, |this, cx| {
-                        let _ = this.render_row(0, window, cx);
-                        let _ = this.render_row(1, window, cx);
-                        let old = &this.veils[&SharedString::from("reply#body.0")];
-                        assert!(
-                            old.borrow_mut()
-                                .advance(0, "historial fuera de pantalla", Instant::now())
-                                .is_empty()
-                        );
-                        let fresh = &this.veils[&SharedString::from("reply#fresh.0")];
-                        let spans = fresh
-                            .borrow_mut()
-                            .advance(0, "texto en vivo", Instant::now());
-                        assert_eq!(spans.len(), 1);
-                        assert_eq!(spans[0].0, 0.."texto en vivo".len());
-                    });
-                })
-                .unwrap();
-            });
-        }
-
-        #[test]
-        fn replay_text_prefix_is_visible_while_coalesced_live_suffix_fades() {
-            with_window(|transcript, window, cx| {
-                let history = vec![assistant(
-                    "reply",
-                    MessageStatus::Streaming,
-                    vec![text_part("body", "café histórico")],
-                )];
-                let live = vec![assistant(
-                    "reply",
-                    MessageStatus::Streaming,
-                    vec![text_part("body", "café histórico y nuevo\n\nOtro párrafo")],
-                )];
-                transcript.update(cx, |this, cx| {
-                    this.state.update(cx, |state, cx| {
-                        state.select_chat(Some("chat".into()), cx);
-                        state
-                            .receive_transcript_update(
-                                zuse_doc::TranscriptUpdate {
-                                    frame: zuse_doc::TranscriptFrame::reset(&history),
-                                    context_usage: None,
-                                    replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(
-                                        &history,
-                                    )),
-                                },
-                                cx,
-                            )
-                            .unwrap();
-                        state
-                            .receive_transcript_update(
-                                zuse_doc::TranscriptUpdate {
-                                    frame: zuse_doc::diff_transcript(&history, &live),
-                                    context_usage: None,
-                                    replay_baseline: None,
-                                },
-                                cx,
-                            )
-                            .unwrap();
-                    });
-                    this.sync(cx);
-                });
-                cx.update_window(window.into(), |_, window, cx| {
-                    transcript.update(cx, |this, cx| {
-                        let _ = this.render_row(0, window, cx);
-                        let _ = this.render_row(1, window, cx);
-                        let first = &this.veils[&SharedString::from("reply#body.0")];
-                        let spans =
-                            first
-                                .borrow_mut()
-                                .advance(0, "café histórico y nuevo", Instant::now());
-                        assert_eq!(spans.len(), 1);
-                        assert_eq!(
-                            spans[0].0,
-                            "café histórico".len().."café histórico y nuevo".len()
-                        );
-                        let second = &this.veils[&SharedString::from("reply#body.1")];
-                        let spans = second
-                            .borrow_mut()
-                            .advance(1, "Otro párrafo", Instant::now());
-                        assert_eq!(spans.len(), 1);
-                        assert_eq!(spans[0].0, 0.."Otro párrafo".len());
-                    });
-                })
-                .unwrap();
-                let veil = transcript.read(cx).veils[&SharedString::from("reply#body.0")].clone();
-                // A second history batch in another entry must not restart
-                // the fade of this already visible live suffix.
-                let recovered = assistant(
-                    "other",
-                    MessageStatus::Complete,
-                    vec![text_part("body", "otra respuesta histórica")],
-                );
-                let mut next = live.clone();
-                next.push(recovered.clone());
-                let mut next_history = history.clone();
-                next_history.push(recovered);
-                transcript.update(cx, |this, cx| {
-                    this.state.update(cx, |state, cx| {
-                        state
-                            .receive_transcript_update(
-                                zuse_doc::TranscriptUpdate {
-                                    frame: zuse_doc::diff_transcript(&live, &next),
-                                    context_usage: None,
-                                    replay_baseline: Some(zuse_doc::TranscriptBaseline::capture(
-                                        &next_history,
-                                    )),
-                                },
-                                cx,
-                            )
-                            .unwrap();
-                    });
-                    this.sync(cx);
-                    assert!(Rc::ptr_eq(
-                        &veil,
-                        &this.veils[&SharedString::from("reply#body.0")]
-                    ));
-                });
-            });
-        }
-
-        #[test]
-        fn text_streamed_under_reduced_motion_does_not_fade_in_when_motion_resumes() {
-            fn render_rows(
-                transcript: &Entity<Transcript>,
-                window: gpui::WindowHandle<CachedTranscript>,
-                cx: &mut gpui::App,
-            ) {
-                cx.update_window(window.into(), |_, window, cx| {
-                    transcript.update(cx, |this, cx| {
-                        for ix in 0..this.list.item_count() {
-                            let _ = this.render_row(ix, window, cx);
-                        }
-                    });
-                })
-                .unwrap();
-            }
-            fn streaming(text: &str) -> Vec<SessionMessageEntry> {
-                vec![
-                    prompt("ask"),
-                    assistant(
-                        "reply",
-                        MessageStatus::Streaming,
-                        vec![text_part("body", text)],
-                    ),
-                ]
-            }
-            with_window(|transcript, window, cx| {
-                let body = SharedString::from("reply#body.0");
-                // Attach on the prompt alone, so the reply is live text rather
-                // than an attach-time baseline.
-                transcript.update(cx, |this, cx| feed(this, vec![prompt("ask")], cx));
-                render_rows(&transcript, window, cx);
-
-                // A row that first streams while motion is reduced.
-                cx.set_reduce_motion(true);
-                transcript.update(cx, |this, cx| feed(this, streaming("uno"), cx));
-                render_rows(&transcript, window, cx);
-                assert!(!transcript.read(cx).veils.contains_key(&body));
-                cx.set_reduce_motion(false);
-                render_rows(&transcript, window, cx);
-                let veil = transcript.read(cx).veils[&body].clone();
-                assert!(
-                    veil.borrow_mut()
-                        .advance(0, "uno", Instant::now())
-                        .is_empty(),
-                    "text painted under reduced motion must not dissolve in"
-                );
-
-                // A row already fading when motion pauses, then resumes.
-                cx.set_reduce_motion(true);
-                transcript.update(cx, |this, cx| feed(this, streaming("uno dos"), cx));
-                render_rows(&transcript, window, cx);
-                cx.set_reduce_motion(false);
-                render_rows(&transcript, window, cx);
-                let veil = transcript.read(cx).veils[&body].clone();
-                assert!(
-                    veil.borrow_mut()
-                        .advance(0, "uno dos", Instant::now())
-                        .is_empty(),
-                    "text streamed while paused is already on screen"
-                );
-                let spans = veil.borrow_mut().advance(0, "uno dos tres", Instant::now());
-                assert_eq!(spans.len(), 1);
-                assert_eq!(spans[0].0, "uno dos".len().."uno dos tres".len());
-            });
-        }
-
-        #[test]
-        fn replay_growth_snaps_only_when_following_the_tail() {
-            with_window(|transcript, window, cx| {
-                let entries: Vec<_> = (0..30).map(|ix| prompt(&format!("prompt-{ix}"))).collect();
-                transcript.update(cx, |this, cx| feed(this, entries.clone(), cx));
-                draw(window, cx);
-                let mut updated = entries;
-                for pinned in [false, true] {
-                    transcript.update(cx, |this, cx| {
-                        this.pinned = pinned;
-                        this.list.scroll_to(ListOffset {
-                            item_ix: 5,
-                            offset_in_item: px(12.0),
-                        });
-                        this.spring_kick = true;
-                        updated.push(prompt(&format!("history-{}", updated.len())));
-                        this.state.update(cx, |state, cx| {
-                            let frame = zuse_doc::diff_transcript(&state.transcript, &updated);
-                            state
-                                .receive_transcript_update(
-                                    zuse_doc::TranscriptUpdate {
-                                        frame,
-                                        context_usage: None,
-                                        replay_baseline: Some(
-                                            zuse_doc::TranscriptBaseline::capture(&updated),
-                                        ),
-                                    },
-                                    cx,
-                                )
-                                .unwrap();
-                        });
-                        this.sync(cx);
-                        if !pinned {
-                            let offset = this.list.logical_scroll_top();
-                            assert_eq!(offset.item_ix, 5);
-                            assert_eq!(offset.offset_in_item, px(12.0));
-                        } else {
-                            assert!(!this.spring_kick, "history must not start a scroll chase");
-                        }
-                    });
-                    draw(window, cx);
-                    if pinned {
-                        assert!(transcript.read(cx).distance_from_bottom() <= 0.5);
-                    }
-                }
-            });
-        }
-
-        // These exercise frame-by-frame geometry, including the first paint
-        // after a row append. Eventual settling alone misses visible jumps.
-        #[test]
-        fn runway_short_chat_glides_from_its_bottom_aligned_position() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
-                    this.list.reset(1);
-                    this.rail_enabled = false;
-                    cx.notify();
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx);
-                let mut previous = transcript.read(cx).list.bounds_for_item(0).unwrap().top();
-                assert!(previous > px(400.0));
-                for _ in 0..80 {
-                    transcript.update(cx, |this, cx| {
-                        this.own_turn_last_tick = Some(Instant::now() - Duration::from_millis(17));
-                        this.step_own_turn(cx);
-                    });
-                    draw(window, cx);
-                    let top = transcript.read(cx).list.bounds_for_item(0).unwrap().top();
-                    assert!(top <= previous + px(0.5), "glide reversed");
-                    assert!(
-                        previous - top < px(150.0),
-                        "glide jumped: {previous:?} -> {top:?}"
-                    );
-                    previous = top;
-                }
-                assert!(previous.abs() < px(1.0));
-            });
-        }
-
-        /// A new chat's first message is already at the top in the launch
-        /// view: the conversation holds it there from its first step instead
-        /// of gliding up from the bottom-aligned position.
-        #[test]
-        fn first_send_holds_the_prompt_at_the_top_without_a_glide() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
-                    this.list.reset(1);
-                    this.rail_enabled = false;
-                    cx.notify();
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_first_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| this.step_own_turn(cx));
-                draw(window, cx);
-                let top = transcript.read(cx).list.bounds_for_item(0).unwrap().top();
-                assert!(top.abs() < px(1.0), "held at the top at once, got {top:?}");
-                for _ in 0..5 {
-                    transcript.update(cx, |this, cx| this.step_own_turn(cx));
-                    draw(window, cx);
-                    let next = transcript.read(cx).list.bounds_for_item(0).unwrap().top();
-                    assert!(next.abs() < px(1.0), "stays put, got {next:?}");
-                }
-            });
-        }
-
-        fn append_runway_rows(this: &mut Transcript, count: usize, cx: &mut Context<Transcript>) {
-            let old_last = this.rows.len() - 1;
-            let mut rows = this.rows.clone();
-            for ix in 0..count {
-                rows.push(viewport_row(&format!("reply-{}", old_last + ix), "reply"));
-            }
-            // Isolate the row-splice layout boundary; the streaming tests
-            // below exercise the real row builder and sync as well.
-            this.list.splice(this.rows.len()..this.rows.len(), count);
-            this.rows = rows;
-            this.list.remeasure_items(old_last..old_last + 1);
-            this.remeasure_last_row();
-            this.own_turn_kick = true;
-            cx.notify();
-        }
-
-        #[test]
-        fn runway_append_consumes_space_before_the_first_paint() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
-                    this.list.reset(1);
-                    this.rail_enabled = false;
-                    this.on_own_send("chat".into(), "prompt".into(), cx);
-                    this.list.scroll_to(ListOffset::default());
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| this.step_own_turn(cx));
-                draw(window, cx);
-                let before = transcript.read(cx).list.max_offset_for_scrollbar().y;
-                transcript.update(cx, |this, cx| append_runway_rows(this, 3, cx));
-                draw(window, cx);
-                let after = transcript.read(cx).list.max_offset_for_scrollbar().y;
-                assert!(
-                    (after - before).abs() <= px(1.0),
-                    "append exposed blank scroll space: {before:?} -> {after:?}"
-                );
-            });
-        }
-
-        fn feed(
-            this: &mut Transcript,
-            entries: Vec<SessionMessageEntry>,
-            cx: &mut Context<Transcript>,
-        ) {
-            this.state.update(cx, |state, _| {
-                state.selected_chat = Some("chat".into());
-                state.transcript_replayed = true;
-                state.transcript = entries;
-                state.transcript_revision += 1;
-            });
-            this.sync(cx);
-        }
-
-        fn prompt(id: &str) -> SessionMessageEntry {
-            let mut entry = assistant(
-                id,
-                MessageStatus::Complete,
-                vec![text_part("text", "Please explain this.")],
-            );
-            entry.role = MessageRole::User;
-            entry
-        }
-
-        fn tick(
-            transcript: &Entity<Transcript>,
-            window: gpui::WindowHandle<CachedTranscript>,
-            cx: &mut gpui::App,
-        ) {
-            transcript.update(cx, |this, cx| {
-                this.own_turn_last_tick = Some(Instant::now() - Duration::from_millis(17));
-                this.spring_last_tick = Some(Instant::now() - Duration::from_millis(17));
-                if this.own_turn.is_some() {
-                    this.step_own_turn(cx);
-                }
-                if this.pinned {
-                    this.step_spring(cx);
-                }
-            });
-            draw(window, cx);
-        }
-
-        fn wheel(window: gpui::WindowHandle<CachedTranscript>, delta: f32, cx: &mut gpui::App) {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.dispatch_event(
-                    gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-                        position: gpui::point(px(500.0), px(400.0)),
-                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(delta))),
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-        }
-
-        #[test]
-        fn selecting_live_tail_keeps_anchor_visible_during_a_stream_burst() {
-            with_window(|transcript, window, cx| {
-                let text = (0..40)
-                    .map(|i| format!("Paragraph {i} has selectable response text.\n\n"))
-                    .collect::<String>();
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        vec![assistant(
-                            "reply",
-                            MessageStatus::Streaming,
-                            vec![text_part("text", &text)],
-                        )],
-                        cx,
-                    );
-                    this.rail_enabled = false;
-                });
-                draw(window, cx);
-                let bounds = render::selection_test_bounds("reply#text.39:39");
-                let start = bounds.origin + gpui::point(px(1.0), px(8.0));
-                cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                            button: MouseButton::Left,
-                            position: start,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                })
-                .unwrap();
-                assert!(crate::markdown::selection::is_dragging());
-                assert!(
-                    !transcript.read(cx).pinned,
-                    "text mouse-down must release following"
-                );
-                assert!(
-                    !transcript.read(cx).is_glued(),
-                    "selection must materialize the viewport"
-                );
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        vec![assistant(
-                            "reply",
-                            MessageStatus::Streaming,
-                            vec![text_part("text", &(text.clone() + &text))],
-                        )],
-                        cx,
-                    );
-                });
-                draw(window, cx);
-                cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: start + gpui::point(px(90.0), px(0.0)),
-                            pressed_button: Some(MouseButton::Left),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                })
-                .unwrap();
-                assert!(
-                    crate::markdown::selection::selected_text().is_some(),
-                    "streaming must not virtualize the drag anchor before the first move"
-                );
-                crate::markdown::selection::end_active_drag();
-                crate::markdown::selection::clear_if_owner("reply#text.39:39");
-            });
-        }
-
-        #[test]
-        fn active_reply_text_selection_survives_streaming_and_completion() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    feed(this, vec![prompt("prompt")], cx);
-                    this.rail_enabled = false;
-                    this.state.update(cx, |state, _| {
-                        state.sessions.push(zuse_protocol::Session {
-                            last_completed_turn_automatic: false,
-                            last_completed_turn_at: None,
-                            last_urgent_at: None,
-                            last_completed_turn: None,
-                            running_subagents: 0,
-                            awaiting_input: None,
-                            background_tasks: Vec::new(),
-                            notice: None,
-                            chat_id: "chat".into(),
-                            device_id: "test".into(),
-                            status: zuse_protocol::SessionStatus::Working,
-                            started_at: Some(chrono::Utc::now()),
-                            updated_at: chrono::Utc::now(),
-                        })
-                    });
-                    this.on_own_send("chat".into(), "prompt".into(), cx);
-                });
-                let entries = |status, text: &str| {
-                    vec![
-                        prompt("prompt"),
-                        assistant("reply", status, vec![text_part("text", text)]),
-                    ]
-                };
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        entries(MessageStatus::Streaming, "Selectable response text."),
-                        cx,
-                    )
-                });
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                let bounds = render::selection_test_bounds("reply#text.0:0");
-                let start = bounds.origin + gpui::point(px(1.0), px(8.0));
-                let end = start + gpui::point(px(90.0), px(0.0));
-                cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                            button: MouseButton::Left,
-                            position: start,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                })
-                .unwrap();
-                assert!(crate::markdown::selection::is_dragging());
-                draw(window, cx);
-                cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: end,
-                            pressed_button: Some(MouseButton::Left),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                })
-                .unwrap();
-                let selected =
-                    crate::markdown::selection::selected_text().expect("active text must select");
-                assert!(!selected.is_empty());
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        entries(
-                            MessageStatus::Streaming,
-                            "Selectable response text. More output.",
-                        ),
-                        cx,
-                    )
-                });
-                draw(window, cx);
-                assert_eq!(
-                    crate::markdown::selection::selected_text(),
-                    Some(selected.clone())
-                );
-                cx.update_window(window.into(), |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                            button: MouseButton::Left,
-                            position: end,
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                })
-                .unwrap();
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        entries(
-                            MessageStatus::Complete,
-                            "Selectable response text. More output.",
-                        ),
-                        cx,
-                    )
-                });
-                draw(window, cx);
-                assert_eq!(crate::markdown::selection::selected_text(), Some(selected));
-                crate::markdown::selection::clear_if_owner("reply#text.0:0");
-            });
-        }
-
-        #[test]
-        fn runway_first_echo_starts_a_glide_in_an_empty_chat() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    feed(this, vec![], cx);
-                    this.rail_enabled = false;
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx); // notification before the optimistic echo
-                transcript.update(cx, |this, cx| feed(this, vec![prompt("prompt")], cx));
-                draw(window, cx);
-                let mut previous = transcript.read(cx).list.bounds_for_item(0).unwrap().top();
-                assert!(
-                    previous > px(400.0),
-                    "first echo skipped its glide: {previous:?}"
-                );
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                    let top = transcript.read(cx).list.bounds_for_item(0).unwrap().top();
-                    assert!(top <= previous + px(0.5));
-                    assert!(previous - top < px(150.0));
-                    previous = top;
-                }
-                assert!(previous.abs() <= px(1.0));
-            });
-        }
-
-        #[test]
-        fn runway_real_stream_consumes_reservation_then_follows_until_completion() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    feed(this, vec![prompt("prompt")], cx);
-                    this.rail_enabled = false;
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx);
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                let mut text = String::new();
-                let mut handed_off = false;
-                for chunk in 0..30 {
-                    text.push_str(&format!("\n\nSection {chunk}. A paragraph to explain the result.\n\n```text\ncontent {chunk}\n```\n"));
-                    transcript.update(cx, |this, cx| {
-                        feed(
-                            this,
-                            vec![
-                                prompt("prompt"),
-                                assistant(
-                                    "reply",
-                                    MessageStatus::Streaming,
-                                    vec![text_part("text", &text)],
-                                ),
-                            ],
-                            cx,
-                        )
-                    });
-                    draw(window, cx); // assert the first paint, before correction
-                    let this = transcript.read(cx);
-                    if this.own_turn.is_some() && !this.list.tail_reservation_filled() {
-                        assert!(
-                            this.list.max_offset_for_scrollbar().y <= px(2.5),
-                            "provisional blank space after chunk {chunk}"
-                        );
-                    }
-                    for _ in 0..50 {
-                        tick(&transcript, window, cx);
-                    }
-                    let this = transcript.read(cx);
-                    if this.own_turn.is_none() {
-                        handed_off = true;
-                        assert!(this.pinned, "overflow lost automatic following");
-                        assert!(
-                            this.distance_from_bottom() <= 1.0,
-                            "stream stopped following at chunk {chunk}"
-                        );
-                    }
-                }
-                assert!(handed_off, "long output never retired the runway");
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        vec![
-                            prompt("prompt"),
-                            assistant(
-                                "reply",
-                                MessageStatus::Complete,
-                                vec![text_part("text", &text)],
-                            ),
-                        ],
-                        cx,
-                    )
-                });
-                draw(window, cx);
-                for _ in 0..50 {
-                    tick(&transcript, window, cx);
-                }
-                assert!(transcript.read(cx).distance_from_bottom() <= 1.0);
-            });
-        }
-
-        #[test]
-        fn runway_wheel_down_cannot_enter_a_temporary_gap_or_reverse() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
-                    this.list.reset(1);
-                    this.rail_enabled = false;
-                    this.on_own_send("chat".into(), "prompt".into(), cx);
-                    this.list.scroll_to(ListOffset::default());
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| append_runway_rows(this, 3, cx));
-                draw(window, cx);
-                let mut previous = px(0.0);
-                for _ in 0..20 {
-                    wheel(window, -60.0, cx);
-                    assert!(
-                        !transcript.read(cx).own_turn.as_ref().unwrap().held,
-                        "real wheel event must release the hold"
-                    );
-                    tick(&transcript, window, cx);
-                    let this = transcript.read(cx);
-                    let top = this
-                        .list
-                        .bounds_for_item(0)
-                        .map(|bounds| bounds.top())
-                        .unwrap_or_else(|| {
-                            // A genuine bottom pin uses GPUI's end sentinel, for
-                            // which bounds_for_item intentionally returns None.
-                            this.list.viewport_bounds().top()
-                                + this.list.offset_for_item(0)
-                                + this.list.scroll_px_offset_for_scrollbar().y
-                        });
-                    assert!(top >= px(-2.5), "wheel entered a blank runway: {top:?}");
-                    assert!(
-                        top <= previous + px(0.5),
-                        "downward wheel reversed: {previous:?} -> {top:?}"
-                    );
-                    previous = top;
-                }
-            });
-        }
-
-        #[test]
-        fn runway_background_burst_and_downward_input_reach_the_new_tail() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    feed(this, vec![prompt("prompt")], cx);
-                    this.rail_enabled = false;
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx);
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                // Apply many commits with no layouts or animation frames,
-                // just as when the native window has stopped requesting them.
-                let mut text = String::new();
-                for chunk in 0..40 {
-                    text.push_str(&format!(
-                        "\n\nSection {chunk}\n\n```text\nresult {chunk}\n```\n"
-                    ));
-                    transcript.update(cx, |this, cx| {
-                        feed(
-                            this,
-                            vec![
-                                prompt("prompt"),
-                                assistant(
-                                    "reply",
-                                    MessageStatus::Streaming,
-                                    vec![text_part("text", &text)],
-                                ),
-                            ],
-                            cx,
-                        )
-                    });
-                }
-                draw(window, cx);
-                let mut previous = -transcript.read(cx).list.scroll_px_offset_for_scrollbar().y;
-                for _ in 0..100 {
-                    wheel(window, -180.0, cx);
-                    tick(&transcript, window, cx);
-                    let this = transcript.read(cx);
-                    let current = -this.list.scroll_px_offset_for_scrollbar().y;
-                    assert!(
-                        current >= previous - px(1.0),
-                        "refocus wheel snapped backward: {previous:?} -> {current:?}"
-                    );
-                    previous = current;
-                }
-                let this = transcript.read(cx);
-                assert!(this.own_turn.is_none());
-                assert!(
-                    this.distance_from_bottom() <= 1.0,
-                    "downward input never reached new output"
-                );
-                assert!(previous > px(800.0));
-            });
-        }
-
-        #[test]
-        fn runway_second_send_and_steer_keep_the_previous_viewport_until_echo() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    feed(this, vec![prompt("first")], cx);
-                    this.rail_enabled = false;
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "first".into(), cx)
-                });
-                draw(window, cx);
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                let mut entries = vec![prompt("first")];
-                for (ix, status) in [MessageStatus::Complete, MessageStatus::Streaming]
-                    .into_iter()
-                    .enumerate()
-                {
-                    entries.push(assistant(
-                        &format!("reply-{ix}"),
-                        status,
-                        vec![text_part("text", "A short answer.")],
-                    ));
-                    transcript.update(cx, |this, cx| feed(this, entries.clone(), cx));
-                    draw(window, cx);
-                    for _ in 0..10 {
-                        tick(&transcript, window, cx);
-                    }
-                    let before = transcript.read(cx).list.scroll_px_offset_for_scrollbar().y;
-                    let id = format!("next-{ix}");
-                    transcript.update(cx, |this, cx| {
-                        this.on_own_send("chat".into(), id.clone(), cx)
-                    });
-                    draw(window, cx); // the echoed prompt has not landed yet
-                    assert!(
-                        (transcript.read(cx).list.scroll_px_offset_for_scrollbar().y - before)
-                            .abs()
-                            <= px(1.0),
-                        "waiting for echo moved the viewport"
-                    );
-                    entries.push(prompt(&id));
-                    transcript.update(cx, |this, cx| feed(this, entries.clone(), cx));
-                    draw(window, cx);
-                    let anchor = transcript.read(cx).own_turn_anchor_ix().unwrap();
-                    let mut previous = transcript
-                        .read(cx)
-                        .list
-                        .bounds_for_item(anchor)
-                        .unwrap()
-                        .top();
-                    assert!(previous > px(Transcript::own_send_inset(anchor) + 40.0));
-                    for _ in 0..80 {
-                        tick(&transcript, window, cx);
-                        let top = transcript
-                            .read(cx)
-                            .list
-                            .bounds_for_item(anchor)
-                            .unwrap()
-                            .top();
-                        assert!(top <= previous + px(0.5), "repeat send reversed");
-                        assert!(
-                            top >= px(Transcript::own_send_inset(anchor) - 2.5),
-                            "repeat send overshot"
-                        );
-                        assert!(previous - top < px(150.0), "repeat send jumped");
-                        previous = top;
-                    }
-                }
-            });
-        }
-
-        #[test]
-        fn runway_user_scroll_up_stays_released_when_output_overflows() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    let mut entries = vec![prompt("old")];
-                    entries.push(assistant(
-                        "history",
-                        MessageStatus::Complete,
-                        vec![text_part("text", &"History paragraph.\n\n".repeat(80))],
-                    ));
-                    entries.push(prompt("prompt"));
-                    feed(this, entries, cx);
-                    this.rail_enabled = false;
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx);
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                wheel(window, 300.0, cx);
-                draw(window, cx);
-                assert!(!transcript.read(cx).own_turn.as_ref().unwrap().held);
-                let before = transcript.read(cx).list.logical_scroll_top();
-                transcript.update(cx, |this, cx| {
-                    let mut entries = this.state.read(cx).transcript.clone();
-                    entries.push(assistant(
-                        "reply",
-                        MessageStatus::Streaming,
-                        vec![text_part("text", &"Long streamed reply.\n\n".repeat(80))],
-                    ));
-                    feed(this, entries, cx);
-                });
-                draw(window, cx);
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                let this = transcript.read(cx);
-                assert!(!this.pinned, "background growth stole the user's viewport");
-                let after = this.list.logical_scroll_top();
-                assert_eq!(before.item_ix, after.item_ix);
-                assert!((before.offset_in_item - after.offset_in_item).abs() <= px(1.0));
-            });
-        }
-
-        #[test]
-        fn runway_resizes_in_the_same_layout_without_a_provisional_gap() {
-            struct SizedTranscript {
-                transcript: Entity<Transcript>,
-                height: f32,
-            }
-            impl Render for SizedTranscript {
-                fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                    div()
-                        .w_full()
-                        .h(px(self.height))
-                        .child(self.transcript.clone())
-                }
-            }
-            with_window(|transcript, _, cx| {
-                transcript.update(cx, |this, cx| {
-                    this.rows = vec![viewport_row("prompt", "prompt")];
-                    this.list.reset(1);
-                    this.rail_enabled = false;
-                    this.on_own_send("chat".into(), "prompt".into(), cx);
-                    this.list.scroll_to(ListOffset::default());
-                });
-                let window = cx
-                    .open_window(gpui::WindowOptions::default(), |_, cx| {
-                        cx.new(|_| SizedTranscript {
-                            transcript: transcript.clone(),
-                            height: 600.0,
-                        })
-                    })
-                    .unwrap();
-                for height in [600.0, 900.0, 450.0, 800.0] {
-                    window
-                        .update(cx, |root, window, cx| {
-                            root.height = height;
-                            cx.notify();
-                            window.refresh();
-                        })
-                        .unwrap();
-                    cx.update_window(window.into(), |_, window, cx| {
-                        let _ = window.draw(cx);
-                    })
-                    .unwrap();
-                    let this = transcript.read(cx);
-                    assert_eq!(this.list.viewport_bounds().size.height, px(height));
-                    assert!(
-                        (this.list.max_offset_for_scrollbar().y - px(2.0)).abs() <= px(0.5),
-                        "resize exposed blank space"
-                    );
-                    assert!(this.list.bounds_for_item(0).unwrap().top().abs() <= px(0.5));
-                }
-            });
-        }
-
-        #[test]
-        fn runway_direct_jump_to_an_unmeasured_tail_does_not_reserve_unknown_rows() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    this.rows = (0..100)
-                        .map(|ix| viewport_row(&format!("row-{ix}"), &format!("entry-{ix}")))
-                        .collect();
-                    this.list.reset(100);
-                    this.list.scroll_to(ListOffset {
-                        item_ix: 99,
-                        offset_in_item: px(0.0),
-                    });
-                    this.pinned = false;
-                    this.rail_enabled = false;
-                    cx.notify();
-                });
-                draw(window, cx);
-                let natural = transcript.read(cx).list.offset_for_item(100)
-                    - transcript.read(cx).list.offset_for_item(99);
-                transcript.update(cx, |this, cx| {
-                    this.list.reset(100); // discard all prefix height hints
-                    this.on_own_send("chat".into(), "entry-0".into(), cx);
-                    this.release_own_turn_hold();
-                    this.list.scroll_to(ListOffset {
-                        item_ix: 99,
-                        offset_in_item: px(0.0),
-                    });
-                });
-                draw(window, cx);
-                let this = transcript.read(cx);
-                assert_eq!(
-                    this.list.offset_for_item(100) - this.list.offset_for_item(99),
-                    natural,
-                    "unknown prefix rows created a blank tail"
-                );
-                assert!(this.distance_from_bottom() <= 1.0);
-            });
-        }
-
-        #[test]
-        fn runway_wheel_down_at_the_end_keeps_following_when_streaming_overflows() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    feed(this, vec![prompt("prompt")], cx);
-                    this.rail_enabled = false;
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx);
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                wheel(window, -60.0, cx);
-                // Let the real wheel handler's deferred ListState read finish
-                // before delivering more output, as in the native event loop.
-                cx.defer(move |cx| {
-                    assert!(
-                        transcript.read(cx).pinned,
-                        "downward input at the runway end must retain follow intent"
-                    );
-                    let mut text = String::new();
-                    for chunk in 0..20 {
-                        text.push_str(&format!(
-                            "\n\nSection {chunk}\n\n```text\ncontent {chunk}\n```\n"
-                        ));
-                        transcript.update(cx, |this, cx| {
-                            feed(
-                                this,
-                                vec![
-                                    prompt("prompt"),
-                                    assistant(
-                                        "reply",
-                                        MessageStatus::Streaming,
-                                        vec![text_part("text", &text)],
-                                    ),
-                                ],
-                                cx,
-                            )
-                        });
-                        draw(window, cx);
-                        for _ in 0..40 {
-                            tick(&transcript, window, cx);
-                        }
-                    }
-                    let this = transcript.read(cx);
-                    assert!(this.own_turn.is_none());
-                    assert!(this.pinned);
-                    assert!(
-                        this.distance_from_bottom() <= 1.0,
-                        "output stopped following after the runway filled"
-                    );
-                });
-            });
-        }
-
-        #[test]
-        fn runway_down_then_up_before_overflow_preserves_the_user_viewport() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        vec![
-                            prompt("old"),
-                            assistant(
-                                "history",
-                                MessageStatus::Complete,
-                                vec![text_part("text", &"History.\n\n".repeat(80))],
-                            ),
-                            prompt("prompt"),
-                        ],
-                        cx,
-                    );
-                    this.rail_enabled = false;
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx);
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                wheel(window, -60.0, cx);
-                cx.defer(move |cx| {
-                    assert!(transcript.read(cx).pinned);
-                    draw(window, cx);
-                    wheel(window, 300.0, cx);
-                    assert!(
-                        !transcript.read(cx).pinned,
-                        "upward input must cancel the spring synchronously"
-                    );
-                    cx.defer(move |cx| {
-                        assert!(!transcript.read(cx).pinned);
-                        let before = transcript.read(cx).list.logical_scroll_top();
-                        transcript.update(cx, |this, cx| {
-                            let mut entries = this.state.read(cx).transcript.clone();
-                            entries.push(assistant(
-                                "reply",
-                                MessageStatus::Streaming,
-                                vec![text_part("text", &"New output.\n\n".repeat(80))],
-                            ));
-                            feed(this, entries, cx);
-                        });
-                        draw(window, cx);
-                        for _ in 0..80 {
-                            tick(&transcript, window, cx);
-                        }
-                        let this = transcript.read(cx);
-                        assert!(!this.pinned);
-                        let after = this.list.logical_scroll_top();
-                        assert_eq!(before.item_ix, after.item_ix);
-                        assert!((before.offset_in_item - after.offset_in_item).abs() <= px(1.0));
-                    });
-                });
-            });
-        }
-
-        #[test]
-        fn runway_absorbs_tail_shrinkage_in_the_same_layout() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    let mut row = viewport_row("prompt", "prompt");
-                    row.kind = RowKind::ErrorChip {
-                        message: "line\n".repeat(12).into(),
-                    };
-                    this.rows = vec![row];
-                    this.list.reset(1);
-                    this.pinned = false;
-                    this.rail_enabled = false;
-                    cx.notify();
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.list.scroll_to(ListOffset {
-                        item_ix: 0,
-                        offset_in_item: px(0.0),
-                    });
-                    this.step_own_turn(cx);
-                });
-                draw(window, cx);
-                let before = transcript.read(cx).list.bounds_for_item(0).unwrap();
-                transcript.update(cx, |this, cx| {
-                    // Simulate completion removing content from the last row.
-                    this.rows[0].kind = RowKind::ErrorChip {
-                        message: "done".into(),
-                    };
-                    this.list.remeasure_items(0..1);
-                    cx.notify();
-                });
-                // No controller tick between the change and this paint.
-                draw(window, cx);
-                let after = transcript.read(cx).list.bounds_for_item(0).unwrap();
-                assert_eq!(
-                    before.top(),
-                    after.top(),
-                    "completion must not move the prompt"
-                );
-                assert_eq!(
-                    before.size.height, after.size.height,
-                    "the runway absorbs the shrink"
-                );
-                transcript.update(cx, |this, cx| {
-                    this.rows[0].kind = RowKind::ErrorChip {
-                        message: "line\n".repeat(100).into(),
-                    };
-                    this.list.remeasure_items(0..1);
-                    cx.notify();
-                });
-                draw(window, cx);
-                let overflow_height = transcript
-                    .read(cx)
-                    .list
-                    .bounds_for_item(0)
-                    .unwrap()
-                    .size
-                    .height;
-                transcript.update(cx, |this, cx| {
-                    this.step_own_turn(cx);
-                    assert!(
-                        this.own_turn.is_none(),
-                        "overflow must retire the reservation"
-                    );
-                    assert!(this.pinned, "a held turn hands off to tail-follow");
-                });
-                draw(window, cx);
-                assert_eq!(
-                    transcript
-                        .read(cx)
-                        .list
-                        .bounds_for_item(0)
-                        .unwrap()
-                        .size
-                        .height,
-                    overflow_height,
-                    "retiring the minimum must be height-neutral"
-                );
-            });
-        }
-
-        /// Run the next queued diagram synchronously, as the worker would.
-        fn render_next_diagram(transcript: &Entity<Transcript>, cx: &mut gpui::App) -> bool {
-            transcript.update(cx, |this, cx| {
-                let Some(code) = this.diagrams.borrow_mut().next_job() else {
-                    return false;
-                };
-                let palette = crate::markdown::mermaid::Palette::from_theme(Theme::of(cx));
-                let result = crate::markdown::mermaid::render(&code, &palette).and_then(|svg| {
-                    crate::image_media::decode_image("image/svg+xml", svg.into_bytes())
-                });
-                assert!(result.is_ok(), "fixture diagram must render");
-                this.finish_diagram(code, crate::theme::style_generation(), result, cx);
-                true
-            })
-        }
-
-        const MERMAID_FENCE: &str =
-            "```mermaid\nflowchart TD\n    A[Request] --> B[Plan]\n    B --> C[Done]\n```\n";
-
-        #[test]
-        fn mermaid_streaming_tail_keeps_source_until_the_reply_moves_past_it() {
-            with_window(|transcript, window, cx| {
-                let reply = |status, text: String| {
-                    vec![
-                        prompt("prompt"),
-                        assistant("reply", status, vec![text_part("text", &text)]),
-                    ]
-                };
-                let mut text = String::from("Intro.\n\n");
-                // Token-sized commits through the open fence, then the closed
-                // fence while it is still the reply's tail.
-                for token in MERMAID_FENCE.split_inclusive([' ', '\n']) {
-                    text.push_str(token);
-                    transcript.update(cx, |this, cx| {
-                        this.rail_enabled = false;
-                        feed(this, reply(MessageStatus::Streaming, text.clone()), cx)
-                    });
-                    tick(&transcript, window, cx);
-                    let this = transcript.read(cx);
-                    assert!(
-                        this.diagram_worker.is_none(),
-                        "a streaming tail fence must not start a render"
-                    );
-                    assert!(this.diagrams.borrow_mut().next_job().is_none());
-                }
-                // Enough reply after the fence that the viewport can anchor on
-                // it without clamping back to the end.
-                text.push_str(&format!(
-                    "\nAfter the diagram. {}",
-                    "More detail. ".repeat(300)
-                ));
-                transcript.update(cx, |this, cx| {
-                    feed(this, reply(MessageStatus::Streaming, text.clone()), cx)
-                });
-                draw(window, cx);
-                assert!(
-                    transcript.read(cx).diagram_worker.is_some(),
-                    "a fence followed by more reply renders"
-                );
-                // A pinned end is glued, where rows report no bounds; read
-                // them with the viewport anchored at the diagram row instead.
-                transcript.update(cx, |this, cx| {
-                    this.pinned = false;
-                    let ix = this
-                        .rows
-                        .iter()
-                        .position(|row| row.id.as_ref() == "reply#text.1")
-                        .unwrap();
-                    this.list.scroll_to(ListOffset {
-                        item_ix: ix,
-                        offset_in_item: px(0.0),
-                    });
-                    cx.notify();
-                });
-                draw(window, cx);
-                let fence_height = |cx: &gpui::App| {
-                    let this = transcript.read(cx);
-                    let ix = this
-                        .rows
-                        .iter()
-                        .position(|row| row.id.as_ref() == "reply#text.1")
-                        .unwrap();
-                    this.list.bounds_for_item(ix).unwrap().size.height
-                };
-                let source_height = fence_height(cx);
-                assert!(render_next_diagram(&transcript, cx));
-                assert!(
-                    !render_next_diagram(&transcript, cx),
-                    "one request per source"
-                );
-                draw(window, cx);
-                assert_ne!(
-                    fence_height(cx),
-                    source_height,
-                    "the diagram replaced its source"
-                );
-                let frame: SharedString = "reply#text.1-mermaid-1".into();
-                transcript.update(cx, |this, cx| {
-                    assert_eq!(this.diagrams.borrow().ready_count(), 1);
-                    this.diagrams.borrow_mut().toggle_source(&frame);
-                    this.diagram_layout_changed(&["reply#text.1".into()], cx);
-                });
-                draw(window, cx);
-                assert_eq!(
-                    fence_height(cx),
-                    source_height,
-                    "the toggle restores the source"
-                );
-                // Completion keeps row identity, the rendered diagram and
-                // the reader's source toggle; nothing renders again.
-                transcript.update(cx, |this, cx| {
-                    feed(this, reply(MessageStatus::Complete, text.clone()), cx)
-                });
-                draw(window, cx);
-                let this = transcript.read(cx);
-                assert!(this.diagrams.borrow().source_visible(&frame));
-                assert!(this.diagrams.borrow_mut().next_job().is_none());
-            });
-        }
-
-        #[test]
-        fn mermaid_diagram_swap_keeps_a_pinned_stream_at_the_bottom() {
-            with_window(|transcript, window, cx| {
-                let intro = "A paragraph that explains the result in detail. ".repeat(12);
-                let reply = |status, tail: &str| {
-                    let mut text = String::new();
-                    for section in 0..8 {
-                        text.push_str(&format!("Section {section}. {intro}\n\n"));
-                    }
-                    text.push_str(MERMAID_FENCE);
-                    text.push_str(tail);
-                    vec![
-                        prompt("prompt"),
-                        assistant("reply", status, vec![text_part("text", &text)]),
-                    ]
-                };
-                transcript.update(cx, |this, cx| {
-                    this.rail_enabled = false;
-                    feed(
-                        this,
-                        reply(MessageStatus::Streaming, "\nAfter the diagram."),
-                        cx,
-                    )
-                });
-                for _ in 0..50 {
-                    tick(&transcript, window, cx);
-                }
-                let this = transcript.read(cx);
-                assert!(this.pinned);
-                assert!(
-                    this.list.max_offset_for_scrollbar().y > px(100.0),
-                    "must overflow"
-                );
-                assert!(this.distance_from_bottom() <= 1.0);
-                assert!(render_next_diagram(&transcript, cx));
-                for _ in 0..50 {
-                    tick(&transcript, window, cx);
-                }
-                let this = transcript.read(cx);
-                assert!(this.pinned, "a diagram swap is not user input");
-                assert!(this.distance_from_bottom() <= 1.0, "pin follows the swap");
-                // More streaming after the swap keeps following.
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        reply(
-                            MessageStatus::Streaming,
-                            &format!("\nAfter the diagram.\n\n{intro}\n\n{intro}"),
-                        ),
-                        cx,
-                    )
-                });
-                for _ in 0..50 {
-                    tick(&transcript, window, cx);
-                }
-                let this = transcript.read(cx);
-                assert!(this.pinned);
-                assert!(this.distance_from_bottom() <= 1.0);
-                assert!(this.diagrams.borrow_mut().next_job().is_none());
-            });
-        }
-
-        #[test]
-        fn mermaid_completion_renders_the_tail_without_moving_the_runway_prompt() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    feed(this, vec![prompt("prompt")], cx);
-                    this.rail_enabled = false;
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "prompt".into(), cx)
-                });
-                draw(window, cx);
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                let reply = |status| {
-                    vec![
-                        prompt("prompt"),
-                        assistant(
-                            "reply",
-                            status,
-                            vec![text_part(
-                                "text",
-                                &format!("Here it is:\n\n{MERMAID_FENCE}"),
-                            )],
-                        ),
-                    ]
-                };
-                transcript.update(cx, |this, cx| {
-                    feed(this, reply(MessageStatus::Streaming), cx)
-                });
-                for _ in 0..50 {
-                    tick(&transcript, window, cx);
-                }
-                assert!(transcript.read(cx).diagram_worker.is_none());
-                transcript.update(cx, |this, cx| {
-                    feed(this, reply(MessageStatus::Complete), cx)
-                });
-                for _ in 0..50 {
-                    tick(&transcript, window, cx);
-                }
-                let prompt_top = |cx: &gpui::App| {
-                    let this = transcript.read(cx);
-                    assert!(this.own_turn.is_some(), "a short reply keeps its runway");
-                    this.list.bounds_for_item(0).unwrap().top()
-                };
-                let before = prompt_top(cx);
-                assert!(render_next_diagram(&transcript, cx));
-                // No controller tick between the swap and this paint.
-                draw(window, cx);
-                assert_eq!(prompt_top(cx), before, "the diagram swap moved the prompt");
-                let this = transcript.read(cx);
-                assert!(
-                    this.list.max_offset_for_scrollbar().y <= px(2.5),
-                    "the swap opened blank space below the runway"
-                );
-                for _ in 0..50 {
-                    tick(&transcript, window, cx);
-                }
-                assert_eq!(prompt_top(cx), before);
-
-                // The lightbox frames an enlarged raster by the diagram's
-                // natural size and releases it on close.
-                let media = transcript
-                    .read(cx)
-                    .diagrams
-                    .borrow()
-                    .ready_media()
-                    .expect("rendered diagram");
-                cx.update_window(window.into(), |_, window, cx| {
-                    transcript.update(cx, |this, cx| {
-                        this.open_diagram_preview(media.clone(), window, cx)
-                    });
-                })
-                .unwrap();
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    assert!(this.attachment_preview.is_some());
-                    assert!(this.diagram_zoom.is_some());
-                    this.close_diagram_zoom(cx);
-                    assert!(this.attachment_preview.is_none());
-                    assert!(this.diagram_zoom.is_none());
-                });
-                draw(window, cx);
-            });
-        }
-
-        #[test]
-        fn send_glide_never_crosses_the_prompt_during_remeasurement() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    this.rows = (0..12)
-                        .map(|ix| viewport_row(&format!("row-{ix}"), &format!("entry-{ix}")))
-                        .collect();
-                    this.list.reset(this.rows.len());
-                    this.rail_enabled = false;
-                    cx.notify();
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    this.on_own_send("chat".into(), "entry-11".into(), cx)
-                });
-                draw(window, cx);
-                let start_top = transcript.read(cx).list.bounds_for_item(11).unwrap().top();
-                assert!(
-                    start_top > px(Transcript::own_send_inset(11) + 100.0),
-                    "installing the runway must preserve the start of the glide"
-                );
-                let mut previous_top = start_top;
-                for _ in 0..90 {
-                    draw(window, cx);
-                    transcript.update(cx, |this, cx| {
-                        // Pending-echo changes can invalidate the prompt before
-                        // the queued glide runs. Exercise that exact ordering.
-                        this.remeasure_last_row();
-                        this.own_turn_last_tick = Some(Instant::now() - Duration::from_millis(17));
-                        this.step_own_turn(cx);
-                    });
-                    draw(window, cx);
-                    let this = transcript.read(cx);
-                    let bounds = this.list.bounds_for_item(11).unwrap();
-                    assert!(
-                        bounds.top() <= previous_top + px(0.5),
-                        "the glide must not reverse"
-                    );
-                    previous_top = bounds.top();
-                    let target =
-                        this.list.viewport_bounds().top() + px(Transcript::own_send_inset(11));
-                    assert!(
-                        bounds.top() >= target - px(0.5),
-                        "send overshot: {:?} < {:?}",
-                        bounds.top(),
-                        target
-                    );
-                }
-                let this = transcript.read(cx);
-                let bounds = this.list.bounds_for_item(11).unwrap();
-                assert!(
-                    (f32::from(bounds.top() - this.list.viewport_bounds().top())
-                        - Transcript::own_send_inset(11))
-                    .abs()
-                        <= 1.0
-                );
-            });
-        }
-
-        #[test]
-        fn background_overflow_retires_hold_before_the_tail_is_measured() {
-            with_window(|transcript, window, cx| {
-                transcript.update(cx, |this, cx| {
-                    this.rows = (0..100)
-                        .map(|ix| viewport_row(&format!("row-{ix}"), &format!("entry-{ix}")))
-                        .collect();
-                    this.list.reset(this.rows.len());
-                    this.list.scroll_to(ListOffset {
-                        item_ix: 0,
-                        offset_in_item: px(0.0),
-                    });
-                    this.pinned = false;
-                    this.rail_enabled = false;
-                    this.own_turn = Some(OwnTurnAnchor {
-                        chat_id: "chat".into(),
-                        message_id: "entry-0".into(),
-                        held: true,
-                        positioned: true,
-                        seen_prompt: true,
-                    });
-                    cx.notify();
-                });
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    assert!(
-                        this.list.bounds_for_item(99).is_none(),
-                        "tail must remain virtualized"
-                    );
-                    this.step_own_turn(cx);
-                    assert!(
-                        this.own_turn.is_none(),
-                        "a filled hold cannot wait on off-screen bounds"
-                    );
-                    assert!(this.pinned);
-                });
-            });
-        }
-
-        #[test]
-        fn wheel_down_releases_stale_hold_before_a_background_frame_can_run() {
-            with_transcript(|this, cx| {
-                this.rows = vec![
-                    viewport_row("prompt", "prompt"),
-                    viewport_row("reply", "reply"),
-                ];
-                this.list.reset(2);
-                this.own_turn = Some(OwnTurnAnchor {
-                    chat_id: "chat".into(),
-                    message_id: "prompt".into(),
-                    held: true,
-                    positioned: true,
-                    seen_prompt: true,
-                });
-                this.own_turn_scheduled = true;
-                // A downward scroll into output received while no layout/frame
-                // callbacks were running. No preceding upward gesture.
-                this.list.scroll_to(ListOffset {
-                    item_ix: 1,
-                    offset_in_item: px(20.0),
-                });
-                this.handle_scroll(
-                    &ListScrollEvent {
-                        visible_range: 1..2,
-                        count: 2,
-                        is_scrolled: true,
-                        is_following_tail: false,
-                    },
-                    cx,
-                );
-                assert!(
-                    !this.own_turn.as_ref().unwrap().held,
-                    "input must cancel the queued hold synchronously"
-                );
-                let entity = cx.entity();
-                cx.defer(move |cx| {
-                    let this = entity.read(cx);
-                    assert!(!this.own_turn.as_ref().unwrap().held);
-                    assert_eq!(this.list.logical_scroll_top().item_ix, 1);
-                    assert_eq!(this.list.logical_scroll_top().offset_in_item, px(20.0));
-                });
-            });
-        }
-
-        #[test]
-        fn expanding_streaming_prompt_does_not_retire_its_runway() {
-            with_window(|transcript, window, cx| {
-                let mut user = prompt("prompt");
-                user.parts = vec![text_part("text", &"A long prompt line.\n".repeat(80))];
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        vec![
-                            user.clone(),
-                            assistant(
-                                "reply",
-                                MessageStatus::Streaming,
-                                vec![text_part("text", "A short live reply.")],
-                            ),
-                        ],
-                        cx,
-                    );
-                    this.rail_enabled = false;
-                    this.on_own_send("chat".into(), "prompt".into(), cx);
-                });
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                let before = transcript.read(cx).list.max_offset_for_scrollbar();
-                let toggle = |this: &mut Transcript, cx: &mut Context<Transcript>| {
-                    let full_h = this.user_heights["prompt"].get();
-                    this.toggle_user_fold(
-                        "prompt".into(),
-                        0,
-                        USER_LINE_HEIGHT * (USER_COLLAPSED_LINES + 1) as f32,
-                        full_h,
-                        true,
-                    );
-                    this.user_folds.get_mut("prompt").unwrap().toggled_at =
-                        Some(Instant::now() - Duration::from_secs(5));
-                    cx.notify();
-                };
-                transcript.update(cx, toggle);
-                draw(window, cx);
-                tick(&transcript, window, cx);
-                assert!(
-                    transcript.read(cx).own_turn.is_some(),
-                    "Show more must not consume the runway as assistant output"
-                );
-                transcript.update(cx, toggle);
-                draw(window, cx);
-                tick(&transcript, window, cx);
-                assert!(transcript.read(cx).own_turn.is_some());
-                assert!(
-                    (transcript.read(cx).list.max_offset_for_scrollbar().y - before.y).abs()
-                        <= px(1.0),
-                    "Show less must restore the original reservation"
-                );
-                transcript.update(cx, toggle);
-                draw(window, cx);
-                transcript.update(cx, |this, cx| {
-                    feed(
-                        this,
-                        vec![
-                            user,
-                            assistant(
-                                "reply",
-                                MessageStatus::Streaming,
-                                vec![text_part("text", &"More assistant output.\n\n".repeat(80))],
-                            ),
-                        ],
-                        cx,
-                    )
-                });
-                transcript.update(cx, |this, cx| this.jump_to_bottom(cx));
-                for _ in 0..80 {
-                    tick(&transcript, window, cx);
-                }
-                assert!(
-                    transcript.read(cx).own_turn.is_none(),
-                    "real output must still retire the reservation while the prompt is expanded"
-                );
-            });
-        }
-
-        #[test]
-        fn folding_releases_sent_turn_hold_without_removing_reservation() {
-            with_transcript(|transcript, _| {
-                for reduced_motion in [false, true] {
-                    for open in [false, true] {
-                        transcript.own_turn = Some(OwnTurnAnchor {
-                            chat_id: "chat".into(),
-                            message_id: "prompt".into(),
-                            held: true,
-                            positioned: true,
-                            seen_prompt: true,
-                        });
-                        transcript.pinned = true;
-                        transcript.spring_kick = true;
-                        transcript.own_turn_last_tick = Some(Instant::now());
-                        transcript
-                            .user_folds
-                            .entry("prompt".into())
-                            .or_default()
-                            .open = Some(open);
-
-                        // No row bounds yet: ownership must transfer even if
-                        // geometry is unavailable during a list remeasurement.
-                        transcript.toggle_user_fold(
-                            "prompt".into(),
-                            0,
-                            110.0,
-                            2200.0,
-                            reduced_motion,
-                        );
-
-                        let turn = transcript.own_turn.as_ref().unwrap();
-                        assert!(
-                            !turn.held,
-                            "an outgrown reservation must not re-engage the pin"
-                        );
-                        assert!(transcript.own_turn_last_tick.is_none());
-                        assert!(!transcript.pinned);
-                        assert!(!transcript.spring_kick);
-                        assert_eq!(transcript.user_folds["prompt"].open, Some(!open));
-                    }
-                }
-            });
-        }
-
-        #[test]
-        fn navigation_cancels_fold_compensation_before_queued_frame() {
-            with_transcript(|transcript, cx| {
-                for navigation in ["wheel", "rail", "bottom", "send"] {
-                    transcript.user_collapse_scroll = Some(UserCollapseScroll {
-                        started_at: Instant::now(),
-                        duration_ms: 850,
-                        height_delta: 2000.0,
-                        row_ix: 0,
-                        initial_top: -1000.0,
-                        target_top: 80.0,
-                    });
-                    transcript.user_collapse_scroll_scheduled = true;
-                    let hold_token = transcript.user_hold_token;
-                    match navigation {
-                        "wheel" => transcript.handle_scroll(
-                            &ListScrollEvent {
-                                visible_range: 0..0,
-                                count: 0,
-                                is_scrolled: true,
-                                is_following_tail: false,
-                            },
-                            cx,
-                        ),
-                        "rail" => transcript.begin_scroll_navigation(),
-                        "bottom" => transcript.jump_to_bottom(cx),
-                        "send" => transcript.on_own_send("chat".into(), "prompt".into(), cx),
-                        _ => unreachable!(),
-                    }
-                    assert!(transcript.user_collapse_scroll.is_none(), "{navigation}");
-                    assert_ne!(
-                        transcript.user_hold_token, hold_token,
-                        "cancel stale long presses"
-                    );
-                    assert!(
-                        transcript.user_collapse_scroll_scheduled,
-                        "keep the queued-frame guard"
-                    );
-
-                    // A frame queued before the input must neither move the
-                    // viewport nor resurrect the canceled compensation.
-                    let offset = transcript.list.logical_scroll_top();
-                    transcript.user_collapse_scroll_scheduled = false;
-                    transcript.step_user_collapse_scroll(cx);
-                    let after = transcript.list.logical_scroll_top();
-                    assert_eq!(after.item_ix, offset.item_ix);
-                    assert_eq!(after.offset_in_item, offset.offset_in_item);
-                    assert!(transcript.user_collapse_scroll.is_none());
-                }
-            });
-        }
-    }
-
-    /// Explicit multiline and long soft-wrapped prompts get a fold affordance;
-    /// short messages stay untouched.
-    #[test]
-    fn long_prompts_collapse_and_short_ones_do_not() {
-        assert!(!user_message_needs_collapse("short message"));
-        assert!(!user_message_needs_collapse("1\n2\n3\n4\n5"));
-        assert!(user_message_needs_collapse("1\n2\n3\n4\n5\n6"));
-        assert!(
-            !user_message_needs_collapse(&"x".repeat(240)),
-            "ordinary two- or three-line prose must not grow a toggle"
-        );
-        assert!(!user_message_needs_collapse(
-            &"x".repeat(USER_COLLAPSE_CHARS)
-        ));
-        assert!(user_message_needs_collapse(
-            &"x".repeat(USER_COLLAPSE_CHARS + 1)
-        ));
-    }
-
-    #[test]
-    fn user_rows_split_attachment_refs_from_text() {
-        let content = crate::attachments::with_attachments(
-            "what color is this?",
-            &["/data/uploads/ab12-red.png".to_string()],
-        );
-        let mut entry = assistant("u2", MessageStatus::Complete, vec![]);
-        entry.role = MessageRole::User;
-        entry.status = None;
-        entry.parts = vec![text_part("t0", &content)];
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        assert_eq!(rows.len(), 1);
-        let RowKind::User {
-            text, attachments, ..
-        } = &rows[0].kind
-        else {
-            panic!("expected a user row");
-        };
-        assert_eq!(text.as_ref(), "what color is this?");
-        assert_eq!(rows[0].copy_text.as_deref(), Some("what color is this?"));
-        assert_eq!(attachments.len(), 1);
-        assert_eq!(attachments[0].path, "/data/uploads/ab12-red.png");
-        assert_eq!(attachments[0].name, "ab12-red.png");
-
-        // Image-only send: no bubble text, refs parsed.
-        let only = crate::attachments::with_attachments("", &["/a/p.png".to_string()]);
-        entry.parts = vec![text_part("t0", &only)];
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::User {
-            text, attachments, ..
-        } = &rows[0].kind
-        else {
-            panic!("expected a user row");
-        };
-        assert_eq!(text.as_ref(), "");
-        assert!(rows[0].copy_text.is_none());
-        assert_eq!(attachments.len(), 1);
-    }
-
-    /// A sent bubble shapes each chip's padding in Geist and its label, like
-    /// the rest of the body, in the interface font.
-    #[test]
-    fn bubble_chip_padding_is_shaped_in_geist() {
-        let raw = format!(
-            "open {} and {} at https://github.com/opcodehq/zuse.",
-            zuse_protocol::attachment_mentions::attachment_mention_link(1, None),
-            zuse_protocol::attachment_mentions::attachment_mention_link(2, Some("notes.md")),
-        );
-        let (text, spans) = crate::composer::sent_mention_display(&raw).expect("chips project");
-        let mut theme = Theme::dark();
-        theme.font_sans = "Geist Mono".into();
-        let runs = user_bubble_runs(&text, &spans, &theme);
-        assert_eq!(runs.iter().map(|run| run.len).sum::<usize>(), text.len());
-        let mut at = 0;
-        let mut pads = Vec::new();
-        for run in &runs {
-            let range = at..at + run.len;
-            at = range.end;
-            if run.font.family.as_ref() == crate::composer::CHIP_PAD_FAMILY {
-                pads.push(range);
-            } else {
-                assert_eq!(run.font.family.as_ref(), "Geist Mono");
-            }
-        }
-        let expected: Vec<_> = spans
-            .iter()
-            .flat_map(|span| crate::composer::chip_pad_ranges(&span.range, span.kind))
-            .filter(|range| !range.is_empty())
-            .collect();
-        assert_eq!(pads, expected);
-    }
-
-    /// Sent attachment references move above the bubble and retain upload status.
-    #[gpui::test]
-    fn sent_attachments_retain_upload_progress_until_their_bytes_land(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use zuse_protocol::attachment_mentions::attachment_mention_link;
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let state = cx.new(|_| AppState::new());
-        state.update(cx, |state, _| {
-            state.apply_transfers(vec![zuse_protocol::TransferProgress {
-                upload_id: "att-1".into(),
-                file_name: "Image 1.png".into(),
-                done: 430,
-                total: 1_000,
-            }])
-        });
-        let transcript = cx.new(|cx| Transcript::new(state, cx));
-        let body = format!(
-            "compare {} with {} and {}",
-            attachment_mention_link(1, None),
-            attachment_mention_link(2, Some("notes.md")),
-            attachment_mention_link(3, Some("done.md")),
-        );
-        let raw = crate::attachments::with_attachments(
-            &body,
-            &[
-                "pending://att-1/Image 1.png".to_string(),
-                "pending://att-2/notes.md".to_string(),
-                "/uploads/ef56ab78-done.md".to_string(),
-            ],
-        );
-        let mut entry = assistant("u5", MessageStatus::Complete, vec![]);
-        entry.role = MessageRole::User;
-        entry.status = None;
-        entry.parts = vec![text_part("t0", &raw)];
-        let rows = rows_for_entry(&entry, true, false, &mut parse);
-        let RowKind::User {
-            mentions,
-            attachments,
-            ..
-        } = &rows[0].kind
-        else {
-            panic!("expected a user row");
-        };
-        assert_eq!(attachments.len(), 3);
-        assert!(mentions.is_empty());
-        transcript.update(cx, |transcript, cx| {
-            assert_eq!(
-                transcript.upload_status("pending://att-1/Image 1.png", cx),
-                (true, Some(43))
-            );
-            assert_eq!(
-                transcript.upload_status("/uploads/ef56ab78-done.md", cx),
-                (false, None)
-            );
-        });
-    }
-
-    /// Every sent attachment renders above the bubble, including references
-    /// that were inserted inline while composing.
-    #[gpui::test]
-    fn sent_pdf_opens_from_cached_bytes_without_an_engine(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let state = cx.new(|_| AppState::new());
-        state.update(cx, |state, _| state.local_device_id = Some("host".into()));
-        let window = cx.add_window(|_, cx| Transcript::new(state, cx));
-        let bytes = Arc::new(crate::composer::file_preview::tests::two_page_pdf());
-        let (png, _) = crate::attachments::render_pdf_page(bytes.clone(), 0, 256.0).unwrap();
-        let thumbnail = crate::attachments::PreviewImage::new(
-            "test.pdf",
-            Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)),
-        );
-        window
-            .update(cx, |this, window, cx| {
-                this.recent_pdf = Some(RecentPdf {
-                    chat_id: None,
-                    device_id: "host".into(),
-                    path: "/uploads/test.pdf".into(),
-                    name: "test.pdf".into(),
-                    bytes,
-                });
-                this.open_sent_pdf("/uploads/test.pdf".into(), thumbnail, window, cx);
-                assert!(this.attachment_preview.is_some());
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .read_with(cx, |this, _| {
-                assert_eq!(this.sent_pdf.as_ref().unwrap().pages, 2);
-                assert!(!this.sent_pdf_opening);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn sent_pdf_navigates_pages_and_ignores_a_closed_preview(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let state = cx.new(|_| AppState::new());
-        let window = cx.add_window(|_, cx| Transcript::new(state, cx));
-        let pdf = Arc::new(crate::composer::file_preview::tests::two_page_pdf());
-        window
-            .update(cx, |this, _, cx| {
-                let (png, pages) =
-                    crate::attachments::render_pdf_page(pdf.clone(), 0, 1600.0).unwrap();
-                let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png));
-                this.attachment_preview =
-                    Some(crate::attachments::PreviewImage::new("test.pdf", image));
-                this.sent_pdf = Some(SentPdfPreview {
-                    name: "test.pdf".into(),
-                    bytes: pdf,
-                    index: 0,
-                    pages,
-                });
-                this.step_sent_pdf(1, cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .read_with(cx, |this, _| {
-                assert_eq!(this.sent_pdf.as_ref().unwrap().index, 1);
-                assert!(this.attachment_preview.is_some());
-            })
-            .unwrap();
-        window
-            .update(cx, |this, _, cx| {
-                this.sent_pdf.as_mut().unwrap().bytes = Arc::new(Vec::new());
-                this.step_sent_pdf(-1, cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .read_with(cx, |this, _| {
-                assert_eq!(this.sent_pdf.as_ref().unwrap().index, 1);
-                assert!(this.attachment_preview.is_some());
-            })
-            .unwrap();
-        window
-            .update(cx, |this, _, cx| {
-                this.step_sent_pdf(-1, cx);
-                this.sent_pdf = None;
-                this.attachment_preview = None;
-                this.sent_pdf_generation = this.sent_pdf_generation.wrapping_add(1);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .read_with(cx, |this, _| assert!(this.attachment_preview.is_none()))
-            .unwrap();
-    }
-
-    #[test]
-    fn sent_attachment_references_move_above_the_message() {
-        use zuse_protocol::attachment_mentions::attachment_mention_link;
-        let body = format!(
-            "compare {} with {} and {}",
-            attachment_mention_link(1, None),
-            attachment_mention_link(2, Some("notes.md")),
-            "[composer.rs](zuse-file:crates/ui/src/composer.rs)",
-        );
-        let raw = crate::attachments::with_attachments(
-            &body,
-            &[
-                "/uploads/ab12cd34-Image_1.png".to_string(),
-                "/uploads/ef56ab78-notes.md".to_string(),
-                "/uploads/0a1b2c3d-Image_3.png".to_string(),
-            ],
-        );
-        let mut entry = assistant("u4", MessageStatus::Complete, vec![]);
-        entry.role = MessageRole::User;
-        entry.status = None;
-        entry.parts = vec![text_part("t0", &raw)];
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::User {
-            text,
-            mentions,
-            attachments,
-            files,
-            ..
-        } = &rows[0].kind
-        else {
-            panic!("expected a user row");
-        };
-        assert!(!text.contains("zuse-") && !text.contains("Attached images"));
-        assert!(mentions.is_empty());
-        assert!(!text.contains("Image 1") && !text.contains("notes.md"));
-        assert_eq!(files.as_slice(), ["crates/ui/src/composer.rs"]);
-        assert_eq!(
-            attachments
-                .iter()
-                .map(|a| a.path.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "/uploads/ab12cd34-Image_1.png",
-                "/uploads/ef56ab78-notes.md",
-                "/uploads/0a1b2c3d-Image_3.png"
-            ]
-        );
-
-        // A files-only send hides the placeholder body.
-        let raw = crate::attachments::with_attachments("", &["/uploads/ef56ab78-notes.md".into()]);
-        entry.parts = vec![text_part("t0", &raw)];
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::User {
-            text, attachments, ..
-        } = &rows[0].kind
-        else {
-            panic!("expected a user row");
-        };
-        assert!(text.is_empty());
-        assert_eq!(attachments.len(), 1);
-    }
-
-    #[test]
-    fn user_rows_project_file_mentions_into_chips() {
-        let raw = "look at [composer.rs](zuse-file:crates/ui/src/composer.rs) please";
-        let mut entry = assistant("u3", MessageStatus::Complete, vec![]);
-        entry.role = MessageRole::User;
-        entry.status = None;
-        entry.parts = vec![text_part("t0", raw)];
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::User {
-            text,
-            mentions,
-            files,
-            ..
-        } = &rows[0].kind
-        else {
-            panic!("expected a user row");
-        };
-        assert!(
-            !text.contains("zuse-file:"),
-            "raw link left visible: {text}"
-        );
-        // The file mention rides above the bubble as a chip, out of the text.
-        assert_eq!(text.as_ref(), "look at please");
-        assert!(mentions.is_empty());
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].as_ref(), "crates/ui/src/composer.rs");
-        assert_eq!(
-            rows[0]
-                .copy_text
-                .as_deref()
-                .map(|copy| copy.contains("composer.rs")),
-            Some(true)
-        );
-
-        entry.parts = vec![text_part("t0", "no mentions here")];
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::User { text, mentions, .. } = &rows[0].kind else {
-            panic!("expected a user row");
-        };
-        assert_eq!(text.as_ref(), "no mentions here");
-        assert!(mentions.is_empty());
-    }
-
-    #[test]
-    fn file_mentions_lift_out_while_other_chips_keep_their_place() {
-        let raw = "[a.rs](zuse-file:src/a.rs) then [docs](zuse-file:docs/) and [b.rs](zuse-file:src/b.rs)";
-        let (display, spans) = crate::composer::sent_mention_display(raw).unwrap();
-        let (text, kept, files) = lift_file_mentions(&display, spans);
-        assert_eq!(
-            files.iter().map(|f| f.as_ref()).collect::<Vec<_>>(),
-            ["src/a.rs", "src/b.rs"]
-        );
-        assert!(!text.starts_with(' ') && !text.ends_with(' '));
-        assert!(!text.contains("  "), "double space left: {text:?}");
-        assert!(text.starts_with("then"));
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].kind, crate::composer::ChipKind::Directory);
-        assert!(text[kept[0].range.clone()].contains("docs"));
-    }
-
-    #[test]
-    fn a_chip_left_at_either_edge_keeps_its_padding_and_range() {
-        let raw = "[a.rs](zuse-file:src/a.rs) [docs](zuse-file:docs/) [b.rs](zuse-file:src/b.rs)";
-        let (display, spans) = crate::composer::sent_mention_display(raw).unwrap();
-        let (text, kept, files) = lift_file_mentions(&display, spans);
-        assert_eq!(files.len(), 2);
-        assert_eq!(kept.len(), 1);
-        let range = kept[0].range.clone();
-        assert!(range.end <= text.len(), "{range:?} outside {text:?}");
-        assert_eq!(
-            &text[range.clone()],
-            text.as_str(),
-            "the chip is all that is left"
-        );
-        assert!(text[range].contains("docs"));
-    }
-
-    #[test]
-    fn a_lifted_mention_before_punctuation_leaves_no_gap() {
-        let raw = "Start with [total.ts](zuse-file:src/total.ts).";
-        let (display, spans) = crate::composer::sent_mention_display(raw).unwrap();
-        let (text, _, files) = lift_file_mentions(&display, spans);
-        assert_eq!(text, "Start with.");
-        assert_eq!(files.len(), 1);
-    }
-
-    #[test]
-    fn chip_names_truncate_past_28_characters() {
-        assert_eq!(user_chip_name("short.png"), "short.png");
-        let exact = "a".repeat(28);
-        assert_eq!(user_chip_name(&exact), exact);
-        let long = format!("{}.png", "b".repeat(40));
-        let short = user_chip_name(&long);
-        assert_eq!(short, format!("{}...", "b".repeat(25)));
-        assert_eq!(short.chars().count(), 28);
-    }
-
-    #[test]
-    fn user_rows_lift_context_items_above_the_bubble() {
-        let contexts = vec![crate::context_items::pull_request_context(
-            "https://github.com/a/b/pull/9",
-            9,
-            crate::context_items::PullRequestScope::Comments,
-            "Pull request #9 brief".into(),
-        )];
-        let mut entry = assistant("u9", MessageStatus::Complete, vec![]);
-        entry.role = MessageRole::User;
-        entry.status = None;
-        entry.parts = vec![text_part(
-            "t0",
-            &crate::context_items::with_contexts("Fix them", &contexts),
-        )];
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::User { text, badges, .. } = &rows[0].kind else {
-            panic!("expected a user row");
-        };
-        assert_eq!(text.as_ref(), "Fix them");
-        assert_eq!(badges.len(), 1);
-        assert_eq!(badges[0].label.as_ref(), "PR #9 · Comments");
-        assert_eq!(badges[0].markdown.as_deref(), Some("Pull request #9 brief"));
-
-        // Context only: no bubble text at all.
-        entry.parts = vec![text_part(
-            "t0",
-            &crate::context_items::with_contexts("", &contexts),
-        )];
-        let rows = rows_for_entry(&entry, false, false, &mut parse);
-        let RowKind::User { text, badges, .. } = &rows[0].kind else {
-            panic!("expected a user row");
-        };
-        assert!(text.is_empty());
-        assert_eq!(badges.len(), 1);
-    }
-
-    #[test]
-    fn diff_rows_appends_and_middle_edits() {
-        let entry1 = assistant("m1", MessageStatus::Complete, vec![text_part("t0", "one")]);
-        let entry2 = assistant("m2", MessageStatus::Complete, vec![text_part("t0", "two")]);
-        let r1 = rows_for_entry(&entry1, false, false, &mut parse);
-        let mut both = r1.clone();
-        both.extend(rows_for_entry(&entry2, false, false, &mut parse));
-
-        // Identical → None.
-        assert!(diff_rows(&r1, &r1.clone()).is_none());
-        // Append → splice at the tail.
-        assert_eq!(diff_rows(&r1, &both), Some((1..1, 1)));
-        // Removal from the end.
-        assert_eq!(diff_rows(&both, &r1), Some((1..2, 0)));
-
-        // Middle content change: only the changed row splices.
-        let entry1b = assistant(
-            "m1",
-            MessageStatus::Complete,
-            vec![text_part("t0", "one more")],
-        );
-        let mut both_b = rows_for_entry(&entry1b, false, false, &mut parse);
-        both_b.extend(rows_for_entry(&entry2, false, false, &mut parse));
-        assert_eq!(diff_rows(&both, &both_b), Some((0..1, 1)));
-
-        // Full reset when everything shifts.
-        let r2 = rows_for_entry(&entry2, false, false, &mut parse);
-        assert_eq!(diff_rows(&r1, &r2), Some((0..1, 1)));
-    }
-
-    #[test]
-    fn diff_handles_live_to_split_growth() {
-        let live = assistant("m1", MessageStatus::Streaming, vec![text_part("t0", MD)]);
-        let done = assistant("m1", MessageStatus::Complete, vec![text_part("t0", MD)]);
-        let live_rows = rows_for_entry(&live, false, false, &mut parse);
-        let done_rows = rows_for_entry(&done, false, false, &mut parse);
-        // Same ids; every version flips its streaming bit → one 3-row splice.
-        assert_eq!(diff_rows(&live_rows, &done_rows), Some((0..3, 3)));
-    }
-
-    #[test]
-    fn tool_diff_builds_real_hunks_with_context_and_numbers() {
-        use crate::changes::LineKind;
-        let old = (1..=20).map(|i| format!("line {i}")).collect::<Vec<_>>();
-        let mut new = old.clone();
-        new[9] = "LINE 10".into();
-        let diff = zuse_protocol::ToolDiff {
-            path: "/w/a.rs".into(),
-            old_text: Some(old.join("\n") + "\n"),
-            new_text: new.join("\n") + "\n",
-        };
-        let Some(ToolDetail::Diff {
-            file,
-            old_text,
-            new_text,
-        }) = tool_detail(None, Some(&diff), None)
-        else {
-            panic!("expected diff detail");
-        };
-        // One hunk: the change plus 3 context lines each side, real numbers.
-        assert_eq!(file.hunks.len(), 1);
-        let hunk = &file.hunks[0];
-        assert_eq!(hunk.header, "@@ -7,7 +7,7 @@");
-        assert_eq!(hunk.lines.len(), 8); // 6 context + 1 del + 1 add
-        let del = hunk
-            .lines
-            .iter()
-            .find(|l| l.kind == LineKind::Del)
-            .expect("del line");
-        assert_eq!(del.old_no, Some(10));
-        assert_eq!(del.new_no, None);
-        assert_eq!(del.text, "line 10");
-        let add = hunk
-            .lines
-            .iter()
-            .find(|l| l.kind == LineKind::Add)
-            .expect("add line");
-        assert_eq!(add.new_no, Some(10));
-        assert_eq!(add.text, "LINE 10");
-        assert_eq!((file.additions, file.deletions), (1, 1));
-        assert_eq!(old_text.as_deref(), diff.old_text.as_deref());
-        assert_eq!(new_text.as_deref(), Some(diff.new_text.as_str()));
-        // New files carry Added status (and no old numbers).
-        let created = zuse_protocol::ToolDiff {
-            path: "/w/new.txt".into(),
-            old_text: None,
-            new_text: "only\n".into(),
-        };
-        let Some(ToolDetail::Diff {
-            file,
-            old_text,
-            new_text,
-        }) = tool_detail(None, Some(&created), None)
-        else {
-            panic!("expected diff detail");
-        };
-        assert_eq!(file.status, crate::changes::FileStatus::Added);
-        assert!(old_text.is_none());
-        assert_eq!(new_text.as_deref(), Some("only\n"));
-
-        // Output: verbatim lines (indentation intact), counted-tail cap.
-        let output = (0..40)
-            .map(|i| format!("    indented {i}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let Some(ToolDetail::Output {
-            lines,
-            truncated_by,
-        }) = tool_detail(Some(&output), None, None)
-        else {
-            panic!("expected output detail");
-        };
-        assert_eq!(lines.len(), OUTPUT_DETAIL_MAX_LINES);
-        assert_eq!(truncated_by, 40 - OUTPUT_DETAIL_MAX_LINES);
-        assert_eq!(lines[0].as_ref(), "    indented 0");
-
-        // A minified megabyte line is cut on a char boundary before shaping,
-        // in the summary and in a fetched full output alike.
-        let long = format!("{}\nshort", "é".repeat(1024 * 1024));
-        for detail in [
-            tool_detail(Some(&long), None, None),
-            blob_detail(&long, false),
-        ] {
-            let Some(ToolDetail::Output { lines, .. }) = detail else {
-                panic!("expected output detail");
-            };
-            assert_eq!(lines[0].chars().count(), OUTPUT_LINE_MAX_CHARS + 1);
-            assert!(lines[0].ends_with("é…"));
-            assert_eq!(lines[1].as_ref(), "short");
-        }
-
-        // Nothing → no affordance.
-        assert!(tool_detail(None, None, None).is_none());
-        assert!(tool_detail(Some("\n\n"), None, None).is_none());
-    }
-
-    /// A settled group's header in `locale`, without Fluent's bidi isolation
-    /// marks around placeables.
-    fn summary_in(tools: &[ToolItem], live: bool, locale: zuse_i18n::Locale) -> String {
-        tool_group_summary(tools, live)
-            .text(&zuse_i18n::Localizer::new(locale))
-            .replace(['\u{2068}', '\u{2069}'], "")
-    }
-
-    fn summary_text(tools: &[ToolItem]) -> String {
-        summary_in(tools, false, zuse_i18n::Locale::En)
-    }
-
-    fn call_item(call: ToolCall) -> ToolItem {
-        ToolItem {
-            part_id: "fixture".into(),
-            call,
-            is_error: false,
-            resolved: true,
-            detail: None,
-            invocation: None,
-            output_ref: None,
-            output_bytes: None,
-            diff_ref: None,
-            subagent_ref: None,
-            subagent_status: None,
-            subagent_tail: None,
-            kind: ToolItemKind::Call,
-            images: Arc::new([]),
-        }
-    }
-
-    #[test]
-    fn tool_group_summaries() {
-        let exec = |c: &str| call_item(ToolCall::Exec { command: c.into() });
-        let read = |p: &str| call_item(ToolCall::ReadFile { path: p.into() });
-        let edit = |p: &str| {
-            call_item(ToolCall::EditFile {
-                path: p.into(),
-                old_string: None,
-                new_string: None,
-            })
-        };
-        // Per kind, in order of first appearance, first word capitalized.
-        let tools = vec![
-            exec("ls"),
-            read("a.rs"),
-            exec("pwd"),
-            edit("a.rs"),
-            exec("make"),
-            read("b.rs"),
-            read("c.rs"),
-            exec("test"),
-            exec("fmt"),
-            edit("b.rs"),
-        ];
-        assert_eq!(
-            summary_text(&tools),
-            "Ran 5 commands, read 3 files, made 2 edits"
-        );
-        // Edits count per call, repeated files and patches included.
-        let tools = vec![
-            edit("a.rs"),
-            edit("a.rs"),
-            call_item(ToolCall::ApplyPatch { path: None }),
-        ];
-        assert_eq!(summary_text(&tools), "Made 3 edits");
-        // Singular forms.
-        assert_eq!(summary_text(&[exec("ls")]), "Ran 1 command");
-        assert_eq!(summary_text(&[read("x")]), "Read 1 file");
-        // Failures append.
-        let mut failing = exec("boom");
-        failing.is_error = true;
-        assert_eq!(summary_text(&[failing]), "Ran 1 command · 1 failed");
-        // Searches, the web, writes, and tools without a verb.
-        let tools = vec![
-            call_item(ToolCall::Glob {
-                pattern: "*.rs".into(),
-            }),
-            call_item(ToolCall::Search {
-                pattern: "fn".into(),
-                path: None,
-            }),
-            call_item(ToolCall::WebSearch { query: "q".into() }),
-            call_item(ToolCall::WebFetch {
-                url: "https://example.com".into(),
-                prompt: None,
-            }),
-            call_item(ToolCall::WriteFile {
-                path: "new.rs".into(),
-                content: None,
-            }),
-            call_item(ToolCall::Todo { items: Vec::new() }),
-            call_item(ToolCall::Mcp {
-                server: "docs".into(),
-                tool: "lookup".into(),
-                input: None,
-            }),
-        ];
-        assert_eq!(
-            summary_text(&tools),
-            "Ran 2 searches, ran 1 web search, fetched 1 page, wrote 1 file, used 2 tools"
-        );
-        // Other languages join with their own separator; no case to raise.
-        let tools = vec![exec("ls"), read("a"), read("b")];
-        assert_eq!(
-            summary_in(&tools, false, zuse_i18n::Locale::ZhHans),
-            "运行了 1 条命令，读取了 2 个文件"
-        );
-        assert_eq!(
-            summary_in(&tools, false, zuse_i18n::Locale::De),
-            "1 Befehl ausgeführt, 2 Dateien gelesen"
-        );
-    }
-
-    #[test]
-    fn live_group_names_its_running_call() {
-        let exec = |c: &str| call_item(ToolCall::Exec { command: c.into() });
-        let mut running = call_item(ToolCall::ReadFile {
-            path: "a.rs".into(),
-        });
-        running.resolved = false;
-        let tools = vec![exec("ls"), running.clone(), exec("pwd")];
-        // The newest unresolved call names the header, and it shimmers.
-        let summary = tool_group_summary(&tools, true);
-        assert!(summary.is_running());
-        assert_eq!(
-            summary_in(&tools, true, zuse_i18n::Locale::En),
-            "Reading files…"
-        );
-        assert_eq!(
-            summary_in(&tools, true, zuse_i18n::Locale::Fr),
-            "Lecture des fichiers…"
-        );
-        // Once the stream ends an unresolved call no longer runs: the group
-        // summarizes it like any other.
-        assert!(!tool_group_summary(&tools, false).is_running());
-        assert_eq!(summary_text(&tools), "Ran 2 commands, read 1 file");
-        // Between calls the live group shows the summary so far.
-        let settled = vec![exec("ls"), exec("pwd")];
-        assert!(!tool_group_summary(&settled, true).is_running());
-        assert_eq!(
-            summary_in(&settled, true, zuse_i18n::Locale::En),
-            "Ran 2 commands"
-        );
-
-        let mut command = exec("make");
-        command.resolved = false;
-        assert_eq!(
-            summary_in(&[command], true, zuse_i18n::Locale::En),
-            "Running command…"
-        );
-        let mut tool = call_item(ToolCall::Mcp {
-            server: "docs".into(),
-            tool: "lookup".into(),
-            input: None,
-        });
-        tool.resolved = false;
-        assert_eq!(
-            summary_in(&[tool], true, zuse_i18n::Locale::En),
-            "Using lookup…"
-        );
-    }
-
-    #[test]
-    fn picking_the_header_label_never_reads_edit_payloads() {
-        // The label comes from the call's kind alone: an edit whose detail
-        // would be a huge diff costs the same as one with none.
-        let mut edit = call_item(ToolCall::EditFile {
-            path: "big.rs".into(),
-            old_string: Some("a\n".repeat(100_000)),
-            new_string: Some("b\n".repeat(100_000)),
-        });
-        edit.resolved = false;
-        let summary = tool_group_summary(std::slice::from_ref(&edit), true);
-        assert_eq!(
-            summary,
-            ToolGroupSummary::Running {
-                activity: ToolActivity::Edit,
-                tool: String::new(),
-            }
-        );
-        edit.resolved = true;
-        assert_eq!(
-            tool_group_summary(&[edit], false),
-            ToolGroupSummary::Activity {
-                counts: vec![(ToolActivity::Edit, 1)],
-                failed: 0,
-            }
-        );
-    }
-
-    #[test]
-    fn subagent_tab_titles() {
-        // The tab is the BARE task — the "Agent:" genus is stripped.
-        let named = ToolCall::Unknown {
-            name: "Agent: scan repo".into(),
-            input: None,
-        };
-        assert_eq!(subagent_tab_title(&named).as_ref(), "scan repo");
-        // A bare "Task"/"Agent" digs the description out of the call input
-        // (which sheds any genus of its own).
-        let bare = ToolCall::Unknown {
-            name: "Task".into(),
-            input: Some(serde_json::json!({
-                "description": "Agent: audit the auth flow",
-                "prompt": "very long instructions…",
-            })),
-        };
-        assert_eq!(subagent_tab_title(&bare).as_ref(), "audit the auth flow");
-        // Word boundaries only — a name that merely STARTS with the genus
-        // keeps itself.
-        let compound = ToolCall::Unknown {
-            name: "Taskmaster".into(),
-            input: None,
-        };
-        assert_eq!(subagent_tab_title(&compound).as_ref(), "Taskmaster");
-        // Nothing to derive → the generic label.
-        let blank = ToolCall::Unknown {
-            name: "agent".into(),
-            input: None,
-        };
-        assert_eq!(subagent_tab_title(&blank).as_ref(), "Subagent");
-        // Absurd lengths cap with an ellipsis; multiline prompts keep only
-        // their first line.
-        let long = ToolCall::Unknown {
-            name: "x".repeat(120),
-            input: None,
-        };
-        let title = subagent_tab_title(&long);
-        assert_eq!(title.chars().count(), SUBAGENT_TITLE_MAX + 1);
-        assert!(title.ends_with('…'));
-        // Non-spawn-shaped calls stay generic.
-        assert_eq!(
-            subagent_tab_title(&ToolCall::Exec {
-                command: "ls".into()
-            })
-            .as_ref(),
-            "Subagent"
-        );
-    }
-
-    #[test]
-    fn plugin_calls_show_the_plugin_its_logo_and_the_action() {
-        let call = |tool: &str, input: Option<serde_json::Value>| ToolCall::Mcp {
-            server: "zuse".into(),
-            tool: tool.into(),
-            input,
-        };
-        let linear = call_item(call(
-            "plugins_call",
-            Some(serde_json::json!({"address":"tools.linear.user.c1.list_issues"})),
-        ));
-        let (label, detail) = chip_label(&linear);
-        assert_eq!((label.as_ref(), detail.as_str()), ("Linear", "List issues"));
-        assert_eq!(
-            plugin_tool_logo(&linear.call).as_deref(),
-            Some("plugin-icons/linear.app")
-        );
-        assert_eq!(tool_display_name(&linear.call), "Linear · List issues");
-
-        // Arguments still streaming: a neutral label and the generic glyph.
-        let streaming = call_item(call("plugins_call", None));
-        let (label, detail) = chip_label(&streaming);
-        assert_eq!((label.as_ref(), detail.as_str()), ("Plugins", "Call tool"));
-        assert_eq!(plugin_tool_logo(&streaming.call), None);
-
-        let search = call_item(call("plugins_search", None));
-        let (label, detail) = chip_label(&search);
-        assert_eq!(
-            (label.as_ref(), detail.as_str()),
-            ("Plugins", "Search tools")
-        );
-
-        // Any other MCP tool keeps its server and tool name.
-        let other = call_item(call("show_ui", None));
-        assert_eq!(chip_label(&other).0.as_ref(), "MCP");
-        assert_eq!(plugin_tool_logo(&other.call), None);
-    }
-
-    #[test]
-    fn file_action_badges_show_only_the_file_name() {
-        assert_eq!(file_badge_name("/Users/me/project/src/main.rs"), "main.rs");
-        assert_eq!(
-            file_badge_name("crates/ui/src/transcript.rs"),
-            "transcript.rs"
-        );
-        assert_eq!(file_badge_name(r"C:\project\src\main.rs"), "main.rs");
-        assert_eq!(file_badge_name("src/components/"), "components");
-        assert_eq!(file_badge_name("main.rs"), "main.rs");
-        assert_eq!(file_badge_name(""), "");
-    }
-
-    #[gpui::test]
-    fn tool_file_badge_opens_linkable_files_without_toggling_the_chip(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::Modifiers;
-
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-        });
-        let opened: Rc<RefCell<Vec<render::LinkActivation>>> = Rc::default();
-        let recorded = opened.clone();
-        let opener = ToolFileOpener {
-            link: render::LinkUi {
-                source_session: Some("chat".into()),
-                source_local: true,
-                file_roots: Some(Rc::new(vec![crate::workspace_links::FileLinkRoot {
-                    chat: Some("chat".into()),
-                    root: "/work/app".into(),
-                    local: true,
-                }])),
-                handler: Rc::new(move |activation, _, _| {
-                    recorded.borrow_mut().push(activation.clone());
-                    render::LinkOutcome::Internal
-                }),
-            },
-        };
-        assert!(opener.opens("/work/app/src/guard.rs"));
-        assert!(opener.opens("src/guard.rs"));
-        // An absolute file outside every root still opens, read-only.
-        assert!(opener.opens("/tmp/report.md"));
-        assert!(!opener.opens("/work/app/../secret.rs"));
-        assert!(!opener.opens("../secret.rs"));
-
-        let read = |path: &str| ToolItem {
-            part_id: "fixture".into(),
-            images: Default::default(),
-            call: ToolCall::ReadFile { path: path.into() },
-            is_error: false,
-            resolved: true,
-            detail: None,
-            invocation: None,
-            output_ref: None,
-            output_bytes: None,
-            diff_ref: None,
-            subagent_ref: None,
-            subagent_status: None,
-            subagent_tail: None,
-            kind: ToolItemKind::Call,
-        };
-        // The chip header inside a clickable parent, standing in for the
-        // accordion toggle that wraps it in `render_tool_group`.
-        struct ChipFixture {
-            tool: ToolItem,
-            opener: ToolFileOpener,
-            toggles: Rc<Cell<usize>>,
-        }
-        impl Render for ChipFixture {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let theme = Theme::of(cx).clone();
-                let toggles = self.toggles.clone();
-                div().w(px(600.0)).child(
-                    div()
-                        .id("chip-toggle")
-                        .debug_selector(|| "chip-toggle".into())
-                        .on_click(move |_, _, _| toggles.set(toggles.get() + 1))
-                        .child(chip_header(
-                            &self.tool,
-                            false,
-                            false,
-                            Some(&self.opener),
-                            &theme,
-                            cx.entity_id(),
-                            cx,
-                        )),
-                )
-            }
-        }
-
-        let toggles = Rc::new(Cell::new(0));
-        let (_inside, window) = cx.add_window_view(|_, _| ChipFixture {
-            tool: read("/work/app/src/guard.rs"),
-            opener: opener.clone(),
-            toggles: toggles.clone(),
-        });
-        window.update(|window, cx| window.draw(cx).clear());
-        let badge = window
-            .debug_bounds("tool-file-badge")
-            .expect("a workspace file badge is clickable");
-        window.simulate_click(badge.center(), Modifiers::default());
-        {
-            let opened = opened.borrow();
-            assert_eq!(opened.len(), 1);
-            assert_eq!(opened[0].target.original, "/work/app/src/guard.rs");
-            assert_eq!(opened[0].action, render::LinkAction::Primary);
-            assert_eq!(opened[0].source_session.as_deref(), Some("chat"));
-        }
-        assert_eq!(
-            toggles.get(),
-            0,
-            "opening the file must not toggle the chip"
-        );
-        // The rest of the header still toggles the accordion.
-        let row = window.debug_bounds("chip-toggle").unwrap();
-        window.simulate_click(
-            gpui::point(row.left() + px(2.0), row.center().y),
-            Modifiers::default(),
-        );
-        assert_eq!(toggles.get(), 1);
-        assert_eq!(opened.borrow().len(), 1);
-
-        let unlinkable_toggles = Rc::new(Cell::new(0));
-        let (_unlinkable, window) = cx.add_window_view(|_, _| ChipFixture {
-            tool: read("../secret.rs"),
-            opener: opener.clone(),
-            toggles: unlinkable_toggles.clone(),
-        });
-        window.update(|window, cx| window.draw(cx).clear());
-        assert!(
-            window.debug_bounds("tool-file-badge").is_none(),
-            "paths the link handler cannot open keep an inert badge"
-        );
-    }
-
-    #[test]
-    fn multiline_command_flattens_to_one_chip_line() {
-        // The user's breaker: a multi-line script in a Run chip. The detail
-        // must come out as ONE sanitized line — the chip's fixed 30px card
-        // then truncates it with an ellipsis like the original's CSS.
-        let (label, detail) = tool_chip_content(&ToolCall::Exec {
-            command: "set -e\nfixture_in_original=0\n\tgrep -c  \"x\"".into(),
-        });
-        assert_eq!(label, "Run");
-        assert_eq!(detail, "set -e fixture_in_original=0 grep -c \"x\"");
-        assert!(!detail.contains('\n'));
-        // The chip row height is a constant, independent of content shape.
-        assert_eq!(chips_height(1), CHIPS_TOP_PAD + CHIP_HEIGHT);
-        // Every detail kind is sanitized (MCP inputs / queries are model text).
-        let (_, q) = tool_chip_content(&ToolCall::WebSearch {
-            query: "line one\nline two".into(),
-        });
-        assert_eq!(q, "line one line two");
-    }
-
-    #[test]
-    fn call_block_carries_the_full_invocation() {
-        // Multi-line command: verbatim lines, not the flattened chip line.
-        let Some(ToolDetail::Output {
-            lines,
-            truncated_by,
-        }) = call_block(&ToolCall::Exec {
-            command: "set -e\ncargo test".into(),
-        })
-        else {
-            panic!("expected an output block")
-        };
-        assert_eq!(truncated_by, 0);
-        assert_eq!(
-            lines.iter().map(|l| l.as_ref()).collect::<Vec<_>>(),
-            vec!["set -e", "cargo test"]
-        );
-
-        // A long single-line command soft-wraps instead of ellipsizing.
-        let Some(ToolDetail::Output { lines, .. }) = call_block(&ToolCall::Exec {
-            command: "x".repeat(CALL_WRAP_COLS * 2 + 10),
-        }) else {
-            panic!("expected an output block")
-        };
-        assert_eq!(lines.len(), 3);
-        assert!(lines.iter().all(|l| l.chars().count() <= CALL_WRAP_COLS));
-
-        // A command with spaces breaks between words, never inside one, and
-        // keeps every character.
-        let command = "grep -rn \"Cloud could\\|Restart\\|reconnect in Settings\" packages/i18n/locales/en apps/renderer/src | head";
-        let Some(ToolDetail::Output { lines, .. }) = call_block(&ToolCall::Exec {
-            command: command.into(),
-        }) else {
-            panic!("expected an output block")
-        };
-        assert!(lines.len() > 1);
-        assert!(lines.iter().all(|l| l.chars().count() <= CALL_WRAP_COLS));
-        assert!(lines[..lines.len() - 1].iter().all(|l| l.ends_with(' ')));
-        assert_eq!(
-            lines.iter().map(|l| l.as_ref()).collect::<String>(),
-            command
-        );
-
-        // MCP input pretty-prints under the `server · tool` line.
-        let Some(ToolDetail::Output { lines, .. }) = call_block(&ToolCall::Mcp {
-            server: "gh".into(),
-            tool: "issues".into(),
-            input: Some(serde_json::json!({"repo": "zuse"})),
-        }) else {
-            panic!("expected an output block")
-        };
-        assert_eq!(lines[0].as_ref(), "gh · issues");
-        assert!(lines.iter().any(|l| l.contains("\"repo\": \"zuse\"")));
-
-        // Todos list one item per line with checkbox state.
-        let Some(ToolDetail::Output { lines, .. }) = call_block(&ToolCall::Todo {
-            items: vec![
-                zuse_protocol::TodoItem::new("a", zuse_protocol::TodoStatus::Completed),
-                zuse_protocol::TodoItem::new("b", zuse_protocol::TodoStatus::InProgress),
-                zuse_protocol::TodoItem::new("c", zuse_protocol::TodoStatus::Pending),
-            ],
-        }) else {
-            panic!("expected an output block")
-        };
-        assert_eq!(
-            lines.iter().map(|l| l.as_ref()).collect::<Vec<_>>(),
-            vec!["[x] a", "[~] b", "[ ] c"]
-        );
-
-        // Blank invocation → no block; the chip stays a plain card.
-        assert!(
-            call_block(&ToolCall::Exec {
-                command: "  \n ".into()
-            })
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn timestamp_strip_lands_on_the_last_settled_row() {
-        use chrono::FixedOffset;
-        // Fixed zone (UTC−4): "Jul 1, 3:45 PM" — the exact formatTimestamp
-        // shape (short month, numeric day, no leading zero, 2-digit minutes).
-        let tz = FixedOffset::west_opt(4 * 3600).unwrap();
-        let ms = chrono::DateTime::parse_from_rfc3339("2026-07-01T19:45:00Z")
-            .unwrap()
-            .timestamp_millis();
-        assert_eq!(format_timestamp(ms, &tz), "Jul 1, 3:45 PM");
-
-        // User entries carry the strip on their single row (pending too).
-        let user = SessionMessageEntry {
-            id: "u1".into(),
-            role: MessageRole::User,
-            parts: vec![text_part("p1", "hi")],
-            created_at: ms,
-            device_id: "dev".into(),
-            status: None,
-            continuation_of: None,
-            duration_ms: None,
-        };
-        let rows = rows_for_entry(&user, true, false, &mut parse);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].timestamp, Some(ms));
-
-        // Assistant entries: strip on the LAST row once settled…
-        let done = assistant(
-            "a1",
-            MessageStatus::Complete,
-            vec![text_part("p1", "one\n\ntwo")],
-        );
-        let rows = rows_for_entry(&done, false, false, &mut parse);
-        assert!(rows.len() >= 2);
-        assert_eq!(rows.last().unwrap().timestamp, Some(done.created_at));
-        assert_eq!(
-            rows.last().unwrap().copy_text.as_deref(),
-            Some("one\n\ntwo")
-        );
-        assert!(rows[..rows.len() - 1].iter().all(|r| r.timestamp.is_none()));
-        assert!(rows[..rows.len() - 1].iter().all(|r| r.copy_text.is_none()));
-
-        // …but never mid-stream (chat-view.tsx: no hover under a moving reply).
-        let live = assistant(
-            "a2",
-            MessageStatus::Streaming,
-            vec![text_part("p1", "streaming…")],
-        );
-        let rows = rows_for_entry(&live, false, false, &mut parse);
-        assert!(rows.iter().all(|r| r.timestamp.is_none()));
-        assert!(rows.iter().all(|r| r.copy_text.is_none()));
-        // Every row knows its entry (the hover group).
-        assert!(rows.iter().all(|r| r.entry_id.as_ref() == live.id));
-    }
-
-    #[test]
-    fn message_copy_keeps_authored_text_and_excludes_tool_traces() {
-        let entry = assistant(
-            "a-copy",
-            MessageStatus::Complete,
-            vec![
-                text_part("p1", "First **paragraph**."),
-                tool_part("tool", "printf hidden"),
-                text_part("p2", "    indented code\n    stays indented"),
-            ],
-        );
-        assert_eq!(
-            assistant_copy_text(&entry).as_deref(),
-            Some("First **paragraph**.\n\n    indented code\n    stays indented")
-        );
-    }
-
-    #[test]
-    fn single_line_collapses_all_whitespace_runs() {
-        assert_eq!(single_line("a\nb"), "a b");
-        assert_eq!(single_line("  a\t\t b \r\n c  "), "a b c");
-        assert_eq!(single_line("plain"), "plain");
-        assert_eq!(single_line(""), "");
-        assert_eq!(single_line("\n\n"), "");
-    }
-
-    #[test]
-    fn tool_row_reveal_honors_delay_easing_and_reduced_motion() {
-        let epoch = Instant::now();
-        let start = epoch + Duration::from_millis(TOOL_ROW_STAGGER_MS);
-        assert_eq!(tool_row_reveal_progress(Some(start), epoch, false), 0.0);
-        let halfway = tool_row_reveal_progress(
-            Some(start),
-            start + Duration::from_millis(TOOL_ROW_REVEAL.duration_ms / 2),
-            false,
-        );
-        assert!(halfway > 0.5 && halfway < 1.0);
-        assert_eq!(
-            tool_row_reveal_progress(Some(start), start + TOOL_ROW_REVEAL.total(), false,),
-            1.0
-        );
-        assert_eq!(tool_row_reveal_progress(Some(start), epoch, true), 1.0);
-        assert_eq!(tool_row_reveal_progress(None, epoch, false), 1.0);
-    }
-
-    #[test]
-    fn tool_connector_draws_continuously_before_revealing_the_branch() {
-        let epoch = Instant::now();
-        let start = epoch + Duration::from_millis(TOOL_ROW_STAGGER_MS);
-        assert_eq!(
-            tool_connector_reveal_progress(Some(start), epoch, false),
-            0.0
-        );
-        assert_eq!(
-            tool_connector_reveal_progress(Some(start), epoch, true),
-            1.0
-        );
-        assert_eq!(tool_connector_reveal_progress(None, epoch, false), 1.0);
-        let halfway = tool_connector_reveal_progress(
-            Some(start),
-            start + Duration::from_millis(TOOL_CONNECTOR_REVEAL.duration_ms / 2),
-            false,
-        );
-        assert!(halfway > 0.9 && halfway < 1.0);
-
-        assert_eq!(tool_connector_parts(0.0, false), (0.0, 0.0));
-        assert_eq!(tool_connector_parts(0.44, true), (0.0, 0.0));
-        assert_eq!(tool_connector_continuation(Some(0.0)), 0.0);
-        assert!(tool_connector_continuation(Some(0.3)) > 0.0);
-        assert_eq!(tool_connector_continuation(Some(0.45)), 1.0);
-
-        let (incoming, branch) = tool_connector_parts(0.60, true);
-        assert!(incoming > 0.0 && incoming < 1.0);
-        assert_eq!(branch, 0.0);
-        assert_eq!(tool_connector_parts(1.0, true), (1.0, 1.0));
-        assert_eq!(tool_connector_continuation(None), 0.0);
-    }
-
-    #[test]
-    fn tool_branch_reveal_tracks_distance_through_the_bend() {
-        let length = |points: &[Point<f32>]| -> f32 {
-            points
-                .windows(2)
-                .map(|p| (p[1].x - p[0].x).hypot(p[1].y - p[0].y))
-                .sum()
-        };
-        let full = activity_branch_points(1.0);
-        assert_eq!(activity_branch_points(0.0), vec![point(0.0, 0.0)]);
-        let end = full.last().unwrap();
-        assert!((end.x - (ACTIVITY_BRANCH_END_X - ACTIVITY_TRUNK_X)).abs() < 0.0001);
-        assert!((end.y - ACTIVITY_BEND_RADIUS).abs() < 0.0001);
-        for progress in [0.1, 0.25, 0.5, 0.75, 0.9] {
-            let partial = activity_branch_points(progress);
-            assert!((length(&partial) / length(&full) - progress).abs() < 0.0001);
-            assert!(
-                partial
-                    .windows(2)
-                    .all(|p| p[1].x >= p[0].x && p[1].y >= p[0].y)
-            );
-        }
-    }
-
-    #[test]
-    fn tool_title_shimmer_crosses_the_title_without_a_loop_seam() {
-        assert_eq!(tool_title_shimmer_amount(0.5, 0.5), 1.0);
-        assert_eq!(tool_title_shimmer_amount(0.0, 0.5), 0.0);
-        assert_eq!(tool_title_shimmer_amount(1.0, 0.5), 0.0);
-        assert!(tool_title_shimmer_amount(0.3, 0.5) > 0.4);
-        assert!(tool_title_shimmer_amount(0.7, 0.5) > 0.4);
-        for x in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            assert_eq!(
-                tool_title_shimmer_amount(x, 0.0),
-                tool_title_shimmer_amount(x, 1.0),
-                "the repeating background must meet itself at x={x}"
-            );
-        }
-
-        let start = Instant::now();
-        assert_eq!(tool_title_shimmer_phase(start, start), 0.0);
-        let halfway = start + TOOL_GROUP_SHIMMER_DURATION / 2;
-        assert!((tool_title_shimmer_phase(start, halfway) - 0.5).abs() < f32::EPSILON);
-        assert_eq!(
-            tool_title_shimmer_phase(start, start + TOOL_GROUP_SHIMMER_DURATION),
-            0.0
-        );
-    }
-
-    #[test]
-    fn elapsed_format_scales_from_seconds_to_days() {
-        for (secs, expected) in [
-            (-5, "0s"),
-            (0, "0s"),
-            (59, "59s"),
-            (60, "1m 0s"),
-            (92, "1m 32s"),
-            (310, "5m 10s"),
-            (3_599, "59m 59s"),
-            (3_600, "1h 0m"),
-            (4_800, "1h 20m"),
-            (6_000, "1h 40m"),
-            (86_399, "23h 59m"),
-            (86_400, "1d 0h"),
-            (183_845, "2d 3h"),
-        ] {
-            assert_eq!(format_elapsed(secs), expected, "elapsed seconds: {secs}");
-        }
-    }
-
-    #[test]
-    fn anime_working_words_rotate_and_restart_with_the_turn() {
-        for (secs, expected) in [
-            (-1, "Expanding domain…"),
-            (0, "Expanding domain…"),
-            (5, "Expanding domain…"),
-            (6, "Summoning shadow army…"),
-            (12, "Activating Gear 5…"),
-            (95, "Engaging Ultra Instinct…"),
-            (96, "Expanding domain…"),
-        ] {
-            assert_eq!(working_word(false, false, 0, None, secs), expected);
-        }
-    }
-
-    #[test]
-    fn a_reconnect_notice_replaces_the_working_word_until_it_clears() {
-        let notice = || Some("Reconnecting to the model… 2/5".to_owned());
-        assert_eq!(
-            working_word(false, false, 0, notice(), 12),
-            "Reconnecting to the model… 2/5"
-        );
-        // Cleared (the agent streams again): resume the current anime phrase.
-        assert_eq!(
-            working_word(false, false, 0, None, 12),
-            "Activating Gear 5…"
-        );
-        assert_eq!(
-            working_word(false, false, 0, Some("  ".into()), 12),
-            "Activating Gear 5…"
-        );
-        // Sending, queueing and subagent waits keep their own words.
-        assert_eq!(working_word(false, true, 0, notice(), 12), "Sending…");
-        assert_eq!(
-            working_word(true, true, 0, notice(), 12),
-            "Queued — will send automatically"
-        );
-        assert_eq!(
-            working_word(false, false, 2, notice(), 12),
-            "Waiting for 2 subagents"
-        );
-    }
-
-    #[test]
-    fn sending_bridge_holds_until_the_turn_outdates_the_send() {
-        let send = chrono::DateTime::parse_from_rfc3339("2026-08-13T10:00:00Z")
-            .unwrap()
-            .to_utc();
-        let before = send - chrono::Duration::seconds(90);
-        let after = send + chrono::Duration::seconds(2);
-        // In flight, row still on the previous turn (or no row yet).
-        assert!(sending_bridge(Some(send), Some(before)));
-        assert!(sending_bridge(Some(send), None));
-        // The turn started after the send fired — timer takes over.
-        assert!(!sending_bridge(Some(send), Some(after)));
-        // No send in flight: never a bridge, whatever the row says.
-        assert!(!sending_bridge(None, Some(before)));
-        assert!(!sending_bridge(None, None));
-    }
-
-    #[test]
-    fn empty_text_parts_produce_no_rows() {
-        let entry = assistant(
-            "m9",
-            MessageStatus::Streaming,
-            vec![text_part("t0", ""), text_part("t1", "   ")],
-        );
-        assert!(rows_for_entry(&entry, false, false, &mut parse).is_empty());
-    }
 }
 
 #[cfg(feature = "appshots-fixture")]
 impl Transcript {
+    /// Show the note that a refused cloud message went back to the draft.
+    pub fn fixture_refused_note(&mut self, cx: &mut Context<Self>) {
+        self.set_turn_source(|_| {
+            Some(TurnActivity {
+                line: Line::Refused,
+                ..TurnActivity::default()
+            })
+        });
+        cx.notify();
+    }
     pub fn fixture_appshots_start(&mut self, cx: &mut Context<Self>) {
         self.list.scroll_to(gpui::ListOffset::default());
         cx.notify();
@@ -21108,7 +14173,7 @@ impl Transcript {
 
     /// Open agent `index` of the first workflow board, as a row click would.
     pub fn fixture_open_workflow_agent(&mut self, index: u32, cx: &mut Context<Self>) {
-        let row = self.rows.iter().find_map(|row| {
+        let row = self.row_model.rows().iter().find_map(|row| {
             matches!(row.kind, RowKind::WorkflowRun { .. }).then(|| row.id.clone())
         });
         if let Some(row) = row {
@@ -21119,7 +14184,7 @@ impl Transcript {
     /// Open or close every tool group and image chip, as clicks would.
     pub fn fixture_tool_images(&mut self, open: bool, cx: &mut Context<Self>) {
         let now = Instant::now();
-        for row in &self.rows {
+        for row in self.row_model.rows() {
             let RowKind::ToolGroup { tools, .. } = &row.kind else {
                 continue;
             };
@@ -21143,7 +14208,7 @@ impl Transcript {
 
     /// Open every Zapper turn's full prompt, as clicking "Show full prompt" would.
     pub fn fixture_open_zapper_prompts(&mut self, cx: &mut Context<Self>) {
-        for row in &self.rows {
+        for row in self.row_model.rows() {
             if matches!(
                 row.kind,
                 RowKind::User {
@@ -21166,15 +14231,20 @@ impl Transcript {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(paths) = self.rows.iter().find_map(|row| match &row.kind {
-            RowKind::User { attachments, .. } if !attachments.is_empty() => Some(
-                attachments
-                    .iter()
-                    .map(|att| att.path.to_string())
-                    .collect::<Vec<_>>(),
-            ),
-            _ => None,
-        }) else {
+        let Some(paths) = self
+            .row_model
+            .rows()
+            .iter()
+            .find_map(|row| match &row.kind {
+                RowKind::User { attachments, .. } if !attachments.is_empty() => Some(
+                    attachments
+                        .iter()
+                        .map(|att| att.path.to_string())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+        else {
             return false;
         };
         let devices = self.attachment_device_ids(cx);
@@ -21218,143 +14288,5 @@ impl Transcript {
         if let Some(action) = action {
             self.dispatch_image_menu(action, cx);
         }
-    }
-}
-
-#[cfg(test)]
-mod slack_tests {
-    use super::*;
-    #[test]
-    fn slack_bubble_shows_the_sender_channel_and_original_words() {
-        let entry:SessionMessageEntry=serde_json::from_value(serde_json::json!({"id":"slack-message","role":"user","parts":[{"kind":"text","id":"t","text":"Full prompt including prior Slack thread"},{"kind":"messageSource","id":"source","source":{"_tag":"slack","text":"Fix the test","author":"Ada Lovelace","channel":"engineering"}}],"createdAt":1,"deviceId":"runtime"})).unwrap();
-        let rows = rows_for_entry(&entry, false, false, &mut |_, _| {
-            panic!("User messages do not parse assistant markdown")
-        });
-        let RowKind::User {
-            text,
-            sender: Some(sender),
-            ..
-        } = &rows[0].kind
-        else {
-            panic!("Slack user row missing")
-        };
-        assert_eq!(text.as_ref(), "Fix the test");
-        // Shown with the shared "Sent by …" header.
-        assert_eq!(sender.name, "Ada Lovelace in #engineering · Slack");
-        assert!(!sender.activity);
-        assert!(!text.contains("prior Slack thread"));
-    }
-
-    fn zapper_entry(source: Option<serde_json::Value>) -> SessionMessageEntry {
-        let mut parts = vec![
-            serde_json::json!({"kind":"text","id":"t0","text":"You are Release, a Zapper…\n\n## User message\nShip the notes"}),
-        ];
-        if let Some(source) = source {
-            parts.push(serde_json::json!({"kind":"messageSource","id":"source","source":source}));
-        }
-        serde_json::from_value(serde_json::json!({"id":"turn","role":"user","parts":parts,"createdAt":1,"deviceId":"d"})).unwrap()
-    }
-
-    #[test]
-    fn zapper_turns_show_their_summary_with_the_prompt_behind_a_disclosure() {
-        let entry = zapper_entry(Some(serde_json::json!({
-            "_tag": "zapper",
-            "text": "2 thread reports · ZAP-7 changed",
-            "sender": {"zapperId": "release", "chatId": "coord", "name": "Release", "avatar": null},
-        })));
-        let rows = rows_for_entry(&entry, false, false, &mut |_, _| {
-            panic!("User messages do not parse assistant markdown")
-        });
-        assert_eq!(rows.len(), 1);
-        let RowKind::User {
-            text,
-            sender: Some(sender),
-            full_prompt: Some(full),
-            ..
-        } = &rows[0].kind
-        else {
-            panic!("Zapper turn row missing its sender or full prompt")
-        };
-        assert_eq!(text.as_ref(), "2 thread reports · ZAP-7 changed");
-        assert_eq!(sender.name, "Release");
-        assert!(!sender.activity, "a compact bubble, not an activity notice");
-        assert!(full.contains("You are Release, a Zapper"));
-        assert!(!text.contains("You are Release"));
-        assert_eq!(zapper_prompt_label(false), "Show full prompt");
-        assert!(matches!(rows[0].kind, RowKind::User { zapper: true, .. }));
-    }
-
-    #[test]
-    fn the_owners_own_coordinator_message_reads_as_a_normal_message() {
-        // ZAP-22: what the owner typed has no "Sent from Zapper" header and
-        // no "Show full prompt", even though the agent got the whole brief.
-        let entry = zapper_entry(Some(serde_json::json!({
-            "_tag": "zapper",
-            "text": "Ship the notes",
-            "sender": {"zapperId": "release", "chatId": "coord", "name": "Release", "avatar": null},
-            "typed": true,
-        })));
-        let rows = rows_for_entry(&entry, false, false, &mut |_, _| {
-            panic!("User messages do not parse assistant markdown")
-        });
-        let RowKind::User {
-            text,
-            sender,
-            full_prompt,
-            zapper,
-            ..
-        } = &rows[0].kind
-        else {
-            panic!("user row missing")
-        };
-        assert_eq!(text.as_ref(), "Ship the notes");
-        assert!(sender.is_none());
-        assert!(full_prompt.is_none());
-        assert!(!zapper);
-    }
-
-    #[test]
-    fn engine_turns_hide_the_disclosure_when_the_prompt_is_the_text() {
-        let source = zuse_protocol::slack::MessageSource::Zapper {
-            text: "Update from Build thread".into(),
-            sender: zuse_protocol::presentation::zapper_message::ZapperSender {
-                zapper_id: "release".into(),
-                chat_id: "coord".into(),
-                name: "Release".into(),
-                avatar: None,
-                activity: false,
-            },
-            typed: false,
-        };
-        assert!(zapper_full_prompt(Some(&source), " Update from Build thread\n").is_none());
-        assert!(zapper_full_prompt(Some(&source), "Brief\n\nUpdate from Build thread").is_some());
-    }
-
-    #[test]
-    fn untagged_and_slack_messages_render_as_before() {
-        let rows = rows_for_entry(&zapper_entry(None), false, false, &mut |_, _| {
-            panic!("User messages do not parse assistant markdown")
-        });
-        let RowKind::User {
-            text,
-            sender,
-            full_prompt,
-            ..
-        } = &rows[0].kind
-        else {
-            panic!("user row missing")
-        };
-        assert!(text.contains("You are Release, a Zapper"));
-        assert!(sender.is_none());
-        assert!(full_prompt.is_none());
-
-        let slack = zapper_entry(Some(serde_json::json!({"_tag":"slack","text":"Fix it"})));
-        let rows = rows_for_entry(&slack, false, false, &mut |_, _| {
-            panic!("User messages do not parse assistant markdown")
-        });
-        let RowKind::User { full_prompt, .. } = &rows[0].kind else {
-            panic!("user row missing")
-        };
-        assert!(full_prompt.is_none());
     }
 }

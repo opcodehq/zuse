@@ -1,3 +1,4 @@
+import { canonicalText } from "./completion";
 // The composer's own lists above the card: the draft stash (Ctrl+S) and sent-message search (Alt+R; Ctrl+R on macOS).
 import { state } from "@/core/store";
 import { timeAgo } from "@/core/util";
@@ -112,12 +113,12 @@ export function toggleStash(key: string) {
 
 /** Ctrl+S: set the draft aside, or open the stash on an empty composer. */
 export function stashDraft(key: string) {
-  const text = draftFor(key).text;
+  const text = canonicalText(draftFor(key));
   if (!text.trim()) return toggleStash(key);
   if (attachmentsFor(key).length) return fail(key, "Remove attachments before stashing this draft.");
   saveStash([{ id: crypto.randomUUID(), text, createdAt: Date.now() }, ...stash.items].slice(0, MAX_STASHED));
   closeList(false, key);
-  setDraft(key, { text: "", mentions: [], skills: [] });
+  setDraft(key, { text: "", mentions: [], skills: [], annotations: [] });
   showFlash("stashed");
 }
 

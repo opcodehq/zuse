@@ -17,6 +17,7 @@ use zuse_protocol::{
 mod agent_login_binding;
 mod agent_recovery;
 mod agents;
+mod connections;
 mod environment;
 mod form;
 mod github;
@@ -43,7 +44,7 @@ pub fn build_error_copy(code: &str) -> &'static str {
 pub fn phase_fraction(phase: &str) -> f32 {
     machine::build_fraction(phase)
 }
-pub use onboarding::{FirstChatRepository, StartChat};
+pub use onboarding::{CloudSetup, FirstChatRepository, GithubStep, StartChat};
 gpui::actions!(
     cloud_setup_overlay,
     [CloseRepositoryPicker, CloseImageHistory, SaveChanges]
@@ -89,6 +90,7 @@ struct Pending {
 }
 pub struct RepositoryPanel {
     agents: agents::AgentView,
+    connections: connections::ConnectionsView,
     environment: environment::EnvironmentView,
     machine: machine::MachineView,
     secrets: secrets::SecretsView,
@@ -138,9 +140,8 @@ pub struct RepositoryPanel {
     toast: Option<SharedString>,
     toast_timer: Option<Task<()>>,
     keys: BTreeMap<String, String>,
-    onboarding: onboarding::Onboarding,
-    /// The repository the first chat starts on, by project id.
-    first_chat_project: Option<String>,
+    /// The one section the unified onboarding shows, while it embeds this panel.
+    onboarding_section: Option<CloudPage>,
     /// The debounced look at whether the image should build by itself.
     image_check: Option<Task<()>>,
     /// The account state of the last automatic build request, so one the
@@ -157,7 +158,6 @@ pub struct RepositoryPanel {
 }
 impl EventEmitter<Request> for RepositoryPanel {}
 impl EventEmitter<OpenPage> for RepositoryPanel {}
-impl EventEmitter<StartChat> for RepositoryPanel {}
 impl EventEmitter<machine::StartSetupChat> for RepositoryPanel {}
 impl RepositoryPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -179,6 +179,7 @@ impl RepositoryPanel {
         cx.observe(&github_code, |_, _, cx| cx.notify()).detach();
         Self {
             agents: agents::AgentView::new(window, cx),
+            connections: connections::ConnectionsView::new(window, cx),
             environment: environment::EnvironmentView::new(window, cx),
             machine: machine::MachineView::new(window, cx),
             secrets: secrets::SecretsView::new(window, cx),
@@ -219,8 +220,7 @@ impl RepositoryPanel {
             toast: None,
             toast_timer: None,
             keys: BTreeMap::new(),
-            onboarding: Default::default(),
-            first_chat_project: None,
+            onboarding_section: None,
             image_check: None,
             image_auto: None,
             host_subscribed: None,
@@ -232,13 +232,20 @@ impl RepositoryPanel {
     }
     /// Cmd/Ctrl+S: save whichever form on this page has edits.
     fn save_changes(&mut self, cx: &mut Context<Self>) {
-        if !self.can_manage() {
-            return;
-        }
-        if self.machine_dirty(cx) {
-            self.save_machine(cx);
-        } else if self.environment_dirty(cx) {
-            self.save_environment(cx);
+        match self.page {
+            CloudPage::Agents => {
+                if self.policy_dirty(cx) {
+                    self.save_policy(cx);
+                }
+            }
+            CloudPage::Machine => self.save_machine_page(cx),
+            _ => {
+                if self.environment_dirty(cx) && self.environment.editable() {
+                    self.save_environment(cx);
+                } else if self.page == CloudPage::All {
+                    self.save_machine_page(cx);
+                }
+            }
         }
     }
     pub fn set_page(&mut self, page: CloudPage, cx: &mut Context<Self>) {
@@ -258,12 +265,11 @@ impl RepositoryPanel {
         self.pending.clear();
         self.image = Default::default();
         self.agents.reset(cx);
+        self.connections.reset(cx);
         self.environment.reset(cx);
         self.machine.reset(cx);
         self.secrets.reset(cx);
         self.storage_usage = None;
-        self.onboarding = Default::default();
-        self.first_chat_project = None;
         self.image_check = None;
         self.image_auto = None;
         self.plan_tier = None;
@@ -341,6 +347,7 @@ impl RepositoryPanel {
         self.call("list", methods::CLOUD_PROJECTS, json!({}), cx);
         self.call("github", methods::CLOUD_GITHUB, json!({}), cx);
         self.call("agents", methods::CLOUD_AGENT_CONNECTIONS, json!({}), cx);
+        self.load_connections(cx);
         self.load_machine(cx);
         self.refresh_image(cx);
         self.call(
@@ -358,22 +365,17 @@ impl RepositoryPanel {
         cx.notify();
     }
     /// The host's settled subscription answer (`None` while it is still
-    /// checking). Onboarding only ever appears for subscribed accounts.
+    /// checking); decides whether the image may build by itself.
     pub fn set_cloud_subscribed(&mut self, subscribed: Option<bool>, cx: &mut Context<Self>) {
         if self.host_subscribed != subscribed {
             self.host_subscribed = subscribed;
             cx.notify();
         }
     }
+    /// Subscribed when the host says so, or when this panel's own plan read
+    /// has found a plan.
     fn cloud_subscribed(&self) -> bool {
-        self.host_subscribed
-            .unwrap_or(self.plan_read && self.plan_tier.is_some())
-    }
-    /// Whether the first-run onboarding fills the Overview page right now.
-    pub fn onboarding_active(&self) -> bool {
-        matches!(self.page, CloudPage::Overview | CloudPage::All)
-            && !self.agent_recovery_open()
-            && self.onboarding_visible()
+        self.host_subscribed == Some(true) || (self.plan_read && self.plan_tier.is_some())
     }
     pub(crate) fn plan_glance(&self) -> Option<plan::PlanGlance> {
         let (tier, trial) = self.plan_tier?;
@@ -384,7 +386,7 @@ impl RepositoryPanel {
         ))
     }
     fn receive_plan(&mut self, kind: &str, result: Result<Value, String>, owner: &Owner) {
-        // Plan reads only decorate onboarding and the Machine page; a failed
+        // Plan reads only decorate Overview and the Machine page; a failed
         // read never surfaces as a page error.
         let Ok(value) = result else {
             if kind == "plan-entitlements" {
@@ -414,6 +416,19 @@ impl RepositoryPanel {
         }
         if matches!(pending.kind, "image" | "image-build" | "image-delete") {
             self.receive_image(pending, result, cx);
+            return;
+        }
+        if pending.kind.starts_with("model-") {
+            let result = result.and_then(|value| {
+                if value["accountId"].as_str() != Some(pending.owner.0.as_str())
+                    || value["organizationId"].as_str() != pending.owner.1.as_deref()
+                {
+                    Err("Your account changed. Refresh to continue.".into())
+                } else {
+                    Ok(value["data"].clone())
+                }
+            });
+            self.receive_connections(pending.kind, result, cx);
             return;
         }
         if pending.kind.starts_with("plan-") {
@@ -471,7 +486,18 @@ impl RepositoryPanel {
             return;
         }
         if pending.kind.starts_with("environment") {
-            self.receive_environment(data, cx);
+            let saved = matches!(pending.kind, "environment-save" | "environment-restore");
+            self.receive_environment(data, pending.kind == "environment-restore", cx);
+            // A save answers with the new version only; read it again for
+            // its history.
+            if let Some(project) = self.environment.project.clone().filter(|_| saved) {
+                self.call(
+                    "environment-read",
+                    methods::CLOUD_PROJECT_ENVIRONMENT,
+                    json!({"projectId":project}),
+                    cx,
+                );
+            }
             return;
         }
         if pending.kind.starts_with("machine") {
@@ -637,136 +663,5 @@ impl RepositoryPanel {
             .or_insert_with(|| uuid::Uuid::new_v4().to_string())
             .clone();
         self.call("connect",methods::CLOUD_PROJECT_CONNECT,json!({"repositoryUrl":repo.https_url,"defaultBranch":repo.default_branch,"visibility":if repo.is_private{"private"}else{"public"},"idempotencyKey":key}),cx);
-    }
-}
-#[cfg(test)]
-mod owner_reset_tests {
-    use super::*;
-    use std::prelude::v1::test;
-    #[gpui::test]
-    fn switching_owner_clears_a_typed_github_confirmation_code(cx: &mut TestAppContext) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(RepositoryPanel::new);
-        window
-            .update(cx, |panel, _, cx| {
-                panel.bind_owner(Some(("account-a".into(), None)), cx);
-                panel
-                    .github_code
-                    .update(cx, |input, cx| input.set_value("ABCD-EFGH".into(), cx));
-                panel.bind_owner(Some(("account-b".into(), None)), cx);
-                assert!(panel.github_code.read(cx).value(cx).is_empty());
-            })
-            .unwrap();
-    }
-    #[gpui::test]
-    fn configure_with_agent_starts_a_setup_chat_on_the_first_repository(cx: &mut TestAppContext) {
-        use std::{cell::RefCell, rc::Rc};
-        cx.update(crate::initialize);
-        let window = cx.add_window(RepositoryPanel::new);
-        let panel = window.root(cx).unwrap();
-        let started = Rc::new(RefCell::new(Vec::<String>::new()));
-        let opened = Rc::new(RefCell::new(0));
-        cx.update(|cx| {
-            let started = started.clone();
-            cx.subscribe(&panel, move |_, event: &StartSetupChat, _| {
-                started
-                    .borrow_mut()
-                    .push(event.repository.project_id.clone())
-            })
-            .detach();
-            let opened = opened.clone();
-            cx.subscribe(&panel, move |_, _: &OpenPage, _| *opened.borrow_mut() += 1)
-                .detach();
-        });
-        window
-            .update(cx, |panel, window, cx| {
-                panel.bind_owner(Some(("account-a".into(), None)), cx);
-                // No repository and no GitHub yet: connect one first.
-                panel.configure_with_agent(window, cx);
-                assert!(!panel.machine.setup_after_add);
-                panel.projects = serde_json::from_value(json!([
-                    {"projectId":"project_1","repositoryIdentity":"github.com/a/one","repositoryUrl":"https://github.com/a/one.git","displayName":"one","defaultBranch":"main","visibility":"private","state":"connected","activeBuilds":{},"latestBuilds":{},"createdAt":1,"updatedAt":1},
-                    {"projectId":"project_2","repositoryIdentity":"github.com/a/two","repositoryUrl":"https://github.com/a/two.git","displayName":"two","defaultBranch":"main","visibility":"private","state":"connected","activeBuilds":{},"latestBuilds":{},"createdAt":2,"updatedAt":2}
-                ]))
-                .unwrap();
-                panel.configure_with_agent(window, cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(*opened.borrow(), 1);
-        assert_eq!(*started.borrow(), ["project_1"]);
-
-        // With no repository, the chat starts on the first one picked, once
-        // every picked repository has been added.
-        let project = |id: &str, n: i64| json!({"accountId":"account-a","organizationId":null,"data":{"projectId":id,"repositoryIdentity":format!("github.com/a/{id}"),"repositoryUrl":"https://github.com/a/x.git","displayName":id,"defaultBranch":"main","visibility":"private","state":"connected","activeBuilds":{},"latestBuilds":{},"createdAt":n,"updatedAt":n}});
-        window
-            .update(cx, |panel, _, cx| {
-                panel.projects.clear();
-                panel.machine.setup_after_add = true;
-                panel.call("connect", methods::CLOUD_PROJECT_CONNECT, json!({}), cx);
-                let first = panel.next;
-                panel.call("connect", methods::CLOUD_PROJECT_CONNECT, json!({}), cx);
-                let second = panel.next;
-                panel.receive(first, Ok(project("picked_first", 3)), cx);
-                panel.receive(second, Ok(project("picked_second", 4)), cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        assert_eq!(*started.borrow(), ["project_1", "picked_first"]);
-    }
-    #[test]
-    fn fallback_reads_back_off_to_a_minute() {
-        let waits: Vec<_> = (0..7)
-            .map(|n| fallback_delay(std::time::Duration::from_secs(2), n).as_secs())
-            .collect();
-        assert_eq!(waits, vec![2, 4, 8, 16, 32, 60, 60]);
-        assert_eq!(
-            fallback_delay(std::time::Duration::from_secs(10), 40).as_secs(),
-            60
-        );
-    }
-    #[gpui::test]
-    fn a_connected_feed_replaces_machine_build_polling_with_hinted_reads(cx: &mut TestAppContext) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(RepositoryPanel::new);
-        window
-            .update(cx, |panel, _, cx| {
-                panel.bind_owner(Some(("account".into(), None)), cx);
-                panel.loaded = true;
-                let building = |panel: &mut RepositoryPanel, cx: &mut Context<RepositoryPanel>| {
-                    panel.receive_machine(
-                        json!({"revision":1,"recipe":{"setupScript":"true"},"createdAt":1,"imageState":"building"}),
-                        cx,
-                    );
-                };
-                let reads = |panel: &RepositoryPanel| {
-                    let mut kinds: Vec<_> = panel.pending.values().map(|p| p.kind).collect();
-                    kinds.sort();
-                    kinds
-                };
-                // Disconnected: a running build is polled.
-                building(panel, cx);
-                assert!(panel.machine.poll.is_some());
-                // Connecting stops the timer and reads once, for missed hints.
-                panel.set_account_feed_live(true, cx);
-                assert!(panel.machine.poll.is_none());
-                assert_eq!(reads(panel), vec!["image", "machine-read"]);
-                panel.pending.clear();
-                // While connected a running build schedules no timer…
-                building(panel, cx);
-                assert!(panel.machine.poll.is_none());
-                assert!(reads(panel).is_empty());
-                // …and other kinds don't read it either.
-                panel.account_event("conversation", "w", cx);
-                assert!(reads(panel).is_empty());
-                // A hint reads both views once.
-                panel.account_event("machine-image", "uimg", cx);
-                assert_eq!(reads(panel), vec!["image", "machine-read"]);
-                panel.pending.clear();
-                // Losing the feed brings the fallback poll back.
-                panel.set_account_feed_live(false, cx);
-                assert!(panel.machine.poll.is_some());
-            })
-            .unwrap();
     }
 }

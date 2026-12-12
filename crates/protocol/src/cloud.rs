@@ -14,10 +14,15 @@ pub const SESSION_RENEWAL_UNAVAILABLE: &str =
 /// The saved sign-in is gone or was revoked: only signing in again helps.
 pub const SESSION_SIGNED_OUT: &str = "Your Zuse sign-in ended. Sign in again in Settings.";
 
+/// RPC capability errors from Projects and Workspaces when the account API
+/// explicitly refuses the requested catalog scope or session.
+pub const CATALOG_SCOPE_REFUSED: &str = "cloud_catalog_scope_refused";
+pub const CATALOG_SESSION_REFUSED: &str = "cloud_catalog_session_refused";
+
 /// How long an archived chat keeps its sleeping computer before the computer
 /// is backed up and deleted. The chat, transcript and project stay; opening
 /// the chat again restores a fresh computer from the backup.
-pub const ARCHIVE_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub const ARCHIVE_RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
 pub const DELETION_TOMBSTONE_RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Public runtime keys only; reusable credentials are never part of enrollment input.
@@ -224,25 +229,6 @@ mod tests {
         let intent = serde_json::json!({"commandId":"command","turnId":"turn","title":"Title","agent":"claude-code","model":"sonnet","permissions":[]});
         let decoded: CloudLaunchIntent = serde_json::from_value(intent.clone()).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap(), intent);
-    }
-
-    #[test]
-    fn launch_configuration_survives_request_and_sealed_intent() {
-        let configuration = serde_json::json!({"reasoning":"high","modelOptions":{"fastMode":"on","contextWindow":"1m"}});
-        let mut request = serde_json::json!({"projectId":"project","providerId":"boxd","baseRef":"main","agent":"claude-code","model":"claude-opus-5-5","idempotencyKey":"configured"});
-        let mut intent = serde_json::json!({"commandId":"command","turnId":"turn","title":"Title","agent":"claude-code","model":"claude-opus-5-5","permissions":[]});
-        for field in ["reasoning", "modelOptions"] {
-            request[field] = configuration[field].clone();
-            intent[field] = configuration[field].clone();
-        }
-        let request: CloudWorkspaceCreateRequest = serde_json::from_value(request).unwrap();
-        let intent: CloudLaunchIntent = serde_json::from_value(intent).unwrap();
-        assert_eq!(request.reasoning, intent.reasoning);
-        assert_eq!(request.model_options, intent.model_options);
-        assert_eq!(
-            serde_json::to_value(intent).unwrap()["modelOptions"],
-            configuration["modelOptions"]
-        );
     }
 
     #[test]

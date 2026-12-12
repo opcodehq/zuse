@@ -32,6 +32,8 @@ public enum ToolPresentation {
   private static let search = "magnifyingglass"
   private static let web = "globe"
   private static let agent = "person.2"
+  /// What hosts call a script that runs several agents.
+  static let workflow = "Workflow"
 
   /// A tool call's verb and subject. `running` picks the present tense.
   public static func step(_ message: ChatMessage, running: Bool = false) -> ToolStep {
@@ -68,15 +70,26 @@ public enum ToolPresentation {
         "Plan", "\(items.filter { $0["done"].bool }.count)/\(items.count) done", "checklist",
         .plan)
     case "mcp":
+      if let spawned = spawned(text("tool")) { return spawned }
       return step("MCP", "\(text("server")) · \(text("tool"))", "puzzlepiece.extension", .tool)
     default:
       let name = text("name")
-      if name.hasPrefix("Agent: ") {
-        return step("Agent", String(name.dropFirst(7)), agent, .agent)
+      switch name {
+      case workflow:
+        let title = call["input"]["workflow_name"].string ?? call["input"]["name"].string
+        return step("Workflow", title ?? "", agent, .agent)
+      case "Wait for agents":
+        return step(running ? "Waiting for agents" : "Waited for agents", "", agent, .tool)
+      default:
+        return spawned(name) ?? step("Tool", name, "wrench", .tool)
       }
-      return name == "Agent"
-        ? step("Agent", "", agent, .agent) : step("Tool", name, "wrench", .tool)
     }
+  }
+  /// A call that starts an agent, which hosts name "Agent" or "Agent: what it's for".
+  private static func spawned(_ name: String) -> ToolStep? {
+    if name == "Agent" { return step("Agent", "", agent, .agent) }
+    guard name.hasPrefix("Agent: ") else { return nil }
+    return step("Agent", String(name.dropFirst(7)), agent, .agent)
   }
 
   private static func named(_ name: String, _ input: JSONValue, running: Bool) -> ToolStep {
@@ -97,7 +110,7 @@ public enum ToolPresentation {
         running ? "Searching the web" : "Searched the web", text("query"), web, .webSearch)
     case "TodoWrite": return step("Plan", "", "checklist", .plan)
     case "ExitPlanMode": return step("Plan", "", "checklist", .plan)
-    case "Task": return step("Agent", text("description"), agent, .agent)
+    case "Task", "Agent": return step("Agent", text("description"), agent, .agent)
     default: return step("Tool", name, "wrench", .tool)
     }
   }
@@ -193,6 +206,7 @@ public enum ToolPresentation {
       case .fetch: return "Fetching page…"
       case .plan: return "Updating the plan…"
       case .agent: return "Running an agent…"
+      case .tool where tool.symbol == agent: return tool.label + "…"
       case .tool: return tool.detail.isEmpty ? "Working…" : "Using \(tool.detail)…"
       }
     }

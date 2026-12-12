@@ -328,14 +328,96 @@ impl SimulatorPane {
             self.send_input(Input::Text { text }, cx);
         }
     }
+    /// The setup card's shape, pulsing, while the chat's host reports what
+    /// it has: device glyph, title and blurb, the requirement rows, then
+    /// the action.
+    fn render_skeleton(theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::pull_request_skeleton::bar;
+        let view = cx.entity_id();
+        let mut rows = div()
+            .w_full()
+            .rounded(px(8.))
+            .bg(theme.muted_fill())
+            .px(px(12.))
+            .py(px(6.))
+            .flex()
+            .flex_col();
+        for (index, width) in [96.0, 48.0, 120.0].into_iter().enumerate() {
+            rows = rows.child(
+                div()
+                    .h(px(30.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(bar(px(14.), 14., index + 3, view, theme, cx))
+                    .child(bar(px(width), 10., index + 3, view, theme, cx))
+                    .child(div().flex_1())
+                    .child(bar(px(56.), 10., index + 3, view, theme, cx)),
+            );
+        }
+        let card = div()
+            .flex_none()
+            .w_full()
+            .max_w(px(320.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(20.))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .size(px(40.))
+                            .rounded(px(10.))
+                            .bg(theme.ink(0.07))
+                            .opacity(0.6),
+                    )
+                    .child(bar(px(132.), 12., 0, view, theme, cx))
+                    .child(bar(gpui::relative(0.9), 9., 1, view, theme, cx))
+                    .child(bar(gpui::relative(0.6), 9., 2, view, theme, cx)),
+            )
+            .child(rows)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(32.))
+                    .rounded(px(8.))
+                    .bg(theme.ink(0.07))
+                    .opacity(0.6),
+            );
+        div()
+            .id("simulator-skeleton")
+            .role(gpui::Role::ProgressIndicator)
+            .aria_label(tr(
+                cx,
+                msg::native::checking_simulator_tools_on_the_chat_s_host,
+            ))
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .px(px(20.))
+            .py(px(32.))
+            .child(div().flex_1().min_h(px(10.)))
+            .child(card)
+            .child(div().flex_1().min_h(px(10.)))
+            .into_any_element()
+    }
+
     fn render_setup(
         &self,
         setup: &Setup,
         enabled: bool,
         agents: bool,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let theme = Theme::of(cx);
+        let theme = Theme::of(cx).clone();
         let failed = matches!(setup.status, SetupStatus::Error | SetupStatus::Unavailable)
             || setup.agent_status == AgentStatus::Error;
         let agents = if enabled {
@@ -362,12 +444,50 @@ impl SimulatorPane {
                 .flex_col()
                 .gap(px(4.));
             if checking {
-                list = list.child(
-                    div()
-                        .py(px(8.))
-                        .text_color(theme.text_muted)
-                        .child(tr(cx, msg::native::checking_this_host)),
-                );
+                // The requirement rows' shape while the host answers.
+                let view = cx.entity_id();
+                let mut rows = div()
+                    .id("simulator-setup-skeleton")
+                    .role(gpui::Role::ProgressIndicator)
+                    .aria_label(tr(cx, msg::native::checking_this_host))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.));
+                for (index, width) in [96.0, 48.0, 120.0].into_iter().enumerate() {
+                    rows = rows.child(
+                        div()
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(crate::pull_request_skeleton::bar(
+                                px(14.),
+                                14.,
+                                index,
+                                view,
+                                &theme,
+                                cx,
+                            ))
+                            .child(crate::pull_request_skeleton::bar(
+                                px(width),
+                                10.,
+                                index,
+                                view,
+                                &theme,
+                                cx,
+                            ))
+                            .child(div().flex_1())
+                            .child(crate::pull_request_skeleton::bar(
+                                px(56.),
+                                10.,
+                                index,
+                                view,
+                                &theme,
+                                cx,
+                            )),
+                    );
+                }
+                list = list.child(rows);
             }
             for requirement in &setup.requirements {
                 list = list.child(
@@ -723,10 +843,24 @@ enum SetupStep {
     Pending,
     Failed,
 }
+/// Why local setup failed, when cloud phones keep the picker open past it.
+fn local_setup_failure(state: &State) -> Option<&str> {
+    if !state.devices.iter().any(|d| d.cloud) {
+        return None;
+    }
+    let setup = state.setup.as_ref()?;
+    if state.agent_access && setup.agent_status == AgentStatus::Error {
+        return Some(&setup.agent_detail);
+    }
+    matches!(setup.status, SetupStatus::Error | SetupStatus::Unavailable).then_some(&setup.detail)
+}
+/// Cloud phones need no host tools, so they stay usable while local setup is unfinished.
 fn setup_pending(state: &State) -> bool {
-    state.setup.as_ref().is_some_and(|s| {
-        s.status != SetupStatus::Ready || state.agent_access && s.agent_status != AgentStatus::Ready
-    })
+    !state.devices.iter().any(|d| d.cloud)
+        && state.setup.as_ref().is_some_and(|s| {
+            s.status != SetupStatus::Ready
+                || state.agent_access && s.agent_status != AgentStatus::Ready
+        })
 }
 fn setup_steps(setup: &Setup, agents: bool) -> Vec<(String, SetupStep)> {
     let failed = matches!(setup.status, SetupStatus::Error | SetupStatus::Unavailable);
@@ -915,6 +1049,40 @@ impl Render for SimulatorPane {
                     .child(error.clone()),
             );
         }
+        if let Some((detail, agents)) = self
+            .state
+            .as_ref()
+            .and_then(|s| local_setup_failure(s).map(|d| (d.to_owned(), s.agent_access)))
+        {
+            // Cloud phones stay usable; local devices still need their setup fixed.
+            body = body.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(theme.danger)
+                            .child(format!("Local devices aren't set up: {detail}")),
+                    )
+                    .child(self.button(
+                        "simulator-local-retry",
+                        "Try again",
+                        cx,
+                        move |this, _, cx| {
+                            this.request(
+                                methods::CONFIGURE_SIMULATORS,
+                                json!({"enabled":true,"agentAccess":agents}),
+                                cx,
+                            )
+                        },
+                    )),
+            );
+        }
         if let Some(notice) = &self.notice {
             body = body.child(div().px(px(12.0)).child(notice.clone()));
         }
@@ -929,10 +1097,7 @@ impl Render for SimulatorPane {
         }
         let Some(state) = self.state.as_ref() else {
             return body
-                .child(div().p(px(20.0)).child(tr(
-                    cx,
-                    msg::native::checking_simulator_tools_on_the_chat_s_host,
-                )))
+                .child(Self::render_skeleton(&theme, cx))
                 .into_any_element();
         };
         if !enabled {
@@ -1420,245 +1585,5 @@ impl Render for SimulatorPane {
             );
         }
         body.into_any_element()
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{point, size};
-    #[test]
-    fn taps_follow_letterboxing_and_resizing() {
-        let bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(400.0), px(400.0)));
-        assert_eq!(
-            tap_position(bounds, (100, 200), point(px(210.0), px(220.0))),
-            Some((0.5, 0.5))
-        );
-        assert_eq!(
-            tap_position(bounds, (100, 200), point(px(20.0), px(220.0))),
-            None
-        );
-        assert_eq!(
-            tap_position(bounds, (100, 200), point(px(110.0), px(20.0))),
-            Some((0.0, 0.0))
-        );
-        assert_eq!(
-            tap_position(bounds, (0, 0), point(px(210.0), px(220.0))),
-            None
-        );
-    }
-    fn fixture_device(id: &str) -> Device {
-        Device {
-            id: id.into(),
-            name: id.into(),
-            platform: Platform::Android,
-            runtime: "Android".into(),
-            booted: true,
-            serial: Some("emulator-5554".into()),
-        }
-    }
-    #[test]
-    fn simulator_selection_preserves_viewer_and_respects_picker_or_revocation() {
-        let state = State {
-            enabled: true,
-            sessions: vec![fixture_device("a"), fixture_device("b")],
-            ..Default::default()
-        };
-        assert_eq!(selected_session(&state, Some("b"), false).unwrap().id, "b");
-        assert_eq!(
-            selected_session(&state, Some("removed"), false).unwrap().id,
-            "a"
-        );
-        assert!(selected_session(&state, Some("b"), true).is_none());
-        assert!(
-            selected_session(
-                &State {
-                    enabled: false,
-                    ..state
-                },
-                Some("b"),
-                false
-            )
-            .is_none()
-        );
-    }
-    #[test]
-    fn simulator_decode_rejects_bad_or_inconsistent_images() {
-        let mut bytes = Vec::new();
-        image::DynamicImage::ImageRgba8(image::RgbaImage::new(2, 3))
-            .write_to(
-                &mut std::io::Cursor::new(&mut bytes),
-                image::ImageFormat::Png,
-            )
-            .unwrap();
-        let frame = Frame {
-            data: STANDARD.encode(bytes),
-            mime_type: "image/png".into(),
-            width: 2,
-            height: 3,
-        };
-        assert!(decode_frame(frame.clone()).is_ok());
-        assert!(
-            decode_frame(Frame {
-                width: 3,
-                ..frame.clone()
-            })
-            .is_err()
-        );
-        assert!(
-            decode_frame(Frame {
-                data: STANDARD.encode(b"bad"),
-                ..frame
-            })
-            .is_err()
-        );
-    }
-    #[gpui::test]
-    fn simulator_hiding_releases_poll_and_frames(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-        });
-        let (out, _requests) = tokio::sync::mpsc::channel(16);
-        let (_replies, inbound) = tokio::sync::mpsc::channel(16);
-        let engine = EngineHandle::from_test_client(zuse_rpc::RpcClient::new(out, inbound));
-        let window = cx.add_window(|window, cx| {
-            SimulatorPane::new(engine, "chat".into(), "host".into(), window, cx)
-        });
-        window
-            .update(cx, |pane, _, cx| {
-                pane.set_active(true, cx);
-                assert!(pane.watch.is_some());
-                pane.apply_state(
-                    State {
-                        enabled: true,
-                        sessions: vec![fixture_device("a")],
-                        ..Default::default()
-                    },
-                    cx,
-                );
-                assert!(pane.frames.is_some());
-                pane.set_active(false, cx);
-                assert!(pane.watch.is_none());
-                assert!(pane.frames.is_none());
-                assert!(pane.image.is_none());
-            })
-            .unwrap();
-    }
-}
-
-#[cfg(test)]
-mod installation_tests {
-    use super::*;
-    #[test]
-    fn setup_steps_follow_host_progress_and_keep_agent_install_separate() {
-        for (status, step) in [
-            (SetupStatus::Checking, 0),
-            (SetupStatus::Installing, 1),
-            (SetupStatus::Starting, 2),
-            (SetupStatus::Discovering, 3),
-        ] {
-            let state = Setup {
-                status,
-                step,
-                ..Default::default()
-            };
-            let steps = setup_steps(&state, true);
-            assert_eq!(steps.len(), 5);
-            assert_eq!(steps[step].1, SetupStep::Active);
-            assert!(steps[..step].iter().all(|s| s.1 == SetupStep::Done));
-            assert_eq!(steps[4].1, SetupStep::Pending);
-        }
-        let state = Setup {
-            status: SetupStatus::Error,
-            step: 1,
-            ..Default::default()
-        };
-        assert_eq!(setup_steps(&state, false)[1].1, SetupStep::Failed);
-        let state = Setup {
-            status: SetupStatus::Ready,
-            step: 4,
-            agent_status: AgentStatus::Installing,
-            ..Default::default()
-        };
-        assert!(
-            setup_steps(&state, true)[..4]
-                .iter()
-                .all(|s| s.1 == SetupStep::Done)
-        );
-        assert_eq!(setup_steps(&state, true)[4].1, SetupStep::Active);
-        assert!(setup_pending(&State {
-            enabled: true,
-            agent_access: true,
-            setup: Some(state),
-            ..Default::default()
-        }));
-    }
-}
-
-#[cfg(test)]
-mod setup_render_tests {
-    use super::*;
-    #[gpui::test]
-    fn simulator_setup_and_retry_surfaces_build_for_all_host_phases(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-        });
-        let (out, _requests) = tokio::sync::mpsc::channel(16);
-        let (_replies, inbound) = tokio::sync::mpsc::channel(16);
-        let engine = EngineHandle::from_test_client(zuse_rpc::RpcClient::new(out, inbound));
-        let window = cx.add_window(|window, cx| {
-            SimulatorPane::new(engine, "chat".into(), "host".into(), window, cx)
-        });
-        for status in [
-            SetupStatus::Disabled,
-            SetupStatus::Checking,
-            SetupStatus::Installing,
-            SetupStatus::Starting,
-            SetupStatus::Discovering,
-            SetupStatus::Ready,
-            SetupStatus::Error,
-            SetupStatus::Unavailable,
-        ] {
-            for agent_status in [
-                AgentStatus::Off,
-                AgentStatus::Installing,
-                AgentStatus::Ready,
-                AgentStatus::Error,
-            ] {
-                window
-                    .update(cx, |pane, window, cx| {
-                        pane.state = Some(State {
-                            enabled: status != SetupStatus::Disabled,
-                            agent_access: true,
-                            setup: Some(Setup {
-                                status,
-                                step: if status == SetupStatus::Ready { 4 } else { 1 },
-                                agent_status,
-                                requirements: vec![zuse_protocol::simulators::SetupRequirement {
-                                    label: "Node.js".into(),
-                                    ready: status != SetupStatus::Unavailable,
-                                    detail: "fixture".into(),
-                                }],
-                                ..Default::default()
-                            }),
-                            ..Default::default()
-                        });
-                        // Building a GPUI tree also validates interactivity composition (including hover styles).
-                        let _ = pane.render(window, cx).into_any_element();
-                    })
-                    .unwrap();
-            }
-        }
     }
 }

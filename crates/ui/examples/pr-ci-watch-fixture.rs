@@ -20,6 +20,10 @@ struct CaptureRpc {
     calls: Mutex<Vec<String>>,
 }
 impl CaptureRpc {
+    fn edit(&self, f: impl Fn(&mut PrWatchStatus)) {
+        self.statuses
+            .send_modify(|rows| rows.iter_mut().for_each(&f));
+    }
     fn phase(&self, auto_fix: bool, attempts: usize, exhausted: bool) {
         self.statuses.send_modify(|rows| {
             for row in rows {
@@ -39,6 +43,7 @@ impl RpcService for CaptureRpc {
         self.calls.lock().unwrap().push(method.into());
         match method {
             methods::ENGINE_INFO => RpcReply::value(&zuse_protocol::EngineInfo {
+                profile_id: None,
                 device_id: "local".into(),
                 workspace_scope: zuse_protocol::WorkspaceScope::Development,
                 cursor_sdk_version: None,
@@ -66,6 +71,8 @@ impl RpcService for CaptureRpc {
                         repairing: false,
                         can_auto_fix: true,
                         last_follow_up: None,
+                        pr_state: Some("OPEN".into()),
+                        draft: false,
                     });
                     true
                 });
@@ -187,7 +194,6 @@ fn main() -> anyhow::Result<()> {
         theme_library::init(data.clone(),cx);appearance::init(appearance::AppearanceMode::Dark,settings.theme_selection,settings.accent,settings.surface,cx);
         history::init(settings.git_history_columns,settings.git_history_column_widths,settings.git_history_column_order,settings.git_history_author_display,cx);
         composer::init(cx,settings.composer_send_behavior);terminal::panel::init(cx);app_menus::init(cx);
-        cx.set_global(pull_request_card::PullRequestWatchFixture);
         let state=cx.new(|_| {
             let mut s=state::AppState::new();s.fixture_attachment_engine(engine);
             s.connection=zuse_protocol::view::ConnectionStatus::Ready;s.workspace_scope=Some(zuse_protocol::WorkspaceScope::Development);
@@ -203,15 +209,33 @@ fn main() -> anyhow::Result<()> {
             let result:anyhow::Result<()>=async {
                 pause(cx,500).await;
                 window.update(cx,|shell,_,cx|shell.fixture_review_route("main:prcard-flow-failed",cx))?;
-                pause(cx,1200).await;
+                pause(cx,600).await;
+                window.update(cx,|shell,window,cx|shell.fixture_open_pull_request("summary",window,cx))?;
+                pause(cx,1500).await;
                 anyhow::ensure!(!capture_rpc.statuses.borrow().is_empty(),"production watch control did not subscribe");
                 capture(window.into(),cx,&output,"pr-ci-watch-watching").await?;
-                capture_rpc.phase(true,1,false);pause(cx,500).await;
+                capture_rpc.phase(true,0,false);pause(cx,500).await;
                 capture(window.into(),cx,&output,"pr-ci-watch-auto-fix").await?;
+                capture_rpc.edit(|r|{r.repairing=true;r.attempts=1;r.last_follow_up=Some("failing CI and 2 review comments".into());});pause(cx,500).await;
+                capture(window.into(),cx,&output,"pr-ci-watch-fixing").await?;
+                capture_rpc.edit(|r|{r.repairing=false;});pause(cx,500).await;
+                capture(window.into(),cx,&output,"pr-ci-watch-fixed").await?;
+                capture_rpc.edit(|r|{r.draft=true;r.attempts=0;r.last_follow_up=None;});pause(cx,500).await;
+                capture(window.into(),cx,&output,"pr-ci-watch-draft").await?;
+                capture_rpc.edit(|r|{r.draft=false;});
                 capture_rpc.phase(false,3,true);pause(cx,500).await;
                 capture(window.into(),cx,&output,"pr-ci-watch-exhausted").await?;
+                capture_rpc.edit(|r|{r.attempts=0;r.error=Some("Auto-fix paused: checkout must be clean, match the PR branch and commit, and publish to its source repository.".into());});pause(cx,500).await;
+                capture(window.into(),cx,&output,"pr-ci-watch-paused").await?;
+                capture_rpc.edit(|r|{r.error=None;r.enabled=false;r.pr_state=Some("MERGED".into());});pause(cx,500).await;
+                capture(window.into(),cx,&output,"pr-ci-watch-merged").await?;
+                capture_rpc.edit(|r|{r.enabled=true;r.pr_state=Some("OPEN".into());r.auto_fix=true;});
                 cx.update(|cx|appearance::set_mode(appearance::AppearanceMode::Light,cx));pause(cx,500).await;
                 capture(window.into(),cx,&output,"pr-ci-watch-exhausted-light").await?;
+                cx.update(|cx|appearance::set_mode(appearance::AppearanceMode::Dark,cx));
+                window.update(cx,|shell,window,cx|{window.resize(size(px(1240.),px(1340.)));shell.fixture_review_route("settings/general",cx)})?;
+                pause(cx,800).await;
+                capture(window.into(),cx,&output,"settings-general").await?;
                 Ok(())
             }.await;
             if let Err(e)=result {*failed.lock().unwrap()=Some(format!("{e:#}"));}

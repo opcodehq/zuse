@@ -170,6 +170,7 @@ const [toasts, setToasts] = createSignal<Toast[]>([]);
 let toastId = 0;
 // Desktop's toaster: the countdown pauses while the pointer or focus is on the stack and while the window is inactive.
 const countdowns = new Map<number, { left: number; started: number; timer?: ReturnType<typeof setTimeout> }>();
+const closers = new Map<number, () => void>();
 let toastHover = false;
 let toastStack: HTMLElement | undefined;
 const toastsPaused = () =>
@@ -178,7 +179,10 @@ const toastsPaused = () =>
 export function dismissToast(id: number) {
   clearTimeout(countdowns.get(id)?.timer);
   countdowns.delete(id);
+  const onClose = closers.get(id);
+  closers.delete(id);
   setToasts((list) => list.filter((t) => t.id !== id));
+  onClose?.();
   // A removed, focused close button never reports focusout.
   queueMicrotask(runCountdowns);
 }
@@ -203,12 +207,14 @@ if (typeof window !== "undefined") {
   document.addEventListener("visibilitychange", runCountdowns);
 }
 
-export function toast(message: string, tone: Toast["tone"] = "default", action?: Toast["action"]) {
+export function toast(message: string, tone: Toast["tone"] = "default", action?: Toast["action"], duration?: number, onClose?: () => void) {
   const id = ++toastId;
+  if (onClose) closers.set(id, onClose);
   for (const old of toasts().slice(0, -3)) dismissToast(old.id);
   setToasts((list) => [...list.slice(-3), { id, message, tone, action }]);
-  countdowns.set(id, { left: action ? 10000 : tone === "danger" ? 8000 : 4000, started: Date.now() });
+  countdowns.set(id, { left: duration ?? (action ? 10000 : tone === "danger" ? 8000 : 4000), started: Date.now() });
   runCountdowns();
+  return id;
 }
 
 function hoverToasts(hover: boolean) {
@@ -233,7 +239,7 @@ export function ToastRegion() {
             <Icon name={t.tone === "danger" ? "danger-triangle" : "info-circle"} size={14} />
             <span style={{ flex: 1 }}>{t.message}</span>
             <Show when={t.action}>
-              {(action) => <button type="button" class="toast-action" onClick={() => { dismissToast(t.id); action().run(); }}>{action().label}</button>}
+              {(action) => <button type="button" class="toast-action" onClick={() => { action().run(); dismissToast(t.id); }}>{action().label}</button>}
             </Show>
             <button type="button" class="toast-close" aria-label="Dismiss notification" title="Dismiss" onClick={() => dismissToast(t.id)}>
               <Icon name="close" size={12} />

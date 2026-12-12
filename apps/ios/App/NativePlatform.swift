@@ -337,264 +337,34 @@ struct ProviderMark: View {
     let id = providerID.lowercased()
     if id == "preview" || id.contains("openai") || id.contains("codex") { return "provider-codex" }
     if id.contains("anthropic") || id.contains("claude") { return "provider-claude" }
+    if id == "cliproxyapi" { return "provider-claude" }
     if id.contains("google") || id.contains("gemini") { return "provider-gemini" }
-    return nil
+    // Added by hand, an agent has its name after "acp-".
+    let name = id.hasPrefix("acp-") ? String(id.dropFirst(4)) : id
+    return Self.logos.contains(name) ? "provider-\(name)" : nil
   }
+  private static let logos: Set<String> = [
+    "antigravity", "cursor", "devin", "grok", "hermes", "kiro", "muse", "omp", "opencode", "pi",
+    "zuse",
+  ]
   var body: some View {
     Group {
       if let asset {
         Image(asset).renderingMode(.template).resizable().scaledToFit()
       } else {
-        Image(systemName: "cpu").resizable().scaledToFit()
+        Image(systemName: providerID.hasPrefix("acp-") ? "terminal" : "sparkles")
+          .resizable().scaledToFit()
       }
     }.frame(width: size, height: size).accessibilityHidden(true)
   }
-}
-
-struct ModelPickerButton: View {
-  let catalog: [ModelProvider]
-  let providerID: String
-  let modelID: String
-  var lockedProvider: String? = nil
-  var sample = false
-  var allowsReasoning = true
-  var modelOptions: Binding<[String: String]> = .constant([:])
-  let select: (String, String) -> Void
-  @State private var presented = false
-  private var currentProvider: ModelProvider? { catalog.first { $0.id == providerID } }
-  var body: some View {
-    Button {
-      presented = true
-    } label: {
-      HStack(spacing: 5) {
-        ProviderMark(providerID: providerID, size: 15)
-        Text(
-          catalog.first { $0.id == providerID }?.models.first { $0.id == modelID }?.label
-            // Until the catalog loads, name the model as the transcript does ("Sonnet 4.5").
-            ?? AgentLabel.label(
-              .object(["harness": .string(providerID), "model": .string(modelID)]))
-        )
-        .lineLimit(1).truncationMode(.middle)
-      }.font(.system(size: 15, weight: .medium)).foregroundStyle(.secondary)
-        .padding(.horizontal, 6).frame(minHeight: 36)
-    }.buttonStyle(.plain).accessibilityLabel("Current model: \(modelID)")
-      #if DEBUG
-        .task {
-          if ProcessInfo.processInfo.arguments.contains("--model-sheet-preview") {
-            presented = true
-          }
-        }
-      #endif
-      .sheet(isPresented: $presented) {
-        ModelSettingsSheet(
-          catalog: catalog, providerID: providerID, modelID: modelID,
-          lockedProvider: lockedProvider, sample: sample, allowsReasoning: allowsReasoning,
-          modelOptions: modelOptions,
-          select: select)
-      }
-  }
-}
-
-private struct ModelSettingsSheet: View {
-  let catalog: [ModelProvider]
-  let lockedProvider: String?
-  let sample: Bool
-  let allowsReasoning: Bool
-  let select: (String, String) -> Void
-  @Environment(\.dismiss) private var dismiss
-  @Binding private var modelOptions: [String: String]
-  @State private var provider: String
-  @State private var model: String
-  init(
-    catalog: [ModelProvider], providerID: String, modelID: String,
-    lockedProvider: String?, sample: Bool, allowsReasoning: Bool,
-    modelOptions: Binding<[String: String]>,
-    select: @escaping (String, String) -> Void
-  ) {
-    self.catalog = catalog
-    self.lockedProvider = lockedProvider
-    self.sample = sample
-    self.allowsReasoning = allowsReasoning
-    self.select = select
-    _modelOptions = modelOptions
-    _provider = State(initialValue: providerID)
-    _model = State(initialValue: modelID)
-  }
-  private var reasoning: ModelProvider.Model.OptionDescriptor? {
-    guard allowsReasoning else { return nil }
-    return catalog.first { $0.id == provider }?.models.first { $0.id == model }?.reasoning
-  }
-  private var effortIndex: Int {
-    guard let descriptor = reasoning, let levels = descriptor.options else { return 0 }
-    let selected = modelOptions[descriptor.id] ?? descriptor.defaultId
-    return levels.firstIndex { $0.id == selected } ?? 0
-  }
-  var body: some View {
-    NavigationStack {
-      List {
-        Section {
-          #if os(iOS)
-            modelMenuRow(
-              "Provider", id: "model-provider-menu",
-              value: catalog.first { $0.id == provider }?.name.replacingOccurrences(
-                of: " · sample", with: "") ?? provider,
-              choices: catalog.filter { lockedProvider == nil || $0.id == lockedProvider }.map {
-                ($0.id, $0.name.replacingOccurrences(of: " · sample", with: ""))
-              }, selected: provider
-            ) { id in
-              provider = id
-            }.disabled(lockedProvider != nil)
-            modelMenuRow(
-              "Model", id: "model-model-menu",
-              value: catalog.first { $0.id == provider }?.models.first { $0.id == model }?.label
-                ?? model,
-              choices: (catalog.first { $0.id == provider }?.models ?? []).map {
-                ($0.id, $0.label)
-              }, selected: model
-            ) { model = $0 }
-          #else
-            Picker("Provider", selection: $provider) {
-              ForEach(catalog) { Text($0.name).tag($0.id) }
-            }.disabled(lockedProvider != nil)
-            Picker("Model", selection: $model) {
-              ForEach(catalog.first { $0.id == provider }?.models ?? []) {
-                Text($0.label).tag($0.id)
-              }
-            }
-          #endif
-          if let descriptor = reasoning, let levels = descriptor.options, levels.count > 1 {
-            VStack(alignment: .leading, spacing: 8) {
-              HStack(spacing: 8) {
-                Image(systemName: "brain").font(.system(size: 15)).foregroundStyle(.secondary)
-                Text("Reasoning").font(.system(size: 16))
-                Spacer()
-                Text(levels[effortIndex].label).font(.system(size: 15, weight: .medium))
-                  .foregroundStyle(AppTheme.accent)
-              }
-              Slider(
-                value: Binding(
-                  get: { Double(effortIndex) },
-                  set: { index in
-                    modelOptions[descriptor.id] = levels[Int(index.rounded())].id
-                  }), in: 0...Double(levels.count - 1), step: 1
-              )
-              .frame(height: 40)
-              .tint(AppTheme.accent).accessibilityLabel("Reasoning effort")
-              .accessibilityValue(levels[effortIndex].label)
-              HStack {
-                ForEach(Array(levels.enumerated()), id: \.element.id) { index, level in
-                  if index > 0 { Spacer(minLength: 0) }
-                  Text(level.label).font(.system(size: 12))
-                    .foregroundStyle(index == effortIndex ? Color.primary : Color.secondary)
-                }
-              }
-            }.padding(.vertical, 14)
-              .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-              .alignmentGuide(.listRowSeparatorLeading) { _ in -16 }
-              .alignmentGuide(.listRowSeparatorTrailing) { $0.width + 16 }
-          }
-        } footer: {
-          if sample { Text("Sample models for preview") }
-        }
-      }.settingsList()
-        .navigationTitle("Model settings").compactNavigationTitle()
-        .toolbar { ToolbarItem(placement: .sheetClose) { SheetCloseButton { dismiss() } } }
-        .onChange(of: provider) { _, id in
-          guard let item = catalog.first(where: { $0.id == id }) else { return }
-          model = item.defaultModel
-          select(id, model)
-        }
-        .onChange(of: model) { _, id in
-          modelOptions = [:]
-          if let descriptor = reasoning,
-            let value = descriptor.defaultId ?? descriptor.options?.first?.id
-          {
-            modelOptions[descriptor.id] = value
-          }
-          select(provider, id)
-        }
-    }.presentationDetents([.height(reasoning == nil ? 220 : 330)]).presentationDragIndicator(
-      .visible
-    )
-    .presentationCornerRadius(28)
-  }
-  #if os(iOS)
-    private func modelMenuRow(
-      _ title: String, id: String, value: String,
-      choices: [(String, String)], selected: String, select: @escaping (String) -> Void
-    ) -> some View {
-      HStack(spacing: 8) {
-        ProviderMark(providerID: provider, size: 16)
-        Text(title).font(.system(size: 16))
-        Spacer(minLength: 8)
-        NativeSelectionMenu(
-          title: value, identifier: id, choices: choices, selected: selected, select: select
-        )
-        .frame(width: 210, height: 48)
-      }.listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-        .alignmentGuide(.listRowSeparatorLeading) { _ in -16 }
-        .alignmentGuide(.listRowSeparatorTrailing) { $0.width + 16 }
-    }
-  #endif
-
-}
-
-#if os(iOS)
-  private struct NativeSelectionMenu: View {
-    let title: String
-    let identifier: String
-    let choices: [(String, String)]
-    let selected: String
-    let select: (String) -> Void
-    @State private var open = false
-    var body: some View {
-      Button {
-        open = true
-      } label: {
-        HStack(spacing: 6) {
-          Text(title).lineLimit(1)
-          Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .medium))
-        }.font(.system(size: 16)).foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing).contentShape(
-            Rectangle())
-      }.buttonStyle(.plain).accessibilityIdentifier(identifier)
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-          ScrollView {
-            VStack(spacing: 0) {
-              ForEach(choices, id: \.0) { id, label in
-                Button {
-                  select(id)
-                  open = false
-                } label: {
-                  HStack {
-                    if identifier == "model-provider-menu" {
-                      ProviderMark(providerID: id, size: 17)
-                    }
-                    Text(label).font(.system(size: 16))
-                    Spacer()
-                    if id == selected {
-                      Image(systemName: "checkmark").foregroundStyle(AppTheme.accent)
-                    }
-                  }.padding(.horizontal, 16).frame(height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("selection-choice-\(id)")
-              }
-            }.padding(.vertical, 6)
-          }.frame(width: 260, height: min(CGFloat(choices.count * 44 + 12), 280))
-            .presentationCompactAdaptation(.popover)
-        }
-    }
-  }
-#endif
-
-struct ComposerHeightKey: PreferenceKey {
-  static let defaultValue: CGFloat = 80
-  static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 #if os(iOS)
   import UniformTypeIdentifiers
 
   /// A plain-text editor whose explicit Paste action routes images to attachments.
+  @MainActor @Observable final class ComposerFocus { var active = false }
+
   struct ComposerInput: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
@@ -622,13 +392,15 @@ struct ComposerHeightKey: PreferenceKey {
       context.coordinator.parent = self
       // Avoid replacing the selection or an in-progress marked-text composition.
       if view.text != text { view.text = text }
-      view.isEditable = editable
-      view.isSelectable = editable
-      view.accessibilityLabel = placeholder
-      view.placeholder.text = placeholder
-      view.placeholder.isHidden = !text.isEmpty
+      // Setting these again, even to what they are, makes the keyboard start over.
+      if view.isEditable != editable { view.isEditable = editable }
+      if view.isSelectable != editable { view.isSelectable = editable }
+      if view.placeholder.text != placeholder {
+        view.accessibilityLabel = placeholder
+        view.placeholder.text = placeholder
+      }
+      if view.placeholder.isHidden == text.isEmpty { view.placeholder.isHidden = !text.isEmpty }
       view.onPasteImages = pasteImages
-      view.setNeedsLayout()
       if view.isFirstResponder != (focused && editable) {
         // Focus callbacks update SwiftUI state, so keep them outside a view update.
         DispatchQueue.main.async { [weak view, weak coordinator = context.coordinator] in
@@ -649,7 +421,8 @@ struct ComposerHeightKey: PreferenceKey {
       let line = uiView.font?.lineHeight ?? 21
       let maximum = ceil(line * (expanded ? 6 : 1))
       let natural = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-      uiView.isScrollEnabled = natural.height > maximum
+      let scrolls = natural.height > maximum
+      if uiView.isScrollEnabled != scrolls { uiView.isScrollEnabled = scrolls }
       return CGSize(width: width, height: min(maximum, max(ceil(line), ceil(natural.height))))
     }
 
@@ -781,3 +554,9 @@ struct ComposerHeightKey: PreferenceKey {
     }
   }
 #endif
+
+/// Part of a view that updates on its own: what it reads doesn't redraw the rest.
+struct Isolated<Content: View>: View {
+  @ViewBuilder let content: () -> Content
+  var body: some View { content() }
+}

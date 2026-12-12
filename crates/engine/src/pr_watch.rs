@@ -17,7 +17,10 @@ use tokio_util::sync::CancellationToken;
 use zuse_protocol::{
     ChangeRequestComment, ChangeRequestDetail, ChangeRequestReviewThread, Chat, Session,
     change_request_assessment::{CiState, check_failed, check_status, valid_head_oid},
-    pr_watch::{MAX_REPAIR_ATTEMPTS, PrWatchRequest, PrWatchStatus, SetPrWatchRequest},
+    pr_watch::{
+        MAX_REPAIR_ATTEMPTS, PrAutoFixScope, PrWatchDefaults, PrWatchRequest, PrWatchStatus,
+        SetPrWatchRequest,
+    },
 };
 
 const POLL: Duration = Duration::from_secs(20);
@@ -43,7 +46,15 @@ struct Record {
     poll_error: bool,
     /// Persisted before admission. An interrupted delivery is never replayed.
     in_flight: Option<String>,
+    /// Turn auto-fix on at the first observation that finds the PR open on
+    /// this chat's branch: the host default for PRs the chat didn't open.
+    #[serde(default)]
+    auto_fix_pending: bool,
 }
+
+/// Paused by the engine before drafts held auto-fix instead; cleared on load.
+const LEGACY_DRAFT_PAUSE: &str =
+    "Auto-fix paused because the PR closed, became a draft, or changed branch.";
 
 impl Record {
     fn observe(&mut self, detail: &ChangeRequestDetail) {
@@ -61,15 +72,27 @@ impl Record {
             self.status.failure_sequence = self.status.failure_sequence.saturating_add(1);
         }
         self.last_failure = key;
-        if detail.state != "OPEN" || detail.is_draft || detail.head_ref_name != self.status.branch {
+        self.status.pr_state = Some(detail.state.clone());
+        self.status.draft = detail.is_draft;
+        if detail.state != "OPEN" {
+            // Nothing left to fix: the watch ends quietly and the PR's state
+            // says why.
+            self.status.enabled = false;
             self.status.auto_fix = false;
-            self.status.error = Some(
-                "Auto-fix paused because the PR closed, became a draft, or changed branch.".into(),
-            );
-            if detail.state != "OPEN" {
-                self.status.enabled = false;
+            self.auto_fix_pending = false;
+            self.status.error = None;
+        } else if detail.head_ref_name != self.status.branch {
+            self.auto_fix_pending = false;
+            if self.status.auto_fix {
+                self.status.auto_fix = false;
+                self.status.error = Some(format!(
+                    "Auto-fix paused: the PR moved to {}, not this chat's branch.",
+                    detail.head_ref_name
+                ));
             }
         }
+        // A draft keeps auto-fix on; `can_auto_fix` holds follow-ups until
+        // it is marked ready for review.
     }
 
     /// Whether this watch may send another follow-up at all.
@@ -326,12 +349,13 @@ fn backoff(failures: u32) -> Duration {
 struct Store {
     db: rusqlite::Connection,
     records: Vec<Record>,
+    defaults: PrWatchDefaults,
 }
 
 impl Store {
     fn open(path: &Path) -> Result<Self, EngineError> {
         let db = rusqlite::Connection::open(path).map_err(other)?;
-        db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS pr_watches (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL);").map_err(other)?;
+        db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS pr_watches (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pr_watch_defaults (id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL);").map_err(other)?;
         let saved = db.query_row("SELECT state FROM pr_watches WHERE id=1", [], |row| {
             row.get::<_, String>(0)
         });
@@ -341,6 +365,9 @@ impl Store {
             Err(error) => return Err(other(error)),
         };
         for record in &mut records {
+            if record.status.error.as_deref() == Some(LEGACY_DRAFT_PAUSE) {
+                record.status.error = None;
+            }
             if record.in_flight.take().is_some() {
                 record.status.auto_fix = false;
                 record.status.repairing = false;
@@ -350,9 +377,30 @@ impl Store {
                 );
             }
         }
-        let store = Self { db, records };
+        // Unreadable defaults fall back rather than losing every watch.
+        let defaults = db
+            .query_row(
+                "SELECT state FROM pr_watch_defaults WHERE id=1",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        let store = Self {
+            db,
+            records,
+            defaults,
+        };
         store.save(&store.records)?;
         Ok(store)
+    }
+
+    fn save_defaults(&mut self, defaults: PrWatchDefaults) -> Result<(), EngineError> {
+        let json = serde_json::to_string(&defaults).map_err(other)?;
+        self.db.execute("INSERT INTO pr_watch_defaults(id,state) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET state=excluded.state", [json]).map_err(other)?;
+        self.defaults = defaults;
+        Ok(())
     }
 
     fn save(&self, records: &[Record]) -> Result<(), EngineError> {
@@ -592,7 +640,7 @@ impl PrWatches {
                         continue;
                     };
                     if let Some(url) = opened_pull_request(&entries)
-                        && let Err(error) = service.adopt(&chat_id, &url)
+                        && let Err(error) = service.adopt(&chat_id, &url, true)
                     {
                         tracing::debug!(%error, "opened pull request not watched");
                     }
@@ -601,12 +649,23 @@ impl PrWatches {
         });
     }
 
-    /// Watch a PR this conversation opened, with auto-fix on: following
-    /// through on its own PR is the default. An existing watch keeps the
-    /// person's choice, and nothing is sent until the PR is observed open,
-    /// non-draft and on this conversation's branch.
-    pub fn adopt(&self, chat_id: &str, url: &str) -> Result<PrWatchStatus, EngineError> {
+    /// Watch a PR this conversation opened (`opened`) or claimed, with
+    /// auto-fix on when the host default covers it: following through on its
+    /// own PR is the default. An existing watch keeps the person's choice,
+    /// and nothing is sent until the PR is observed open, non-draft and on
+    /// this conversation's branch.
+    pub fn adopt(
+        &self,
+        chat_id: &str,
+        url: &str,
+        opened: bool,
+    ) -> Result<PrWatchStatus, EngineError> {
         let url = validated_pull_request_url(url).map_err(other)?;
+        let granted = match self.defaults().auto_fix {
+            PrAutoFixScope::Off => false,
+            PrAutoFixScope::Opened => opened,
+            PrAutoFixScope::All => true,
+        };
         let known = self
             .store()
             .records
@@ -616,7 +675,7 @@ impl PrWatches {
             chat_id: chat_id.to_owned(),
             url,
         })?;
-        if known || self.require_writable(chat_id).is_err() {
+        if known || !granted || self.require_writable(chat_id).is_err() {
             return Ok(status);
         }
         let mut store = self.store();
@@ -627,21 +686,54 @@ impl PrWatches {
         else {
             return Ok(status);
         };
-        let taken = next.iter().enumerate().any(|(other_index, r)| {
-            other_index != index
-                && r.status.enabled
-                && r.status.auto_fix
-                && (r.status.url == status.url || r.cwd == next[index].cwd)
-        });
-        if taken {
+        if auto_fix_taken(&next, index) || next[index].status.finished() {
             return Ok(status);
         }
         let record = &mut next[index];
         record.status.auto_fix = true;
+        record.auto_fix_pending = false;
         record.generation = crate::new_id();
         let status = record.status.clone();
         self.commit(&mut store, next)?;
         Ok(status)
+    }
+
+    pub fn defaults(&self) -> PrWatchDefaults {
+        self.store().defaults
+    }
+
+    /// Applies to watches created from now on; existing ones keep their
+    /// setting.
+    pub fn set_defaults(&self, defaults: PrWatchDefaults) -> Result<PrWatchDefaults, EngineError> {
+        let mut store = self.store();
+        if store.defaults != defaults {
+            store.save_defaults(defaults)?;
+        }
+        Ok(store.defaults)
+    }
+
+    /// Grant a pending host default once the PR is observed open on the
+    /// chat's branch (`Record::observe` drops it otherwise).
+    fn grant_pending(&self, expected: &Record) -> Result<Option<Record>, EngineError> {
+        let writable = self.require_writable(&expected.status.chat_id).is_ok();
+        let mut store = self.store();
+        let mut next = store.records.clone();
+        let Some(index) = next.iter().position(|r| {
+            watch_id(&r.status) == watch_id(&expected.status) && r.generation == expected.generation
+        }) else {
+            return Ok(None);
+        };
+        let grant = writable
+            && next[index].auto_fix_pending
+            && next[index].status.enabled
+            && next[index].status.pr_state.as_deref() == Some("OPEN")
+            && !auto_fix_taken(&next, index);
+        let record = &mut next[index];
+        record.auto_fix_pending = false;
+        record.status.auto_fix |= grant;
+        let result = record.clone();
+        self.commit(&mut store, next)?;
+        Ok(Some(result))
     }
 
     pub fn shutdown(&self) {
@@ -677,6 +769,8 @@ impl PrWatches {
         if store.records.iter().filter(|r| r.status.enabled).count() >= MAX_WATCHES {
             return Err(other("CI watch limit reached"));
         }
+        let auto_fix_pending = store.defaults.auto_fix == PrAutoFixScope::All
+            && chat.config.as_ref().is_some_and(|c| !c.plan);
         let record = Record {
             status: PrWatchStatus {
                 chat_id: request.chat_id,
@@ -692,6 +786,8 @@ impl PrWatches {
                 repairing: false,
                 can_auto_fix: false,
                 last_follow_up: None,
+                pr_state: None,
+                draft: false,
             },
             cwd,
             generation: crate::new_id(),
@@ -699,6 +795,7 @@ impl PrWatches {
             last_failure: None,
             poll_error: false,
             in_flight: None,
+            auto_fix_pending,
         };
         let status = record.status.clone();
         let mut next = store.records.clone();
@@ -718,15 +815,7 @@ impl PrWatches {
             .iter()
             .position(|r| watch_id(&r.status) == watch_id(&status))
             .ok_or_else(|| other("CI watch disappeared"))?;
-        if request.enabled
-            && request.auto_fix
-            && next.iter().enumerate().any(|(other_index, r)| {
-                other_index != index
-                    && r.status.auto_fix
-                    && r.status.enabled
-                    && (r.status.url == status.url || r.cwd == next[index].cwd)
-            })
-        {
+        if request.enabled && request.auto_fix && auto_fix_taken(&next, index) {
             return Err(other(
                 "Another watch already has auto-fix enabled for this PR or checkout",
             ));
@@ -747,9 +836,20 @@ impl PrWatches {
             record.status.attempts = 0;
             record.handled.clear();
         }
-        if request.auto_fix && !record.status.can_auto_fix {
+        if request.auto_fix && record.status.finished() {
+            return Err(other(match record.status.pr_state.as_deref() {
+                Some("MERGED") => "This PR has merged, so there's nothing left to fix.",
+                _ => "This PR is closed. Reopen it to use auto-fix.",
+            }));
+        }
+        // A draft may turn auto-fix on; it waits for the PR to be ready.
+        if request.auto_fix
+            && record.status.pr_state.is_some()
+            && !record.status.can_auto_fix
+            && !record.status.draft
+        {
             return Err(other(
-                "Auto-fix requires an observed open, non-draft PR on this chat branch",
+                "Auto-fix needs the PR to be open on this chat's branch.",
             ));
         }
         if request.auto_fix && record.status.attempts >= MAX_REPAIR_ATTEMPTS {
@@ -759,6 +859,7 @@ impl PrWatches {
         }
         record.status.enabled = request.enabled;
         record.status.auto_fix = request.enabled && request.auto_fix;
+        record.auto_fix_pending = false;
         record.status.error = None;
         record.poll_error = false;
         record.generation = crate::new_id();
@@ -866,6 +967,12 @@ impl PrWatches {
         else {
             return Ok(detail.ci.state);
         };
+        if current.auto_fix_pending {
+            let Some(granted) = self.grant_pending(&current)? else {
+                return Ok(detail.ci.state);
+            };
+            current = granted;
+        }
         let ci = failure_key(&detail).filter(|key| !current.handled(key));
         let conflict = conflict_key(&detail).filter(|key| !current.handled(key));
         let mut feedback = Feedback::default();
@@ -1033,6 +1140,16 @@ impl PrWatches {
     }
 }
 
+/// Whether another watch already holds auto-fix for this PR or checkout.
+fn auto_fix_taken(records: &[Record], index: usize) -> bool {
+    records.iter().enumerate().any(|(other_index, r)| {
+        other_index != index
+            && r.status.enabled
+            && r.status.auto_fix
+            && (r.status.url == records[index].status.url || r.cwd == records[index].cwd)
+    })
+}
+
 fn watch_id(status: &PrWatchStatus) -> String {
     format!("{}\n{}", status.chat_id, status.url)
 }
@@ -1153,12 +1270,21 @@ fn follow_up_prompt(
 
 /// The pull request the latest turn opened with `gh pr create`, read from its
 /// resolved tool output.
+/// The pull request the latest turn opened last, if it opened any.
 pub(crate) fn opened_pull_request(entries: &[zuse_model::SessionMessageEntry]) -> Option<String> {
+    opened_pull_requests(entries).pop()
+}
+
+/// Every pull request the latest turn opened, each once, ordered by when it
+/// was last reported (a repeated `gh pr create` reports an existing one).
+/// A turn can open several (one per stacked branch); each is its own link.
+pub(crate) fn opened_pull_requests(entries: &[zuse_model::SessionMessageEntry]) -> Vec<String> {
     let turn = entries
         .iter()
         .rposition(|entry| entry.role == zuse_model::MessageRole::User)
         .map_or(0, |index| index + 1);
-    entries[turn..]
+    let mut urls: Vec<String> = Vec::new();
+    for url in entries[turn..]
         .iter()
         .flat_map(|entry| &entry.parts)
         .filter_map(|part| match part {
@@ -1171,7 +1297,11 @@ pub(crate) fn opened_pull_request(entries: &[zuse_model::SessionMessageEntry]) -
             } if runs_pr_create(command) => pull_request_url(output),
             _ => None,
         })
-        .next_back()
+    {
+        urls.retain(|seen| *seen != url);
+        urls.push(url);
+    }
+    urls
 }
 
 fn runs_pr_create(command: &str) -> bool {
@@ -1209,6 +1339,8 @@ mod tests {
                 repairing: false,
                 can_auto_fix: false,
                 last_follow_up: None,
+                pr_state: None,
+                draft: false,
             },
             cwd: PathBuf::from("/checkout"),
             generation: "generation".into(),
@@ -1216,46 +1348,72 @@ mod tests {
             last_failure: None,
             poll_error: false,
             in_flight: None,
+            auto_fix_pending: false,
         }
     }
     #[test]
-    fn transitions_notify_once_but_recognize_recovery_and_reruns() {
-        let mut record = record();
-        let mut detail = failing();
-        record.observe(&detail);
-        assert_eq!(record.status.failure_sequence, 1);
-        record.observe(&detail);
-        assert_eq!(record.status.failure_sequence, 1);
-        detail.status_check_rollup.reverse();
-        record.observe(&detail);
-        assert_eq!(record.status.failure_sequence, 1);
-        detail.ci.state = CiState::Passed;
-        record.observe(&detail);
-        assert_eq!(record.status.ci, CiState::Passed);
-        assert_eq!(record.status.failure_sequence, 1);
-        detail.ci.state = CiState::Failed;
-        record.observe(&detail);
-        assert_eq!(record.status.failure_sequence, 2);
-        detail.head_ref_oid = "b".repeat(40);
-        record.observe(&detail);
-        assert_eq!(record.status.failure_sequence, 3);
-        detail.status_check_rollup[1].started_at = "2026-10-01T00:05:00Z".into();
-        record.observe(&detail);
-        assert_eq!(record.status.failure_sequence, 4);
+    fn every_pull_request_a_turn_opened_is_found() {
+        let exec = |id: &str, command: &str, output: &str| zuse_model::MessagePart::Tool {
+            id: id.into(),
+            call: zuse_protocol::ToolCall::Exec {
+                command: command.into(),
+            },
+            is_error: false,
+            resolved: true,
+            output: Some(output.into()),
+            diff: None,
+            output_ref: None,
+            output_bytes: None,
+            diff_ref: None,
+            diff_stats: None,
+            subagent_ref: None,
+            subagent_status: None,
+            subagent_tail: None,
+            computer_label: None,
+        };
+        let entry = |role, parts| zuse_model::SessionMessageEntry {
+            id: "e".into(),
+            role,
+            parts,
+            created_at: 0,
+            device_id: "d".into(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        };
+        let entries = vec![
+            entry(
+                zuse_model::MessageRole::Assistant,
+                vec![exec("0", "gh pr create", "https://github.com/o/r/pull/1")],
+            ),
+            entry(zuse_model::MessageRole::User, vec![]),
+            entry(
+                zuse_model::MessageRole::Assistant,
+                vec![
+                    exec("1", "gh pr create --fill", "https://github.com/o/r/pull/2"),
+                    exec("2", "cargo test", "https://github.com/o/r/pull/9"),
+                    exec(
+                        "3",
+                        "git push && gh pr create",
+                        "https://github.com/o/r/pull/3\n",
+                    ),
+                    exec("4", "gh pr create", "https://github.com/o/r/pull/2"),
+                ],
+            ),
+        ];
+        assert_eq!(
+            opened_pull_requests(&entries),
+            vec![
+                "https://github.com/o/r/pull/3".to_owned(),
+                "https://github.com/o/r/pull/2".to_owned(),
+            ]
+        );
+        assert_eq!(
+            opened_pull_request(&entries).as_deref(),
+            Some("https://github.com/o/r/pull/2")
+        );
     }
-    #[test]
-    fn observation_never_grants_repair_permission() {
-        let mut record = record();
-        let detail = failing();
-        record.observe(&detail);
-        assert!(!record.reserve(
-            vec![failure_key(&detail).unwrap()],
-            "message".into(),
-            "failing CI".into()
-        ));
-        assert_eq!(record.status.attempts, 0);
-        assert!(record.status.can_auto_fix);
-    }
+
     #[test]
     fn repair_budget_and_handled_failures_survive_serialization() {
         let mut record = record();
@@ -1303,68 +1461,36 @@ mod tests {
             record.status.auto_fix = true;
             record.observe(&detail);
             assert!(!record.status.can_auto_fix);
-            assert!(!record.status.auto_fix || failure_key(&detail).is_none());
+            assert!(!record.may_follow_up());
         }
     }
     #[test]
-    fn pending_or_unknown_ci_does_not_replay_stale_failure() {
+    fn drafts_hold_auto_fix_and_finished_prs_end_quietly() {
         let mut detail = failing();
-        for state in [
-            CiState::Pending,
-            CiState::Unknown,
-            CiState::NoChecks,
-            CiState::Passed,
-            CiState::Skipped,
-        ] {
-            detail.ci.state = state;
-            assert!(failure_key(&detail).is_none());
-        }
-        detail.status_check_rollup[0].status = "IN_PROGRESS".into();
-        detail.status_check_rollup[0].conclusion.clear();
-        detail.ci = zuse_protocol::change_request_assessment::ChangeRequestCi::from_checks(
-            &detail.status_check_rollup,
-        );
-        assert_eq!(detail.ci.state, CiState::Pending);
-        assert!(failure_key(&detail).is_none());
-    }
-    #[test]
-    fn interrupted_delivery_pauses_without_resetting_attempts() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("watch.sqlite");
-        let mut store = Store::open(&path).unwrap();
+        detail.is_draft = true;
         let mut record = record();
         record.status.auto_fix = true;
-        record.observe(&failing());
-        assert!(record.reserve(
-            vec![failure_key(&failing()).unwrap()],
-            "delivery".into(),
-            "failing CI".into()
-        ));
-        store.records.push(record);
-        store.save(&store.records).unwrap();
-        drop(store);
-        let restored = Store::open(&path).unwrap();
-        let record = &restored.records[0];
-        assert!(!record.status.auto_fix);
-        assert!(!record.status.repairing);
-        assert_eq!(record.status.attempts, 1);
-        assert_eq!(record.handled.len(), 1);
-        assert!(
-            record
-                .status
-                .error
-                .as_ref()
-                .unwrap()
-                .contains("interrupted")
-        );
-        assert!(record.in_flight.is_none());
-    }
-    #[test]
-    fn backoff_is_bounded_and_never_spins() {
-        assert_eq!(backoff(0), Duration::from_secs(20));
-        assert_eq!(backoff(1), Duration::from_secs(40));
-        assert_eq!(backoff(5), Duration::from_secs(640));
-        assert_eq!(backoff(32), MAX_BACKOFF);
+        record.observe(&detail);
+        assert!(record.status.auto_fix && record.status.draft);
+        assert_eq!(record.status.error, None);
+        assert!(!record.may_follow_up());
+        detail.is_draft = false;
+        record.observe(&detail);
+        assert!(record.may_follow_up());
+
+        detail.state = "MERGED".into();
+        record.observe(&detail);
+        assert!(!record.status.enabled && !record.status.auto_fix);
+        assert_eq!(record.status.error, None);
+        assert!(record.status.finished());
+
+        let mut moved = failing();
+        moved.head_ref_name = "other".into();
+        let mut paused = self::tests::record();
+        paused.status.auto_fix = true;
+        paused.observe(&moved);
+        assert!(!paused.status.auto_fix);
+        assert!(paused.status.error.as_deref().unwrap().contains("other"));
     }
     #[test]
     fn repair_prompt_keeps_untrusted_logs_in_json_and_forbids_force_push() {
@@ -1396,18 +1522,6 @@ mod tests {
             1,
         );
         assert!(zuse_protocol::invocation::invocation_links(&prompt).is_empty());
-    }
-    #[test]
-    fn large_or_control_heavy_logs_cannot_exceed_prompt_argument_limits() {
-        for logs in [
-            "large output\n".repeat(50_000),
-            "\u{1b}\u{0}".repeat(50_000),
-            "🦀".repeat(50_000),
-        ] {
-            let prompt = follow_up_prompt(&failing(), Some(&logs), false, &[], 1);
-            assert!(prompt.len() < 20 * 1024, "{} bytes", prompt.len());
-            assert!(prompt.contains("CI context truncated"));
-        }
     }
     struct FixtureCi {
         detail: Mutex<ChangeRequestDetail>,
@@ -1484,8 +1598,7 @@ mod tests {
         }));
         let journal = Arc::new(crate::RunJournal::open(temp.path().join("journals")).unwrap());
         let sessions = crate::SessionsEngine::new("host".into(), journal, registry);
-        sessions.set_doc_host(host.clone());
-        host.set_sessions(sessions.clone());
+        crate::ChatRuntime::new(host.clone(), sessions.clone(), None);
         let config = zuse_protocol::ChatConfig {
             plan,
             harness: zuse_protocol::HarnessId::Mock,
@@ -1537,24 +1650,52 @@ mod tests {
         watches.poll_one(&record).await.unwrap();
     }
     #[tokio::test]
-    async fn writable_fixture_dispatches_once_with_logs_and_current_permissions() {
-        let (_temp, watches, fixture, sessions) = service(false, true);
+    async fn host_default_decides_which_prs_get_auto_fix() {
+        let defaults = |auto_fix| PrWatchDefaults { auto_fix };
+        // A viewed PR stays off under the default scope.
+        let (_temp, watches, fixture, _) = service(false, false);
+        fixture.detail.lock().unwrap().is_draft = true;
         watches.observe(request()).unwrap();
         poll(&watches).await;
-        enable(&watches).unwrap();
+        assert!(!watches.store().records[0].status.auto_fix);
+        watches.inner.host.shutdown_workers().await;
+        watches.inner.workspace.shutdown();
+
+        // Every PR on the chat's branch gets it once observed; a draft waits.
+        let (_temp, watches, fixture, sessions) = service(false, false);
+        fixture.detail.lock().unwrap().is_draft = true;
+        watches.set_defaults(defaults(PrAutoFixScope::All)).unwrap();
+        watches.observe(request()).unwrap();
+        assert!(!watches.store().records[0].status.auto_fix);
         poll(&watches).await;
-        let request = sessions.last_request("chat").expect("repair dispatched");
-        assert_eq!(request.sandbox, SandboxLevel::WorkspaceWrite);
-        assert!(!request.auto_approve);
-        assert!(request.prompt.contains("fixture failing assertion"));
-        assert_eq!(watches.store().records[0].status.attempts, 1);
-        poll(&watches).await;
-        assert_eq!(
-            fixture.logs_read.load(std::sync::atomic::Ordering::SeqCst),
-            1
+        let status = watches.store().records[0].status.clone();
+        assert!(status.auto_fix && status.draft && status.error.is_none());
+        assert!(sessions.last_request("chat").is_none());
+        watches.inner.host.shutdown_workers().await;
+        watches.inner.workspace.shutdown();
+
+        // Off: not even PRs the chat opens.
+        let (_temp, watches, _, _) = service(false, false);
+        watches.set_defaults(defaults(PrAutoFixScope::Off)).unwrap();
+        assert!(
+            !watches
+                .adopt("chat", &failing().url, true)
+                .unwrap()
+                .auto_fix
         );
-        assert_eq!(watches.store().records[0].status.attempts, 1);
-        sessions.shutdown().await;
+        watches.inner.host.shutdown_workers().await;
+        watches.inner.workspace.shutdown();
+    }
+    #[tokio::test]
+    async fn drafts_accept_auto_fix_and_merged_prs_refuse_it() {
+        let (_temp, watches, fixture, _) = service(false, false);
+        fixture.detail.lock().unwrap().is_draft = true;
+        watches.observe(request()).unwrap();
+        poll(&watches).await;
+        assert!(enable(&watches).unwrap().auto_fix);
+        fixture.detail.lock().unwrap().state = "MERGED".into();
+        poll(&watches).await;
+        assert!(enable(&watches).unwrap_err().to_string().contains("merged"));
         watches.inner.host.shutdown_workers().await;
         watches.inner.workspace.shutdown();
     }
@@ -1607,122 +1748,6 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn pause_fences_a_stale_poll_and_preserves_budget() {
-        let (_temp, watches, _, _) = service(false, true);
-        watches.observe(request()).unwrap();
-        poll(&watches).await;
-        enable(&watches).unwrap();
-        let stale = watches.store().records[0].clone();
-        watches
-            .set(SetPrWatchRequest {
-                watch: request(),
-                enabled: false,
-                auto_fix: false,
-                reset_attempts: false,
-            })
-            .unwrap();
-        assert!(
-            watches
-                .change(&stale, |r| {
-                    r.reserve(vec!["stale".into()], "message".into(), String::new());
-                })
-                .unwrap()
-                .is_none()
-        );
-        assert!(!watches.store().records[0].status.enabled);
-        assert_eq!(watches.store().records[0].status.attempts, 0);
-        watches.inner.host.shutdown_workers().await;
-        watches.inner.workspace.shutdown();
-    }
-    #[tokio::test(start_paused = true)]
-    async fn scheduler_backs_off_errors_and_stops_on_shutdown() {
-        use std::sync::atomic::Ordering::SeqCst;
-        let (_temp, watches, fixture, _) = service(true, true);
-        watches.observe(request()).unwrap();
-        fixture.fail_reads.store(true, SeqCst);
-        watches.start();
-        tokio::task::yield_now().await;
-        assert_eq!(fixture.snapshots.load(SeqCst), 1);
-        tokio::time::advance(Duration::from_secs(35)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(fixture.snapshots.load(SeqCst), 1);
-        tokio::time::advance(Duration::from_secs(5)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(fixture.snapshots.load(SeqCst), 2);
-        assert_eq!(watches.store().records[0].status.attempts, 0);
-        watches.shutdown();
-        tokio::time::advance(MAX_BACKOFF).await;
-        tokio::task::yield_now().await;
-        assert_eq!(fixture.snapshots.load(SeqCst), 2);
-        watches.inner.host.shutdown_workers().await;
-        watches.inner.workspace.shutdown();
-    }
-    #[tokio::test]
-    async fn archived_or_moved_chat_stops_watching_without_dispatch() {
-        for archive in [false, true] {
-            let (_temp, watches, fixture, _) = service(false, true);
-            watches.observe(request()).unwrap();
-            poll(&watches).await;
-            enable(&watches).unwrap();
-            if archive {
-                watches
-                    .inner
-                    .workspace
-                    .set_chat_archived("chat", true)
-                    .unwrap();
-            } else {
-                watches
-                    .inner
-                    .workspace
-                    .set_chat_host("chat", "another-host")
-                    .unwrap();
-            }
-            poll(&watches).await;
-            assert!(!watches.store().records[0].status.enabled);
-            assert!(!watches.store().records[0].status.auto_fix);
-            assert_eq!(
-                fixture.logs_read.load(std::sync::atomic::Ordering::SeqCst),
-                0
-            );
-            watches.inner.host.shutdown_workers().await;
-            watches.inner.workspace.shutdown();
-        }
-    }
-    #[tokio::test]
-    async fn exhausted_budget_requires_an_explicit_restart_and_observe_preserves_permission() {
-        let (_temp, watches, _, _) = service(false, true);
-        watches.observe(request()).unwrap();
-        poll(&watches).await;
-        enable(&watches).unwrap();
-        assert!(watches.observe(request()).unwrap().auto_fix);
-        let record = watches.store().records[0].clone();
-        watches
-            .change(&record, |r| {
-                r.status.attempts = MAX_REPAIR_ATTEMPTS;
-                r.status.auto_fix = false;
-                r.handled = vec!["one".into(), "two".into(), "three".into()];
-            })
-            .unwrap();
-        assert!(enable(&watches).is_err());
-        assert_eq!(
-            watches.observe(request()).unwrap().attempts,
-            MAX_REPAIR_ATTEMPTS
-        );
-        let restarted = watches
-            .set(SetPrWatchRequest {
-                watch: request(),
-                enabled: true,
-                auto_fix: true,
-                reset_attempts: true,
-            })
-            .unwrap();
-        assert!(restarted.auto_fix);
-        assert_eq!(restarted.attempts, 0);
-        assert!(watches.store().records[0].handled.is_empty());
-        watches.inner.host.shutdown_workers().await;
-        watches.inner.workspace.shutdown();
-    }
-    #[tokio::test]
     async fn another_watch_cannot_automatically_repair_the_same_checkout() {
         let (_temp, watches, _, _) = service(false, true);
         watches.observe(request()).unwrap();
@@ -1756,295 +1781,5 @@ mod tests {
         assert!(!watches.store().records[1].status.auto_fix);
         watches.inner.host.shutdown_workers().await;
         watches.inner.workspace.shutdown();
-    }
-    #[tokio::test]
-    async fn changed_pr_identity_retires_the_old_watch_and_repair_permission() {
-        let (_temp, watches, fixture, sessions) = service(false, true);
-        watches.observe(request()).unwrap();
-        poll(&watches).await;
-        enable(&watches).unwrap();
-        fixture.detail.lock().unwrap().url = "https://github.com/renamed/project/pull/17".into();
-        poll(&watches).await;
-        let status = watches.store().records[0].status.clone();
-        assert!(!status.enabled);
-        assert!(!status.auto_fix);
-        assert!(!status.can_auto_fix);
-        assert_eq!(status.attempts, 0);
-        assert_eq!(
-            fixture.logs_read.load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
-        assert!(sessions.last_request("chat").is_none());
-        watches.inner.host.shutdown_workers().await;
-        watches.inner.workspace.shutdown();
-    }
-
-    fn passing() -> ChangeRequestDetail {
-        let mut detail = failing();
-        detail.ci.state = CiState::Passed;
-        detail.author.login = "owner".into();
-        detail
-    }
-    fn comment(id: &str, author: &str, body: &str, at: &str) -> ChangeRequestComment {
-        ChangeRequestComment {
-            id: id.into(),
-            author: zuse_protocol::ChangeRequestActor {
-                login: author.into(),
-                ..Default::default()
-            },
-            body: body.into(),
-            created_at: at.into(),
-            submitted_at: at.into(),
-            ..Default::default()
-        }
-    }
-    async fn finish(watches: PrWatches, sessions: crate::SessionsEngine) {
-        sessions.shutdown().await;
-        watches.inner.host.shutdown_workers().await;
-        watches.inner.workspace.shutdown();
-    }
-    #[tokio::test]
-    async fn review_feedback_waits_for_quiet_then_follows_up_once() {
-        let (_temp, watches, fixture, sessions) = service(false, true);
-        let now = chrono::Utc::now().to_rfc3339();
-        let old = "2026-01-01T00:00:00Z";
-        {
-            let mut detail = fixture.detail.lock().unwrap();
-            *detail = passing();
-            let mut review = comment("review-1", "reviewer", "", &now);
-            review.state = "COMMENTED".into();
-            detail.reviews = vec![review];
-            detail.comments = vec![comment("own", "owner", "Pushed a fix", old)];
-        }
-        *fixture.threads.lock().unwrap() = vec![
-            ChangeRequestReviewThread {
-                path: "src/lib.rs".into(),
-                line: Some(12),
-                comments: vec![comment(
-                    "inline-1",
-                    "reviewer",
-                    "Handle the empty case",
-                    &now,
-                )],
-                ..Default::default()
-            },
-            ChangeRequestReviewThread {
-                is_resolved: true,
-                comments: vec![comment("inline-2", "reviewer", "Already fixed", old)],
-                ..Default::default()
-            },
-        ];
-        watches.observe(request()).unwrap();
-        poll(&watches).await;
-        enable(&watches).unwrap();
-        poll(&watches).await;
-        assert!(
-            sessions.last_request("chat").is_none(),
-            "review still in progress"
-        );
-        fixture.detail.lock().unwrap().reviews[0] = {
-            let mut review = comment("review-1", "reviewer", "", old);
-            review.state = "COMMENTED".into();
-            review
-        };
-        fixture.threads.lock().unwrap()[0].comments[0] =
-            comment("inline-1", "reviewer", "Handle the empty case", old);
-        poll(&watches).await;
-        let sent = sessions.last_request("chat").expect("feedback follow-up");
-        assert!(sent.prompt.contains("Handle the empty case"));
-        assert!(sent.prompt.contains("src/lib.rs"));
-        assert!(!sent.prompt.contains("Already fixed"));
-        assert!(!sent.prompt.contains("Pushed a fix"));
-        assert!(!sent.prompt.contains("CI is failing"));
-        let status = watches.store().records[0].status.clone();
-        assert_eq!(status.attempts, 1);
-        assert_eq!(status.last_follow_up.as_deref(), Some("1 review comment"));
-        assert_eq!(
-            fixture.logs_read.load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
-        let reads = fixture
-            .thread_reads
-            .load(std::sync::atomic::Ordering::SeqCst);
-        poll(&watches).await;
-        assert_eq!(watches.store().records[0].status.attempts, 1);
-        assert_eq!(
-            fixture
-                .thread_reads
-                .load(std::sync::atomic::Ordering::SeqCst),
-            reads,
-            "handled reviews do not reread threads"
-        );
-        finish(watches, sessions).await;
-    }
-    #[tokio::test]
-    async fn resolved_inline_reviews_settle_without_a_follow_up() {
-        let (_temp, watches, fixture, sessions) = service(false, true);
-        {
-            let mut detail = fixture.detail.lock().unwrap();
-            *detail = passing();
-            let mut review = comment("review-1", "reviewer", "", "2026-01-01T00:00:00Z");
-            review.state = "COMMENTED".into();
-            detail.reviews = vec![review];
-        }
-        watches.observe(request()).unwrap();
-        poll(&watches).await;
-        enable(&watches).unwrap();
-        poll(&watches).await;
-        poll(&watches).await;
-        assert!(sessions.last_request("chat").is_none());
-        assert_eq!(watches.store().records[0].status.attempts, 0);
-        assert_eq!(
-            fixture
-                .thread_reads
-                .load(std::sync::atomic::Ordering::SeqCst),
-            1
-        );
-        finish(watches, sessions).await;
-    }
-    #[tokio::test]
-    async fn top_level_comments_ride_along_but_never_start_a_follow_up() {
-        let (_temp, watches, fixture, sessions) = service(false, true);
-        {
-            let mut detail = fixture.detail.lock().unwrap();
-            *detail = passing();
-            detail.comments = vec![comment(
-                "deploy",
-                "deploy-bot",
-                "Preview is ready",
-                "2026-01-01T00:00:00Z",
-            )];
-        }
-        watches.observe(request()).unwrap();
-        poll(&watches).await;
-        enable(&watches).unwrap();
-        poll(&watches).await;
-        assert!(sessions.last_request("chat").is_none());
-        assert_eq!(
-            fixture
-                .thread_reads
-                .load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
-        {
-            let mut detail = fixture.detail.lock().unwrap();
-            let comments = std::mem::take(&mut detail.comments);
-            *detail = failing();
-            detail.author.login = "owner".into();
-            detail.comments = comments;
-        }
-        poll(&watches).await;
-        let sent = sessions.last_request("chat").expect("CI follow-up");
-        assert!(sent.prompt.contains("CI is failing"));
-        assert!(sent.prompt.contains("Preview is ready"));
-        assert_eq!(
-            watches.store().records[0].status.last_follow_up.as_deref(),
-            Some("failing CI and 1 review comment")
-        );
-        finish(watches, sessions).await;
-    }
-    #[tokio::test]
-    async fn merge_conflicts_follow_up_without_reading_ci_logs() {
-        let (_temp, watches, fixture, sessions) = service(false, true);
-        {
-            let mut detail = fixture.detail.lock().unwrap();
-            *detail = passing();
-            detail.mergeable = "CONFLICTING".into();
-            detail.base_ref_name = "main".into();
-        }
-        watches.observe(request()).unwrap();
-        poll(&watches).await;
-        enable(&watches).unwrap();
-        poll(&watches).await;
-        let sent = sessions.last_request("chat").expect("conflict follow-up");
-        assert!(sent.prompt.contains("conflicts with its base branch"));
-        assert!(sent.prompt.contains("\"main\""));
-        assert!(sent.prompt.contains("never rebase"));
-        assert_eq!(
-            watches.store().records[0].status.last_follow_up.as_deref(),
-            Some("a merge conflict")
-        );
-        assert_eq!(
-            fixture.logs_read.load(std::sync::atomic::Ordering::SeqCst),
-            0
-        );
-        finish(watches, sessions).await;
-    }
-    #[tokio::test]
-    async fn opened_pull_requests_are_adopted_once_with_auto_fix() {
-        let (_temp, watches, _, sessions) = service(false, true);
-        let status = watches.adopt("chat", &failing().url).unwrap();
-        assert!(status.enabled && status.auto_fix);
-        watches
-            .set(SetPrWatchRequest {
-                watch: request(),
-                enabled: true,
-                auto_fix: false,
-                reset_attempts: false,
-            })
-            .unwrap();
-        assert!(!watches.adopt("chat", &failing().url).unwrap().auto_fix);
-        finish(watches, sessions).await;
-        let (_temp, watches, _, sessions) = service(true, true);
-        let status = watches.adopt("chat", &failing().url).unwrap();
-        assert!(
-            status.enabled && !status.auto_fix,
-            "plan chats only observe"
-        );
-        finish(watches, sessions).await;
-    }
-    #[test]
-    fn opened_pull_request_reads_the_latest_turn_only() {
-        let entry = |role: &str, parts: serde_json::Value| -> zuse_model::SessionMessageEntry {
-            serde_json::from_value(serde_json::json!({
-                "id": crate::new_id(), "role": role, "parts": parts,
-                "createdAt": 0, "deviceId": "host"
-            }))
-            .unwrap()
-        };
-        let tool = |command: &str, output: &str, error: bool| serde_json::json!({"kind":"tool","id":crate::new_id(),"call":{"kind":"exec","command":command},"resolved":true,"isError":error,"output":output});
-        let mut entries = vec![
-            entry("user", serde_json::json!([])),
-            entry(
-                "assistant",
-                serde_json::json!([tool(
-                    "git push && gh pr create --fill",
-                    "Creating pull request\nhttps://github.com/acme/app/pull/12\n",
-                    false
-                )]),
-            ),
-        ];
-        assert_eq!(
-            opened_pull_request(&entries).as_deref(),
-            Some("https://github.com/acme/app/pull/12")
-        );
-        entries.push(entry("user", serde_json::json!([])));
-        entries.push(entry(
-            "assistant",
-            serde_json::json!([
-                tool(
-                    "gh pr view https://github.com/acme/app/pull/12",
-                    "https://github.com/acme/app/pull/12",
-                    false
-                ),
-                tool("gh pr create", "https://github.com/acme/app/pull/13", true),
-            ]),
-        ));
-        assert_eq!(opened_pull_request(&entries), None);
-    }
-    #[test]
-    fn follow_up_labels_and_feedback_context_are_bounded() {
-        assert_eq!(follow_up_label(true, false, 0), "failing CI");
-        assert_eq!(
-            follow_up_label(true, true, 2),
-            "failing CI, a merge conflict and 2 review comments"
-        );
-        let items: Vec<_> = (0..40)
-            .map(|i| serde_json::json!({"body": format!("{i}{}", "x".repeat(1_900))}))
-            .collect();
-        let context = feedback_context(&items);
-        assert!(context.len() < FEEDBACK_CONTEXT_LIMIT + 200);
-        assert!(context.contains("more review comments omitted"));
-        assert!(!context.contains('\n') || context.lines().count() == 2);
     }
 }

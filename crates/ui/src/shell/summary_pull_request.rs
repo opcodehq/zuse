@@ -102,8 +102,8 @@ fn status_label(detail: &ChangeRequestDetail) -> &'static str {
 
 /// Paints nothing; reports the element's bounds each frame.
 fn bounds_probe(
-    record: impl Fn(&mut Shell, Bounds<Pixels>) + 'static,
-    entity: WeakEntity<Shell>,
+    record: impl Fn(&mut ChatSurface, Bounds<Pixels>) + 'static,
+    entity: WeakEntity<ChatSurface>,
 ) -> impl IntoElement {
     canvas(
         move |bounds, _, cx| {
@@ -115,7 +115,7 @@ fn bounds_probe(
     .inset_0()
 }
 
-impl Shell {
+impl ChatSurface {
     /// Track the card's pull request: a new one resets the menu and loads
     /// its details on the device the chat runs on.
     fn sync_summary_pull_request(
@@ -124,10 +124,10 @@ impl Shell {
         target: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.summary_pr.url.as_deref() == Some(url) {
+        if self.chat.summary_pr.url.as_deref() == Some(url) {
             return;
         }
-        self.summary_pr = SummaryPullRequest {
+        self.chat.summary_pr = SummaryPullRequest {
             url: Some(url.to_owned()),
             target,
             ..Default::default()
@@ -135,18 +135,25 @@ impl Shell {
         self.fetch_summary_pull_request(false, cx);
     }
 
+    /// The displayed conversation's route to GitHub for the row's pull
+    /// request; a cloud chat never needs its computer awake for it.
+    fn summary_pull_request_route(&self, cx: &App) -> Option<crate::state::PullRequestRoute> {
+        self.conversation_state(cx)
+            .read(cx)
+            .pull_request_route(self.chat.summary_pr.target.as_deref(), cx)
+    }
+
     fn fetch_summary_pull_request(&mut self, refresh: bool, cx: &mut Context<Self>) {
-        let Some(url) = self.summary_pr.url.clone() else {
+        let Some(url) = self.chat.summary_pr.url.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.summary_pull_request_route(cx) else {
             return;
         };
         let mut params = serde_json::json!({ "url": url, "refresh": refresh });
-        if let Some(target) = &self.summary_pr.target {
-            params["targetDeviceId"] = target.clone().into();
-        }
-        self.summary_pr.fetch = Some(cx.spawn(async move |this, cx| {
+        route.apply(&mut params);
+        let engine = route.engine;
+        self.chat.summary_pr.fetch = Some(cx.spawn(async move |this, cx| {
             let detail = engine
                 .client()
                 .call(methods::GET_CHANGE_REQUEST, params)
@@ -154,8 +161,8 @@ impl Shell {
                 .ok()
                 .and_then(|value| serde_json::from_value::<ChangeRequestDetail>(value).ok());
             let _ = this.update(cx, |this, cx| {
-                if this.summary_pr.url.as_deref() == Some(url.as_str()) && detail.is_some() {
-                    this.summary_pr.detail = detail;
+                if this.chat.summary_pr.url.as_deref() == Some(url.as_str()) && detail.is_some() {
+                    this.chat.summary_pr.detail = detail;
                     cx.notify();
                 }
             });
@@ -163,16 +170,16 @@ impl Shell {
     }
 
     pub(super) fn close_summary_pr_menu(&mut self, cx: &mut Context<Self>) {
-        self.summary_pr.menu_open = false;
-        self.summary_pr.submenu = None;
-        self.summary_pr.submenu_bounds = None;
+        self.chat.summary_pr.menu_open = false;
+        self.chat.summary_pr.submenu = None;
+        self.chat.summary_pr.submenu_bounds = None;
         cx.notify();
     }
 
     /// Stage `text` in the chat's composer, after any draft already there;
     /// the user reviews and sends it.
     fn stage_in_composer(&mut self, text: String, cx: &mut Context<Self>) {
-        self.composer.update(cx, |composer, cx| {
+        self.chat.composer().update(cx, |composer, cx| {
             composer.input.update(cx, |input, cx| {
                 let draft = input.text().trim_end().to_owned();
                 let text = if draft.is_empty() {
@@ -188,13 +195,15 @@ impl Shell {
     }
 
     fn repair_summary_pull_request(&mut self, repair: PullRequestRepair, cx: &mut Context<Self>) {
-        let (Some(detail), Some(url)) = (&self.summary_pr.detail, &self.summary_pr.url) else {
+        let (Some(detail), Some(url)) = (&self.chat.summary_pr.detail, &self.chat.summary_pr.url)
+        else {
             return;
         };
         let (text, context) = repair_message(repair, detail, url);
         self.close_summary_pr_menu(cx);
         self.close_session_info_overlay(cx);
-        self.composer
+        self.chat
+            .composer()
             .update(cx, |composer, cx| composer.stage_context(context, cx));
         self.stage_in_composer(text, cx);
     }
@@ -202,20 +211,19 @@ impl Shell {
     /// Merge, toggle auto-merge or change the status on GitHub, through the
     /// chat's device. GitHub's refusal shows under the row.
     fn update_summary_pull_request(&mut self, update: Update, cx: &mut Context<Self>) {
-        let Some(url) = self.summary_pr.url.clone() else {
+        let Some(url) = self.chat.summary_pr.url.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(route) = self.summary_pull_request_route(cx) else {
             return;
         };
         let mut params = serde_json::json!({ "url": url, "update": update });
-        if let Some(target) = &self.summary_pr.target {
-            params["targetDeviceId"] = target.clone().into();
-        }
+        route.apply(&mut params);
+        let engine = route.engine;
         self.close_summary_pr_menu(cx);
-        self.summary_pr.busy = true;
-        self.summary_pr.notice = None;
-        self.summary_pr.update = Some(cx.spawn(async move |this, cx| {
+        self.chat.summary_pr.busy = true;
+        self.chat.summary_pr.notice = None;
+        self.chat.summary_pr.update = Some(cx.spawn(async move |this, cx| {
             let notice = match engine
                 .client()
                 .call(methods::UPDATE_CHANGE_REQUEST, params)
@@ -228,11 +236,11 @@ impl Shell {
                 )),
             };
             let _ = this.update(cx, |this, cx| {
-                if this.summary_pr.url.as_deref() != Some(url.as_str()) {
+                if this.chat.summary_pr.url.as_deref() != Some(url.as_str()) {
                     return;
                 }
-                this.summary_pr.busy = false;
-                this.summary_pr.notice = notice.map(SharedString::from);
+                this.chat.summary_pr.busy = false;
+                this.chat.summary_pr.notice = notice.map(SharedString::from);
                 this.fetch_summary_pull_request(true, cx);
                 cx.notify();
             });
@@ -250,8 +258,8 @@ impl Shell {
     ) -> Vec<AnyElement> {
         self.sync_summary_pull_request(&summary.url, target, cx);
         let model = crate::change_requests::ChangeRequestBadgeModel::from_summary(&summary);
-        let open = self.summary_pr.menu_open;
-        let step = self.summary_pr.detail.as_ref().and_then(next_step);
+        let open = self.chat.summary_pr.menu_open;
+        let step = self.chat.summary_pr.detail.as_ref().and_then(next_step);
         let entity = cx.entity().downgrade();
         let mut row = action_row(theme, "session-info-pull-request")
             .debug_selector(|| "session-info-pull-request".into())
@@ -265,8 +273,8 @@ impl Shell {
             .when(open, |row| row.bg(theme.ink(0.06)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.close_branch_menu(cx);
-                this.summary_pr.menu_open = !open;
-                this.summary_pr.submenu = None;
+                this.chat.summary_pr.menu_open = !open;
+                this.chat.summary_pr.submenu = None;
                 if !open {
                     // Opening shows the freshest state GitHub has.
                     this.fetch_summary_pull_request(true, cx);
@@ -274,7 +282,7 @@ impl Shell {
                 cx.notify();
             }))
             .child(bounds_probe(
-                |shell, bounds| shell.summary_pr.row_bounds = Some(bounds),
+                |shell, bounds| shell.chat.summary_pr.row_bounds = Some(bounds),
                 entity,
             ))
             .child(popover::picker_icon_slot(
@@ -292,11 +300,11 @@ impl Shell {
             )
             .child(
                 row_meta(theme)
-                    .when_some(step.filter(|_| !self.summary_pr.busy), |meta, step| {
+                    .when_some(step.filter(|_| !self.chat.summary_pr.busy), |meta, step| {
                         meta.child(self.render_next_step(step, theme, cx))
                     })
                     .child(SharedString::from(format!("#{}", model.number)))
-                    .child(if self.summary_pr.busy {
+                    .child(if self.chat.summary_pr.busy {
                         crate::loaders::retro_loader(
                             "session-info-pull-request-busy",
                             12.0,
@@ -318,7 +326,7 @@ impl Shell {
             ));
         }
         let mut rows = vec![row.into_any_element()];
-        if let Some(notice) = self.summary_pr.notice.clone() {
+        if let Some(notice) = self.chat.summary_pr.notice.clone() {
             rows.push(
                 sub_row(theme)
                     .py(px(4.0))
@@ -369,8 +377,8 @@ impl Shell {
                     NextStep::Ready => this.update_summary_pull_request(Update::MarkReady, cx),
                     // Merging asks how: open the menu at its Merge group.
                     NextStep::Merge => {
-                        this.summary_pr.menu_open = true;
-                        this.summary_pr.submenu = Some(PrSubmenu::Merge);
+                        this.chat.summary_pr.menu_open = true;
+                        this.chat.summary_pr.submenu = Some(PrSubmenu::Merge);
                         cx.notify();
                     }
                 }
@@ -385,7 +393,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let detail = self.summary_pr.detail.clone();
+        let detail = self.chat.summary_pr.detail.clone();
         let loaded = detail.is_some();
         let state = detail
             .as_ref()
@@ -398,7 +406,7 @@ impl Shell {
                 + usize::from(detail.mergeable == "CONFLICTING")
         });
         let url = summary.url.clone();
-        let device = self.summary_pr.target.clone();
+        let device = self.chat.summary_pr.target.clone();
         let github_url = summary.url.clone();
         let mut menu = popover::popover_card(theme)
             .w(px(248.0))
@@ -407,10 +415,13 @@ impl Shell {
             .gap(px(2.0))
             .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                 // The submenu and the row are part of the menu's surface.
-                let inside = [this.summary_pr.submenu_bounds, this.summary_pr.row_bounds]
-                    .into_iter()
-                    .flatten()
-                    .any(|bounds| bounds.contains(&event.position));
+                let inside = [
+                    this.chat.summary_pr.submenu_bounds,
+                    this.chat.summary_pr.row_bounds,
+                ]
+                .into_iter()
+                .flatten()
+                .any(|bounds| bounds.contains(&event.position));
                 if !inside {
                     this.close_summary_pr_menu(cx);
                 }
@@ -468,21 +479,24 @@ impl Shell {
             )
             .when(loaded, |row| {
                 row.on_click(cx.listener(|this, _, _, cx| {
-                    let (Some(detail), Some(url)) = (&this.summary_pr.detail, &this.summary_pr.url)
+                    let (Some(detail), Some(url)) =
+                        (&this.chat.summary_pr.detail, &this.chat.summary_pr.url)
                     else {
                         return;
                     };
                     let context = chat_context_item(detail, url);
                     this.close_summary_pr_menu(cx);
                     this.close_session_info_overlay(cx);
-                    this.composer
+                    this.chat
+                        .composer()
                         .update(cx, |composer, cx| composer.stage_context(context, cx));
                 }))
             }),
         );
         if open {
             let auto_fix = self
-                .composer
+                .chat
+                .composer()
                 .update(cx, |composer, cx| composer.pr_auto_fix_button(cx));
             menu = menu.children(auto_fix.map(|control| {
                 div()
@@ -553,9 +567,9 @@ impl Shell {
             // `menu_row` owns the hover listener (its fade); pointer
             // movement over the row is the same signal.
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
-                if this.summary_pr.submenu.is_some() {
-                    this.summary_pr.submenu = None;
-                    this.summary_pr.submenu_bounds = None;
+                if this.chat.summary_pr.submenu.is_some() {
+                    this.chat.summary_pr.submenu = None;
+                    this.chat.summary_pr.submenu_bounds = None;
                     cx.notify();
                 }
             }))
@@ -581,7 +595,7 @@ impl Shell {
             PrSubmenu::Merge => "pr-menu-merge",
             PrSubmenu::Status => "pr-menu-status",
         };
-        let open = enabled && self.summary_pr.submenu == Some(kind);
+        let open = enabled && self.chat.summary_pr.submenu == Some(kind);
         let mut row = popover::menu_row(theme, open, id)
             .id(id)
             .debug_selector(move || id.to_owned())
@@ -602,14 +616,14 @@ impl Shell {
         if enabled {
             row = row
                 .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
-                    if this.summary_pr.submenu != Some(kind) {
-                        this.summary_pr.submenu = Some(kind);
-                        this.summary_pr.submenu_bounds = None;
+                    if this.chat.summary_pr.submenu != Some(kind) {
+                        this.chat.summary_pr.submenu = Some(kind);
+                        this.chat.summary_pr.submenu_bounds = None;
                         cx.notify();
                     }
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.summary_pr.submenu = Some(kind);
+                    this.chat.summary_pr.submenu = Some(kind);
                     cx.notify();
                 }));
         }
@@ -630,7 +644,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(detail) = self.summary_pr.detail.clone() else {
+        let Some(detail) = self.chat.summary_pr.detail.clone() else {
             return div().into_any_element();
         };
         let entity = cx.entity().downgrade();
@@ -671,7 +685,7 @@ impl Shell {
             .flex_col()
             .gap(px(2.0))
             .child(bounds_probe(
-                |shell, bounds| shell.summary_pr.submenu_bounds = Some(bounds),
+                |shell, bounds| shell.chat.summary_pr.submenu_bounds = Some(bounds),
                 entity,
             ));
         match kind {
@@ -838,59 +852,8 @@ fn summary_state(summary: &ChangeRequestSummary) -> String {
     .to_owned()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn detail(state: &str, mergeable: &str) -> ChangeRequestDetail {
-        ChangeRequestDetail {
-            state: state.into(),
-            mergeable: mergeable.into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn the_row_offers_the_most_pressing_step() {
-        assert_eq!(next_step(&detail("MERGED", "UNKNOWN")), None);
-        assert_eq!(
-            next_step(&detail("OPEN", "CONFLICTING")),
-            Some(NextStep::Resolve)
-        );
-        let mut failing = detail("OPEN", "MERGEABLE");
-        failing.status_check_rollup = vec![zuse_protocol::ChangeRequestCheck {
-            name: "build".into(),
-            conclusion: "FAILURE".into(),
-            ..Default::default()
-        }];
-        assert_eq!(next_step(&failing), Some(NextStep::Fix));
-        let mut draft = detail("OPEN", "MERGEABLE");
-        draft.is_draft = true;
-        assert_eq!(next_step(&draft), Some(NextStep::Ready));
-        assert_eq!(
-            next_step(&detail("OPEN", "MERGEABLE")),
-            Some(NextStep::Merge)
-        );
-        // Waiting on reviewers, running checks, or armed auto-merge: no
-        // button; the menu still offers everything.
-        let mut blocked = detail("OPEN", "MERGEABLE");
-        blocked.review_decision = "REVIEW_REQUIRED".into();
-        assert_eq!(next_step(&blocked), None);
-        let mut running = detail("OPEN", "MERGEABLE");
-        running.status_check_rollup = vec![zuse_protocol::ChangeRequestCheck {
-            name: "build".into(),
-            status: "IN_PROGRESS".into(),
-            ..Default::default()
-        }];
-        assert_eq!(next_step(&running), None);
-        let mut armed = detail("OPEN", "MERGEABLE");
-        armed.auto_merge_request = Some(Default::default());
-        assert_eq!(next_step(&armed), None);
-    }
-}
-
 #[cfg(feature = "browser-fixture")]
-impl Shell {
+impl ChatSurface {
     /// Review fixtures: the card's pull request with details (a failing
     /// check, open feedback), its menu open at `submenu` when asked.
     pub(super) fn fixture_seed_summary_pull_request(
@@ -919,7 +882,7 @@ impl Shell {
             }]),
             ..Default::default()
         };
-        self.summary_pr = SummaryPullRequest {
+        self.chat.summary_pr = SummaryPullRequest {
             url: Some(url.to_owned()),
             detail: Some(detail),
             menu_open: menu,

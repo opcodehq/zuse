@@ -58,7 +58,7 @@ IF EXISTS(SELECT 1 FROM zuse_rust_control_owners WHERE resource_id={owner}
  RAISE EXCEPTION 'zuse_schema_existing_owner_requires_handoff'; END IF;
 END $guard$;
 INSERT INTO api_entitlements(entitlement_id,account_id,kind,offer_id,provider,status,period_start,paid_through,created_at,updated_at)
-VALUES({entitlement},{owner},'cloud-workspace','cloud-workspace-standard-v1','manual','active',{now},{end},{now},{now})
+VALUES({entitlement},{owner},'cloud-workspace','cloud-starter-v1','manual','active',{now},{end},{now},{now})
 ON CONFLICT(entitlement_id) DO NOTHING;
 INSERT INTO api_cloud_billing_periods(period_id,account_id,billing_provider,status,currency,period_start,period_end,
 base_price_micros,included_provider_cost_micros,markup_basis_points,price_catalog_version,overage_cap_micros,created_at,updated_at)

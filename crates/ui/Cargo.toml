@@ -78,6 +78,10 @@ name = "settings-cloud-fixture"
 required-features = ["cloud-computer-fixture"]
 
 [[example]]
+name = "onboarding-fixture"
+required-features = ["cloud-computer-fixture"]
+
+[[example]]
 name = "desktop-pane-fixture"
 required-features = ["cloud-computer-fixture"]
 
@@ -98,11 +102,23 @@ name = "zapper-turn-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]
+name = "failed-message-fixture"
+required-features = ["appshots-fixture"]
+
+[[example]]
+name = "offline-device-fixture"
+required-features = ["cloud-computer-fixture"]
+
+[[example]]
 name = "workflow-fixture"
 required-features = ["appshots-fixture", "browser-fixture"]
 
 [[example]]
 name = "pull-request-fixture"
+required-features = ["pull-request-fixture"]
+
+[[example]]
+name = "zuse-review-fixture"
 required-features = ["pull-request-fixture"]
 
 [[example]]
@@ -126,11 +142,17 @@ name = "compact-picker-fixture"
 required-features = ["compact-picker-fixture"]
 
 [[example]]
+name = "visual-image-fixture"
+required-features = ["browser-fixture"]
+
+[[example]]
 name = "image-links-fixture"
 required-features = ["image-links-fixture"]
 
 [dependencies]
 tempfile.workspace = true
+# Names this computer in Hand off when its device row has no name.
+gethostname.workspace = true
 hayro = "0.9"
 # Pairing codes shown in Remote access, the same encoder `zuse pair` uses.
 qrcode = { version = "0.14", default-features = false }
@@ -156,6 +178,7 @@ zuse-doc.workspace = true
 zuse-engine.workspace = true
 zuse-providers.workspace = true
 zuse-rpc.workspace = true
+zuse-sync.workspace = true
 zuse-update.workspace = true
 zuse-syntax.workspace = true
 zuse-theme.workspace = true
@@ -180,6 +203,10 @@ html5ever = "0.39"
 alacritty_terminal.workspace = true
 base64 = "0.22"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico", "pnm", "qoi", "tga", "hdr", "exr"] }
+# Cloud screenshots: SIMD scaling and a compact JPEG encoder (optimized
+# Huffman tables, full-resolution color), both pure Rust.
+fast_image_resize = { version = "5", default-features = false, features = ["image"] }
+jpeg-encoder = "0.6"
 usvg = "0.46"
 # Screenshot markup: already in the tree through GPUI's SVG and path renderers.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "png-format"] }
@@ -194,6 +221,8 @@ chrono.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 sha2.workspace = true
+pbkdf2.workspace = true
+subtle.workspace = true
 roxmltree = "0.21.1"
 png = "0.18"
 thiserror.workspace = true
@@ -261,3 +290,7 @@ required-features = ["browser-fixture"]
 [[example]]
 name = "markdown-table-fixture"
 required-features = ["appshots-fixture"]
+
+[[example]]
+name = "toast-fixture"
+required-features = ["cloud-computer-fixture"]

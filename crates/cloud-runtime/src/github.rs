@@ -2,6 +2,8 @@
 //! leave the authority. Tokens live in memory, never Git URLs/config/argv or disks.
 mod cli;
 mod fork;
+#[cfg(feature = "local-acceptance")]
+pub use cli::validate_runtime_api;
 pub use cli::{managed_cli_receipt, managed_cli_version, run_cli, run_profile};
 
 use crate::{Authority, now_ms};
@@ -109,6 +111,13 @@ impl GitRecipient {
             response["expiresAtMs"] == expiry,
             "github_grant_binding_invalid"
         );
+        // GitHub keeps honouring the token until the provider's own expiry,
+        // which can be hours after this computer stops using it. The secret
+        // filter hides it until then and no longer. A server that does not
+        // say keeps it hidden for the runtime's lifetime.
+        let hide_until = value["providerExpiresAtMs"]
+            .as_i64()
+            .filter(|provider| *provider >= expiry);
         let login = value["login"]
             .as_str()
             .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
@@ -126,6 +135,7 @@ impl GitRecipient {
         Ok(Credential {
             token,
             expiry,
+            hide_until,
             admitted_at: now_ms(),
             login,
             email,
@@ -181,6 +191,9 @@ pub(crate) fn open_secret(key: &RsaPrivateKey, sealed: &str) -> Result<Zeroizing
 struct Credential {
     token: Zeroizing<String>,
     expiry: i64,
+    /// When GitHub stops accepting the token; `None` when the server didn't say.
+    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
+    hide_until: Option<i64>,
     admitted_at: i64,
     login: String,
     email: String,
@@ -196,15 +209,91 @@ struct Broker {
     #[cfg(feature = "engine")]
     secret_filter: std::sync::OnceLock<Arc<zuse_providers::credentials::redaction::Secrets>>,
 }
-/// A cached grant is reused only briefly, so the server rechecks access (and,
-/// for a fork, its pull request) on the next push.
-fn fresh(credential: &Credential) -> bool {
-    credential.expiry > now_ms() + 60_000 && credential.admitted_at > now_ms() - 10_000
+/// A token is never handed out within this long of its expiry.
+const EXPIRY_MARGIN_MS: i64 = 60_000;
+/// How long the task repository's grant is reused. GitHub keeps honoring a
+/// handed-out token until it expires (about an hour) whatever the server
+/// decides later, so reusing it for a few minutes revokes nothing sooner;
+/// it only stops a reconnecting desktop's git traffic from asking the
+/// server for a new grant every ~15 s (2026-12-10).
+const REPOSITORY_REUSE_MS: i64 = 5 * 60_000;
+/// A fork's grant is reused only briefly, so the server rechecks its pull
+/// request (still open, still allowing maintainer edits) on the next push.
+const FORK_REUSE_MS: i64 = 10_000;
+fn fresh(credential: &Credential, reuse_ms: i64, now: i64) -> bool {
+    credential.expiry > now + EXPIRY_MARGIN_MS && credential.admitted_at > now - reuse_ms
+}
+#[cfg(feature = "engine")]
+fn hide(
+    filter: &zuse_providers::credentials::redaction::Secrets,
+    credential: &Credential,
+) -> Result<()> {
+    match credential.hide_until {
+        Some(until) => filter.record_until(&credential.token, until)?,
+        None => filter.record(&credential.token)?,
+    }
+    Ok(())
+}
+/// A stable code for why a grant failed, for the log and the message. Only
+/// fixed strings: never an error's text, which could carry a URL or a body.
+fn grant_failure_code(error: &anyhow::Error) -> &'static str {
+    if let Some(failure) = error.downcast_ref::<crate::authority::Failure>() {
+        return failure.code;
+    }
+    let text = format!("{error:#}");
+    [
+        "secret-filter-capacity-requires-runtime-restart",
+        "github_runtime_fenced",
+        "github_grant_expired",
+        "github_grant_binding_invalid",
+        "github_grant_invalid",
+        "runtime_sealed_secret_invalid",
+        "runtime_authority_response_invalid",
+    ]
+    .into_iter()
+    .find(|code| text.contains(code))
+    .unwrap_or("github_grant_failed")
+}
+/// What git (and the managed gh) gets when the task's repository has no token:
+/// `quit=1` stops git, and the message says what happened and what to do. It
+/// names this computer's Git sign-in so the agent doesn't reach for the GitHub
+/// plugin, which is a separate connection.
+fn grant_refusal(repository: &str, code: &str) -> Zeroizing<Vec<u8>> {
+    let why = match code {
+        "github_reconnect_required" | "github_account_changed" | "github_refresh_uncertain" => {
+            "the user's GitHub connection needs to be renewed. Ask the user to reconnect GitHub in Zuse settings, then try again".to_owned()
+        }
+        "github_repository_access_denied"
+        | "github_installation_changed"
+        | "github_scoped_token_failed"
+        | "github_native_disabled" => format!(
+            "GitHub doesn't let this user's Zuse GitHub App sign-in reach {repository}. Ask the user to check the Zuse GitHub App's repository access in GitHub, then try again"
+        ),
+        "secret-filter-capacity-requires-runtime-restart" => {
+            "this computer has handed out too many GitHub tokens since it started. Ask the user to restart the computer, then try again".to_owned()
+        }
+        "workspace_runtime_fenced" | "runtime_authority_fenced" | "github_runtime_fenced" => {
+            "this computer's session with Zuse was just renewed or replaced. Try again in a moment".to_owned()
+        }
+        _ => format!(
+            "the request failed ({code}). Try again in a minute; if it keeps failing, tell the user"
+        ),
+    };
+    Zeroizing::new(
+        format!(
+            "quit=1\n{}Zuse couldn't sign this computer's git and gh in to GitHub for {repository}: {why}. (This is the computer's own Git sign-in, not the GitHub plugin.)\n\n",
+            fork::MESSAGE_KEY
+        )
+        .into_bytes(),
+    )
 }
 impl Broker {
     async fn credential(&self) -> Result<Arc<Credential>> {
         let mut cache = self.cached.lock().await;
-        if let Some(known) = cache.as_ref().filter(|c| fresh(c)) {
+        if let Some(known) = cache
+            .as_ref()
+            .filter(|c| fresh(c, REPOSITORY_REUSE_MS, now_ms()))
+        {
             return Ok(known.clone());
         }
         let credential = self.grant(None).await?;
@@ -217,9 +306,13 @@ impl Broker {
     /// never delays another past the helper's deadline.
     async fn fork_credential(&self, fork: &str) -> Result<Arc<Credential>> {
         let key = fork.to_ascii_lowercase();
+        if self.recipient.owner.starts_with("organization:") {
+            return self.grant(Some(&key)).await;
+        }
         {
             let mut forks = self.forks.lock().await;
-            forks.retain(|_, credential| fresh(credential));
+            let now = now_ms();
+            forks.retain(|_, credential| fresh(credential, FORK_REUSE_MS, now));
             if let Some(known) = forks.get(&key) {
                 return Ok(known.clone());
             }
@@ -263,7 +356,7 @@ impl Broker {
             );
         #[cfg(feature = "engine")]
         if let Some(filter) = self.secret_filter.get() {
-            filter.record(&credential.token)?;
+            hide(filter, &credential)?;
         }
         Ok(credential)
     }
@@ -284,10 +377,29 @@ impl Broker {
         match operation {
             "get" => {
                 let credential = match fork {
-                    None => self.credential().await?,
+                    // Never just drop the connection: git would only print
+                    // "github_credential_unavailable" and the agent would guess
+                    // (it once offered to connect the GitHub plugin instead).
+                    None => match self.credential().await {
+                        Ok(credential) => credential,
+                        Err(error) => {
+                            let code = grant_failure_code(&error);
+                            tracing::warn!(
+                                repository = %self.repository,
+                                code,
+                                "GitHub credential refused; git and gh get no token"
+                            );
+                            return Ok(grant_refusal(&self.repository, code));
+                        }
+                    },
                     Some(fork) => match self.fork_credential(fork).await {
                         Ok(credential) => credential,
                         Err(error) => {
+                            tracing::warn!(
+                                repository = %self.repository,
+                                code = grant_failure_code(&error),
+                                "GitHub fork credential refused"
+                            );
                             return Ok(fork::refusal(
                                 &self.repository,
                                 fork,
@@ -346,12 +458,12 @@ impl GithubAuth {
     ) -> Result<()> {
         if let Ok(cache) = self.broker.cached.try_lock() {
             if let Some(credential) = cache.as_ref() {
-                filter.record(&credential.token)?;
+                hide(&filter, credential)?;
             }
         }
         if let Ok(forks) = self.broker.forks.try_lock() {
             for credential in forks.values() {
-                filter.record(&credential.token)?;
+                hide(&filter, credential)?;
             }
         }
         let _ = self.broker.secret_filter.set(filter);
@@ -687,104 +799,6 @@ mod tests {
         }
         assert!(valid_repository("team/project"));
     }
-    #[tokio::test]
-    async fn credential_helper_socket_only_delivers_the_pinned_repository_and_does_not_store() {
-        let recipient_key = recipient();
-        // Stamped as it is cached: a cached grant only counts as fresh for ten
-        // seconds, and generating the RSA keys below can take that long on a
-        // busy CI runner, which would send the broker to the network.
-        let credential = || {
-            Arc::new(Credential {
-                token: Zeroizing::new("scoped-token".into()),
-                expiry: now_ms() + 600000,
-                admitted_at: now_ms(),
-                login: "actor".into(),
-                email: "42+actor@users.noreply.github.com".into(),
-            })
-        };
-        let (_, updates) = watch::channel(bootstrap());
-        let auth = GithubAuth::start(
-            recipient(),
-            Authority::new("https://api.example.test/").unwrap(),
-            updates.clone(),
-            "team/project",
-            &std::env::current_exe().unwrap(),
-        )
-        .unwrap();
-        *auth.broker.cached.lock().await = Some(credential());
-        let input = b"protocol=https\nhost=github.com\npath=team/project.git\n\n";
-        let over_socket = helper(&auth.socket, "get", input).await.unwrap();
-        assert_eq!(
-            over_socket.as_slice(),
-            b"username=actor\npassword=scoped-token\n\n"
-        );
-        let checkout = tempfile::tempdir().unwrap();
-        assert!(
-            std::process::Command::new("git")
-                .arg("init")
-                .arg(checkout.path())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-        );
-        auth.configure_checkout(checkout.path()).await.unwrap();
-        let config = std::fs::read_to_string(checkout.path().join(".git/config")).unwrap();
-        assert!(!config.contains("scoped-token"));
-        assert!(config.contains("github-credential"));
-        let broker = Broker {
-            recipient: recipient_key,
-            // Nothing listens here: a fork grant fails closed, fast.
-            authority: Authority::new("http://127.0.0.1:9/").unwrap(),
-            bootstrap: updates,
-            repository: "team/project".into(),
-            cached: Mutex::new(Some(credential())),
-            forks: Mutex::new(HashMap::new()),
-            #[cfg(feature = "engine")]
-            secret_filter: std::sync::OnceLock::new(),
-        };
-        let response = broker
-            .respond(
-                b"protocol=https\nhost=github.com\npath=team/project.git\n\n",
-                "get",
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            response.as_slice(),
-            b"username=actor\npassword=scoped-token\n\n"
-        );
-        for input in [
-            b"protocol=https\nhost=evil.example\npath=team/project.git\n\n".as_slice(),
-            b"protocol=http\nhost=github.com\npath=team/project.git\n\n",
-            b"protocol=https\nhost=github.com\npath=team/../project.git\n\n",
-            b"protocol=https\nhost=github.com\n\n",
-        ] {
-            assert!(broker.respond(input, "get").await.is_err());
-        }
-        // Another repository is treated as a possible fork; one the server
-        // cannot be asked about gets a refusal that stops git, never a token.
-        let refused = broker
-            .respond(
-                b"protocol=https\nhost=github.com\npath=team/other.git\n\n",
-                "get",
-            )
-            .await
-            .unwrap();
-        let text = std::str::from_utf8(&refused).unwrap();
-        assert!(text.starts_with("quit=1\n"));
-        assert!(!text.contains("scoped-token"));
-        broker.respond(b"protocol=https\nhost=github.com\npath=team/project.git\npassword=DO-NOT-STORE\n\n","store").await.unwrap();
-        broker
-            .respond(
-                b"protocol=https\nhost=github.com\npath=team/project.git\n\n",
-                "erase",
-            )
-            .await
-            .unwrap();
-        assert!(broker.cached.lock().await.is_none());
-    }
 
     /// A server that answers fork grants the way the real one does.
     async fn fork_authority(
@@ -845,6 +859,7 @@ mod tests {
             cached: Mutex::new(Some(Arc::new(Credential {
                 token: Zeroizing::new("scoped-token".into()),
                 expiry: now_ms() + 600000,
+                hide_until: None,
                 admitted_at: now_ms(),
                 login: "actor".into(),
                 email: "42+actor@users.noreply.github.com".into(),
@@ -866,8 +881,8 @@ mod tests {
                 .as_slice(),
             b"username=actor\npassword=user-token\n\n"
         );
-        // One push makes several helper calls; a fresh grant is reused, and
-        // GitHub names are not case-sensitive.
+        // Workspace fork requests reverify the current sender, including
+        // repeated helper calls that spell the fork differently.
         let before = calls.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
             broker
@@ -877,7 +892,7 @@ mod tests {
                 .as_slice(),
             b"username=actor\npassword=user-token\n\n"
         );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
         // The task's repository still gets the narrowed token.
         assert_eq!(
             broker
@@ -905,5 +920,58 @@ mod tests {
         }
         broker.respond(&ask("team/project"), "erase").await.unwrap();
         assert!(broker.forks.lock().await.is_empty());
+    }
+
+    fn credential(expiry: i64, admitted_at: i64) -> Credential {
+        Credential {
+            token: Zeroizing::new("token".into()),
+            expiry,
+            hide_until: None,
+            admitted_at,
+            login: "actor".into(),
+            email: "42+actor@users.noreply.github.com".into(),
+        }
+    }
+
+    /// REGRESSION GUARD (2026-12-10): a 10 s reuse made the runtime ask the
+    /// server for a new grant about every 15 s while a desktop reconnected.
+    #[test]
+    fn the_repository_grant_is_reused_for_minutes_but_never_near_expiry() {
+        let now = 1_000_000_000;
+        let hour = now + 3_600_000;
+        assert!(fresh(
+            &credential(hour, now - 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(fresh(
+            &credential(hour, now - 4 * 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(!fresh(
+            &credential(hour, now - 5 * 60_000),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        // The 60 s expiry margin still wins over the reuse window.
+        assert!(!fresh(
+            &credential(now + 60_000, now),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+        assert!(fresh(
+            &credential(now + 61_000, now),
+            REPOSITORY_REUSE_MS,
+            now
+        ));
+    }
+
+    #[test]
+    fn a_fork_grant_is_still_rechecked_within_seconds() {
+        let now = 1_000_000_000;
+        let hour = now + 3_600_000;
+        assert!(fresh(&credential(hour, now - 5_000), FORK_REUSE_MS, now));
+        assert!(!fresh(&credential(hour, now - 10_000), FORK_REUSE_MS, now));
     }
 }

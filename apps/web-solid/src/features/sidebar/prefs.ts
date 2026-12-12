@@ -10,6 +10,9 @@ export interface SidebarOptions {
   showProjectIcon: boolean;
   showLocation: boolean;
   showProjectFilter: boolean;
+  showWorking: boolean;
+  activityPinnedOrder: string[];
+  activityProjectFilter: string | null;
   byDevice: boolean;
   pinnedOpen: boolean;
   spaceFilter: string | null;
@@ -28,6 +31,9 @@ const defaults: SidebarOptions = {
   showProjectIcon: true,
   showLocation: true,
   showProjectFilter: true,
+  showWorking: true,
+  activityPinnedOrder: [],
+  activityProjectFilter: null,
   byDevice: false,
   pinnedOpen: true,
   spaceFilter: null,
@@ -39,12 +45,17 @@ const defaults: SidebarOptions = {
 const keyFor = (key: keyof SidebarOptions) => `sidebar.${key}`;
 
 export function option<K extends keyof SidebarOptions>(key: K): SidebarOptions[K] {
-  const value = view.preferences[keyFor(key)];
+  const value = key === "spaceFilter" && view.preferences[keyFor("showProjectFilter")] === false
+    ? null : view.preferences[keyFor(key)];
   return (value === undefined ? defaults[key] : value) as SidebarOptions[K];
 }
 
 export function setOption<K extends keyof SidebarOptions>(key: K, value: SidebarOptions[K]) {
-  setView(draft => { draft.preferences[keyFor(key)] = value; });
+  setView(draft => {
+    draft.preferences[keyFor(key)] = value;
+    if (key === "showProjectFilter" && value === false)
+      draft.preferences[keyFor("spaceFilter")] = null;
+  });
 }
 
 export type Organization = "projects" | "threads" | "devices";

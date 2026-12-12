@@ -6,14 +6,17 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-engine = ["dep:zuse-engine", "dep:zuse-doc", "dep:zuse-providers", "dep:loro"]
+engine = ["dep:zuse-engine", "dep:zuse-doc", "dep:zuse-providers", "dep:loro", "dep:zuse-preview"]
+local-acceptance = []
 
 [dependencies]
+axum.workspace = true
 futures.workspace = true
 tracing.workspace = true
 zuse-cloud-projection.workspace = true
 zuse-providers = { workspace = true, optional = true }
 zuse-engine = { workspace = true, optional = true }
+zuse-preview = { workspace = true, optional = true }
 zuse-doc = { workspace = true, optional = true }
 tar = { version = "0.4", default-features = false }
 loro = { workspace = true, optional = true }
@@ -38,10 +41,11 @@ tokio-util = { workspace = true, features = ["rt"] }
 uuid.workspace = true
 zeroize = "1"
 zstd = { version = "0.13", default-features = false }
-zuse-protocol.workspace = true
+zuse-protocol = { workspace = true, features = ["asset-cipher"] }
 zuse-rpc.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+zuse-handoff = { path = "../handoff" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

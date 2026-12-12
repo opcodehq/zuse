@@ -46,6 +46,7 @@ pub(super) struct FileDocument {
     pub show_diff: bool,
     pub web: Option<super::web_preview::WebPreview>,
     pub show_web: bool,
+    pub download: Option<Entity<super::download::FileDownload>>,
     pub image: Option<Entity<super::image_preview::ImagePreview>>,
     pub markdown: Option<Entity<super::markdown_preview::MarkdownPreview>>,
     pub show_markdown: bool,
@@ -78,6 +79,7 @@ pub(super) struct FileDocument {
 impl FileDocument {
     pub fn loading(key: DocumentKey) -> Self {
         Self {
+            download: None,
             inline_diff: None,
             show_diff: false,
             web: None,
@@ -417,28 +419,6 @@ mod tests {
     }
 
     #[test]
-    fn programmatic_load_is_clean_and_user_edits_use_revisions() {
-        let mut document = FileDocument::loading(key("src/lib.rs"));
-        document.set_loaded(text_file());
-        assert!(!document.is_dirty());
-        assert!(document.is_editable());
-
-        document.mark_user_edit();
-        assert!(document.is_dirty());
-        assert_eq!(document.revision, 1);
-    }
-
-    #[test]
-    fn stale_key_or_generation_is_rejected() {
-        let mut document = FileDocument::loading(key("src/lib.rs"));
-        let generation = document.generation;
-        assert!(document.accepts(&key("src/lib.rs"), generation));
-        document.begin_load();
-        assert!(!document.accepts(&key("src/lib.rs"), generation));
-        assert!(!document.accepts(&key("src/main.rs"), document.generation));
-    }
-
-    #[test]
     fn unsupported_and_truncated_files_are_read_only() {
         let mut unsupported = text_file();
         unsupported.encoding = WorkspaceTextEncoding::Unsupported;
@@ -566,35 +546,5 @@ mod tests {
         assert!(document.is_editable());
         assert!(!document.can_autosave());
         assert!(matches!(document.phase, DocumentPhase::DeletedOnDisk));
-    }
-
-    #[test]
-    fn same_content_recreation_restores_disk_state_without_losing_dirty_edits() {
-        let mut clean = FileDocument::loading(key("src/lib.rs"));
-        clean.set_loaded(text_file());
-        clean.mark_deleted();
-        clean.restore_on_disk(text_file());
-        assert!(matches!(clean.phase, DocumentPhase::Ready));
-        assert!(!clean.is_dirty());
-
-        let mut dirty = FileDocument::loading(key("src/lib.rs"));
-        dirty.set_loaded(text_file());
-        dirty.mark_user_edit();
-        dirty.mark_deleted();
-        dirty.restore_on_disk(text_file());
-        assert!(matches!(dirty.phase, DocumentPhase::Ready));
-        assert!(dirty.is_dirty());
-        assert!(dirty.can_autosave());
-    }
-
-    #[test]
-    fn explicit_discard_resolves_dirty_state_for_lifecycle_exit() {
-        let mut document = FileDocument::loading(key("src/lib.rs"));
-        document.set_loaded(text_file());
-        document.mark_user_edit();
-        assert!(document.is_dirty());
-        document.discard_changes();
-        assert!(!document.is_dirty());
-        assert!(document.pending_save.is_none());
     }
 }

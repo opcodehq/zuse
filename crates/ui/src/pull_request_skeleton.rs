@@ -221,34 +221,84 @@ pub(crate) fn activity(view: EntityId, theme: &Theme, cx: &mut App) -> AnyElemen
 
 /// The Summary's card stack below a real header.
 /// The Summary's property rows and description lines.
-pub(crate) fn summary(view: EntityId, theme: &Theme, cx: &mut App) -> AnyElement {
-    let rows = [
-        (crate::icons::EYE, "Reviewers", 72.0),
-        (crate::icons::CHECKLIST, "Checks", 120.0),
-        (crate::icons::INFO_CIRCLE, "Status", 140.0),
-        (crate::icons::GIT_BRANCH, "Commit", 56.0),
-        (crate::icons::AGENT, "Hand off", 180.0),
-        (crate::icons::CHECKLIST, "Verify on", 220.0),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, (glyph, label, width))| {
-        crate::pull_request_detail::property_row(
-            &format!("skeleton-{index}"),
-            glyph,
-            label,
-            bar(px(width), 12.0, index, view, theme, cx),
-            theme,
+/// The Summary while it loads, in the loaded page's shape: the state chip and
+/// reference, the title (the board's when known), the byline, the status
+/// card's four rows, then the description's opening lines.
+pub(crate) fn summary(
+    title: Option<String>,
+    view: EntityId,
+    theme: &Theme,
+    cx: &mut App,
+) -> AnyElement {
+    let chip_row = div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w(px(60.0))
+                .h(px(22.0))
+                .rounded(px(5.0))
+                .bg(theme.ink(0.06)),
         )
-        .into_any_element()
-    })
-    .collect::<Vec<_>>();
-    let lines = (0..5)
+        .child(bar(px(84.0), 10.0, 0, view, theme, cx));
+    let title = match title.filter(|title| !title.is_empty()) {
+        Some(title) => div()
+            .min_w_0()
+            .text_size(crate::typography::ui_rems(20.0))
+            .line_height(crate::typography::ui_rems(28.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.text_strong)
+            .child(title)
+            .into_any_element(),
+        None => div()
+            .h(px(28.0))
+            .flex()
+            .items_center()
+            .child(bar(relative(0.6), 18.0, 1, view, theme, cx))
+            .into_any_element(),
+    };
+    let byline = div()
+        .h(px(22.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(bar(px(20.0), 20.0, 2, view, theme, cx))
+        .child(bar(px(96.0), 10.0, 2, view, theme, cx))
+        .child(bar(px(56.0), 10.0, 2, view, theme, cx))
+        .child(bar(px(150.0), 10.0, 2, view, theme, cx));
+    let widths = [96.0, 112.0, 120.0, 104.0];
+    let mut card = crate::card::card_base(theme)
+        .bg(crate::pull_request_detail::status_card_fill(theme))
+        .mt(px(20.0))
+        .mx(px(8.0))
+        .py(px(2.0));
+    for (index, width) in widths.into_iter().enumerate() {
+        if index > 0 {
+            card = card.child(crate::card::card_divider(14.0, theme));
+        }
+        card = card.child(
+            div()
+                .h(px(38.0))
+                .px(px(14.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(bar(px(14.0), 14.0, index + 3, view, theme, cx))
+                .child(bar(px(width), 10.0, index + 3, view, theme, cx)),
+        );
+    }
+    let card = card.children(crate::card::card_corners(theme));
+    let lines = (0..4)
         .map(|index| {
             bar(
-                relative(if index == 4 { 0.4 } else { 0.92 }),
+                relative(if index == 3 {
+                    0.4
+                } else {
+                    WIDTHS[index] + 0.25
+                }),
                 10.0,
-                index,
+                index + 7,
                 view,
                 theme,
                 cx,
@@ -261,25 +311,23 @@ pub(crate) fn summary(view: EntityId, theme: &Theme, cx: &mut App) -> AnyElement
         .debug_selector(|| "pr-detail-skeleton".into())
         .role(gpui::Role::ProgressIndicator)
         .aria_label(tr(cx, msg::chat::environment_summary_loading_pull_request))
-        .mt(px(12.0))
-        .px(px(8.0))
         .flex()
         .flex_col()
-        .children(rows)
         .child(
             div()
-                .mt(px(20.0))
-                .h(px(26.0))
+                .px(px(8.0))
                 .flex()
-                .items_center()
-                .text_size(crate::typography::text_sm())
-                .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(theme.text_muted)
-                .child(tr(cx, msg::projects::pr_pane_description)),
+                .flex_col()
+                .gap(px(10.0))
+                .child(chip_row)
+                .child(title)
+                .child(byline),
         )
+        .child(card)
         .child(
             div()
-                .mt(px(8.0))
+                .mt(px(24.0))
+                .px(px(8.0))
                 .flex()
                 .flex_col()
                 .gap(px(12.0))

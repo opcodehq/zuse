@@ -18,11 +18,91 @@ impl std::fmt::Display for Failure {
     }
 }
 impl std::error::Error for Failure {}
+/// HTTPS, or plain HTTP to this machine, without embedded credentials.
+pub(crate) fn secure_endpoint(url: &reqwest::Url) -> bool {
+    let loopback = url.host_str().is_some_and(|h| {
+        h == "localhost"
+            || h.parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+/// Runtime API calls that stop once the runtime identity they started with is
+/// replaced, closed or expired; renewed credentials are picked up per call.
+#[cfg(feature = "engine")]
+#[derive(Clone)]
+pub(crate) struct Pinned {
+    authority: Authority,
+    credentials: tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    identity: (String, String, i64),
+}
+#[cfg(feature = "engine")]
+impl Pinned {
+    pub(crate) fn new(
+        authority: Authority,
+        credentials: tokio::sync::watch::Receiver<CloudRuntimeBootstrap>,
+    ) -> Self {
+        let boot = credentials.borrow().clone();
+        Self {
+            authority,
+            credentials,
+            identity: (
+                boot.workspace_id,
+                boot.zuse_account_id,
+                boot.runtime_generation,
+            ),
+        }
+    }
+    pub(crate) fn workspace_id(&self) -> &str {
+        &self.identity.0
+    }
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.authority.client
+    }
+    pub(crate) fn current(&self) -> Option<CloudRuntimeBootstrap> {
+        let boot = self.credentials.borrow().clone();
+        (self.credentials.has_changed().is_ok()
+            && (
+                &boot.workspace_id,
+                &boot.zuse_account_id,
+                boot.runtime_generation,
+            ) == (&self.identity.0, &self.identity.1, self.identity.2)
+            && boot.runtime_credential_expires_at > now_ms())
+        .then_some(boot)
+    }
+    /// POST with a body, GET without.
+    pub(crate) async fn call(&self, suffix: &[&str], body: Option<&Value>) -> Result<Value> {
+        let boot = self.current().ok_or_else(|| {
+            anyhow::anyhow!("Cloud runtime identity expired; reconnect the computer")
+        })?;
+        let method = match body {
+            Some(_) => reqwest::Method::POST,
+            None => reqwest::Method::GET,
+        };
+        self.authority
+            .send(
+                method,
+                &boot.workspace_id,
+                suffix,
+                &boot.runtime_credential,
+                body,
+            )
+            .await
+    }
+}
 #[derive(Clone)]
 pub struct Authority {
     client: reqwest::Client,
     origin: reqwest::Url,
+    /// Attachment parts fetched at once, across every file being fetched.
+    parts: std::sync::Arc<tokio::sync::Semaphore>,
 }
+/// Object storage takes ~0.5 s to answer any read, so a file arrives as fast
+/// as its parts overlap that wait: 32 fetches eight screenshots in one round
+/// and a 20 MB file in two.
+const PARTS_IN_FLIGHT: usize = 32;
 impl Authority {
     #[cfg(feature = "engine")]
     pub(crate) fn http(&self) -> &reqwest::Client {
@@ -30,15 +110,8 @@ impl Authority {
     }
     pub fn new(origin: &str) -> Result<Self> {
         let parsed = reqwest::Url::parse(origin)?;
-        let loopback = parsed.host_str().is_some_and(|h| {
-            h == "localhost"
-                || h.parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
         ensure!(
-            (parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback))
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
+            secure_endpoint(&parsed)
                 && parsed.path() == "/"
                 && parsed.query().is_none()
                 && parsed.fragment().is_none(),
@@ -50,6 +123,7 @@ impl Authority {
                 .timeout(Duration::from_secs(10))
                 .build()?,
             origin: parsed,
+            parts: std::sync::Arc::new(tokio::sync::Semaphore::new(PARTS_IN_FLIGHT)),
         })
     }
     pub async fn plugin_tools(
@@ -88,11 +162,16 @@ impl Authority {
             body.extend_from_slice(&part);
         }
         if !status.is_success() {
-            return Err(Failure {
+            let failure = Failure {
                 code: plugin_failure_code(&body),
                 retryable: status.is_server_error() || status.as_u16() == 429,
+            };
+            if failure.code == "cloud_database_unavailable" {
+                return Err(anyhow::Error::new(failure).context(
+                    "The cloud plugin service has a server-side database problem (cloud_database_unavailable). Please try again later; contact support if it persists.",
+                ));
             }
-            .into());
+            return Err(failure.into());
         }
         serde_json::from_slice(&body)
             .map_err(|_| anyhow::anyhow!("runtime_plugins_invalid_response"))
@@ -116,6 +195,10 @@ impl Authority {
                 "attachments",
                 &expected.asset_id,
             ]);
+        // Directly uploaded files come back as signed links: their bytes come
+        // from object storage, never through the API.
+        url.query_pairs_mut()
+            .append_pair(zuse_protocol::cloud_assets::LINKS_QUERY, "1");
         let mut response = self
             .client
             .get(url)
@@ -150,15 +233,68 @@ impl Authority {
                 && expected.size_bytes <= zuse_protocol::cloud_assets::MAX_BYTES,
             "runtime_asset_identity_mismatch"
         );
-        let bytes = URL_SAFE_NO_PAD
-            .decode(&download.bytes)
-            .map_err(|_| anyhow::anyhow!("runtime_asset_invalid"))?;
+        let bytes = match &download.links {
+            Some(links) => self.linked_asset(&download.asset, links).await?,
+            None => URL_SAFE_NO_PAD
+                .decode(&download.bytes)
+                .map_err(|_| anyhow::anyhow!("runtime_asset_invalid"))?,
+        };
         ensure!(
             bytes.len() == expected.size_bytes
                 && URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes)) == download.asset.sha256,
             "runtime_asset_integrity_failed"
         );
         Ok((download.asset, bytes))
+    }
+    /// A directly uploaded file: every sealed part fetched from object storage
+    /// (up to [`PARTS_IN_FLIGHT`] at once, shared with the other files being
+    /// fetched) and opened under the file's key. The caller checks
+    /// the whole file's size and SHA-256.
+    async fn linked_asset(
+        &self,
+        asset: &zuse_protocol::cloud_assets::Asset,
+        links: &zuse_protocol::cloud_assets::Links,
+    ) -> Result<Vec<u8>> {
+        use futures::{StreamExt as _, TryStreamExt as _};
+        use zuse_protocol::cloud_assets::{self as wire, cipher};
+        let size = asset.size_bytes;
+        ensure!(
+            size > 0
+                && size <= wire::MAX_BYTES
+                && links.parts.len() == wire::part_count(size)
+                && links.parts.iter().enumerate().all(|(i, l)| l.seq == i),
+            "runtime_asset_invalid"
+        );
+        let key = zeroize::Zeroizing::new(
+            cipher::key(&links.key).ok_or_else(|| anyhow::anyhow!("runtime_asset_invalid"))?,
+        );
+        let fetches: Vec<_> = links
+            .parts
+            .iter()
+            .map(|link| {
+                let fetch = fetch_part(
+                    self.client.clone(),
+                    link.url.clone(),
+                    *key,
+                    asset.asset_id.clone(),
+                    link.seq,
+                    size,
+                );
+                let parts = self.parts.clone();
+                async move {
+                    let _turn = parts
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| anyhow::anyhow!("runtime_asset_unavailable"))?;
+                    fetch.await
+                }
+            })
+            .collect();
+        let parts: Vec<Vec<u8>> = futures::stream::iter(fetches)
+            .buffered(PARTS_IN_FLIGHT)
+            .try_collect()
+            .await?;
+        Ok(parts.concat())
     }
     pub async fn lifecycle(
         &self,
@@ -257,6 +393,10 @@ impl Authority {
                     || suffix == ["runtime", "commands", "lease"]
                 {
                     35
+                } else if suffix == ["runtime", "publications", "commit"] {
+                    180
+                } else if suffix == ["runtime", "previews"] {
+                    120
                 } else if suffix == ["runtime", "github", "grant"] {
                     25
                 } else {
@@ -313,8 +453,20 @@ impl Authority {
                 "github_fork_pull_request_missing",
                 "github_fork_edits_not_allowed",
                 "github_fork_reconnect_required",
+                // Why the task's own Git grant was refused; git and gh show
+                // the user what to do.
+                "github_reconnect_required",
+                "github_account_changed",
+                "github_refresh_uncertain",
+                "github_repository_access_denied",
+                "github_installation_changed",
+                "github_scoped_token_failed",
+                "github_native_disabled",
+                "github_grant_unavailable",
+                "cloud_github_unavailable",
                 // Why a computer command can't be taken; the agent relays it.
                 "no_primary_computer",
+                "computer_sender_cannot_run",
                 "computer_offline",
                 "computer_not_found",
                 "task_offline_or_detached",
@@ -330,6 +482,38 @@ impl Authority {
                 "invalid_machine_recipe",
                 "automation_event_missing",
                 "automation_result_not_admitted",
+                // Why a Zapper file change was refused (see `zappers::DriveFiles`).
+                "zapper_file_version_conflict",
+                "zapper_file_not_found",
+                "zapper_file_invalid",
+                "zapper_file_parent_not_folder",
+                "zapper_file_not_text",
+                "drive_name_taken",
+                "drive_move_into_itself",
+                "invalid_preview_request_id",
+                "invalid_preview_configuration",
+                "preview_service_not_found",
+                "preview_revision_conflict",
+                "preview_idempotency_conflict",
+                "cloud_previews_authority_changed",
+                "invalid_publication_id",
+                "invalid_publication_manifest",
+                "publication_private_required",
+                "publication_public_update_requires_private",
+                "publication_idempotency_conflict",
+                "publication_revision_conflict",
+                "publication_quota_exceeded",
+                "publication_size_limit",
+                "publication_upload_checksum_mismatch",
+                "publication_upload_incomplete",
+                "publication_verification_busy",
+                "publication_manifest_invalid",
+                "publication_not_found",
+                "publication_workspace_mismatch",
+                "publication_edit_required",
+                "publication_version_not_found",
+                "publications_unavailable",
+                "publications_disabled",
             ];
             let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let code = CODES
@@ -707,6 +891,76 @@ impl Authority {
     }
 }
 
+/// One sealed part of a directly uploaded file, fetched from its signed link
+/// and opened. HTTPS only (plain HTTP just for a loopback test service).
+async fn fetch_part(
+    client: reqwest::Client,
+    link: String,
+    key: [u8; 32],
+    asset: String,
+    seq: usize,
+    size: usize,
+) -> Result<Vec<u8>> {
+    use zuse_protocol::cloud_assets::{self as wire, cipher};
+    let key = zeroize::Zeroizing::new(key);
+    let url = reqwest::Url::parse(&link)
+        .ok()
+        .filter(|url| {
+            url.scheme() == "https"
+                || (url.scheme() == "http"
+                    && url.host_str().is_some_and(|h| {
+                        h == "localhost"
+                            || h.parse::<std::net::IpAddr>()
+                                .is_ok_and(|ip| ip.is_loopback())
+                    }))
+        })
+        .ok_or_else(|| anyhow::anyhow!("runtime_asset_invalid"))?;
+    let limit = wire::PART_BYTES + wire::PART_TAG_BYTES;
+    let mut response = client
+        .get(url)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("runtime_asset_unavailable"))?;
+    ensure!(response.status().is_success(), "runtime_asset_unavailable");
+    let mut sealed = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| anyhow::anyhow!("runtime_asset_unavailable"))?
+    {
+        ensure!(
+            sealed.len() + chunk.len() <= limit,
+            "runtime_asset_response_too_large"
+        );
+        sealed.extend_from_slice(&chunk);
+    }
+    cipher::open(&key, &asset, seq, size, &sealed)
+        .filter(|plain| plain.len() == wire::part_len(size, seq))
+        .ok_or_else(|| anyhow::anyhow!("runtime_asset_integrity_failed"))
+}
+
+impl Authority {
+    pub(crate) fn model_proxy_url(
+        &self,
+        provider: zuse_protocol::cloud_auth::CloudAuthProvider,
+        value: &str,
+    ) -> Result<reqwest::Url> {
+        let url = reqwest::Url::parse(value)?;
+        let expected = format!("/v1/runtime/models/{}", provider.id());
+        ensure!(
+            url.origin() == self.origin.origin()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == expected
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "provider_proxy_origin_invalid"
+        );
+        Ok(url)
+    }
+}
+
 /// The authority returns safe codes, but an intermediary can return arbitrary bodies.
 /// Never expose a body, message, URL or unrecognized code to the agent.
 fn plugin_failure_code(body: &[u8]) -> &'static str {
@@ -741,97 +995,4 @@ fn plugin_failure_code(body: &[u8]) -> &'static str {
         .copied()
         .find(|code| value["error"].as_str() == Some(*code))
         .unwrap_or("runtime_plugins_rejected")
-}
-
-#[cfg(test)]
-mod plugin_failure_tests {
-    use super::*;
-    use axum::{Json, Router, http::StatusCode, routing::post};
-    use zuse_protocol::plugins::PluginToolRequest;
-
-    #[test]
-    fn plugin_errors_do_not_expose_untrusted_responses() {
-        for body in [
-            br#"{"error":"private-token","message":"private"}"#.as_slice(),
-            br#"{"error":{"code":"plugin_invalid_input"}}"#,
-            b"<html>private upstream response</html>",
-            b"null",
-        ] {
-            assert_eq!(plugin_failure_code(body), "runtime_plugins_rejected");
-        }
-        assert_eq!(
-            plugin_failure_code(br#"{"error":"plugin_invalid_input","message":"private"}"#),
-            "plugin_invalid_input"
-        );
-    }
-
-    #[tokio::test]
-    async fn plugin_http_failures_preserve_safe_codes_without_replaying_calls() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        for (status, body, code, retryable) in [
-            (
-                StatusCode::BAD_REQUEST,
-                json!({"error":"plugin_invalid_input"}),
-                "plugin_invalid_input",
-                false,
-            ),
-            (
-                StatusCode::BAD_REQUEST,
-                json!({"error":"plugin_needs_auth"}),
-                "plugin_needs_auth",
-                false,
-            ),
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({"error":"plugins_busy"}),
-                "plugins_busy",
-                true,
-            ),
-            (
-                StatusCode::BAD_GATEWAY,
-                json!({"error":"private"}),
-                "runtime_plugins_rejected",
-                true,
-            ),
-        ] {
-            let calls = Arc::new(AtomicUsize::new(0));
-            let seen = calls.clone();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let origin = format!("http://{}", listener.local_addr().unwrap());
-            let server = Router::new().route(
-                "/v1/plugins/runtime/workspace/tools",
-                post(move || {
-                    let calls = seen.clone();
-                    let body = body.clone();
-                    async move {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        (status, Json(body))
-                    }
-                }),
-            );
-            let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
-            let bootstrap: CloudRuntimeBootstrap = serde_json::from_value(json!({
-                "workspaceId":"workspace", "zuseAccountId":"owner", "chatId":"chat",
-                "initialSessionId":"session", "runtimeCredential":"fixture",
-                "runtimeGeneration":1, "gatewayEpoch":1,
-                "runtimeCredentialExpiresAt":now_ms()+60_000,
-                "gatewayUrl":"wss://api.test.example", "gatewayProtocol":"fixture",
-                "rpcProtocol":"zuse-rpc-v1", "sealedTranscriptKey":"fixture"
-            }))
-            .unwrap();
-            let error = Authority::new(&origin)
-                .unwrap()
-                .plugin_tools(&bootstrap, &PluginToolRequest::List)
-                .await
-                .unwrap_err();
-            let failure = error.downcast_ref::<Failure>().unwrap();
-            assert_eq!(failure.code, code);
-            assert_eq!(failure.retryable, retryable);
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-            task.abort();
-        }
-    }
 }

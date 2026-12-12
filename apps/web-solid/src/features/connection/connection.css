@@ -1,18 +1,19 @@
 /* Connection screens and Settings → Devices. Dimensions from crates/viewport remote_access_style and settings_style. */
 .cx {
-  --cx-frame: var(--st-frame, var(--input));
+  --cx-frame: var(--frame);
   --cx-card: var(--card);
   --cx-line: color-mix(in srgb, var(--text-strong) 8%, transparent);
   --cx-divider: color-mix(in srgb, var(--text-strong) 4%, transparent);
 }
 
-/* Full-window states shown before the workspace first loads: desktop's w-400 gate card. */
+/* Full-window states use Settings' muted frame and inset bordered card. */
 .cx-screen {
   height: 100%; display: grid; place-items: center; padding: 24px; background: var(--bg); overflow-y: auto;
 }
+.cx-screen-frame { box-sizing: border-box; width: min(448px, 100%); }
 .cx-screen-body {
-  box-sizing: border-box; width: min(400px, 100%); display: flex; flex-direction: column; padding: 36px 32px; border-radius: 12px;
-  border: 1px solid var(--border); background: var(--card); box-shadow: var(--shadow);
+  min-width: 0; display: flex; flex-direction: column; padding: 28px 24px; border-radius: 10px;
+  border: 1px solid var(--cx-line); background: var(--cx-card);
 }
 .cx-screen-mark { display: inline-flex; color: var(--text); margin: -4px 0 0 -6px; }
 .cx-screen-title { margin: 16px 0 0; font-size: var(--page-title); line-height: 28px; font-weight: 500; color: var(--text-strong); }
@@ -35,7 +36,15 @@
 }
 .cx-banner[data-tone="warning"] { color: var(--text); background: color-mix(in srgb, var(--warning) 8%, var(--card)); border-color: color-mix(in srgb, var(--warning) 30%, var(--border-strong)); }
 .cx-banner > [data-icon], .cx-banner > span[aria-hidden="true"] { color: var(--warning); }
+.cx-banner-toggle {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; align-self: stretch;
+  border: 0; border-radius: 4px; padding: 3px 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.cx-banner-toggle:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .cx-banner-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-banner-toggle[aria-expanded="true"] .cx-banner-text { white-space: normal; overflow-wrap: anywhere; }
+
 .cx-gate { height: 100%; display: flex; flex-direction: column; }
 .cx-gate > .cx-gate-frame { flex: 1; min-height: 0; }
 .cx-gate-frame > * { height: 100%; }

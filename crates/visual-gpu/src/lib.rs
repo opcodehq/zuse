@@ -220,16 +220,3 @@ impl Gpu {
         })
     }
 }
-
-#[cfg(test)]
-pub(crate) fn dump_ppm(frame: &Frame, path: &str) {
-    let mut out = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
-    for p in frame.bgra.chunks_exact(4) {
-        // Over a mid grey, so transparency reads.
-        let a = f32::from(p[3]) / 255.0;
-        for ch in [p[2], p[1], p[0]] {
-            out.push((f32::from(ch) * a + 60.0 * (1.0 - a)) as u8);
-        }
-    }
-    let _ = std::fs::write(path, out);
-}

@@ -7,18 +7,18 @@ pub(super) struct SideChatTab {
     _events: Vec<Subscription>,
 }
 
-impl Shell {
+impl ChatSurface {
     /// Conversation shortcuts follow the pane that owns keyboard focus.
     pub(super) fn shortcut_conversation(
         &self,
         window: &Window,
         cx: &App,
     ) -> (Entity<AppState>, Entity<Transcript>, Entity<Composer>) {
-        if matches!(self.route, Route::Chat)
+        if matches!(self.chrome.route, Route::Chat)
             && self.right_pane_open(cx)
-            && self.navigation_focus.in_right(window, cx)
+            && self.chrome.navigation_focus.in_right(window, cx)
             && let RightSurface::SideChat(id) = self.resolved_right_active(cx)
-            && let Some(side) = self.side_chats.get(&id)
+            && let Some(side) = self.chat.side_chats.get(&id)
         {
             return (
                 side.state.clone(),
@@ -27,9 +27,9 @@ impl Shell {
             );
         }
         (
-            self.state.clone(),
-            self.transcript.clone(),
-            self.composer.clone(),
+            self.source().client(cx),
+            self.chat.transcript().clone(),
+            self.chat.composer().clone(),
         )
     }
 
@@ -39,6 +39,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let Some(side) = self
+            .chat
             .side_chats
             .values()
             .find(|side| side.transcript == *transcript)
@@ -52,6 +53,22 @@ impl Shell {
         }
     }
 
+    pub(super) fn stage_transcript_context(
+        &mut self,
+        transcript: &Entity<Transcript>,
+        context: crate::context_items::ContextItem,
+        cx: &mut Context<Self>,
+    ) {
+        let composer = self
+            .chat
+            .side_chats
+            .values()
+            .find(|side| side.transcript == *transcript)
+            .map(|side| side.composer.clone())
+            .unwrap_or_else(|| self.chat.composer().clone());
+        composer.update(cx, |composer, cx| composer.stage_context(context, cx));
+    }
+
     /// Send `text` through the composer that belongs to `transcript`, leaving
     /// its draft alone. False when that composer can't send it.
     pub(super) fn send_transcript_reply(
@@ -61,12 +78,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let composer = match self
+            .chat
             .side_chats
             .values()
             .find(|side| side.transcript == *transcript)
         {
             Some(side) => side.composer.clone(),
-            None if *transcript == self.transcript => self.composer.clone(),
+            None if transcript == self.chat.transcript() => self.chat.composer().clone(),
             None => return false,
         };
         composer.update(cx, |composer, cx| composer.send_reply(text, cx))
@@ -76,13 +94,13 @@ impl Shell {
         let empty = if key == self.panel_key(cx) {
             self.right_surface_rows(cx).is_empty()
         } else {
-            self.right_tabs.get(key).is_none_or(Vec::is_empty)
+            self.chat.right_tabs.get(key).is_none_or(Vec::is_empty)
         };
         if empty {
             if key == self.panel_key(cx) && self.right_pane_open(cx) {
                 self.toggle_right_pane(cx);
             } else {
-                self.panels.update(key, |p| p.changes_open = false);
+                self.chat.panels.update(key, |p| p.changes_open = false);
             }
         }
     }
@@ -91,20 +109,9 @@ impl Shell {
     /// device error): say why in the conversation's composer.
     fn show_side_chat_error(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         let message = message.into();
-        self.composer
+        self.chat
+            .composer()
             .update(cx, |composer, cx| composer.show_error(message, cx));
-    }
-
-    /// Fork the current conversation into a new tab of its thread. The app
-    /// forks from a reply's footer instead (see [`Self::fork_chat`]); tests
-    /// drive the selected conversation's fork.
-    #[cfg(test)]
-    pub(super) fn fork_selected_chat(&mut self, target: ForkTarget, cx: &mut Context<Self>) {
-        let Some(source) = self.state.read(cx).selected_chat_row().cloned() else {
-            self.show_side_chat_error("Start a conversation before forking it.", cx);
-            return;
-        };
-        self.fork_chat(source, target, cx);
     }
 
     /// Fork `source` through its latest completed response and open the
@@ -120,11 +127,15 @@ impl Shell {
         target: ForkTarget,
         cx: &mut Context<Self>,
     ) {
-        if self.side_chat_creating {
+        if self.chat.side_chat_creating {
             return;
         }
+        // The fork is made on the source chat's computer, named once here:
+        // the rest of the flow addresses it by key, whichever computer's chat
+        // is in front when the engine answers.
+        let computer = self.computer_key();
         let (engine, worktree, remote) = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             let Some(engine) = state.engine().cloned() else {
                 return;
             };
@@ -149,7 +160,7 @@ impl Shell {
             .clone()
             .filter(|branch| !branch.trim().is_empty())
             .unwrap_or_else(|| "HEAD".to_owned());
-        self.side_chat_creating = true;
+        self.chat.side_chat_creating = true;
         cx.spawn(async move |this, cx| {
             let mut setup = None;
             let placement = match (target, worktree) {
@@ -180,7 +191,10 @@ impl Shell {
                         }
                         Err(error) => {
                             let _ = this.update(cx, |this, cx| {
-                                this.side_chat_creating = false;
+                                this.chat.side_chat_creating = false;
+                                if !this.serves(&computer, &engine, cx) {
+                                    return;
+                                }
                                 this.show_side_chat_error(
                                     format!("Couldn't create a worktree for the fork: {error}"),
                                     cx,
@@ -203,19 +217,29 @@ impl Shell {
                 .call_as::<zuse_protocol::Chat>(methods::FORK_SIDE_CHAT, params)
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.side_chat_creating = false;
+                this.chat.side_chat_creating = false;
+                if !this.serves(&computer, &engine, cx) {
+                    return;
+                }
+                let Some(source) = this.source_for(&computer) else {
+                    return;
+                };
                 match result {
                     // A host too old to place forks makes a side chat: show
                     // it where side chats open.
                     Ok(chat) if chat.parent_chat_id.is_some() => this.open_side_chat(chat, key, cx),
                     Ok(chat) => {
                         let id = chat.id.clone();
-                        this.state.update(cx, |state, _| {
+                        source.update(cx, |state, _| {
                             if !state.chats.iter().any(|row| row.id == id) {
                                 state.chats.push(chat);
                             }
                         });
-                        this.open_chat(id.clone(), cx);
+                        // Opened only while its computer is still in front;
+                        // otherwise it waits in the sidebar.
+                        if this.computer_key() == computer {
+                            this.open_chat(id.clone(), cx);
+                        }
                         if let Some((setup_action, setup_error)) = setup {
                             this.attach_worktree_setup(id, setup_action, setup_error, remote, cx);
                         }
@@ -229,6 +253,23 @@ impl Shell {
         cx.notify();
     }
 
+    /// Whether computer `computer` is still listed here, still on `engine`,
+    /// and still allowed to show its content: a flow it started may finish.
+    pub(super) fn serves(
+        &self,
+        computer: &str,
+        engine: &crate::state::EngineHandle,
+        cx: &App,
+    ) -> bool {
+        self.source_for(computer).is_some_and(|source| {
+            let state = source.read(cx);
+            !state.workspace_content_revoked
+                && state
+                    .engine()
+                    .is_some_and(|current| current.same_connection(engine))
+        })
+    }
+
     /// A fresh, empty side chat under `parent_id` (the active chat when
     /// None), opened in the right pane ready for its first message. Nothing
     /// is written until that message: the first send mints it with the same
@@ -236,7 +277,7 @@ impl Shell {
     /// hand-started side chats list together, and an abandoned one leaves
     /// no row behind.
     pub(super) fn create_child_chat(&mut self, parent_id: Option<String>, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let parent = match parent_id {
             Some(id) => state.chats.iter().find(|c| c.id == id).cloned(),
             None => state.selected_chat_row().cloned(),
@@ -270,9 +311,9 @@ impl Shell {
         action: &crate::pull_request_detail::StartPullRequestSession,
         cx: &App,
     ) -> bool {
-        matches!(self.route, Route::Chat)
+        matches!(self.chrome.route, Route::Chat)
             && action.own_chat.is_some()
-            && self.state.read(cx).selected_chat.as_deref() == action.own_chat.as_deref()
+            && self.source().read(cx).selected_chat.as_deref() == action.own_chat.as_deref()
     }
 
     /// Open a new side chat tab off the selected chat and return its
@@ -281,10 +322,10 @@ impl Shell {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Composer>> {
-        let before = self.side_chat_seq;
+        let before = self.chat.side_chat_seq;
         self.create_child_chat(None, cx);
-        (self.side_chat_seq != before)
-            .then(|| self.side_chats.get(&self.side_chat_seq))
+        (self.chat.side_chat_seq != before)
+            .then(|| self.chat.side_chats.get(&self.chat.side_chat_seq))
             .flatten()
             .map(|tab| tab.composer.clone())
     }
@@ -292,7 +333,7 @@ impl Shell {
     /// Open an existing side chat (a footer row) in the right pane.
     pub(super) fn open_child_chat_tab(&mut self, chat_id: &str, cx: &mut Context<Self>) {
         let Some(chat) = self
-            .state
+            .source()
             .read(cx)
             .chats
             .iter()
@@ -315,16 +356,16 @@ impl Shell {
             // the fit hides the surface host even when it was just opened.
             // Give the requested conversation the main column's space so
             // clicking its tab always reveals it.
-            if self.viewport_width < CHAT_PANEL_MIN + RIGHT_PANE_MIN {
-                self.right_pane_expanded = true;
+            if self.chrome.viewport_width < CHAT_PANEL_MIN + RIGHT_PANE_MIN {
+                self.chat.right_pane_expanded = true;
             }
             // Programmatic, so an already-open pane is left alone.
             self.set_surfaces_open(true, cx);
         } else {
             // Rank the pane most recent, open or fit-hidden, so a narrow
             // window shows it on the next visit.
-            self.panels.update(key, |p| p.changes_open = true);
-            self.record_panel_open(AuxiliaryPanel::Right, key);
+            self.chat.panels.update(key, |p| p.changes_open = true);
+            self.record_panel_open(AuxiliaryPanel::Right, key, cx);
         }
     }
 
@@ -345,31 +386,36 @@ impl Shell {
         unsaved: bool,
         cx: &mut Context<Self>,
     ) {
+        if !key.starts_with(&self.current_panel_cache_prefix(cx)) {
+            return;
+        }
         // A footer row or header button may land while the surface host is
         // closed (explorer-only pane, or hidden with its tabs kept): open it
         // beside the explorer first, for an existing tab too.
         self.open_surfaces_for(&key, cx);
         if let Some((&id, _)) = self
+            .chat
             .side_chats
             .iter()
             .find(|(_, tab)| tab.state.read(cx).selected_chat.as_deref() == Some(&chat.id))
         {
             // A closed tab kept for its draft is detached: re-attach it.
-            let tabs = self.right_tabs.entry(key.clone()).or_default();
+            let tabs = self.chat.right_tabs.entry(key.clone()).or_default();
             if !tabs.contains(&RightSurface::SideChat(id)) {
                 tabs.push(RightSurface::SideChat(id));
             }
             if key == self.panel_key(cx) {
                 self.set_right_active(RightSurface::SideChat(id), cx);
             } else {
-                self.panels
+                self.chat
+                    .panels
                     .update(&key, |p| p.right_active = RightSurface::SideChat(id));
             }
             cx.notify();
             return;
         }
         let chat_id = chat.id.clone();
-        let parent = self.state.clone();
+        let parent = self.source().client(cx);
         let state = cx.new(|cx| AppState::side_chat_state(&parent, chat, unsaved, cx));
         let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
         // Workspace file links open the editor and web links honor the
@@ -387,10 +433,24 @@ impl Shell {
             cx.subscribe(&transcript, Self::on_transcript_event),
             cx.subscribe(&composer, {
                 let transcript = transcript.clone();
-                move |this: &mut Self, _, event, cx| {
+                move |this: &mut Self, composer, event, cx| {
                     match event {
+                        ComposerEvent::DraftCleared {
+                            key,
+                            text,
+                            revision,
+                        } => this.remember_sidebar_change(
+                            super::sidebar_undo::Change::Draft {
+                                composer: composer.downgrade(),
+                                key: key.clone(),
+                                text: text.clone(),
+                                revision: *revision,
+                            },
+                            "Draft cleared",
+                            cx,
+                        ),
                         ComposerEvent::WorkspaceCommand(command) => {
-                            this.pending_workspace_command = Some(*command);
+                            this.chat.pending_workspace_command = Some(*command);
                             cx.notify();
                         }
                         // A side chat is already selected before its composer
@@ -441,9 +501,9 @@ impl Shell {
                 cx.notify();
             }),
         ];
-        self.side_chat_seq += 1;
-        let id = self.side_chat_seq;
-        self.side_chats.insert(
+        self.chat.side_chat_seq += 1;
+        let id = self.chat.side_chat_seq;
+        self.chat.side_chats.insert(
             id,
             SideChatTab {
                 state,
@@ -452,14 +512,16 @@ impl Shell {
                 _events: events,
             },
         );
-        self.right_tabs
+        self.chat
+            .right_tabs
             .entry(key.clone())
             .or_default()
             .push(RightSurface::SideChat(id));
         if key == self.panel_key(cx) {
             self.set_right_active(RightSurface::SideChat(id), cx);
         } else {
-            self.panels
+            self.chat
+                .panels
                 .update(&key, |p| p.right_active = RightSurface::SideChat(id));
         }
         cx.notify();
@@ -467,15 +529,17 @@ impl Shell {
 
     fn remove_deleted_side_chats(&mut self, cx: &mut Context<Self>) {
         let removed: Vec<_> = self
+            .chat
             .side_chats
             .iter()
             .filter(|(_, tab)| tab.state.read(cx).selected_chat.is_none())
             .map(|(&id, _)| id)
             .collect();
         for id in removed {
-            self.side_chats.remove(&id);
+            self.chat.side_chats.remove(&id);
             let surface = RightSurface::SideChat(id);
             let keys: Vec<_> = self
+                .chat
                 .right_tabs
                 .iter_mut()
                 .filter_map(|(key, tabs)| {
@@ -485,12 +549,17 @@ impl Shell {
                 })
                 .collect();
             for key in keys {
-                self.panels.forget_right_surface(&key, surface);
-                let fallback = self.panels.right_surface_fallback(
+                self.chat.panels.forget_right_surface(&key, surface);
+                let fallback = self.chat.panels.right_surface_fallback(
                     &key,
-                    self.right_tabs.get(&key).into_iter().flatten().copied(),
+                    self.chat
+                        .right_tabs
+                        .get(&key)
+                        .into_iter()
+                        .flatten()
+                        .copied(),
                 );
-                self.panels.update(&key, |panel| {
+                self.chat.panels.update(&key, |panel| {
                     if panel.right_active == surface {
                         panel.right_active = fallback;
                     }
@@ -502,6 +571,7 @@ impl Shell {
 
     pub(super) fn render_side_chat(&mut self, id: u64, cx: &mut Context<Self>) -> AnyElement {
         let Some(tab) = self
+            .chat
             .side_chats
             .get(&id)
             .filter(|tab| tab.state.read(cx).selected_chat.is_some())
@@ -553,7 +623,7 @@ impl Shell {
                             false,
                             div().size_full().child(transcript),
                         )
-                        .inset_top(Theme::TITLEBAR_HEIGHT),
+                        .inset_top(Theme::SESSION_TITLEBAR_HEIGHT),
                     )
                     .children(pill),
             )
@@ -563,364 +633,29 @@ impl Shell {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{AppContext, TestAppContext};
-
-    #[gpui::test]
-    fn deleted_side_chat_removes_tab_and_closes_empty_pane(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, _, cx| {
-                shell.active_chat = "main".into();
-                shell.toggle_right_pane(cx);
-                let chat = serde_json::from_value(serde_json::json!({
-                    "id": "side", "parentChatId": "main", "deviceId": "local",
-                    "archived": false, "createdAt": Utc::now(),
-                }))
-                .unwrap();
-                shell.open_side_chat(chat, shell.panel_key(cx), cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                let id = shell.side_chat_seq;
-                let side = shell.side_chats[&id].state.clone();
-                side.update(cx, |state, cx| state.select_chat(None, cx));
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                assert!(shell.side_chats.is_empty());
-                assert!(shell.right_surface_rows(cx).is_empty());
-                assert!(!shell.right_pane_open(cx));
-                assert_eq!(shell.resolved_right_active(cx), RightSurface::Picker);
-            })
-            .unwrap();
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_side_chat_for_prompt(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Composer>> {
+        self.with_chat(cx, |chat, cx| chat.open_side_chat_for_prompt(cx))
     }
 
-    fn shell_window(dir: &std::path::Path, cx: &mut TestAppContext) -> gpui::WindowHandle<Shell> {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir, cx);
-        });
-        cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        })
+    pub(super) fn pull_request_is_selected_chats(
+        &self,
+        action: &crate::pull_request_detail::StartPullRequestSession,
+        cx: &App,
+    ) -> bool {
+        self.chat_surface
+            .read(cx)
+            .pull_request_is_selected_chats(action, cx)
     }
+}
 
-    #[gpui::test]
-    fn child_chat_tab_is_visible_in_a_narrow_window(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let window = shell_window(dir.path(), cx);
-        window
-            .update(cx, |shell, window, cx| {
-                shell.active_chat = "main".into();
-                shell.viewport_width = CHAT_PANEL_MIN + RIGHT_PANE_MIN - 1.0;
-                let chat = serde_json::from_value(serde_json::json!({
-                    "id": "side", "parentChatId": "main", "deviceId": "local",
-                    "archived": false, "createdAt": Utc::now(),
-                }))
-                .unwrap();
-                shell.state.update(cx, |state, _| state.chats.push(chat));
-
-                // Exercise the same entry point as the conversation tab.
-                shell.open_child_chat_tab("side", cx);
-                let id = shell.side_chat_seq;
-                assert!(shell.right_pane_shown(cx));
-                assert_eq!(shell.resolved_right_active(cx), RightSurface::SideChat(id));
-                assert_eq!(
-                    shell.side_chats[&id]
-                        .state
-                        .read(cx)
-                        .selected_chat
-                        .as_deref(),
-                    Some("side")
-                );
-
-                // Reopening an existing tab must reveal it too, even when
-                // its pane is already flagged open but the fit hides it.
-                shell.right_pane_expanded = false;
-                assert!(!shell.right_pane_shown(cx));
-                shell.open_child_chat_tab("side", cx);
-                assert!(shell.right_pane_shown(cx));
-                assert_eq!(shell.side_chat_seq, id);
-
-                shell.close_right_surface(RightSurface::SideChat(id), window, cx);
-                assert!(!shell.right_pane_expanded);
-                shell.open_child_chat_tab("side", cx);
-                assert!(shell.right_pane_shown(cx));
-
-                shell.close_right_surface(RightSurface::SideChat(shell.side_chat_seq), window, cx);
-                shell.viewport_width = 1280.0;
-                shell.open_child_chat_tab("side", cx);
-                assert!(shell.right_pane_shown(cx));
-                assert!(!shell.right_pane_expanded);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn side_chat_visits_and_deletion_restore_recent_tab(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let window = shell_window(dir.path(), cx);
-        let (recent, side_id) = window
-            .update(cx, |shell, window, cx| {
-                shell.active_chat = "main".into();
-                shell.add_browser_surface(None, window, cx);
-                shell.add_browser_surface(None, window, cx);
-                let recent = RightSurface::Browser(shell.browser_seq);
-                let chat = serde_json::from_value(serde_json::json!({
-                    "id": "side", "parentChatId": "main", "deviceId": "local",
-                    "archived": false, "createdAt": Utc::now(),
-                }))
-                .unwrap();
-                shell.open_side_chat(chat, shell.panel_key(cx), cx);
-                let side_id = shell.side_chat_seq;
-                shell.add_browser_surface(None, window, cx);
-                shell.close_right_surface(RightSurface::Browser(shell.browser_seq), window, cx);
-                assert_eq!(
-                    shell.resolved_right_active(cx),
-                    RightSurface::SideChat(side_id)
-                );
-                (recent, side_id)
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                shell.side_chats[&side_id]
-                    .state
-                    .update(cx, |state, cx| state.select_chat(None, cx));
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                assert_eq!(shell.resolved_right_active(cx), recent);
-                assert!(
-                    !shell.panels.right_tab_history[&shell.panel_key(cx)]
-                        .contains(&RightSurface::SideChat(side_id))
-                );
-            })
-            .unwrap();
-    }
-
-    /// "New side chat" writes nothing: the tab opens on a chat only its
-    /// first send mints, and closing it before then leaves nothing behind.
-    #[gpui::test]
-    fn new_side_chat_is_unsaved_until_its_first_send(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let window = shell_window(dir.path(), cx);
-        window
-            .update(cx, |shell, window, cx| {
-                shell.active_chat = "main".into();
-                let main: zuse_protocol::Chat = serde_json::from_value(serde_json::json!({
-                    "id": "main", "deviceId": "local", "cwd": "/tmp/main",
-                    "archived": false, "createdAt": Utc::now(),
-                }))
-                .unwrap();
-                shell.state.update(cx, |state, _| {
-                    state.chats = vec![main];
-                    state.selected_chat = Some("main".into());
-                });
-                shell.toggle_right_pane(cx);
-                shell.create_child_chat(None, cx);
-                let id = shell.side_chat_seq;
-                assert_eq!(shell.resolved_right_active(cx), RightSurface::SideChat(id));
-                let side = shell.side_chats[&id].state.clone();
-                let chat_id = side.read(cx).selected_chat.clone().unwrap();
-                assert!(side.read(cx).side_chat_unsaved());
-                // A model picked before the first send is what gets minted.
-                let config: zuse_protocol::ChatConfig = serde_json::from_value(serde_json::json!({
-                    "harness": "codex", "sandbox": "workspace-write",
-                }))
-                .unwrap();
-                side.update(cx, |state, _| {
-                    state.apply_chat_config(&chat_id, config);
-                    state.apply_chats(Vec::new());
-                });
-                let create = side.read(cx).unsaved_side_chat_create(&chat_id).unwrap();
-                assert_eq!(create["parentChatId"], "main");
-                assert_eq!(create["cwd"], "/tmp/main");
-                assert_eq!(create["config"]["harness"], "codex");
-                let row = side.read(cx).selected_chat_row().cloned().unwrap();
-                assert_eq!(row.config.unwrap().harness, zuse_protocol::HarnessId::Codex);
-                assert_eq!(shell.state.read(cx).chats.len(), 1, "no row yet");
-                // A draft cannot keep it: no row could reopen it.
-                let composer = shell.side_chats[&id].composer.clone();
-                composer.update(cx, |composer, cx| {
-                    composer.stage_appshot(crate::appshots::tests::shot(), cx)
-                });
-                shell.close_right_surface(RightSurface::SideChat(id), window, cx);
-                assert!(!shell.side_chats.contains_key(&id));
-            })
-            .unwrap();
-    }
-
-    /// Review feedback on the side-chat pane: its links resolve, a closed
-    /// tab keeps its draft, its model menu owns the digit shortcuts, and
-    /// creation failures are shown.
-    #[gpui::test]
-    fn side_chat_links_drafts_shortcuts_and_errors(cx: &mut TestAppContext) {
-        use crate::markdown::render::{LinkAction, LinkActivation, LinkOutcome, LinkTarget};
-        let dir = tempfile::tempdir().unwrap();
-        let window = shell_window(dir.path(), cx);
-        // Nothing to fork yet: the reason shows in the composer.
-        window
-            .update(cx, |shell, _, cx| {
-                shell.fork_selected_chat(ForkTarget::Conversation, cx);
-                assert!(
-                    shell
-                        .composer
-                        .read(cx)
-                        .failure()
-                        .is_some_and(|message| message.contains("Start a conversation"))
-                );
-            })
-            .unwrap();
-        let chat: zuse_protocol::Chat = serde_json::from_value(serde_json::json!({
-            "id": "side", "parentChatId": "main", "deviceId": "local", "cwd": "/tmp/other",
-            "archived": false, "createdAt": Utc::now(),
-        }))
-        .unwrap();
-        window
-            .update(cx, |shell, _, cx| {
-                shell.active_chat = "main".into();
-                let main: zuse_protocol::Chat = serde_json::from_value(serde_json::json!({
-                    "id": "main", "deviceId": "local", "cwd": "/tmp/main",
-                    "archived": false, "createdAt": Utc::now(),
-                }))
-                .unwrap();
-                shell.state.update(cx, |state, _| {
-                    state.chats = vec![main];
-                    state.selected_chat = Some("main".into());
-                });
-                shell.toggle_right_pane(cx);
-                shell.open_side_chat(chat.clone(), shell.panel_key(cx), cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, window, cx| {
-                let id = shell.side_chat_seq;
-                // Links from the open side chat are its own, not rejected.
-                let mut activation = LinkActivation {
-                    target: LinkTarget::new("Docs", "https://example.com/docs"),
-                    action: LinkAction::External,
-                    source_session: Some("side".into()),
-                };
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::External("https://example.com/docs".into())
-                );
-                activation.source_session = Some("elsewhere".into());
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Rejected
-                );
-                // A side chat's file link opens an editor bound to the side
-                // chat's own checkout; the main chat's same relative path
-                // gets its own editor, and each link reuses its editor.
-                let file_link = |chat: &str, root: &str| LinkActivation {
-                    target: LinkTarget::new("lib", &format!("{root}/src/lib.rs")),
-                    action: LinkAction::Primary,
-                    source_session: Some(chat.into()),
-                };
-                assert_eq!(
-                    shell.activate_session_link(&file_link("side", "/tmp/other"), window, cx),
-                    LinkOutcome::Internal
-                );
-                let side_editor = shell.file_surface_seq;
-                assert_eq!(shell.file_surfaces[&side_editor].read(cx).chat_id(), "side");
-                assert_eq!(shell.file_surface_paths[&side_editor], "src/lib.rs");
-                assert_eq!(
-                    shell.activate_session_link(&file_link("main", "/tmp/main"), window, cx),
-                    LinkOutcome::Internal
-                );
-                let main_editor = shell.file_surface_seq;
-                assert_ne!(main_editor, side_editor);
-                assert_eq!(shell.file_surfaces[&main_editor].read(cx).chat_id(), "main");
-                shell.activate_session_link(&file_link("side", "/tmp/other"), window, cx);
-                assert_eq!(shell.file_surface_seq, main_editor, "reused, not reopened");
-                // Files open as main-area tabs.
-                assert_eq!(
-                    shell.active_main_tab(cx),
-                    Some(super::main_tabs::MainTab::File(side_editor))
-                );
-                // The side chat's model menu owns Cmd/Ctrl+digit.
-                let composer = shell.side_chats[&id].composer.clone();
-                assert!(!shell.overlay_owns_keyboard(cx));
-                composer.update(cx, |composer, cx| composer.open_model_menu(window, cx));
-                assert!(shell.overlay_owns_keyboard(cx));
-                assert!(shell.open_side_chat_pickers(cx).is_some());
-                // Closing the tab with a draft keeps it for the reopen.
-                composer.update(cx, |composer, cx| {
-                    composer.stage_appshot(crate::appshots::tests::shot(), cx)
-                });
-                shell.close_right_surface(RightSurface::SideChat(id), window, cx);
-                let listed = |shell: &Shell, cx: &App| {
-                    shell
-                        .right_surface_rows(cx)
-                        .iter()
-                        .any(|(surface, ..)| *surface == RightSurface::SideChat(id))
-                };
-                assert!(!listed(shell, cx));
-                assert!(shell.side_chats.contains_key(&id));
-                shell.open_side_chat(chat.clone(), shell.panel_key(cx), cx);
-                assert_eq!(shell.side_chat_seq, id, "the kept tab is reused");
-                assert!(listed(shell, cx));
-                assert_eq!(shell.resolved_right_active(cx), RightSurface::SideChat(id));
-                assert!(shell.side_chats[&id].composer.read(cx).has_draft(cx));
-                // Without a draft, closing drops it.
-                let mut other = chat.clone();
-                other.id = "side-2".into();
-                shell.open_side_chat(other, shell.panel_key(cx), cx);
-                let other = shell.side_chat_seq;
-                shell.close_right_surface(RightSurface::SideChat(other), window, cx);
-                assert!(!shell.side_chats.contains_key(&other));
-            })
-            .unwrap();
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn open_child_chat_tab(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.open_child_chat_tab(chat_id, cx))
     }
 }

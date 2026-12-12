@@ -24,12 +24,12 @@ pub(super) fn conversation_tab_chip(
         .aria_selected(active)
         .cursor_pointer()
         .flex_none()
-        .w(px(160.))
-        .h(px(28.))
-        .px(px(9.))
+        .w(px(172.))
+        .h(px(32.))
+        .px(px(12.))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(8.))
         .text_size(crate::typography::text_md())
         .when(active, |d| {
             d.text_color(active_tab_text_color(theme))
@@ -38,12 +38,12 @@ pub(super) fn conversation_tab_chip(
         .when(!active, |d| d.text_color(theme.text_muted))
 }
 
-/// The × every closable tab shares: shown on the active tab, revealed on
-/// hover (of `group`) for the rest.
+/// The × every closable tab shares, revealing its space on hover.
+/// Dirty tabs keep the slot visible for their unsaved indicator.
 pub(super) fn tab_close_button(
     id: SharedString,
     label: &'static str,
-    active: bool,
+    dirty: bool,
     group: SharedString,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
@@ -51,14 +51,15 @@ pub(super) fn tab_close_button(
         .id(id)
         .role(gpui::Role::Button)
         .aria_label(label)
-        .size(px(16.))
+        .h(px(16.))
+        .w(px(if dirty { 16. } else { 0. }))
+        .overflow_hidden()
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
-        .when(!active, |d| d.invisible())
-        .group_hover(group, |d| d.visible())
+        .rounded_full()
+        .group_hover(group, |d| d.w(px(16.)))
         .hover(|d| d.bg(theme.muted_fill()))
         .child(
             icon(icons::CLOSE)
@@ -78,11 +79,11 @@ fn conversation_tab_title(title: Option<&str>) -> &str {
 /// the end it would have wrapped to: the first row going forward, the last
 /// going back. A selection that has since left the list (archived from another
 /// device mid-cycle) is treated the same way rather than dead-ending.
-pub(super) fn cycle_target(
-    order: &[String],
-    selected: Option<&str>,
+pub(super) fn cycle_target<T: Clone + PartialEq<S>, S: ?Sized>(
+    order: &[T],
+    selected: Option<&S>,
     forward: bool,
-) -> Option<String> {
+) -> Option<T> {
     if order.is_empty() {
         return None;
     }
@@ -94,47 +95,6 @@ pub(super) fn cycle_target(
         (None, false) => order.len() - 1,
     };
     Some(order[next].clone())
-}
-
-/// A thread's top-level conversations split into the strip's open tabs (in
-/// strip order: the thread's first conversation, then by creation) and the
-/// closed ones its history menu lists (most recently active first). Pure.
-///
-/// The selected conversation always shows as a tab, even when it was closed
-/// earlier and reopened from elsewhere (the sidebar, a deep link), and the
-/// strip never empties: with everything closed the first conversation stays.
-pub(super) fn split_thread_conversations(
-    mut rows: Vec<zuse_protocol::Chat>,
-    root: &str,
-    closed: &[String],
-    selected: &str,
-) -> (Vec<zuse_protocol::Chat>, Vec<zuse_protocol::Chat>) {
-    rows.sort_by(|a, b| (a.id != root, a.created_at).cmp(&(b.id != root, b.created_at)));
-    let (mut open, mut hidden): (Vec<_>, Vec<_>) = rows
-        .into_iter()
-        .partition(|chat| chat.id == selected || !closed.contains(&chat.id));
-    if open.is_empty() && !hidden.is_empty() {
-        open.push(hidden.remove(0));
-    }
-    hidden.sort_by_key(|chat| std::cmp::Reverse(chat.last_message_at.unwrap_or(chat.created_at)));
-    (open, hidden)
-}
-
-/// The tab to show after closing `closing`: the one to its right, else the
-/// one to its left. Pure.
-pub(super) fn close_neighbour(open: &[String], closing: &str) -> Option<String> {
-    let at = open.iter().position(|id| id == closing)?;
-    open.get(at + 1)
-        .or_else(|| at.checked_sub(1).and_then(|left| open.get(left)))
-        .cloned()
-}
-
-/// "1d ago" for the history menu; a just-active conversation reads "now".
-fn history_time(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    match crate::state::format_time_ago(at, now) {
-        recent if recent == "now" => recent,
-        ago => format!("{ago} ago"),
-    }
 }
 
 pub(super) fn right_pane_expand_icon(expanded: bool) -> &'static str {
@@ -182,13 +142,24 @@ fn panel_titlebar_widths(
     }
 }
 
+/// Give a thread's closed conversation its tab back.
+fn reopen_closed_thread_tab(settings: &mut UiSettings, key: &str, chat_id: &str) {
+    if let Some(closed) = settings.closed_thread_conversations.get_mut(key) {
+        closed.retain(|id| id != chat_id);
+        if closed.is_empty() {
+            settings.closed_thread_conversations.remove(key);
+        }
+    }
+}
+
 impl Shell {
     pub(super) fn overview_content_left(&self, cx: &App) -> f32 {
-        (self.sidebar_now() + Theme::SPACE_LG).max(
+        (self.sidebar_now(cx) + Theme::SPACE_LG).max(
             self.title_bar_content_start()
                 + TITLEBAR_ACTION_SLOT_WIDTH * self.titlebar_plus_alpha(cx),
         )
     }
+
     /// The same binding navigates the focused pane. Keep the persisted action
     /// IDs so existing user keymaps and the native browser bridge still work.
     pub(super) fn cycle_navigation(
@@ -226,38 +197,38 @@ impl Shell {
 
     pub(super) fn navigation_overlay_open(&self, cx: &App) -> bool {
         self.overlay_owns_keyboard(cx)
-            || self.sync_flow.has_visible_overlay()
             || self.delete_confirm.is_some()
             || self.zapper_ui.dialog.is_some()
             || self.zapper_overlay_open()
             || self.delete_space_confirm.is_some()
             || self.chat_rename.is_some()
             || self.rename_space_dialog.is_some()
-            || self.discard_working_tree.is_some()
+            || self.chat(cx).discard_working_tree.is_some()
             || self.chat_menu.get().is_some()
             || self.pull_request_pane.menu.get().is_some()
             || self.space_menu.get().is_some()
             || self.user_menu.get().is_some()
             || self.spaces_menu.get().is_some()
-            || self.right_plus.get().is_some()
-            || self.open_in.menu.get().is_some()
-            || self.conversation_history.get().is_some()
-            || !self.pending_file_closes.is_empty()
+            || self.chat(cx).right_plus.get().is_some()
+            || self.chat(cx).open_in.menu.get().is_some()
+            || !self.chat(cx).pending_file_closes.is_empty()
             || self.pending_exit.is_some()
     }
+}
 
+impl ChatSurface {
     pub(super) fn activate_right_surface(
         &mut self,
         surface: RightSurface,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigation_focus.right_was_focused = true;
+        self.set_right_was_focused(true, cx);
         self.conversation_composer(cx)
             .update(cx, |composer, _| composer.focus_pending = false);
         // Establish a stable target before detaching the old editor. Read-only
         // surfaces keep it; editable surfaces claim their own focus below/on mount.
-        window.focus(&self.navigation_focus.right, cx);
+        window.focus(&self.chrome.navigation_focus.right, cx);
         self.set_right_active(surface, cx);
         self.focus_right_file_editor(surface, window, cx);
     }
@@ -270,7 +241,7 @@ impl Shell {
         if self.right_pane_open(cx) {
             self.activate_right_surface(self.resolved_right_active(cx), window, cx);
         } else {
-            self.navigation_focus.right_was_focused = false;
+            self.set_right_was_focused(false, cx);
             window.focus(&self.conversation_composer(cx).focus_handle(cx), cx);
         }
     }
@@ -282,7 +253,9 @@ impl Shell {
             cx.notify();
         });
     }
+}
 
+impl Shell {
     /// Ctrl+Tab / Ctrl+Shift+Tab: step through the sidebar's Sessions list in
     /// the order it is drawn. Selection is immediate (no MRU overlay held open
     /// on the modifier) — one press, one session.
@@ -300,49 +273,38 @@ impl Shell {
             return;
         }
         // The same list `render_active_rows` draws and the jump shortcuts
-        // count — one function, so neither can drift from the screen.
-        let order = self.sidebar_visible_order(cx);
-        let selected = self.current_sidebar_thread(cx);
-        if let Some(target) = cycle_target(&order, selected.as_deref(), forward) {
-            self.open_chat(target, cx);
+        // count — one model, so neither can drift from the screen.
+        let order = self.sidebar_visible_order(&self.own_rows(), cx);
+        let selected = self.current_sidebar_thread(cx).map(|id| RowId::parse(&id));
+        if let Some(target) = cycle_target(&order, selected.as_ref(), forward) {
+            self.open_sidebar_row(target, cx);
         }
     }
+}
 
-    /// Boot landing: the most recently active visible chat once the first
-    /// chats frame has synced (manual selection wins; no chats → the
-    /// new-session canvas shows).
-    pub(super) fn boot_select_chat(&mut self, cx: &mut Context<Self>) {
-        if self.cloud_conversation.is_some() {
-            return;
-        }
-        let first = {
-            let state = self.state.read(cx);
-            if !state.chats_synced || state.selected_chat.is_some() || state.auto_selected {
-                return;
-            }
-            state
-                .overview_chats(Utc::now())
-                .first()
-                .map(|(_, c)| c.id.clone())
-        };
-        if let Some(first) = first {
-            self.focus_composer(cx);
-            self.state
-                .update(cx, |s, cx| s.select_chat(Some(first), cx));
+impl ChatSurface {
+    /// Open a sidebar row: a local chat, a cloud chat, or a new cloud chat
+    /// still being created.
+    pub(super) fn open_sidebar_row(&mut self, row: RowId, cx: &mut Context<Self>) {
+        match row {
+            RowId::Chat(id) => self.open_chat(id, cx),
+            RowId::Cloud(workspace) => self.open_cloud_workspace(&workspace, cx),
+            RowId::Launch(key) => self.select_cloud_launch(&key, cx),
         }
     }
 
     /// Open a session from the sidebar: select it, the main area follows.
     pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        // Keyboard navigation reaches cloud rows through the same order.
-        if chat_id.starts_with(CLOUD_ROW_PREFIX) {
-            self.open_cloud_sidebar_row(&chat_id, cx);
+        // A cloud row's id opens its cloud chat.
+        let row = RowId::parse(&chat_id);
+        if row.is_cloud() {
+            self.open_sidebar_row(row, cx);
             return;
         }
         // Leaving the new-chat canvas notes it as it is, for New thread.
         self.track_current_cloud_canvas(cx);
         let same_thread = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             let target = state.chats.iter().find(|chat| chat.id == chat_id);
             let selected = state.selected_chat_row();
             target
@@ -352,18 +314,14 @@ impl Shell {
         if same_thread {
             self.activate_main_tab(None, cx);
         }
-        self.cloud_conversation = None;
-        self.cloud_conversation_events = None;
-        self.cloud_transcript_events = None;
-        self.command_palette = None;
+        self.keep_thread_tab_open(&chat_id, cx);
+        self.close_command_palette(cx);
         // Opening any session steps the voice stage aside — including the one
         // already selected under it. The call keeps running in the background.
         self.set_voice_stage_open(false, cx);
+        self.show_front(super::front_conversation::Front::Chat(chat_id), cx);
         self.set_route(Route::Chat, cx);
         self.focus_composer(cx);
-        self.nav.push(NavEntry::Chat(chat_id.clone()));
-        self.state
-            .update(cx, |s, cx| s.select_chat(Some(chat_id), cx));
         cx.notify();
     }
 
@@ -380,6 +338,12 @@ impl Shell {
     /// `project` (the per-project `+` on a sidebar group header) homes the
     /// canvas on that project and wins over the sidebar filter.
     pub(super) fn open_new_session(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        if project.is_none() && self.chrome.filter_elsewhere {
+            self.defer_root(cx, |shell, cx| {
+                shell.route_filtered_new_session(cx);
+            });
+            return;
+        }
         self.sync_cloud_tab_scope(cx);
         if !self.cloud_tab_navigation_ready(cx) {
             return;
@@ -387,18 +351,21 @@ impl Shell {
         // An unsent new chat comes back where it was headed, unless a
         // project (or the sidebar filter) asks for another.
         let unsent = self.take_unsent_canvas_destination(cx);
-        if project.is_none() && self.settings.space_filter.is_none() {
+        if project.is_none() && self.chrome.settings.space_filter.is_none() {
             match unsent {
                 Some(super::cloud_tabs::CanvasDestination::Cloud(row)) => {
                     let row = {
-                        let state = self.state.read(cx);
+                        let state = self.source().read(cx);
                         (!state.cloud_access().withholds_cloud())
                             .then(|| {
-                                state.cloud_sidebar_projects().into_iter().find(|project| {
-                                    project["canCreate"] != false
-                                        && project["projectId"] == row["projectId"]
-                                        && project["accountId"] == row["accountId"]
-                                })
+                                state
+                                    .cloud_sidebar_projects(cx)
+                                    .into_iter()
+                                    .find(|project| {
+                                        project["canCreate"] != false
+                                            && project["projectId"] == row["projectId"]
+                                            && project["accountId"] == row["accountId"]
+                                    })
                             })
                             .flatten()
                     };
@@ -408,7 +375,7 @@ impl Shell {
                     }
                 }
                 Some(super::cloud_tabs::CanvasDestination::Local) => {
-                    let pickers = self.composer.read(cx).pickers().clone();
+                    let pickers = self.chat.composer().read(cx).pickers().clone();
                     pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
                     self.reset_new_session_canvas(None, cx);
                     return;
@@ -417,7 +384,8 @@ impl Shell {
             }
         }
         let remembered = self
-            .composer
+            .chat
+            .composer()
             .read(cx)
             .pickers()
             .read(cx)
@@ -425,11 +393,11 @@ impl Shell {
             .cloned();
         if project.is_none() {
             let cloud_only = {
-                let state = self.state.read(cx);
+                let state = self.source().read(cx);
                 // Only launch choices filter unavailable repositories. The
                 // sidebar retains all projects and their existing history.
                 let projects: Vec<_> = state
-                    .cloud_sidebar_projects()
+                    .cloud_sidebar_projects(cx)
                     .into_iter()
                     .filter(|project| project["canCreate"] != false)
                     .collect();
@@ -452,10 +420,12 @@ impl Shell {
                             .cloned()
                     });
                 let filter = self
+                    .chrome
                     .settings
                     .space_filter
                     .as_deref()
-                    .and_then(|id| state.space_row(id));
+                    .and(self.chrome.project_filter.as_deref())
+                    .and_then(|id| state.space_row(&id));
                 let explicit_local =
                     filter
                         .or_else(|| state.selected_space_row())
@@ -516,7 +486,7 @@ impl Shell {
         }
         // Headed for a computer: a Cloud destination left on the canvas
         // (another project's repository) must not carry over.
-        let pickers = self.composer.read(cx).pickers().clone();
+        let pickers = self.chat.composer().read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
         self.reset_new_session_canvas(project, cx);
     }
@@ -531,8 +501,8 @@ impl Shell {
         space: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let pickers = self.composer.read(cx).pickers().clone();
-        let subscribed = self.state.read(cx).cloud_access().subscribed();
+        let pickers = self.chat.composer().read(cx).pickers().clone();
+        let subscribed = self.source().read(cx).cloud_access().subscribed();
         let choice = crate::cloud_destination::new_chat(
             cloud_project.as_ref(),
             space.as_deref(),
@@ -561,75 +531,100 @@ impl Shell {
         project: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.reset_canvas(project, false, cx);
+    }
+
+    pub(super) fn reset_computer_canvas(
+        &mut self,
+        project: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset_canvas(project, true, cx);
+    }
+
+    fn reset_canvas(
+        &mut self,
+        project: Option<String>,
+        explicit_computer: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.cloud_tab_navigation_ready(cx) {
             return;
         }
-        self.cloud_conversation = None;
-        self.cloud_conversation_events = None;
-        self.cloud_transcript_events = None;
-        self.command_palette = None;
+        self.close_command_palette(cx);
         self.set_voice_stage_open(false, cx);
         self.set_route(Route::Chat, cx);
-        self.focus_composer(cx);
         // Pre-hide before the selection flips so the state change can't
         // auto-create a canvas tab (the panel's observer runs on the same
         // update). The source chat's flag stays set — returning restores it.
         let was_open = self.terminal_open(cx)
             || self
-                .terminal
-                .as_ref()
+                .chat
+                .terminal()
                 .is_some_and(|panel| panel.read(cx).is_open());
         if was_open {
-            self.terminal_tween = None;
-            if let Some(panel) = self.terminal.clone() {
+            self.chat.terminal_tween = None;
+            if let Some(panel) = self.chat.terminal().cloned() {
                 panel.update(cx, |panel, cx| panel.set_open(false, cx));
             }
         }
-        self.nav.push(NavEntry::Chat(String::new()));
-        let target = {
-            let state = self.state.read(cx);
-            project
-                .or_else(|| self.settings.space_filter.clone())
-                .filter(|id| state.space_row(id).is_some())
-        };
-        let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
-        self.state.update(cx, |s, cx| {
-            // Leaving a chat puts the canvas's own target back; the filter
-            // (an explicit standing choice) then applies on top of it.
-            let restores = s.canvas_target.is_some();
-            s.select_chat(None, cx);
+        // Leaving a chat first restores the canvas's own target.
+        let restores = self.source().read(cx).canvas_target.is_some();
+        self.show_front(super::front_conversation::Front::Canvas, cx);
+        self.focus_composer(cx);
+        if explicit_computer {
+            let pickers = self.chat.composer().read(cx).pickers().clone();
+            pickers.update(cx, |pickers, cx| {
+                pickers.select_computer_canvas(project, cx)
+            });
+        } else {
+            let target = {
+                let state = self.source().read(cx);
+                project
+                    .or_else(|| self.chrome.project_filter.clone())
+                    .filter(|id| state.space_row(id).is_some())
+            };
             if target.is_some() {
-                s.select_space(target, cx);
-            } else if !restores && defaults.no_project {
-                // No canvas target was set aside (e.g. after a runtime swap):
-                // fall back to the saved new-session opt-out.
-                s.select_space(None, cx);
-                if let Some(device) = defaults.device {
-                    s.select_device(device, cx);
+                self.source().update(cx, |s, cx| s.select_space(target, cx));
+            } else if !restores && self.chat.front.remote().is_none() {
+                // A runtime swap can leave no set-aside canvas. Restore this
+                // computer's saved opt-out in that case.
+                let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
+                if defaults.no_project {
+                    self.source().update(cx, |s, cx| {
+                        s.select_space(None, cx);
+                        if let Some(device) = defaults.device {
+                            s.select_device(device, cx);
+                        }
+                    });
                 }
             }
-        });
+        }
         // The canvas never restores a drawer: a previously opened canvas
         // terminal must not pop open on a fresh new chat.
         let key = self.panel_key(cx);
-        if self.panels.get(&key).terminal_open {
-            self.panels.update(&key, |panels| {
+        if self.chat.panels.get(&key).terminal_open {
+            self.chat.panels.update(&key, |panels| {
                 panels.terminal_open = false;
             });
         }
-        self.terminal_tween = None;
-        if let Some(panel) = self.terminal.clone()
+        self.chat.terminal_tween = None;
+        if let Some(panel) = self.chat.terminal().cloned()
             && panel.read(cx).is_open()
         {
             panel.update(cx, |panel, cx| panel.set_open(false, cx));
         }
         cx.notify();
-        self.initialize_new_cloud_canvas(cx);
+        if !explicit_computer {
+            self.initialize_new_cloud_canvas(cx);
+        }
     }
+}
 
+impl Shell {
     /// The trailing titlebar strip follows the columns beneath it.
     pub(super) fn titlebar_trailing_layout(&self, on_canvas: bool, cx: &App) -> TitlebarTrailing {
-        let sidebar_now = self.sidebar_now();
+        let sidebar_now = self.sidebar_now(cx);
         let plus_inset = TITLEBAR_ACTION_SLOT_WIDTH * self.titlebar_plus_alpha(cx);
 
         // Keep the tabs one small space inside the card, and slide them toward
@@ -647,12 +642,14 @@ impl Shell {
         // the pane itself would sit under the drag region and never see a
         // click. Closed, it is just the stable open/close toggle. Hidden on
         // the new-session canvas (user request) — nothing to diff yet.
-        let fit = self.horizontal_fit();
+        let fit = self.horizontal_fit(cx);
         let right_pane_visible = !on_canvas
-            && ((fit.right && (self.right_pane_open(cx) || self.tween_active(self.right_tween)))
-                || self.fit_exit_width(1).is_some());
+            && ((fit.right
+                && (self.right_pane_open(cx) || self.tween_active(self.chat(cx).right_tween)))
+                || self.chat_surface.read(cx).fit_exit_width(1).is_some());
         let takeover = right_pane_visible
-            && (self.right_pane_expanded || self.tween_active(self.main_takeover_tween));
+            && (self.chat(cx).right_pane_expanded
+                || self.tween_active(self.chat(cx).main_takeover_tween));
         // In takeover the title hides and the strip owns the whole band, so
         // the row's left inset pulls back to the sidebar seam — the title
         // inset would push the scope dropdown off the pane's own left gutter
@@ -696,7 +693,7 @@ impl Shell {
         // the scroller on every masked frame clamps its scroll offset and
         // makes the tabs jump when the close is reversed.
         let content_width = panel_titlebar_widths(
-            self.right_content_width(self.right_target(cx)),
+            self.right_content_width(self.right_target(cx), cx),
             files_width,
             self.viewport_width - row_left - right_pad - gap_budget,
             right_pad,
@@ -714,15 +711,31 @@ impl Shell {
             content_width,
         }
     }
+}
 
+impl ChatSurface {
     /// The strip's `+`: a new conversation in the selected thread, sharing
-    /// its checkout, opened as the active tab.
+    /// its checkout, opened as the active tab. The thread's computer is
+    /// named once, by the `ChatRef` of the tab it was added from: the
+    /// conversation is created, reconciled and opened on that computer even
+    /// if another computer's chat comes in front meanwhile.
     pub(super) fn add_thread_conversation(&mut self, cx: &mut Context<Self>) {
-        if self.thread_conversation_creating {
+        if self.chat.thread_conversation_creating {
             return;
         }
-        let state = self.state.read(cx);
-        let Some(selected) = state.selected_chat_row().filter(|chat| !chat.archived) else {
+        let Some(origin) = self.front_chat_ref(cx) else {
+            return;
+        };
+        let Some(source) = self.source_for(&origin.computer) else {
+            return;
+        };
+        let state = source.read(cx);
+        let Some(selected) = state
+            .chats
+            .iter()
+            .find(|chat| chat.id == origin.chat)
+            .filter(|chat| !chat.archived)
+        else {
             return;
         };
         let Some(engine) = state.engine().cloned() else {
@@ -730,24 +743,28 @@ impl Shell {
         };
         let root = selected.thread_id().to_owned();
         let device = selected.device_id.clone();
-        let origin = selected.id.clone();
         let runtime_generation = state.runtime_generation;
-        self.thread_conversation_creating = true;
+        self.chat.thread_conversation_creating = true;
         cx.spawn(async move |this, cx| {
             let result = engine.client().call_as::<zuse_protocol::Chat>(methods::CREATE_THREAD_SESSION,
                 serde_json::json!({"chatId": uuid::Uuid::new_v4().to_string(), "threadId": root, "targetDeviceId": device})).await;
             let created = result.as_ref().ok().map(|chat| (chat.id.clone(), chat.device_id.clone()));
             let _ = this.update(cx, |this, cx| {
-                this.thread_conversation_creating = false;
+                this.chat.thread_conversation_creating = false;
+                let Some(source) = this.source_for(&origin.computer) else { return; };
+                let state = source.read(cx);
+                if state.workspace_content_revoked || !state.engine().is_some_and(|current| current.same_connection(&engine)) { return; }
                 this.finish_thread_conversation(runtime_generation, &origin, result.map_err(|error| error.to_string()), cx);
                 cx.notify();
             });
             if let Some((id, device)) = created {
                 loop {
                     let pending = this.update(cx, |this, cx| {
-                        let state = this.state.read(cx);
-                        state.runtime_generation == runtime_generation
-                            && state.pending_thread_conversations.contains_key(&id)
+                        this.source_for(&origin.computer).is_some_and(|source| {
+                            let state = source.read(cx);
+                            state.runtime_generation == runtime_generation
+                                && state.created_chat(&id).is_some()
+                        })
                     }).unwrap_or(false);
                     if !pending { break; }
                     let result = engine.client().call_as::<serde_json::Value>(
@@ -758,7 +775,8 @@ impl Shell {
                         && let Some(chat) = value.get("chat")
                         && let Ok(chat) = serde_json::from_value::<Option<zuse_protocol::Chat>>(chat.clone()) {
                         let _ = this.update(cx, |this, cx| {
-                            this.state.update(cx, |state, cx| {
+                            let Some(source) = this.source_for(&origin.computer) else { return; };
+                            source.update(cx, |state, cx| {
                                 if state.runtime_generation != runtime_generation { return; }
                                 if state.reconcile_pending_thread_conversation(&id, chat) {
                                     cx.notify();
@@ -773,28 +791,30 @@ impl Shell {
         cx.notify();
     }
 
+    /// A conversation added to `origin`'s thread was created (or failed):
+    /// it joins `origin`'s computer's chats, and opens if `origin` is still
+    /// the chat in front.
     pub(super) fn finish_thread_conversation(
         &mut self,
         runtime_generation: u64,
-        origin: &str,
+        origin: &crate::computers::ChatRef,
         result: Result<zuse_protocol::Chat, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.state.read(cx).runtime_generation != runtime_generation {
+        let Some(source) = self.source_for(&origin.computer) else {
+            return;
+        };
+        if source.read(cx).runtime_generation != runtime_generation {
             return;
         }
-        let still_selected = matches!(self.route, Route::Chat)
-            && self.cloud_conversation.is_none()
-            && self.state.read(cx).selected_chat.as_deref() == Some(origin);
+        let still_selected = matches!(self.chrome.route, Route::Chat)
+            && self.front_chat_ref(cx).as_ref() == Some(origin);
         match result {
             Ok(chat) => {
                 let id = chat.id.clone();
-                self.state.update(cx, |state, cx| {
+                source.update(cx, |state, cx| {
                     if !state.chats.iter().any(|row| row.id == id) {
-                        state
-                            .pending_thread_conversations
-                            .insert(id.clone(), chat.clone());
-                        state.chats.push(chat);
+                        state.note_created_chat(chat);
                         cx.notify();
                     }
                 });
@@ -803,21 +823,22 @@ impl Shell {
                 }
             }
             Err(error) if still_selected => self
-                .composer
+                .chat
+                .composer()
                 .update(cx, |composer, cx| composer.show_error(error, cx)),
             Err(error) => crate::toast::error(cx, error),
         }
     }
 
-    /// The selected thread's conversations as `(thread id, open tabs, closed)`.
-    pub(super) fn thread_conversation_tabs(
-        &self,
-        cx: &App,
-    ) -> Option<(String, Vec<zuse_protocol::Chat>, Vec<zuse_protocol::Chat>)> {
-        let state = self.state.read(cx);
+    /// The local thread adapter: the selected thread's top-level
+    /// conversations from the chat registry (its first conversation, then
+    /// by creation), with the tabs the user closed kept in settings.
+    pub(super) fn thread_strip(&self, cx: &App) -> Option<super::conversation_strip::FrontStrip> {
+        use super::conversation_strip::{FrontStrip, Owner, Strip};
+        let state = self.source().read(cx);
         let selected = state.selected_chat_row()?;
         let root = selected.thread_id().to_owned();
-        let rows: Vec<_> = state
+        let mut rows: Vec<_> = state
             .chats
             .iter()
             .filter(|chat| {
@@ -825,78 +846,72 @@ impl Shell {
             })
             .cloned()
             .collect();
+        rows.sort_by(|a, b| (a.id != root, a.created_at).cmp(&(b.id != root, b.created_at)));
         let closed = self
+            .chrome
             .settings
             .closed_thread_conversations
-            .get(&root)
+            .get(&self.thread_tabs_key(&root))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let (open, hidden) = split_thread_conversations(rows, &root, closed, &selected.id);
-        Some((root, open, hidden))
+        let order = rows.iter().map(|chat| chat.id.clone()).collect();
+        let owner = Owner::Thread(root.clone());
+        let strip = Strip::new(
+            order,
+            |id| !closed.iter().any(|closed| closed == id),
+            &selected.id,
+            owner.policy(),
+        );
+        Some(FrontStrip { owner, strip })
     }
 
-    /// Close a conversation tab: it leaves the strip but stays in the thread,
-    /// listed in the history menu. The last open tab never closes; closing
-    /// the one on screen shows its neighbour.
-    pub(super) fn close_thread_conversation(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let Some((root, open, _)) = self.thread_conversation_tabs(cx) else {
-            return;
-        };
-        let open: Vec<String> = open.into_iter().map(|chat| chat.id).collect();
-        if open.len() <= 1 {
-            if open.first().is_some_and(|open| open == chat_id)
-                && self.can_close_sidebar_thread_tab(&root, cx)
-            {
-                self.close_sidebar_thread_tab(&root, cx);
+    /// Where a thread's closed tabs are saved: its root chat on this shell's
+    /// computer. Keys saved without a computer are this computer's.
+    pub(super) fn thread_tabs_key(&self, root: &str) -> String {
+        crate::computers::ChatRef::new(self.computer_key(), root).storage_key()
+    }
+
+    /// The tab leaves the thread's strip; the conversation stays in the
+    /// thread.
+    pub(super) fn close_thread_tab(&mut self, root: &str, chat_id: &str, cx: &mut Context<Self>) {
+        let key = self.thread_tabs_key(root);
+        let chat_id = chat_id.to_owned();
+        self.update_settings(cx, move |settings| {
+            let closed = settings
+                .closed_thread_conversations
+                .entry(key.clone())
+                .or_default();
+            if !closed.iter().any(|id| *id == chat_id) {
+                closed.push(chat_id.clone());
             }
-            return;
-        }
-        let Some(neighbour) = close_neighbour(&open, chat_id) else {
+        });
+    }
+
+    /// A conversation opened in front has a tab again, so it keeps it when
+    /// another tab comes forward. Without this a conversation closed earlier
+    /// and opened from the sidebar would vanish the moment `+` added a tab.
+    fn keep_thread_tab_open(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self
+            .source()
+            .read(cx)
+            .chats
+            .iter()
+            .find(|chat| chat.id == chat_id)
+            .map(|chat| chat.thread_id().to_owned())
+        else {
             return;
         };
-        let closed = self
-            .settings
-            .closed_thread_conversations
-            .entry(root)
-            .or_default();
+        let key = self.thread_tabs_key(&root);
+        let Some(closed) = self.chrome.settings.closed_thread_conversations.get(&key) else {
+            return;
+        };
         if !closed.iter().any(|id| id == chat_id) {
-            closed.push(chat_id.to_owned());
-        }
-        self.schedule_save(cx);
-        if self.state.read(cx).selected_chat.as_deref() == Some(chat_id) {
-            self.open_chat(neighbour, cx);
-        }
-        cx.notify();
-    }
-
-    /// Reopen a closed conversation from the history menu as the active tab.
-    fn restore_thread_conversation(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        if self.cloud_conversation.is_some() {
-            // A cloud chat's conversations live on its computer, not in this
-            // device's thread list: reopen it in a tab of its own.
-            self.close_conversation_history(cx);
-            self.restore_cloud_conversation(chat_id, cx);
-            self.activate_main_tab(None, cx);
             return;
         }
-        if let Some((root, ..)) = self.thread_conversation_tabs(cx)
-            && let Some(closed) = self.settings.closed_thread_conversations.get_mut(&root)
-        {
-            closed.retain(|id| *id != chat_id);
-            if closed.is_empty() {
-                self.settings.closed_thread_conversations.remove(&root);
-            }
-            self.schedule_save(cx);
-        }
-        self.close_conversation_history(cx);
-        self.open_chat(chat_id, cx);
-        self.activate_main_tab(None, cx);
-    }
-
-    pub(super) fn close_conversation_history(&mut self, cx: &mut Context<Self>) {
-        if self.conversation_history.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.conversation_history);
-        }
+        let chat_id = chat_id.to_owned();
+        self.update_settings(cx, move |settings| {
+            reopen_closed_thread_tab(settings, &key, &chat_id);
+        });
     }
 
     /// The open chat's file and commit-diff tabs as titlebar chips. Local and
@@ -957,7 +972,7 @@ impl Shell {
                 let close = close_button(
                     SharedString::from(format!("main-tab-close-{key}")),
                     close_label,
-                    active || dirty,
+                    dirty,
                     group.clone(),
                 )
                 .relative()
@@ -998,7 +1013,12 @@ impl Shell {
                         })
                     })
                     .child(leading)
-                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(div().flex_1().min_w_0().flex().child(
+                        crate::surface_chrome::faded_tab_title(
+                            format!("main-tab-title-{key}"),
+                            title,
+                        ),
+                    ))
                     .child(close)
                     .on_mouse_down(
                         MouseButton::Middle,
@@ -1015,17 +1035,68 @@ impl Shell {
             .collect::<Vec<_>>()
     }
 
-    pub(super) fn render_thread_conversations(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::of(cx).clone();
-        let Some((thread_id, rows, closed_rows)) = self.thread_conversation_tabs(cx) else {
-            return Empty.into_any_element();
-        };
+    /// How the thread's open tabs draw. Tabs whose agent is mid-turn trade
+    /// their agent icon for the activity glyph, so work in a background tab
+    /// stays visible.
+    pub(super) fn thread_strip_tabs(
+        &self,
+        open: &[String],
+        cx: &App,
+    ) -> Vec<super::conversation_strip::StripTab> {
+        let state = self.source().read(cx);
+        let now = Utc::now();
+        open.iter()
+            .filter_map(|id| state.chats.iter().find(|chat| chat.id == *id))
+            .map(|chat| {
+                let (working, background) = thread_tab_activity(state, chat, now);
+                super::conversation_strip::StripTab {
+                    id: chat.id.clone(),
+                    title: conversation_tab_title(chat.title.as_deref())
+                        .to_owned()
+                        .into(),
+                    brand: chat.config.as_ref().map(crate::pickers::chat_provider),
+                    model: chat.config.as_ref().and_then(|c| c.model.clone()),
+                    working,
+                    background,
+                }
+            })
+            .collect()
+    }
+
+    /// A brand-new thread has only its empty initial conversation: its strip
+    /// waits for the first prompt, unless something else needs it.
+    pub(super) fn thread_strip_waits(
+        &self,
+        strip: &super::conversation_strip::Strip,
+        tabs: &[super::conversation_strip::StripTab],
+        cx: &App,
+    ) -> bool {
+        let state = self.source().read(cx);
+        let empty_initial_conversation = state
+            .selected_chat_row()
+            .is_some_and(|selected| selected.last_message_at.is_none())
+            && state.transcript.is_empty()
+            && state.pending_echoes().is_empty()
+            && state.queue.is_empty();
+        strip.open.len() == 1
+            && empty_initial_conversation
+            && tabs.iter().all(|tab| !tab.working)
+            && self.review_surface(cx).is_none()
+    }
+}
+
+impl Shell {
+    /// Side chats of the open conversation list after its siblings; they
+    /// open in the right pane, beside the conversation they branch from.
+    pub(super) fn render_side_chat_chips(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let state = self.state.read(cx);
         let Some(selected) = state.selected_chat_row() else {
-            return Empty.into_any_element();
+            return Vec::new();
         };
-        // Side chats of the open conversation list after its siblings; they
-        // open in the right pane, beside the conversation they branch from.
         let mut side_chats: Vec<_> = state
             .chats
             .iter()
@@ -1035,196 +1106,58 @@ impl Shell {
             .cloned()
             .collect();
         side_chats.sort_by_key(|chat| chat.created_at);
-        // Tabs whose agent is mid-turn trade their harness icon for the
-        // activity glyph, so work in a background tab stays visible.
         let now = Utc::now();
-        let working: std::collections::HashSet<String> = rows
+        let activity: Vec<_> = side_chats
             .iter()
-            .chain(&side_chats)
-            .filter(|chat| {
-                state.display_status_for(chat, now) == zuse_protocol::ChatIndicator::Working
-            })
-            .map(|chat| chat.id.clone())
+            .map(|chat| thread_tab_activity(state, chat, now))
             .collect();
-        // Tabs whose turn ended with background work still running wear
-        // the quieter background mark instead.
-        let background: std::collections::HashMap<String, u32> = rows
-            .iter()
-            .chain(&side_chats)
-            .filter(|chat| {
-                matches!(
-                    state.display_status_for(chat, now),
-                    zuse_protocol::ChatIndicator::Idle | zuse_protocol::ChatIndicator::Completed
-                )
-            })
-            .filter_map(|chat| {
-                let count = state.background_work_for(&chat.id, now);
-                (count > 0).then(|| (chat.id.clone(), count))
-            })
-            .collect();
-        let selected_id = selected.id.clone();
-        let archived = selected.archived;
-        let empty_initial_conversation = selected.last_message_at.is_none()
-            && state.transcript.is_empty()
-            && state.pending_echoes().is_empty()
-            && state.queue.is_empty();
-        let main_tab = self.active_main_tab(cx);
-        let close_sidebar_thread =
-            rows.len() == 1 && self.can_close_sidebar_thread_tab(&thread_id, cx);
-        let closable = rows.len() > 1 || close_sidebar_thread;
-        let tab_spinner = |id: &str, cx: &mut Context<Self>| {
-            div()
-                .size(px(14.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(crate::loaders::mini_glyph_spinner(
-                    format!("thread-conversation-working-{id}"),
-                    2.0,
-                    theme.loader_glyph(),
-                    cx.entity_id(),
-                    cx,
-                ))
-                .into_any_element()
-        };
-        let tab_chip = |id: SharedString, title: SharedString, active: bool| {
-            conversation_tab_chip(id, title, active, &theme)
-        };
-        let close_button =
-            |id: SharedString, label: &'static str, active: bool, group: SharedString| {
-                tab_close_button(id, label, active, group, &theme)
-            };
-        let main_chips = self.render_main_tab_chips(cx);
-        let thread_chips = self.sidebar_thread_tab_chips(&theme, cx);
-        // A brand-new thread has only its empty initial conversation. Show
-        // the strip as soon as a prompt is sent, or when another tab needs it.
-        if rows.len() == 1
-            && closed_rows.is_empty()
-            && side_chats.is_empty()
-            && main_chips.is_empty()
-            && thread_chips.is_empty()
-            && empty_initial_conversation
-            && working.is_empty()
-            && self.review_surface(cx).is_none()
-        {
-            return Empty.into_any_element();
-        }
-        let conversation_chips = rows
+        side_chats
             .into_iter()
-            .map(|chat| {
-                let active = chat.id == selected_id && main_tab.is_none();
-                let title = conversation_tab_title(chat.title.as_deref()).to_owned();
-                let provider = chat.config.as_ref().map(crate::pickers::chat_provider);
-                let brand = provider.map(crate::pickers::harness_brand_icon);
-                let id = chat.id;
-                let mark_id = id.clone();
-                let group = SharedString::from(format!("thread-conversation-{id}"));
-                let (close_id, middle_id) = (id.clone(), id.clone());
-                tab_chip(group.clone(), title.clone().into(), active)
-                    .group(group.clone())
-                    .when(closable, |d| d.pr(px(4.)))
-                    .debug_selector({
-                        let id = id.clone();
-                        move || format!("thread-conversation-{id}")
-                    })
-                    .child(if working.contains(&id) {
-                        tab_spinner(&id, cx)
-                    } else if let Some(&count) = background.get(&id) {
-                        crate::background_work::mark(
-                            format!("thread-conversation-background-{id}"),
-                            14.,
-                            crate::background_work::TAB_LOADER,
-                            count,
-                            &theme,
-                            cx,
-                        )
-                    } else {
-                        match brand {
-                            Some((path, tint)) => div()
-                                .flex_none()
-                                .debug_selector(move || {
-                                    let name =
-                                        provider.map_or("", crate::pickers::harness_display_name);
-                                    format!("thread-mark-{mark_id}-{name}")
-                                })
-                                .child(icons::brand_icon(
-                                    path,
-                                    14.,
-                                    tint.unwrap_or(theme.text_muted),
-                                ))
-                                .into_any_element(),
-                            None => icon(icons::CHAT_ROUND_LINE)
-                                .size(px(14.))
-                                .flex_none()
-                                .text_color(theme.text_muted)
-                                .into_any_element(),
-                        }
-                    })
-                    .child(div().flex_1().min_w_0().truncate().child(title))
-                    .when(closable, |d| {
-                        d.child(
-                            close_button(
-                                SharedString::from(format!("thread-conversation-close-{id}")),
-                                "Close chat",
-                                active,
-                                group,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.close_thread_conversation(&close_id, cx);
-                                },
-                            )),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Middle,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.close_thread_conversation(&middle_id, cx);
-                            }),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.active_chat == id {
-                            this.activate_main_tab(None, cx);
-                        } else {
-                            this.open_chat(id.clone(), cx);
-                        }
-                    }))
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
-        let side_chips = side_chats
-            .into_iter()
-            .map(|chat| {
+            .zip(activity)
+            .map(|(chat, (working, background))| {
                 let title: SharedString = chat
                     .title
                     .clone()
                     .or_else(|| chat.last_message_preview.clone())
                     .unwrap_or_else(|| "Side chat".into())
                     .into();
-                let brand = chat
-                    .config
-                    .as_ref()
-                    .map(|c| crate::pickers::harness_brand_icon(crate::pickers::chat_provider(c)));
+                let brand = chat.config.as_ref().map(|c| {
+                    crate::pickers::agent_brand_icon(
+                        crate::pickers::chat_provider(c),
+                        c.model.as_deref(),
+                    )
+                });
                 let id = chat.id;
                 let rename = self.rename_input_for(&id, ChatRenameSurface::Tab);
                 let (open_id, menu_id, rename_id) = (id.clone(), id.clone(), id.clone());
-                tab_chip(
+                conversation_tab_chip(
                     SharedString::from(format!("side-chat-tab-{id}")),
                     title.clone(),
                     false,
+                    theme,
                 )
-                .child(if working.contains(&id) {
-                    tab_spinner(&id, cx)
-                } else if let Some(&count) = background.get(&id) {
+                .child(if working {
+                    div()
+                        .size(px(14.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(crate::loaders::mini_glyph_spinner(
+                            format!("side-chat-working-{id}"),
+                            2.0,
+                            theme.loader_glyph(),
+                            cx.entity_id(),
+                            cx,
+                        ))
+                        .into_any_element()
+                } else if background > 0 {
                     crate::background_work::mark(
                         format!("side-chat-background-{id}"),
                         14.,
                         crate::background_work::TAB_LOADER,
-                        count,
-                        &theme,
+                        background,
+                        theme,
                         cx,
                     )
                 } else {
@@ -1239,13 +1172,16 @@ impl Shell {
                     None => div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .child(title)
+                        .flex()
+                        .child(crate::surface_chrome::faded_tab_title(
+                            format!("side-chat-tab-title-{id}"),
+                            title,
+                        ))
                         .into_any_element(),
                 })
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                     if event.click_count() >= 2 {
-                        this.open_rename_chat(rename_id.clone(), cx);
+                        this.open_rename_chat(&this.own_rows(), rename_id.clone(), cx);
                     } else {
                         this.open_child_chat_tab(&open_id, cx);
                     }
@@ -1255,6 +1191,7 @@ impl Shell {
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
                         this.chat_menu.open(ChatMenuState {
+                            computer: this.front_key(cx),
                             chat_id: menu_id.clone(),
                             tab: None,
                             position: event.position,
@@ -1266,170 +1203,16 @@ impl Shell {
                 )
                 .into_any_element()
             })
-            .collect::<Vec<_>>();
-        let strip_button = |id: &'static str, glyph: &'static str, label: &'static str| {
-            strip_button(&theme, id, glyph, label)
-        };
-        let history = self.render_conversation_history_button(&closed_rows, &theme, cx);
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .min_w_0()
-            .gap(px(4.))
-            .child(
-                div()
-                    .id("thread-conversations")
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .gap(px(4.))
-                    .children(thread_chips)
-                    .children(conversation_chips)
-                    .children(side_chips)
-                    .when(!archived, |d| {
-                        d.child(
-                            strip_button(
-                                "add-thread-conversation",
-                                icons::PLUS,
-                                "New chat in this thread",
-                            )
-                            .debug_selector(|| "add-thread-conversation".to_string())
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.add_thread_conversation(cx)),
-                            ),
-                        )
-                    })
-                    .children(main_chips),
-            )
-            .child(div().flex_1())
-            .child(history)
-            .into_any_element()
+            .collect()
     }
+}
 
-    /// The strip's history clock and its menu of `closed` conversations.
-    pub(super) fn render_conversation_history_button(
-        &self,
-        closed: &[zuse_protocol::Chat],
-        theme: &Theme,
+impl Shell {
+    pub(super) fn render_session_title_bar(
+        &mut self,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let history_open = self.conversation_history.get().is_some();
-        let history = strip_button(
-            theme,
-            "thread-conversation-history",
-            icons::HISTORY,
-            "Earlier chats",
-        )
-        .aria_expanded(history_open)
-        .when(history_open, |d| d.bg(theme.muted_fill().opacity(0.6)))
-        .block_mouse_except_scroll()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, _| {
-                window.prevent_default();
-                this.conversation_history.note_trigger_press();
-            }),
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            cx.stop_propagation();
-            if this.conversation_history.take_press_was_open() {
-                this.close_conversation_history(cx);
-            } else {
-                this.conversation_history.open(());
-                cx.notify();
-            }
-        }));
-        if history_open {
-            let closing = self.conversation_history.closing_since();
-            let menu = self.render_conversation_history(closed, theme, cx);
-            history
-                .relative()
-                .child(popover::anchored_menu_below_end(
-                    "thread-conversation-history-menu",
-                    menu,
-                    closing,
-                ))
-                .into_any_element()
-        } else {
-            history.into_any_element()
-        }
-    }
-
-    /// The history menu: this thread's closed conversations, most recent
-    /// first; a row reopens its conversation as the active tab.
-    fn render_conversation_history(
-        &self,
-        closed: &[zuse_protocol::Chat],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = &theme.for_popup();
-        let now = Utc::now();
-        let rows = closed.iter().map(|chat| {
-            let brand = chat
-                .config
-                .as_ref()
-                .map(|c| crate::pickers::harness_brand_icon(crate::pickers::chat_provider(c)));
-            let title: SharedString = chat
-                .title
-                .clone()
-                .or_else(|| chat.last_message_preview.clone())
-                .unwrap_or_else(|| "Untitled chat".into())
-                .into();
-            let id = chat.id.clone();
-            let fade = format!("thread-history-row-{id}");
-            popover::menu_row(theme, false, fade.clone())
-                .id(SharedString::from(fade))
-                .role(gpui::Role::MenuItem)
-                .aria_label(title.clone())
-                .child(icons::brand_icon(
-                    brand.map_or(icons::CHAT_ROUND_LINE, |(path, _)| path),
-                    14.,
-                    brand.and_then(|(_, tint)| tint).unwrap_or(theme.text_muted),
-                ))
-                .child(div().flex_1().min_w_0().truncate().child(title))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(history_time(
-                            chat.last_message_at.unwrap_or(chat.created_at),
-                            now,
-                        )),
-                )
-                .child(
-                    icon(icons::RESTORE)
-                        .size(px(13.))
-                        .flex_none()
-                        .text_color(theme.text_muted),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.restore_thread_conversation(id.clone(), cx)
-                }))
-                .into_any_element()
-        });
-        popover::popover_card(theme)
-            .w(px(300.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_conversation_history(cx)))
-            .flex()
-            .flex_col()
-            .when(closed.is_empty(), |d| {
-                d.child(
-                    div()
-                        .px(px(8.))
-                        .py(px(6.))
-                        .text_color(theme.text_muted)
-                        .child(tr(cx, msg::native::no_earlier_chats)),
-                )
-            })
-            .children(rows)
-            .into_any_element()
-    }
-
-    pub(super) fn render_session_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         // The canvas titles as NOTHING (user request — a "New session"
         // header over the empty canvas was noise); the bar keeps its height,
@@ -1468,7 +1251,7 @@ impl Shell {
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
             // The open conversation stays open when snoozed or settled; a
             // quiet label says why it left the sidebar, with Reopen.
-            controls = controls.children(self.render_attention_pill(&theme, cx));
+            controls = controls.children(self.render_attention_pill(&self.own_rows(), &theme, cx));
             if right_pane_visible {
                 // The right pane's SURFACE TABS — the diff
                 // options that used to live here moved into the pane's own
@@ -1511,12 +1294,14 @@ impl Shell {
                                                 .min_w_0()
                                                 .h_full()
                                                 .overflow_hidden()
-                                                .child(self.render_right_tab_strip(cx)),
+                                                .child(self.render_right_tab_strip(window, cx)),
                                         )
                                         .child(header_icon_button(
                                             "expand-changes",
-                                            right_pane_expand_icon(self.right_pane_expanded),
-                                            if self.right_pane_expanded {
+                                            right_pane_expand_icon(
+                                                self.chat(cx).right_pane_expanded,
+                                            ),
+                                            if self.chat(cx).right_pane_expanded {
                                                 "Collapse panel"
                                             } else {
                                                 "Expand panel"
@@ -1590,7 +1375,7 @@ impl Shell {
         let no_checkout =
             zapper_coordinator || self.state.read(cx).selected_chat_awaits_zapper_worktree();
         let session_info_toggle = (!takeover && !on_canvas && !no_checkout).then(|| {
-            let open = self.session_info_visible();
+            let open = self.session_info_visible(cx);
             header_icon_button(
                 "toggle-session-info",
                 icons::LIST,
@@ -1604,7 +1389,7 @@ impl Shell {
             .flex_none()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.note_session_info_press()),
+                cx.listener(|this, _, _, cx| this.note_session_info_press(cx)),
             )
             .when(open, |button| button.bg(theme.text.opacity(0.10)))
         });
@@ -1614,8 +1399,8 @@ impl Shell {
             None
         };
         let terminal_toggle =
-            (!takeover && !on_canvas && !no_checkout && self.cloud_conversation.is_none()).then(
-                || {
+            (!takeover && !on_canvas && !no_checkout && self.chat(cx).front.cloud().is_none())
+                .then(|| {
                     let open = self.terminal_open(cx);
                     header_icon_button(
                         "toggle-bottom-terminal",
@@ -1629,8 +1414,7 @@ impl Shell {
                     .aria_selected(open)
                     .flex_none()
                     .when(open, |button| button.bg(theme.text.opacity(0.10)))
-                },
-            );
+                });
         let identity = (!takeover).then(|| {
             div()
                 .debug_selector(|| "titlebar-conversation-tabs".into())
@@ -1653,14 +1437,11 @@ impl Shell {
                             .children(self.sidebar_thread_tab_chips(&theme, cx)),
                     )
                 })
-                .when(!on_canvas && self.cloud_conversation.is_none(), |row| {
-                    row.child(self.render_thread_conversations(cx))
-                })
                 // A cloud chat's header carries only its tabs: no branch
                 // picker and no startup text. The branch and progress live
                 // in the environment summary.
-                .when(self.cloud_conversation.is_some() && !on_canvas, |row| {
-                    row.children(self.render_cloud_tabs(cx))
+                .when(!on_canvas, |row| {
+                    row.children(self.render_conversation_strip(cx))
                 })
                 .into_any_element()
         });
@@ -1678,7 +1459,7 @@ impl Shell {
             .size_full()
             .flex()
             .items_center()
-            .pt(px(Theme::TITLEBAR_TOP_PAD))
+            .pt(px(Theme::SESSION_TITLEBAR_TOP_PAD))
             .gap(px(row_gap))
             .pl(px(row_left))
             .pr(px(right_pad))
@@ -1705,6 +1486,9 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(4.))
+                    .when(!takeover && !on_canvas, |row| {
+                        row.children(self.chat_sharing.clone())
+                    })
                     .children(cloud_info)
                     .children(agent_usage)
                     .children(open_in)
@@ -1716,9 +1500,28 @@ impl Shell {
         // The unified window titlebar: full-width on the glass shell, ABOVE
         // the inset card. No bottom border — the card's own hairline is the
         // separation; the glass gutter shows between.
-        let bar = div().h(px(Theme::TITLEBAR_HEIGHT)).flex_none().child(inner);
+        let bar = div()
+            .h(px(Theme::SESSION_TITLEBAR_HEIGHT))
+            .flex_none()
+            .child(inner);
         self.titlebar_drag_region("chat-titlebar", bar, cx)
             .into_any_element()
+    }
+}
+
+/// `(working, background work)` for a local conversation's tab: the
+/// background mark shows once its turn has ended.
+fn thread_tab_activity(
+    state: &AppState,
+    chat: &zuse_protocol::Chat,
+    now: DateTime<Utc>,
+) -> (bool, u32) {
+    match state.display_status_for(chat, now) {
+        zuse_protocol::ChatIndicator::Working => (true, 0),
+        zuse_protocol::ChatIndicator::Idle | zuse_protocol::ChatIndicator::Completed => {
+            (false, state.background_work_for(&chat.id, now))
+        }
+        _ => (false, 0),
     }
 }
 
@@ -1746,216 +1549,19 @@ pub(super) fn strip_button(
         .child(icon(glyph).size(px(14.)).text_color(theme.text_muted))
 }
 
-#[cfg(test)]
-mod panel_titlebar_tests {
-    use super::*;
-
-    #[test]
-    fn tabs_align_with_the_panel_for_each_caption_layout_and_files_width() {
-        let viewport = 1400.0;
-        for right_pad in [6.0, 40.0, 92.0, 114.0] {
-            for files in [0.0, 10.0, 28.0, 100.0, 220.0, 286.0, 440.0] {
-                let widths = panel_titlebar_widths(520.0, files, 1100.0, right_pad);
-                let controls_left =
-                    viewport - right_pad - widths.files_controls - widths.surface_reveal;
-                assert_eq!(
-                    controls_left,
-                    viewport - files - 520.0,
-                    "caption clearance {right_pad}, Files width {files}"
-                );
-                assert!(widths.files_controls >= PANEL_TOGGLE_SLOTS);
-                if files >= right_pad + PANEL_TOGGLE_SLOTS {
-                    assert_eq!(
-                        viewport - right_pad - widths.files_controls,
-                        viewport - files
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn expanded_tabs_clear_the_left_controls_without_reserving_captions_twice() {
-        for right_pad in [6.0, 92.0, 114.0] {
-            let viewport = 1400.0;
-            let files = 286.0;
-            // With the sidebar open, the header starts exactly at its seam.
-            // With it collapsed, leave room for the window/nav controls.
-            for (sidebar, row_left) in [(256.0, 248.0), (0.0, 180.0)] {
-                let widths = panel_titlebar_widths(
-                    viewport - sidebar - files,
-                    files,
-                    viewport - row_left - right_pad - 8.0,
-                    right_pad,
-                );
-                let controls_left =
-                    viewport - right_pad - widths.files_controls - widths.surface_reveal;
-                assert_eq!(controls_left, sidebar.max(row_left + 8.0));
-            }
-        }
-    }
-
-    #[test]
-    fn narrow_panels_and_tight_headers_keep_nonnegative_reveal_widths() {
-        // A narrow surface and Files share a 520px header.
-        let widths = panel_titlebar_widths(234.0, 286.0, 600.0, 92.0);
-        assert_eq!(
-            1000.0 - 92.0 - widths.files_controls - widths.surface_reveal,
-            480.0
-        );
-        for available in [-20.0, 0.0, 28.0, 56.0, 100.0] {
-            let widths = panel_titlebar_widths(0.0, 0.0, available, 114.0);
-            assert_eq!(widths.surface_reveal, 0.0);
-            assert_eq!(widths.files_controls, PANEL_TOGGLE_SLOTS);
-        }
-    }
-}
-
-#[cfg(test)]
-mod thread_conversation_tests {
-    use super::*;
-
-    fn chat(id: &str, minutes: i64, active_minutes: Option<i64>) -> zuse_protocol::Chat {
-        let base = chrono::DateTime::parse_from_rfc3339("2026-10-01T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        serde_json::from_value(serde_json::json!({
-            "id": id, "deviceId": "local", "title": null, "archived": false,
-            "createdAt": base + chrono::Duration::minutes(minutes),
-            "lastMessageAt": active_minutes.map(|m| base + chrono::Duration::minutes(m)),
-            "threadId": "root",
-        }))
-        .unwrap()
-    }
-
-    fn ids(chats: &[zuse_protocol::Chat]) -> Vec<&str> {
-        chats.iter().map(|chat| chat.id.as_str()).collect()
-    }
-
-    #[test]
-    fn closed_conversations_move_to_history_most_recent_first() {
-        let rows = vec![
-            chat("b", 2, Some(5)),
-            chat("root", 0, None),
-            chat("c", 3, Some(90)),
-            chat("d", 4, None),
-        ];
-        let closed = vec!["b".to_owned(), "c".to_owned()];
-        let (open, hidden) = split_thread_conversations(rows, "root", &closed, "root");
-        assert_eq!(ids(&open), ["root", "d"]);
-        assert_eq!(ids(&hidden), ["c", "b"]);
-    }
-
-    #[test]
-    fn the_selected_conversation_always_shows_and_the_strip_never_empties() {
-        let rows = vec![chat("root", 0, None), chat("b", 1, None)];
-        let closed = vec!["root".to_owned(), "b".to_owned()];
-        let (open, hidden) = split_thread_conversations(rows.clone(), "root", &closed, "b");
-        assert_eq!((ids(&open), ids(&hidden)), (vec!["b"], vec!["root"]));
-        // Selection outside the thread (stale): the first conversation stays.
-        let (open, hidden) = split_thread_conversations(rows, "root", &closed, "elsewhere");
-        assert_eq!((ids(&open), ids(&hidden)), (vec!["root"], vec!["b"]));
-    }
-
-    #[test]
-    fn closing_shows_the_right_neighbour_then_the_left() {
-        let open = ["a", "b", "c"].map(String::from);
-        assert_eq!(close_neighbour(&open, "b").as_deref(), Some("c"));
-        assert_eq!(close_neighbour(&open, "c").as_deref(), Some("b"));
-        assert_eq!(close_neighbour(&open, "a").as_deref(), Some("b"));
-        assert_eq!(close_neighbour(&open[..1], "a"), None);
-        assert_eq!(close_neighbour(&open, "gone"), None);
-    }
-
-    #[test]
-    fn history_times_read_as_ago() {
-        let now = Utc::now();
-        assert_eq!(history_time(now, now), "now");
-        assert_eq!(history_time(now - chrono::Duration::days(1), now), "1d ago");
-    }
-}
-
-#[cfg(test)]
-mod cycle_tests {
-    use super::*;
-
-    fn order(ids: &[&str]) -> Vec<String> {
-        ids.iter().map(|id| id.to_string()).collect()
-    }
-
-    #[test]
-    fn steps_forward_and_back_through_the_list() {
-        let list = order(&["a", "b", "c"]);
-        assert_eq!(cycle_target(&list, Some("a"), true).as_deref(), Some("b"));
-        assert_eq!(cycle_target(&list, Some("b"), true).as_deref(), Some("c"));
-        assert_eq!(cycle_target(&list, Some("c"), false).as_deref(), Some("b"));
-        assert_eq!(cycle_target(&list, Some("b"), false).as_deref(), Some("a"));
-    }
-
-    #[test]
-    fn wraps_at_both_ends() {
-        let list = order(&["a", "b", "c"]);
-        assert_eq!(cycle_target(&list, Some("c"), true).as_deref(), Some("a"));
-        assert_eq!(cycle_target(&list, Some("a"), false).as_deref(), Some("c"));
-    }
-
-    #[test]
-    fn a_single_session_cycles_to_itself() {
-        // Not a no-op by accident: with one row both directions must resolve,
-        // so the shortcut never looks broken by dead-ending on `None`.
-        let list = order(&["only"]);
-        assert_eq!(
-            cycle_target(&list, Some("only"), true).as_deref(),
-            Some("only")
-        );
-        assert_eq!(
-            cycle_target(&list, Some("only"), false).as_deref(),
-            Some("only")
-        );
-    }
-
-    #[test]
-    fn no_selection_enters_the_list_from_the_matching_end() {
-        let list = order(&["a", "b", "c"]);
-        assert_eq!(cycle_target(&list, None, true).as_deref(), Some("a"));
-        assert_eq!(cycle_target(&list, None, false).as_deref(), Some("c"));
-        assert_eq!(
-            cycle_target(&list, Some("gone"), true).as_deref(),
-            Some("a")
-        );
-        assert_eq!(
-            cycle_target(&list, Some("gone"), false).as_deref(),
-            Some("c")
-        );
-    }
-
-    #[test]
-    fn an_empty_list_has_nothing_to_select() {
-        assert_eq!(cycle_target(&[], None, true), None);
-        assert_eq!(cycle_target(&[], Some("a"), true), None);
-    }
-
-    // Cycling walks the rows the sidebar is drawing, not every chat: that
-    // guarantee is structural now — `cycle_session` reads the same
-    // `AppState::sidebar_chats` the sidebar and the jump shortcuts read, and
-    // `jump_slots_count_the_rows_the_sidebar_draws` (state.rs) covers the
-    // space-filter behaviour for all of them.
-}
-
 #[cfg(feature = "browser-fixture")]
-impl Shell {
-    /// Three conversations in the selected thread, the oldest sibling closed
-    /// into the history menu. `hover` moves the pointer over the second tab
-    /// so captures show its ×.
+impl ChatSurface {
+    /// Three conversations in the selected thread. `hover` moves the pointer
+    /// over the second tab so captures show its ×.
     pub(super) fn fixture_seed_thread_conversations(
         &mut self,
         hover: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.state.read(cx).selected_chat.clone() else {
+        let Some(root) = self.source().read(cx).selected_chat.clone() else {
             return;
         };
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             let Some(base) = state.chats.iter().find(|chat| chat.id == root).cloned() else {
                 return;
             };
@@ -1993,9 +1599,11 @@ impl Shell {
             }
             cx.notify();
         });
-        self.settings
-            .closed_thread_conversations
-            .insert(root, vec!["thread-review".into()]);
+        self.update_settings(cx, move |settings| {
+            settings
+                .closed_thread_conversations
+                .insert(root.clone(), vec!["thread-review".into()]);
+        });
         if hover {
             // The real pointer, so the strip's own hover styling shows.
             cx.spawn(async move |_, cx| {
@@ -2023,5 +1631,104 @@ impl Shell {
             .detach();
         }
         cx.notify();
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn activate_right_surface(
+        &mut self,
+        surface: RightSurface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.activate_right_surface(surface, window, cx)
+        })
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_seed_thread_conversations(
+        &mut self,
+        hover: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.fixture_seed_thread_conversations(hover, cx)
+        })
+    }
+
+    pub(super) fn focus_composer(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.focus_composer(cx))
+    }
+
+    pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.open_chat(chat_id, cx))
+    }
+
+    pub(super) fn open_new_chat_in_project(
+        &mut self,
+        cloud_project: Option<serde_json::Value>,
+        space: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.open_new_chat_in_project(cloud_project, space, cx)
+        })
+    }
+
+    /// A new chat (New thread, ⌘N, `+`): it starts on this computer. Only
+    /// the composer's Run on picker, or a project only another computer
+    /// holds, starts one elsewhere (`open_new_session_on_front`).
+    pub(super) fn open_new_session(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| {
+            chat.show_local(cx);
+            chat.open_new_session(project, cx)
+        })
+    }
+
+    /// A new chat on the computer in front, once `front_computer` chose it.
+    pub(super) fn open_new_session_on_front(
+        &mut self,
+        project: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.open_new_session(project, cx))
+    }
+
+    pub(super) fn open_sidebar_row(&mut self, row: RowId, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.open_sidebar_row(row, cx))
+    }
+
+    pub(super) fn render_main_tab_chips(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.with_chat(cx, |chat, cx| chat.render_main_tab_chips(cx))
+    }
+
+    pub(super) fn reset_new_session_canvas(
+        &mut self,
+        project: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.reset_new_session_canvas(project, cx))
+    }
+
+    pub(super) fn thread_strip_tabs(
+        &self,
+        open: &[String],
+        cx: &App,
+    ) -> Vec<super::conversation_strip::StripTab> {
+        self.chat_surface.read(cx).thread_strip_tabs(open, cx)
+    }
+
+    pub(super) fn thread_strip_waits(
+        &self,
+        strip: &super::conversation_strip::Strip,
+        tabs: &[super::conversation_strip::StripTab],
+        cx: &App,
+    ) -> bool {
+        self.chat_surface
+            .read(cx)
+            .thread_strip_waits(strip, tabs, cx)
     }
 }

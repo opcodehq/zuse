@@ -1,0 +1,17 @@
+---
+import { GuidedReviewDemo } from "@/components/studio/guided-review/GuidedReviewDemo";
+import Studio from "@/layouts/Studio.astro";
+import { getSEO } from "@/lib/seo";
+
+const seo = getSEO({
+	absoluteTitle: "Guided review demo — Zuse",
+	description:
+		"Walk through a real Zuse pull request the way Zuse shows it: an overview, a guide in reading order beside the code, and the full diff.",
+	path: "/demo/guided-review",
+});
+---
+
+<Studio seo={seo}>
+	<h1 class="sr-only">Guided review demo</h1>
+	<GuidedReviewDemo client:load />
+</Studio>

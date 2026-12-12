@@ -45,6 +45,7 @@ const sampleZapper: Zapper = {
 const codexModels = [{id:"gpt-5.3-codex",label:"GPT-5.3 Codex",reasoningLevels:["low","medium","high","xhigh"]},{id:"gpt-5.2",label:"GPT-5.2"}];
 const claudeModels = [{id:"claude-opus-4-6",label:"Opus 4.6",reasoningLevels:["low","medium","high"],options:[{id:"contextWindow",label:"Context window",defaultChoice:"200k",choices:[{id:"200k",label:"200K"},{id:"1m",label:"1M"}]},{id:"speed",label:"Fast mode",defaultChoice:"normal",choices:[{id:"normal",label:"Normal"},{id:"fast",label:"Fast"}]}]},{id:"claude-sonnet-4-6",label:"Sonnet 4.6"}];
 let pickerAccounts: ChatAccount[] = [];
+const pickerLabels: Record<string,string> = {};
 const requests: { method: string; params: unknown }[] = [];
 const message = { id: "reply", role: "assistant", deviceId: "remote", createdAt: 0, status: "complete", parts: [{ kind: "text", id: "text", text: "Subagent streamed reply" }] };
 Object.assign(rpc, {
@@ -69,6 +70,8 @@ Object.assign(rpc, {
       Object.assign(sampleZapper,next);
       return next;
     }
+    if (method === M.LIST_PICKER_LABELS) return {...pickerLabels};
+    if (method === M.SET_PICKER_LABEL) { const p=params as {key:string;label:string}; if(p.label.trim())pickerLabels[p.key]=p.label.trim();else delete pickerLabels[p.key];return {...pickerLabels}; }
     if (method === M.LIST_AGENT_ACCOUNTS) return { accounts: pickerAccounts, warnings: [] };
     if (method === M.MUTATE && (params as {op?:string}).op === "setChatConfig") {
       const change = params as {chatId:string;config:NonNullable<(typeof state.chats)[string]["config"]>};
@@ -98,6 +101,7 @@ Object.assign(rpc, {
 setState(draft => {
   draft.connection = { kind: "connected" };
   draft.account = { user: null };
+  draft.accountEpoch = draft.epoch;
   draft.chats.parent = { id: "parent", deviceId: "remote", archived: false, createdAt: "", config: { harness: "codex", sandbox: "auto" } };
   draft.transcript = { chatId: "parent", ready: true, messages: [{ ...message, role: "assistant", parts: [{ kind: "tool", id: "spawn", call: { kind: "unknown", name: "Agent: Inspect web" }, subagentRef: "parent--sub--worker", subagentStatus: "running" }] }], contextUsage: null, notice: null };
 });

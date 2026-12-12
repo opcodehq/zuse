@@ -1,7 +1,9 @@
 //! Account-scoped Cloud usage controls; requests always use the host authority.
 use super::*;
 use zuse_model::cloud_billing::{cap_dollars, cap_micros};
-use zuse_protocol::cloud_billing::{BillingSummary, BillingUsageItem, BillingUsagePage};
+use zuse_protocol::cloud_billing::{
+    BillingSummary, BillingUsageItem, BillingUsagePage, MemberLimit, MemberLimits,
+};
 #[derive(Default)]
 pub(super) struct Billing {
     pub(super) tab: crate::cloud_settings::Tab,
@@ -20,6 +22,14 @@ pub(super) struct Billing {
     error: Option<String>,
     notice: Option<String>,
     cap_request: Option<(i64, String)>,
+    /// Per-member limits; `None` when not loaded or not visible to this member.
+    member_limits: Option<MemberLimits>,
+    /// Membership whose own limit is being edited.
+    limit_member: Option<String>,
+    /// Member row whose ⋯ menu is open.
+    limit_menu: Option<usize>,
+    scope: crate::cloud_billing_view::Scope,
+    split: crate::cloud_billing_view::Split,
 }
 impl WorkspaceView {
     fn call_billing(&mut self, method: &str, mut params: Value) -> u64 {
@@ -56,6 +66,18 @@ impl WorkspaceView {
             self.billing
                 .requests
                 .insert(id, ("workspaces", self.billing.owner.clone()));
+        }
+        if !more
+            && self
+                .billing
+                .owner
+                .as_ref()
+                .is_some_and(|(_, org)| org.is_some())
+        {
+            let id = self.call_billing(methods::CLOUD_BILLING_MEMBER_LIMITS, json!({}));
+            self.billing
+                .requests
+                .insert(id, ("limits", self.billing.owner.clone()));
         }
         let summary = self.call_billing(methods::CLOUD_BILLING_SUMMARY, json!({}));
         self.billing
@@ -166,6 +188,161 @@ impl WorkspaceView {
         self.billing.notice = None;
         cx.notify();
     }
+    /// Machine minutes typed in a limit field: blank is "no limit".
+    fn limit_input(&self, index: usize, cx: &App) -> Result<Option<i64>, ()> {
+        crate::cloud_billing_view::parse_minutes(
+            &self.billing_limit_inputs[index].read(cx).value(cx),
+        )
+    }
+    /// Send the limits with `change` applied to the current ones.
+    fn save_member_limits(
+        &mut self,
+        change: impl FnOnce(&mut Option<i64>, &mut Vec<MemberLimit>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.billing.member_limits.as_ref() else {
+            return;
+        };
+        if self.billing.owner.is_none()
+            || self
+                .billing
+                .requests
+                .values()
+                .any(|(kind, _)| kind.starts_with("limits"))
+        {
+            return;
+        }
+        let mut default = current.default_machine_minutes;
+        let mut overrides = current.overrides.clone();
+        change(&mut default, &mut overrides);
+        let request = zuse_protocol::cloud_billing::MemberLimitsUpdate {
+            expected_revision: current.revision,
+            default_machine_minutes: default,
+            overrides,
+        };
+        let id = self.call_billing(
+            methods::CLOUD_BILLING_MEMBER_LIMITS_UPDATE,
+            serde_json::to_value(request).unwrap_or_default(),
+        );
+        self.billing
+            .requests
+            .insert(id, ("limits-save", self.billing.owner.clone()));
+        self.billing.error = None;
+        self.billing.notice = None;
+        cx.notify();
+    }
+    fn invalid_limit(&mut self, cx: &mut Context<Self>) {
+        self.billing.error =
+            Some("Enter a whole number of machine minutes, or leave it blank for no limit.".into());
+        cx.notify();
+    }
+    fn limit_action(&mut self, action: crate::cloud_billing_view::Action, cx: &mut Context<Self>) {
+        use crate::cloud_billing_view::Action;
+        let members = self.team_card.read(cx).members();
+        let row = |this: &Self, index: usize| {
+            this.billing.member_limits.as_ref().and_then(|limits| {
+                crate::cloud_billing_view::limit_rows(limits, &members)
+                    .into_iter()
+                    .nth(index)
+            })
+        };
+        if !matches!(action, Action::LimitMenu(_)) {
+            self.billing.limit_menu = None;
+        }
+        match action {
+            Action::LimitMenu(index) => self.billing.limit_menu = index,
+            Action::SaveLimits => {
+                let Ok(default) = self.limit_input(0, cx) else {
+                    return self.invalid_limit(cx);
+                };
+                let member = match self.billing.limit_member.clone() {
+                    Some(member) => match self.limit_input(1, cx) {
+                        Ok(minutes) => Some((member, minutes)),
+                        Err(()) => return self.invalid_limit(cx),
+                    },
+                    None => None,
+                };
+                self.save_member_limits(
+                    |saved, overrides| {
+                        *saved = default;
+                        if let Some((member, minutes)) = member {
+                            overrides.retain(|o| o.membership_id != member);
+                            overrides.push(MemberLimit {
+                                membership_id: member,
+                                machine_minutes: minutes,
+                            });
+                        }
+                    },
+                    cx,
+                );
+            }
+            Action::ResetLimits => {
+                let text = self
+                    .billing
+                    .member_limits
+                    .as_ref()
+                    .and_then(|limits| limits.default_machine_minutes)
+                    .map(|m| m.to_string())
+                    .unwrap_or_default();
+                self.billing_limit_inputs[0].update(cx, |input, cx| input.set_value(text, cx));
+                self.billing.limit_member = None;
+                self.billing.error = None;
+            }
+            Action::EditMemberLimit(index) => {
+                let Some(row) = row(self, index) else {
+                    return;
+                };
+                let text = row
+                    .limit_machine_minutes
+                    .map(|m| m.to_string())
+                    .unwrap_or_default();
+                self.billing_limit_inputs[1].update(cx, |input, cx| {
+                    input.set_value(text, cx);
+                    input.focus(cx);
+                });
+                self.billing.limit_member = Some(row.membership_id);
+            }
+            Action::MemberDefault(index) | Action::MemberNoLimit(index) => {
+                let Some(row) = row(self, index) else {
+                    return;
+                };
+                let no_limit = matches!(action, Action::MemberNoLimit(_));
+                let member = row.membership_id;
+                self.save_member_limits(
+                    |_, overrides| {
+                        overrides.retain(|o| o.membership_id != member);
+                        if no_limit {
+                            overrides.push(MemberLimit {
+                                membership_id: member,
+                                machine_minutes: None,
+                            });
+                        }
+                    },
+                    cx,
+                );
+            }
+            _ => {}
+        }
+    }
+    fn receive_member_limits(&mut self, value: &Value, saved: bool, cx: &mut Context<Self>) {
+        match serde_json::from_value::<MemberLimits>(value.clone()) {
+            Ok(limits) => {
+                let text = limits
+                    .default_machine_minutes
+                    .map(|m| m.to_string())
+                    .unwrap_or_default();
+                self.billing_limit_inputs[0].update(cx, |input, cx| input.set_value(text, cx));
+                if saved {
+                    self.billing.limit_member = None;
+                    self.billing.notice = Some("Member limits saved.".into());
+                }
+                self.billing.member_limits = Some(limits);
+            }
+            Err(_) => {
+                self.billing.error = Some("Cloud billing returned invalid member limits.".into())
+            }
+        }
+    }
     pub(super) fn receive_billing(&mut self, frame: &Value, cx: &mut Context<Self>) -> bool {
         let Some(id) = frame["id"].as_u64() else {
             return false;
@@ -189,9 +366,10 @@ impl WorkspaceView {
                     };
                     self.billing_cap
                         .update(cx, |input, cx| input.set_value("".into(), cx));
-                    if self.settings_section == crate::settings_view::Section::Cloud
-                        && self.billing.owner.is_some()
-                    {
+                    for input in &self.billing_limit_inputs {
+                        input.update(cx, |input, cx| input.set_value(String::new(), cx));
+                    }
+                    if self.settings_section.shows_billing() && self.billing.owner.is_some() {
                         self.refresh_billing(false);
                     }
                 }
@@ -206,6 +384,11 @@ impl WorkspaceView {
             return true;
         }
         if let Some(error) = frame["err"].as_str() {
+            if kind == "limits" {
+                // Only owners, admins and billing members can read member limits.
+                self.billing.member_limits = None;
+                return true;
+            }
             if kind.starts_with("credit") {
                 self.billing.credit_error = Some(error.into());
                 cx.notify();
@@ -267,6 +450,8 @@ impl WorkspaceView {
                 self.billing.error =
                     Some("Could not read the subscription. Refresh to retry.".into());
             }
+        } else if kind == "limits" || kind == "limits-save" {
+            self.receive_member_limits(&value["data"], kind == "limits-save", cx);
         } else if kind == "portal" {
             if value["data"]["trialConverted"] == true {
                 // The trial ended and Cloud started; nothing to open.
@@ -329,48 +514,54 @@ impl WorkspaceView {
         cx.notify();
         true
     }
+    /// The Cloud computer pages (Overview, Repositories, Environments,
+    /// Machine, Agent accounts): the shared setup panel, set to the page the
+    /// settings section shows. Usage and Billing have their own sections.
     pub(super) fn billing_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.billing.owner.is_none() {
-            if self.cloud_account.is_null() && self.account_action_error.is_none() {
-                return div().into_any_element();
-            }
-            let pending = self
-                .pending
-                .values()
-                .any(|method| method == methods::CLOUD_ACCOUNT_SIGN_IN);
-            let login = self.cloud_account["login"]["url"]
-                .as_str()
-                .map(str::to_owned);
-            return crate::cloud_settings::account_gate(
-                crate::cloud_settings::sign_in_button(
-                    "cloud-account-sign-in",
-                    if pending {
-                        "Signing in…"
-                    } else if login.is_some() {
-                        "Continue sign-in"
-                    } else {
-                        "Sign in"
-                    },
-                )
-                .when(pending, |view| view.opacity(0.6))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(url) = login.as_ref().filter(|url| url.starts_with("https://")) {
-                        cx.open_url(url);
-                    } else if !pending {
-                        this.account_card
-                            .update(cx, |_, cx| cx.emit(crate::account_settings::Event::SignIn));
-                    }
-                })),
-                self.account_action_error
-                    .as_deref()
-                    .or_else(|| self.cloud_account["error"].as_str()),
-                cx,
-            )
-            .into_any_element();
+            return self.billing_gate(cx);
         }
+        let overview = self.settings_section == crate::settings_view::Section::Cloud;
+        let subscribed = self.billing.subscribed;
+        self.repository_panel.update(cx, |panel, cx| {
+            panel.set_usage(false, None, cx);
+            panel.set_cloud_subscribed(subscribed, cx);
+        });
+        self.slack_panel.update(cx, |panel, cx| {
+            panel.bind_owner(self.billing.owner.clone(), cx)
+        });
+        // Account/repository/environment setup is available before compute
+        // entitlement. Allocation keeps its independent server-side gate.
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(self.repository_panel.clone());
+        if crate::slack_settings::SHOW_SLACK_SETTINGS && overview {
+            body = body.child(self.slack_panel.clone());
+        }
+        body.into_any_element()
+    }
+    fn billing_workspace_name(&self, cx: &App) -> Option<String> {
+        self.team_card.read(cx).selected_workspace_name()
+    }
+    fn billing_data<'a>(
+        &'a self,
+        members: &'a [(String, String)],
+        workspace_name: Option<&'a str>,
+        cx: &App,
+    ) -> crate::cloud_billing_view::Data<'a> {
         use crate::cloud_billing_view as view;
+        let limits_dirty = self.billing.member_limits.as_ref().is_some_and(|limits| {
+            view::default_dirty(limits, &self.billing_limit_inputs[0].read(cx).value(cx))
+        });
         let pending = |kind| self.billing.requests.values().any(|(tag, _)| *tag == kind);
-        let data = view::Data {
+        let personal = self
+            .billing
+            .owner
+            .as_ref()
+            .is_some_and(|(_, org)| org.is_none());
+        view::Data {
             subscribed: self.billing.subscribed,
             pending: view::Pending {
                 loading: pending("summary")
@@ -380,6 +571,7 @@ impl WorkspaceView {
                 subscription: pending("portal"),
                 credits: pending("credit-checkout") || pending("credits"),
                 cap: pending("cap"),
+                limits: pending("limits-save"),
             },
             summary: self.billing.summary.as_ref(),
             catalog: self.billing.catalog.as_ref(),
@@ -391,86 +583,144 @@ impl WorkspaceView {
             more: self.billing.cursor.is_some(),
             history_open: self.billing.history_open,
             workspaces: &self.billing.workspaces,
-            personal: self
+            personal,
+            workspace_name,
+            viewer: self
                 .billing
                 .owner
                 .as_ref()
-                .is_some_and(|(_, org)| org.is_none()),
-        };
-        let action = |this: &mut Self, action, _window: &mut Window, cx: &mut Context<Self>| {
-            match action {
-                view::Action::Refresh => this.refresh_billing(false),
-                view::Action::RefreshCredits => this.refresh_credits(false, cx),
-                view::Action::Checkout(offer) => this.open_billing_portal(Some(offer), cx),
-                view::Action::ManageSubscription => this.open_billing_portal(None, cx),
-                view::Action::RaiseCap => {
-                    this.billing.tab = crate::cloud_settings::Tab::Usage;
-                    this.billing_cap.update(cx, |input, cx| input.focus(cx));
-                }
-                view::Action::SaveCap => this.save_billing_cap(cx),
-                view::Action::SelectCredit(amount) => this.billing.credit_amount = Some(amount),
-                view::Action::BuyCredits => this.refresh_credits(true, cx),
-                view::Action::MoreUsage => this.refresh_billing(true),
-                view::Action::ToggleUsageHistory => {
-                    this.billing.history_open = !this.billing.history_open
-                }
-                view::Action::OpenBilling | view::Action::OpenUsage | view::Action::OpenAgents => {}
+                .map(|(account, _)| account.as_str()),
+            members,
+            scope: self.billing.scope,
+            split: self.billing.split,
+            limits: self.billing.member_limits.as_ref().filter(|_| !personal),
+            limit_member: self.billing.limit_member.as_deref(),
+            limit_menu: self.billing.limit_menu,
+            limits_dirty,
+            // Limits are only readable with billing access, which also
+            // allows changing them.
+            manage_limits: true,
+        }
+    }
+    fn billing_action(
+        &mut self,
+        action: crate::cloud_billing_view::Action,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::cloud_billing_view::Action;
+        use crate::settings_view::Section;
+        match action {
+            Action::Refresh => self.refresh_billing(false),
+            Action::RefreshCredits => self.refresh_credits(false, cx),
+            Action::Checkout(offer) => self.open_billing_portal(Some(offer), cx),
+            Action::ManageSubscription => self.open_billing_portal(None, cx),
+            Action::RaiseCap => {
+                self.select_settings_section(Section::Billing, cx);
+                self.billing_cap.update(cx, |input, cx| input.focus(cx));
             }
-            cx.notify();
-        };
-        let mut body = div().flex().flex_col().gap(px(16.)).child(view::hosting(
-            &data,
-            if data.personal {
-                "Personal workspace"
-            } else {
-                "Organization workspace"
-            },
-            cx,
-            action,
-        ));
-        if self.billing.subscribed == Some(true) {
-            body = body.child(crate::cloud_settings::tabs(
-                self.billing.tab,
-                &self.cloud_settings_focus,
-                cx,
-                |this: &mut Self, tab, _, cx| {
-                    this.billing.tab = tab;
-                    if tab == crate::cloud_settings::Tab::Usage {
-                        this.refresh_billing(false);
-                    }
-                    cx.notify();
+            Action::SaveCap => self.save_billing_cap(cx),
+            Action::SelectCredit(amount) => self.billing.credit_amount = Some(amount),
+            Action::BuyCredits => self.refresh_credits(true, cx),
+            Action::MoreUsage => self.refresh_billing(true),
+            Action::ToggleUsageHistory => self.billing.history_open = !self.billing.history_open,
+            Action::OpenBilling => {
+                self.select_settings_section(Section::Billing, cx);
+                self.refresh_billing(false);
+            }
+            Action::OpenUsage => {
+                self.select_settings_section(Section::Usage, cx);
+                self.refresh_billing(false);
+            }
+            Action::OpenAgents => self.select_settings_section(Section::Providers, cx),
+            Action::UsageScope(scope) => self.billing.scope = scope,
+            Action::UsageSplit(split) => self.billing.split = split,
+            Action::SaveLimits
+            | Action::ResetLimits
+            | Action::LimitMenu(_)
+            | Action::EditMemberLimit(_)
+            | Action::MemberDefault(_)
+            | Action::MemberNoLimit(_) => self.limit_action(action, cx),
+        }
+        cx.notify();
+    }
+    /// Signed-out gate shared by the Cloud and Billing sections.
+    fn billing_gate(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.cloud_account.is_null() && self.account_action_error.is_none() {
+            return div().into_any_element();
+        }
+        let pending = self
+            .pending
+            .values()
+            .any(|method| method == methods::CLOUD_ACCOUNT_SIGN_IN);
+        let login = self.cloud_account["login"]["url"]
+            .as_str()
+            .map(str::to_owned);
+        crate::cloud_settings::account_gate(
+            crate::cloud_settings::sign_in_button(
+                "cloud-account-sign-in",
+                if pending {
+                    "Signing in…"
+                } else if login.is_some() {
+                    "Continue sign-in"
+                } else {
+                    "Sign in"
                 },
-            ));
-        }
-        let storage = self.repository_panel.update(cx, |panel, cx| {
-            panel.set_usage(
-                self.billing.tab == crate::cloud_settings::Tab::Usage,
-                self.billing.summary.as_ref().map(|s| s.storage_cost_micros),
-                cx,
             )
-        });
-        self.slack_panel.update(cx, |panel, cx| {
-            panel.bind_owner(self.billing.owner.clone(), cx)
-        });
-        if self.billing.tab == crate::cloud_settings::Tab::Setup {
-            // Account/repository/environment setup is available before compute
-            // entitlement. Allocation keeps its independent server-side gate.
-            body = body.child(self.repository_panel.clone());
-            if crate::slack_settings::SHOW_SLACK_SETTINGS {
-                body = body.child(self.slack_panel.clone());
-            }
-        } else {
-            if storage {
-                body = body.child(self.repository_panel.clone());
-            }
-            body = body.child(view::usage(
-                &data,
-                self.billing_cap.clone().into_any_element(),
-                &self.cloud_credit_focus,
-                cx,
-                action,
-            ));
+            .when(pending, |view| view.opacity(0.6))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(url) = login.as_ref().filter(|url| url.starts_with("https://")) {
+                    cx.open_url(url);
+                } else if !pending {
+                    this.account_card
+                        .update(cx, |_, cx| cx.emit(crate::account_settings::Event::SignIn));
+                }
+            })),
+            self.account_action_error
+                .as_deref()
+                .or_else(|| self.cloud_account["error"].as_str()),
+            cx,
+        )
+        .into_any_element()
+    }
+    /// Settings → Billing: the plan, the pay-as-you-go cap, member limits,
+    /// minutes top-ups and invoices for the active workspace.
+    pub(super) fn billing_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.billing.owner.is_none() {
+            return self.billing_gate(cx);
         }
-        body.into_any_element()
+        use crate::cloud_billing_view as view;
+        let members = self.team_card.read(cx).members();
+        let name = self.billing_workspace_name(cx);
+        let data = self.billing_data(&members, name.as_deref(), cx);
+        let limits = (!data.personal).then(|| {
+            self.billing_limit_inputs
+                .clone()
+                .map(|input| input.into_any_element())
+        });
+        view::billing(
+            &data,
+            view::Inputs {
+                cap: self.billing_cap.clone().into_any_element(),
+                limits,
+                viewport: window.viewport_size(),
+            },
+            &self.cloud_credit_focus,
+            cx,
+            Self::billing_action,
+        )
+        .into_any_element()
+    }
+    /// Settings → Usage (workspace part): the period, who used what, and the
+    /// computers behind it. Empty while signed out.
+    pub(super) fn workspace_usage_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.billing.owner.is_none() {
+            return div().into_any_element();
+        }
+        use crate::cloud_billing_view as view;
+        let members = self.team_card.read(cx).members();
+        let name = self.billing_workspace_name(cx);
+        let data = self.billing_data(&members, name.as_deref(), cx);
+        view::compute(&data, &Default::default(), cx, Self::billing_action).into_any_element()
     }
 }

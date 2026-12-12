@@ -413,19 +413,20 @@ async fn open_link(shared: Arc<Shared>, cancel: CancellationToken) -> Result<Cha
     let request = AttachRequest {
         session: None,
         received: 0,
-        caps: vec![session::CAP_LZ4.into()],
+        caps: session::offered_attach_caps(),
     };
     let (attached, attachment) = confirm_and_attach(dialed, &request).await?;
-    let (session_id, compress, engine_info) = match attachment {
+    let (session_id, codec, batch, engine_info) = match attachment {
         Attachment::Session(reply) => {
             shared.learn(reply.routes);
             (
                 Some(reply.session),
-                reply.caps.iter().any(|cap| cap == session::CAP_LZ4),
+                session::Codec::negotiate(&reply.caps),
+                session::supports_batch(&reply.caps),
                 reply.engine_info,
             )
         }
-        Attachment::Legacy => (None, false, None),
+        Attachment::Legacy => (None, session::Codec::None, false, None),
     };
     shared
         .table()
@@ -446,7 +447,8 @@ async fn open_link(shared: Arc<Shared>, cancel: CancellationToken) -> Result<Cha
         out_rx,
         in_tx,
         session: session_id,
-        compress,
+        codec,
+        batch,
         supervises,
         resume: Resume::default(),
         probes: JoinSet::new(),
@@ -476,7 +478,8 @@ struct Link {
     out_rx: mpsc::Receiver<String>,
     in_tx: mpsc::Sender<String>,
     session: Option<String>,
-    compress: bool,
+    codec: session::Codec,
+    batch: bool,
     supervises: bool,
     resume: Resume,
     probes: JoinSet<(Route, ProbeResult)>,
@@ -488,7 +491,7 @@ impl Link {
             route: attached.route.clone(),
             rtt_ms: self.shared.table().rtt(&attached.route),
             resumable: self.session.is_some(),
-            compressed: self.compress,
+            compressed: self.codec.is_compressed(),
         };
         self.shared.status.send_if_modified(|current| {
             let changed = current.as_ref() != Some(&status);
@@ -508,9 +511,13 @@ impl Link {
                 Exit::Lost => {
                     current.channel.close();
                     self.publish(&current, LinkState::Reattaching);
+                    tracing::info!(route = ?current.route.kind, "paired link lost; reattaching");
                     let Some(next) = self.reattach().await else {
+                        // The client opens a new session from here.
+                        tracing::info!("paired link session could not be resumed; closing");
                         break;
                     };
+                    tracing::info!(route = ?next.route.kind, "paired link reattached");
                     current = next;
                 }
             }
@@ -586,7 +593,7 @@ impl Link {
                 },
                 outgoing = self.out_rx.recv(), if can_send => {
                     let Some(outgoing) = outgoing else { return Exit::Stop };
-                    let wire = session::encode_message(outgoing.as_bytes(), self.compress);
+                    let wire = session::encode_message_with_codec(outgoing.as_bytes(), self.codec);
                     if resumable {
                         // Kept before writing: a failed write is resent after reattach.
                         self.resume.record_sent(wire.clone());
@@ -664,9 +671,26 @@ impl Link {
         let Ok(text) = String::from_utf8(decoded) else {
             return Some(Exit::Lost);
         };
-        match tokio::time::timeout(Duration::from_secs(30), self.in_tx.send(text)).await {
-            Ok(Ok(())) => {}
-            _ => return Some(Exit::Stop),
+        if self.batch {
+            for line in text.lines() {
+                if line.is_empty() {
+                    continue;
+                }
+                match tokio::time::timeout(
+                    Duration::from_secs(30),
+                    self.in_tx.send(line.to_owned()),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    _ => return Some(Exit::Stop),
+                }
+            }
+        } else {
+            match tokio::time::timeout(Duration::from_secs(30), self.in_tx.send(text)).await {
+                Ok(Ok(())) => {}
+                _ => return Some(Exit::Stop),
+            }
         }
         if self.session.is_some()
             && let Some(ack) = self.resume.record_received(size)
@@ -738,7 +762,7 @@ impl Link {
         let request = AttachRequest {
             session: self.session.clone(),
             received: self.resume.received(),
-            caps: vec![session::CAP_LZ4.into()],
+            caps: session::offered_attach_caps(),
         };
         let attach = attach_frame(&request)?;
         paired::send_records(&mut socket, &mut channel, attach.as_bytes()).await?;
@@ -750,6 +774,7 @@ impl Link {
             return Ok(None);
         }
         self.shared.learn(reply.routes);
+        self.batch = session::supports_batch(&reply.caps);
         let replay = self.resume.rewind(reply.received).map_err(|_| ())?;
         for wire in replay {
             paired::send_records(&mut socket, &mut channel, &wire).await?;
@@ -772,6 +797,8 @@ impl Link {
         let deadline = Instant::now() + Duration::from_millis(session::CLIENT_RESUME_WINDOW_MS);
         let mut backoff = Duration::from_millis(100);
         let mut online = zuse_sync::wake::subscribe_online();
+        let mut woke = zuse_sync::wake::subscribe();
+        let mut network = zuse_sync::wake::subscribe_network_changed();
         while Instant::now() < deadline {
             let order = self.shared.table().dial_order(false);
             let attempt = async {
@@ -802,6 +829,10 @@ impl Link {
                 _ = self.cancel.cancelled() => return None,
                 _ = self.in_tx.closed() => return None,
                 _ = online.recv() => {},
+                // A wake or a new network re-reads the network and starts
+                // the backoff over: the old route may be gone for good.
+                _ = woke.recv() => { self.shared.refresh_network(); backoff = Duration::from_millis(50); },
+                _ = network.recv() => { self.shared.refresh_network(); backoff = Duration::from_millis(50); },
                 _ = tokio::time::sleep(backoff) => {},
             }
             backoff = (backoff * 2).min(MAX_REATTACH_BACKOFF);

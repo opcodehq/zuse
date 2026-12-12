@@ -470,6 +470,7 @@ struct PersistedState {
 /// (`zuse_sync::RegistryClient`) and the engine host drive it under a lock.
 pub struct RegistryDoc {
     device_id: String,
+    chat_authority: Option<zuse_protocol::ChatOwnership>,
     /// kind → id → row (server truth).
     authoritative: HashMap<String, HashMap<String, RegistryRow>>,
     server_seq: u64,
@@ -494,6 +495,7 @@ impl RegistryDoc {
     pub fn new(device_id: impl Into<String>) -> Self {
         Self {
             device_id: device_id.into(),
+            chat_authority: None,
             authoritative: HashMap::new(),
             server_seq: 0,
             gc_floor: 0,
@@ -503,6 +505,41 @@ impl RegistryDoc {
             local_writes: false,
             generation: 0,
         }
+    }
+
+    /// Set only by the engine's immutable authenticated profile, never RPC input.
+    pub fn set_chat_authority(
+        &mut self,
+        owner: zuse_protocol::ChatOwnership,
+    ) -> Result<(), DocError> {
+        if self
+            .chat_authority
+            .as_ref()
+            .is_some_and(|existing| existing != &owner)
+        {
+            return Err(DocError::Schema(
+                "chat profile authority is immutable".into(),
+            ));
+        }
+        self.chat_authority = Some(owner);
+        Ok(())
+    }
+
+    pub fn chat_ownership(
+        &self,
+        chat_id: &str,
+    ) -> Result<Option<zuse_protocol::ChatOwnership>, DocError> {
+        self.overlay_row(KIND_CHATS, chat_id)
+            .and_then(|row| row.fields.get("ownership").cloned())
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(DocError::from)
+    }
+
+    fn chat_visible(&self, chat_id: &str) -> bool {
+        self.chat_authority.as_ref().is_none_or(|expected| {
+            self.chat_ownership(chat_id).ok().flatten().as_ref() == Some(expected)
+        })
     }
 
     pub fn device_id(&self) -> &str {
@@ -1229,11 +1266,16 @@ impl RegistryDoc {
     // ── chats ───────────────────────────────────────────────────────────────
 
     pub fn upsert_chat(&mut self, chat: &Chat) -> Result<(), DocError> {
+        if self.overlay_row(KIND_CHATS, &chat.id).is_some() && !self.chat_visible(&chat.id) {
+            return Err(DocError::Schema(
+                "chat ownership is unverified for this profile".into(),
+            ));
+        }
         let config = match &chat.config {
             Some(config) => serde_json::to_value(config)?,
             None => Value::Null,
         };
-        let set = fields([
+        let mut set = fields([
             ("id", json!(chat.id)),
             ("deviceId", json!(chat.device_id)),
             ("title", opt_str(chat.title.as_deref())),
@@ -1273,6 +1315,11 @@ impl RegistryDoc {
             ),
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
         ]);
+        if self.overlay_row(KIND_CHATS, &chat.id).is_none() {
+            if let Some(owner) = &self.chat_authority {
+                set.insert("ownership".into(), serde_json::to_value(owner)?);
+            }
+        }
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
     }
@@ -1289,6 +1336,9 @@ impl RegistryDoc {
         space_id: Option<&str>,
         created_at: DateTime<Utc>,
     ) {
+        if self.overlay_row(KIND_CHATS, chat_id).is_some() && !self.chat_visible(chat_id) {
+            return;
+        }
         let mut set = fields([
             ("id", json!(chat_id)),
             ("deviceId", json!(self.device_id())),
@@ -1299,6 +1349,11 @@ impl RegistryDoc {
         }
         if let Some(space_id) = space_id {
             set.insert("spaceId".into(), json!(space_id));
+        }
+        if self.overlay_row(KIND_CHATS, chat_id).is_none() {
+            if let Some(owner) = &self.chat_authority {
+                set.insert("ownership".into(), json!(owner));
+            }
         }
         self.write(KIND_CHATS, chat_id, OpKind::Upsert, set);
     }
@@ -1328,6 +1383,11 @@ impl RegistryDoc {
     }
 
     pub fn chat(&self, chat_id: &str) -> Result<Option<Chat>, DocError> {
+        if self.overlay_row(KIND_CHATS, chat_id).is_some() && !self.chat_visible(chat_id) {
+            return Err(DocError::Schema(
+                "chat ownership is unverified for this profile".into(),
+            ));
+        }
         Ok(self
             .overlay_row(KIND_CHATS, chat_id)
             .and_then(|row| row_to::<crate::workspace::RawChat>(&row))
@@ -1339,6 +1399,7 @@ impl RegistryDoc {
             .read_kind::<crate::workspace::RawChat>(KIND_CHATS)
             .into_iter()
             .map(Chat::from)
+            .filter(|chat| self.chat_visible(&chat.id))
             .collect();
         chats.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(chats)
@@ -1658,6 +1719,7 @@ impl RegistryDoc {
             .read_kind::<crate::workspace::RawSession>(KIND_SESSIONS)
             .into_iter()
             .map(Session::from)
+            .filter(|session| self.chat_visible(&session.chat_id))
             .collect();
         sessions.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
         Ok(sessions)
@@ -1950,5 +2012,62 @@ mod session_owner_tests {
             restored.chat_harness_session_owner("chat", "opaque", "/project"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod chat_ownership_tests {
+    use super::*;
+
+    fn owner(membership: &str) -> zuse_protocol::ChatOwnership {
+        zuse_protocol::ChatOwnership {
+            workspace_id: "org".into(),
+            creator_user_id: "user".into(),
+            creator_membership_id: membership.into(),
+        }
+    }
+
+    #[test]
+    fn creator_binding_survives_archive_upsert_and_snapshot_without_rebinding() {
+        let mut doc = RegistryDoc::new("device");
+        doc.set_chat_authority(owner("membership-a")).unwrap();
+        doc.claim_chat("chat", Some("/project"), None, Utc::now());
+        assert_eq!(
+            doc.chat_ownership("chat").unwrap(),
+            Some(owner("membership-a"))
+        );
+        let mut chat = doc.chat("chat").unwrap().unwrap();
+        chat.archived = true;
+        doc.upsert_chat(&chat).unwrap();
+        let mut restored = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "device").unwrap();
+        restored.set_chat_authority(owner("membership-a")).unwrap();
+        assert!(restored.chat("chat").unwrap().unwrap().archived);
+        assert_eq!(
+            restored.chat_ownership("chat").unwrap(),
+            Some(owner("membership-a"))
+        );
+        assert!(restored.set_chat_authority(owner("membership-b")).is_err());
+        let mut rejoined = RegistryDoc::from_bytes(&doc.to_bytes().unwrap(), "device").unwrap();
+        rejoined.set_chat_authority(owner("membership-b")).unwrap();
+        assert!(rejoined.read_chats().unwrap().is_empty());
+        assert!(rejoined.chat("chat").is_err());
+        assert!(rejoined.upsert_chat(&chat).is_err());
+        rejoined.claim_chat("chat", None, None, Utc::now());
+        assert_eq!(
+            rejoined.chat_ownership("chat").unwrap(),
+            Some(owner("membership-a"))
+        );
+    }
+
+    #[test]
+    fn legacy_unbound_chat_is_quarantined_without_guessed_owner_backfill() {
+        let mut doc = RegistryDoc::new("device");
+        doc.claim_chat("legacy", None, None, Utc::now());
+        assert!(doc.chat("legacy").unwrap().is_some());
+        doc.set_chat_authority(owner("membership-a")).unwrap();
+        assert!(doc.read_chats().unwrap().is_empty());
+        assert!(doc.chat("legacy").is_err());
+        doc.claim_chat("legacy", None, None, Utc::now());
+        assert_eq!(doc.chat_ownership("legacy").unwrap(), None);
     }
 }

@@ -22,9 +22,10 @@ use std::time::Duration;
 use chrono::Utc;
 use tokio_util::sync::CancellationToken;
 use zuse_doc::{
-    MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, SegmentWriter,
-    SessionCommandPayload, SessionCommandStatus, SessionDoc,
+    MessagePart, MessageRole, MessageStatus, SegmentWriter, SessionCommandPayload,
+    SessionCommandStatus, SessionDoc,
 };
+use zuse_protocol::chat_queue::QueueDeliveryGate;
 use zuse_protocol::{FolderEntry, FolderListing, RepoRef, Session, SessionStatus};
 
 use crate::catalog::{self, HarnessInfo, ModelInfo};

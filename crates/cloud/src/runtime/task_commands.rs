@@ -5,8 +5,9 @@ use crate::access::Access;
 use sqlx::Row;
 use zuse_protocol::cloud_task_commands as wire;
 mod admission;
+mod catalogs;
 pub use admission::Submit;
-mod agents;
+pub(in crate::runtime) mod agents;
 pub(super) mod dispatch;
 mod drain;
 pub(super) mod initial;
@@ -15,17 +16,20 @@ mod progress;
 mod queue;
 mod read;
 mod sessions;
+mod usage_resume;
 mod validation;
 pub const MIGRATION: &str = include_str!("../../migrations/0026_task_command_admission.sql");
 /// Runtime paths are resolved on the guest; this ciphertext persists the
 /// selected task policy independently of expiring launch intents. Its access
-/// mode follows the latest message; agent and catalogs are fixed.
+/// mode follows the latest message; model catalogs can extend additively.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Policy {
     pub agent: String,
-    pub connection_id: String,
-    pub connection_owner_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_owner_id: Option<String>,
     pub runtime_mode: zuse_protocol::cloud::CloudRuntimeMode,
     pub initial_model: String,
     pub reasoning: Option<zuse_protocol::ReasoningLevel>,
@@ -37,6 +41,23 @@ pub(super) struct Policy {
 }
 fn error(code: &'static str) -> ApiError {
     ApiError::conflict(code)
+}
+/// The first model option that isn't an option id and choice `model`'s cloud
+/// catalog offers, so a refusal can name it in the log.
+fn invalid_model_option<'a>(
+    model: &zuse_protocol::Model,
+    options: &'a serde_json::Map<String, Value>,
+) -> Option<&'a str> {
+    options
+        .iter()
+        .find(|(name, value)| {
+            !value.as_str().is_some_and(|choice| {
+                model.options.iter().any(|option| {
+                    option.id == **name && option.choices.iter().any(|v| v.id == choice)
+                })
+            })
+        })
+        .map(|(name, _)| name.as_str())
 }
 fn context(owner: &str, id: &str, session: &str, kind: &str, key: &str) -> String {
     format!("task-command-v2:{owner}:{id}:{session}:{kind}:{key}")

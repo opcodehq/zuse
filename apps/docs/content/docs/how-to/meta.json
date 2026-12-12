@@ -11,6 +11,7 @@
 		"local-review-changes",
 		"local-complete-pull-request",
 		"local-recover-task",
+		"resume-with-another-provider",
 		"local-configure-settings",
 		"local-configure-mcp",
 		"---Other devices---",

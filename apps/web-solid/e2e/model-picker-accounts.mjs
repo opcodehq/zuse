@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 import { openBrowser } from './harness.mjs';
 const root = new URL('..', import.meta.url).pathname;
-const server = await createServer({root, configFile:`${root}/vite.config.ts`, server:{host:'127.0.0.1',port:0,hmr:{overlay:false}}});
+const server = await createServer({root, configFile:`${root}/vite.config.ts`, server:{host:'127.0.0.1',port:0,hmr:{overlay:false},watch:{usePolling:true,interval:2000}}});
 await server.listen();
 let page;
 try {
@@ -40,5 +40,14 @@ try {
   await page.eval("parity.pickerChat('account-a')");
   await page.waitFor("document.querySelector('.cmp-model .cmp-account-badge')?.textContent === 'P'");
   assert.equal(await page.eval('parity.pickerState().resolved.options.zuseAgentAccount'), 'aaaaaaaaaaaaaaaa');
-  console.log('PASS account tabs and badges, one model list per account, keyboard picks, and independent chat selections');
+  await page.click('.cmp-model');
+  await browse('personal@example.test');
+  await page.eval("[...document.querySelectorAll('.cmp-rail-tab')].find(tab=>tab.title.includes('personal@example.test')).focus()");
+  await page.key('F2','F2',113);
+  await page.waitFor("document.activeElement?.getAttribute('aria-label') === 'Account label'");
+  await page.key('a','KeyA',65,2);await page.type('ME');
+  await page.click('.cmp-account-editor button[type=submit]');
+  await page.waitFor("[...document.querySelectorAll('.cmp-models-rail .cmp-account-badge')].some(badge=>badge.textContent==='ME')");
+  assert.equal(await page.eval('parity.pickerState().resolved.options.zuseAgentAccount'), 'aaaaaaaaaaaaaaaa');
+  console.log('PASS sidebar account labels, label editing, and badges, one model list per account, keyboard picks, and independent chat selections');
 } finally { await page?.close(); await server.close(); }

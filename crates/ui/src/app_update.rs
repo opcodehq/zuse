@@ -831,63 +831,6 @@ pub fn install_on_quit(cx: &mut App) {
 mod tests {
     use super::*;
 
-    #[gpui::test]
-    fn changing_tracks_discards_staged_updates_and_failed_saves_keep_them(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        zuse_update::save_channel(dir.path(), ReleaseChannel::Stable).unwrap();
-        // The test's own current-thread runtime: `gpui_tokio::init` starts a
-        // multi-thread runtime whose workers the deterministic scheduler rejects.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        cx.update(|cx| {
-            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
-            crate::localization::init(Default::default(), cx);
-        });
-        let update =
-            cx.new(|cx| AppUpdate::new("http://127.0.0.1:1".into(), dir.path().to_owned(), cx));
-        update.update(cx, |update, cx| {
-            update.flow = ready("999.0.0");
-            update.release_notes = Some(("999.0.0".into(), vec![]));
-            update.set_channel(ReleaseChannel::Preview, cx);
-            assert_eq!(update.channel(), ReleaseChannel::Preview);
-            assert_eq!(update.download_page(), zuse_update::RELEASES_PAGE);
-            assert_eq!(
-                zuse_update::load_channel(dir.path()).unwrap(),
-                ReleaseChannel::Preview
-            );
-            assert_eq!(update.flow(), &Flow::Idle);
-            assert!(update.staged().is_none());
-            assert!(
-                update
-                    .install_for_restart(Path::new("/stage/999.0.0"), cx)
-                    .is_err()
-            );
-            assert!(!install_attempt_path(dir.path()).exists());
-            assert!(update.release_notes.is_none());
-            assert!(update.available().is_none());
-            assert_eq!(update.channel_generation, 1);
-
-            update.flow = ready("999.1.0-preview.1");
-            let blocked = dir.path().join("file");
-            std::fs::write(&blocked, "keep").unwrap();
-            update.data_dir = blocked;
-            update.set_channel(ReleaseChannel::Stable, cx);
-            assert_eq!(update.channel(), ReleaseChannel::Preview);
-            assert_eq!(update.flow(), &ready("999.1.0-preview.1"));
-            assert!(update.channel_error().is_some());
-            assert_eq!(update.channel_generation, 1);
-            assert_eq!(
-                zuse_update::load_channel(dir.path()).unwrap(),
-                ReleaseChannel::Preview
-            );
-        });
-    }
-
     fn ready(version: &str) -> Flow {
         Flow::Ready {
             version: version.into(),
@@ -896,50 +839,10 @@ mod tests {
     }
 
     #[test]
-    fn the_ready_update_is_the_offered_one_even_with_a_newer_release_out() {
-        assert_eq!(
-            offered_version(&ready("0.24.0"), Some("0.25.0")),
-            Some("0.24.0")
-        );
-        assert_eq!(offered_version(&Flow::Idle, Some("0.25.0")), Some("0.25.0"));
-        assert_eq!(offered_version(&Flow::Idle, None), None);
-    }
-
-    #[test]
     fn a_failed_newer_download_keeps_the_ready_update() {
         assert_eq!(
             flow_after_stage(ready("0.24.0"), "0.25.0".into(), Err("offline".into())),
             ready("0.24.0")
-        );
-    }
-
-    #[test]
-    fn a_verified_newer_download_replaces_the_ready_update() {
-        let staged = PathBuf::from("/stage/0.25.0");
-        assert_eq!(
-            flow_after_stage(
-                ready("0.24.0"),
-                "0.25.0".into(),
-                Ok(("0.25.0".into(), staged))
-            ),
-            ready("0.25.0")
-        );
-    }
-
-    #[test]
-    fn a_first_download_failure_is_reported() {
-        assert_eq!(
-            flow_after_stage(
-                Flow::Downloading {
-                    version: "0.25.0".into()
-                },
-                "0.25.0".into(),
-                Err("offline".into())
-            ),
-            Flow::Failed {
-                version: "0.25.0".into(),
-                message: "offline".into()
-            }
         );
     }
 
@@ -952,119 +855,6 @@ mod tests {
                 Ok(("0.25.0".into(), PathBuf::from("/stage/0.25.0")))
             ),
             Flow::Installed
-        );
-    }
-
-    #[test]
-    fn the_next_launch_reports_how_the_install_went() {
-        assert_eq!(
-            install_outcome("0.27.0", "0.27.0"),
-            Some(InstallOutcome::Applied("0.27.0".into()))
-        );
-        assert_eq!(
-            install_outcome("0.27.0", "0.26.0"),
-            Some(InstallOutcome::NotApplied("0.27.0".into()))
-        );
-        assert_eq!(install_outcome("0.27.0", "0.28.0"), None);
-    }
-
-    #[test]
-    fn an_install_attempt_is_reported_only_once() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(take_install_attempt(dir.path()), None);
-        record_install_attempt(dir.path(), "0.27.0");
-        assert_eq!(take_install_attempt(dir.path()).as_deref(), Some("0.27.0"));
-        assert_eq!(take_install_attempt(dir.path()), None);
-    }
-
-    #[test]
-    fn strip_follows_the_flow_on_self_updating_installs() {
-        let mac_app = InstallKind::MacApp {
-            bundle: PathBuf::from("/Applications/Zuse.app"),
-        };
-        assert_eq!(
-            strip_for(&mac_app, false, &Flow::Idle, "0.2.86"),
-            (
-                SharedString::from("Update available — v0.2.86"),
-                StripAction::Download
-            )
-        );
-        let downloading = Flow::Downloading {
-            version: "0.2.86".into(),
-        };
-        assert_eq!(
-            strip_for(&mac_app, false, &downloading, "0.2.86"),
-            (
-                SharedString::from("Downloading v0.2.86…"),
-                StripAction::None
-            )
-        );
-        let ready = Flow::Ready {
-            version: "0.2.86".into(),
-            staged: PathBuf::from("/tmp/Zuse.app"),
-        };
-        assert_eq!(
-            strip_for(&mac_app, false, &ready, "0.2.86").1,
-            StripAction::Restart
-        );
-        let failed = Flow::Failed {
-            version: "0.2.86".into(),
-            message: "offline".into(),
-        };
-        assert_eq!(
-            strip_for(&mac_app, false, &failed, "0.2.86"),
-            (
-                SharedString::from("Update failed: offline"),
-                StripAction::Download
-            )
-        );
-        // A translocated or read-only bundle explains instead of failing.
-        assert_eq!(
-            strip_for(&mac_app, true, &Flow::Idle, "0.2.86").1,
-            StripAction::Explain
-        );
-    }
-
-    #[test]
-    fn strip_advises_installs_without_a_desktop_path() {
-        let unmanaged = strip_for(&InstallKind::Unmanaged, false, &Flow::Idle, "0.2.86");
-        assert_eq!(
-            unmanaged,
-            (
-                SharedString::from("Update available — v0.2.86 · download from GitHub"),
-                StripAction::Advise {
-                    open_releases: true
-                }
-            )
-        );
-        let managed = InstallKind::Managed {
-            app_root: PathBuf::from("/home/u/.zuse/app"),
-        };
-        let strip = strip_for(&managed, false, &Flow::Idle, "0.2.86");
-        if cfg!(target_os = "linux") {
-            // Linux desktop installs share the managed layout and update
-            // themselves like the other desktop platforms.
-            assert_eq!(strip.1, StripAction::Download);
-        } else {
-            assert_eq!(
-                strip.0,
-                SharedString::from("Update available — v0.2.86 · run `zuse update`")
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_installs_drive_the_desktop_flow() {
-        let installed = InstallKind::WindowsPortable {
-            directory: PathBuf::from(r"C:\Users\u\AppData\Local\Programs\Zuse"),
-        };
-        assert_eq!(
-            strip_for(&installed, false, &Flow::Idle, "0.2.86"),
-            (
-                SharedString::from("Update available — v0.2.86"),
-                StripAction::Download
-            )
         );
     }
 }

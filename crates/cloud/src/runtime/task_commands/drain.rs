@@ -100,7 +100,7 @@ impl RuntimeControl {
         // the computer checks each is one of its own uploads.
         serde_json::from_value(json!({"kind":"run","messageId":message,"request":{"prompt":prompt,"harness":config["harness"],"model":config["model"],"reasoning":config["reasoning"],"modelOptions":config.get("modelOptions").cloned().unwrap_or(json!({})),"cwd":".","sandbox":sandbox,"autoApprove":auto,"resume":null,"worktree":null,"mcp":null,"attachments":input.computer_files}})).map_err(|_|error("cloud_task_session_config_invalid"))
     }
-    pub(super) fn open_queue_input(
+    pub(in crate::runtime) fn open_queue_input(
         &self,
         workspace: &Value,
         session: &str,
@@ -218,6 +218,13 @@ impl RuntimeControl {
         }
         let access = fresh.as_ref().map_or(&personal, |(a, _)| a);
         self.authorize_task_command_row(&workspace, access, true)?;
+        crate::billing::require_member_capacity(
+            &mut tx,
+            &access.owner_id,
+            access.membership.as_ref().map(|member| member.id.as_str()),
+            now,
+        )
+        .await?;
         if super::super::recreation::leases_blocked(&workspace) {
             // Kept queued; sent once the recreation is ready.
             return Err(error(zuse_protocol::cloud_runtime_updates::RECREATING));
@@ -234,7 +241,7 @@ impl RuntimeControl {
 
         if fresh
             .as_ref()
-            .is_some_and(|(_, policy)| workspace["request_config"]["sharingPolicy"] != *policy)
+            .is_some_and(|(_, policy)| !policy.matches(&workspace))
         {
             return Err(error("workspace_sharing_changed"));
         }
@@ -256,14 +263,18 @@ impl RuntimeControl {
         // retain their queue without creating a lifecycle or allocation action.
         let paused:bool=sqlx::query_scalar("SELECT queue_paused FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active'").bind(id).bind(session).fetch_one(&mut *tx).await?;
         let busy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane LIKE 'task-execution:%' OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL AND e.state IN ('starting','running','waiting-input','outcome-unknown'))) AND (e.state IN ('queued','starting','running','waiting-input') OR (e.state='outcome-unknown' AND NOT e.unknown_reviewed)))").bind(id).bind(session).fetch_one(&mut *tx).await?;
+        let handoff = crate::runtime::handoff::fence_tx(&mut tx, id, session, now).await?;
         if paused
             || busy
+            || handoff.is_some()
             || !item["edit_lease_hash"].is_null()
             || workspace["desired_state"] != "ready"
         {
             // Say why the queue holds, so every app shows it next to the
             // queued messages instead of leaving them silently waiting.
-            let held = if paused {
+            let held = if let Some(code) = handoff {
+                Some(code)
+            } else if paused {
                 Some(QUEUE_PAUSED)
             } else if busy && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM zuse_rust_task_command_execution WHERE workspace_id=$1 AND session_id=$2 AND state='outcome-unknown' AND NOT unknown_reviewed)").bind(id).bind(session).fetch_one(&mut *tx).await? {
                 Some(QUEUE_REVIEW_REQUIRED)

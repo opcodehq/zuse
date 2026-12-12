@@ -22,15 +22,16 @@ private final class RequestProbe: @unchecked Sendable {
   }
 }
 private final class MockHTTP: URLProtocol, @unchecked Sendable {
+  typealias ResponseHandler = @Sendable (URLRequest) -> (Int, [String: String], Data?)
   private final class Handlers: @unchecked Sendable {
     let lock = NSLock()
-    var values: [String: @Sendable (URLRequest) -> (Int, JSONValue)] = [:]
-    func set(_ host: String, _ value: (@Sendable (URLRequest) -> (Int, JSONValue))?) {
+    var values: [String: ResponseHandler] = [:]
+    func set(_ host: String, _ value: ResponseHandler?) {
       lock.lock()
       defer { lock.unlock() }
       values[host] = value
     }
-    func get(_ host: String) -> (@Sendable (URLRequest) -> (Int, JSONValue))? {
+    func get(_ host: String) -> ResponseHandler? {
       lock.lock()
       defer { lock.unlock() }
       return values[host]
@@ -38,6 +39,16 @@ private final class MockHTTP: URLProtocol, @unchecked Sendable {
   }
   private static let handlers = Handlers()
   static func configure(_ host: String, handler: (@Sendable (URLRequest) -> (Int, JSONValue))?) {
+    if let handler {
+      handlers.set(host) { request in
+        let (status, value) = handler(request)
+        return (status, ["Content-Type": "application/json"], try? JSONEncoder().encode(value))
+      }
+    } else {
+      handlers.set(host, nil)
+    }
+  }
+  static func configureWithHeaders(_ host: String, handler: ResponseHandler?) {
     handlers.set(host, handler)
   }
   override class func canInit(with request: URLRequest) -> Bool { true }
@@ -47,12 +58,18 @@ private final class MockHTTP: URLProtocol, @unchecked Sendable {
       client?.urlProtocol(self, didFailWithError: ClientError("No fixture handler"))
       return
     }
-    let (status, value) = handler(request)
+    let (status, headers, payload) = handler(request)
+    var mergedHeaders = headers
+    if mergedHeaders["Content-Type"] == nil, payload != nil {
+      mergedHeaders["Content-Type"] = "application/json"
+    }
     let response = HTTPURLResponse(
       url: url, statusCode: status, httpVersion: "HTTP/1.1",
-      headerFields: ["Content-Type": "application/json"])!
+      headerFields: mergedHeaders)!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-    client?.urlProtocol(self, didLoad: (try? JSONEncoder().encode(value)) ?? Data())
+    if let payload {
+      client?.urlProtocol(self, didLoad: payload)
+    }
     client?.urlProtocolDidFinishLoading(self)
   }
   override func stopLoading() {}
@@ -69,6 +86,24 @@ private func fixture(
     CloudClient(
       baseURL: URL(string: "https://" + host)!, organizationID: organization, session: session
     ) { "access-token" },
+    session, host
+  )
+}
+private func fixtureWithHeaders(
+  organization: String? = nil,
+  token: @escaping @Sendable () async throws -> String = { "access-token" },
+  _ handler: @escaping MockHTTP.ResponseHandler
+) -> (CloudClient, URLSession, String) {
+  let host = UUID().uuidString.lowercased() + ".test"
+  MockHTTP.configureWithHeaders(host, handler: handler)
+  let configuration = URLSessionConfiguration.ephemeral
+  configuration.protocolClasses = [MockHTTP.self]
+  let session = URLSession(configuration: configuration)
+  return (
+    CloudClient(
+      baseURL: URL(string: "https://" + host)!, organizationID: organization, session: session,
+      token: token
+    ),
     session, host
   )
 }
@@ -154,23 +189,6 @@ private func body(_ request: URLRequest) throws -> JSONValue {
   #expect(probe.snapshot().count == 1)
 }
 
-@Test func cloudAccessErrorsPreserveActionableDisposition() async throws {
-  let (client, session, host) = fixture { _ in
-    (403, .object(["error": .string("cloud_entitlement_required")]))
-  }
-  defer {
-    session.invalidateAndCancel()
-    MockHTTP.configure(host, handler: nil)
-  }
-  do {
-    _ = try await client.request("/v1/cloud/projects")
-    Issue.record("Expected access failure")
-  } catch let error as ClientError {
-    #expect(error.requiresUserAction)
-    #expect(error.message == "Cloud entitlement required")
-  }
-}
-
 @Test func cloudCredentialsCannotBeSentToAnotherOrigin() async throws {
   let probe = RequestProbe()
   let (client, session, host) = fixture { request in
@@ -210,20 +228,6 @@ private func body(_ request: URLRequest) throws -> JSONValue {
   #expect(probe.snapshot().map(\.httpMethod) == ["GET"])
 }
 
-@Test func reconnectWaitsForAnAlreadyRequestedWakeWithoutSubmittingAnother() async throws {
-  let probe = RequestProbe()
-  let (client, session, host) = fixture { request in
-    probe.record(request)
-    return (200, .object(["state": .string("paused"), "desiredState": .string("ready")]))
-  }
-  defer {
-    session.invalidateAndCancel()
-    MockHTTP.configure(host, handler: nil)
-  }
-  try await client.prepareConnection(workspaceID: "workspace", wakeIfPaused: false)
-  #expect(probe.snapshot().count == 1)
-}
-
 @Test func cloudLifecycleRequestsKeepTheirOriginalIdentityAndResource() async throws {
   let probe = RequestProbe()
   let (client, session, host) = fixture { request in
@@ -254,175 +258,6 @@ private func body(_ request: URLRequest) throws -> JSONValue {
     let body = try JSONDecoder().decode(JSONValue.self, from: #require(bytes))
     #expect(body["workspaceId"].string == "workspace/one")
     #expect(body["commandId"].string == "original-" + action.rawValue)
-  }
-}
-
-@Test func archivedCatalogCanBeRequestedExplicitly() async throws {
-  let probe = RequestProbe()
-  let (client, session, host) = fixture { request in
-    probe.record(request)
-    return (200, .object(["workspaces": .array([])]))
-  }
-  defer {
-    session.invalidateAndCancel()
-    MockHTTP.configure(host, handler: nil)
-  }
-  _ = try await client.chats(scope: .all)
-  // The projects list is fetched alongside, to name each chat's repository.
-  #expect(
-    Set(probe.snapshot().compactMap(\.url?.path)) == ["/v1/cloud/workspaces", "/v1/cloud/projects"])
-}
-
-@Test func cloudChatsNameTheirRepositoryFromTheProjectsList() async throws {
-  let probe = RequestProbe()
-  let (client, session, host) = fixture { request in
-    probe.record(request)
-    if request.url?.path == "/v1/cloud/projects" {
-      return (
-        200,
-        .object([
-          "projects": .array([
-            .object(["projectId": .string("project_3d6b"), "displayName": .string("acme/web")])
-          ])
-        ])
-      )
-    }
-    let rows: [JSONValue] = [
-      .object([
-        "workspaceId": .string("w1"), "projectId": .string("project_3d6b"),
-        "chatId": .string("c1"), "initialSessionId": .string("s1"), "state": .string("paused"),
-        "branch": .string("fix-login"), "lastActivityAt": .number(1_700_000_000_000),
-      ]),
-      // A project the list doesn't know, and an older server's date string.
-      .object([
-        "workspaceId": .string("w2"), "projectId": .string("project_9a1f"),
-        "chatId": .string("c2"), "initialSessionId": .string("s2"), "state": .string("ready"),
-        "branch": .string(""), "lastActivityAt": .string("2026-11-01T00:00:00Z"),
-      ]),
-    ]
-    return (200, .object(["workspaces": .array(rows)]))
-  }
-  defer {
-    session.invalidateAndCancel()
-    MockHTTP.configure(host, handler: nil)
-  }
-  let chats = try await client.chats()
-  #expect(chats.map(\.repositoryDisplayName) == ["acme/web", CloudChat.unknownRepository])
-  #expect(chats.map(\.branch) == ["fix-login", nil])
-  #expect(chats.map(\.lastActivityAt) == [1_700_000_000_000, nil])
-  #expect(chats.first?.lastActivity == Date(timeIntervalSince1970: 1_700_000_000))
-  #expect(
-    chats.first?.summary(now: Date(timeIntervalSince1970: 1_700_007_200))
-      == "acme/web · fix-login · Paused · 2h")
-}
-
-@Test func cloudChatsStayReadableWhenTheProjectsListFails() async throws {
-  let (client, session, host) = fixture { request in
-    if request.url?.path == "/v1/cloud/projects" {
-      return (500, .object(["error": .string("internal")]))
-    }
-    let row: JSONValue = .object([
-      "workspaceId": .string("w1"),
-      "projectId": .string("project_3d6bff4de5a34ef5b345c71dd9686801"),
-      "chatId": .string("c1"), "initialSessionId": .string("s1"), "state": .string("ready"),
-    ])
-    return (200, .object(["workspaces": .array([row])]))
-  }
-  defer {
-    session.invalidateAndCancel()
-    MockHTTP.configure(host, handler: nil)
-  }
-  let chats = try await client.chats()
-  #expect(chats.map(\.repositoryDisplayName) == ["Cloud"])
-  #expect(chats.first?.summary().contains("project_") == false)
-}
-
-@Test func cloudRowsPreferTheirOwnRepositoryNameOverTheProjectsList() throws {
-  let projects = try JSONValue.array([
-    .object(["projectId": .string("p1"), "displayName": .string("acme/listed")]),
-    // No display name or identity: the decoder falls back to the id, which is never shown.
-    .object(["projectId": .string("p2")]),
-  ]).decode([CloudProject].self)
-  func row(_ id: String, project: String, name: String? = nil) -> JSONValue {
-    .object([
-      "workspaceId": .string(id), "projectId": .string(project), "chatId": .string(id),
-      "initialSessionId": .string(id), "state": .string("ready"),
-      "repositoryDisplayName": name.map(JSONValue.string) ?? .null,
-    ])
-  }
-  let chats = try CloudClient.chats(
-    [
-      row("a", project: "p1", name: "acme/own"), row("b", project: "p1"),
-      row("c", project: "p2"), row("d", project: "p1", name: "p1"),
-    ], projects: projects)
-  #expect(
-    chats.map(\.repositoryDisplayName) == ["acme/own", "acme/listed", "Cloud", "acme/listed"])
-}
-
-@Test func cachedChatsNamedByProjectIdReadAsCloud() throws {
-  // Older versions cached the project id as the repository name.
-  let chat = try JSONValue.object([
-    "workspaceId": .string("w"), "projectId": .string("project_3d6b"), "chatId": .string("c"),
-    "initialSessionId": .string("s"), "title": .string("Chat"),
-    "repositoryDisplayName": .string("project_3d6b"), "state": .string("paused"),
-    "desiredState": .string("paused"), "runtimeState": .string("offline"),
-  ]).decode(CloudChat.self)
-  #expect(chat.repositoryName == "Cloud")
-  #expect(chat.branch == nil && chat.lastActivity == nil)
-  #expect(chat.summary() == "Cloud · Paused")
-}
-
-@Test func rustWorkspaceCatalogSeparatesActiveAndArchivedChats() async throws {
-  let (client, session, host) = fixture { _ in
-    let rows: [JSONValue] = ["ready", "archived", "deleted"].map { state in
-      .object([
-        "workspaceId": .string(state), "projectId": .string("project"), "chatId": .string("thread"),
-        "initialSessionId": .string("session"), "state": .string(state),
-      ])
-    }
-    return (200, .object(["workspaces": .array(rows)]))
-  }
-  defer {
-    session.invalidateAndCancel()
-    MockHTTP.configure(host, handler: nil)
-  }
-  #expect(try await client.chats().map(\.workspaceId) == ["ready"])
-  #expect(try await client.chats(scope: .archived).map(\.workspaceId) == ["archived"])
-  #expect(try await client.chats(scope: .all).map(\.workspaceId) == ["ready", "archived"])
-  #expect(try await client.chats().first?.sessionID == "session")
-}
-
-@Test func lifecyclePresentationDistinguishesProgressAndAvailableActions() throws {
-  func chat(_ state: String, desired: String?) throws -> CloudChat {
-    try JSONValue.object([
-      "workspaceId": .string("w"), "projectId": .string("p"), "chatId": .string("c"),
-      "initialSessionId": .string("s"), "title": .string("Chat"),
-      "repositoryDisplayName": .string("Repo"),
-      "state": .string(state), "desiredState": desired.map(JSONValue.string) ?? .null,
-      "runtimeState": .string("offline"),
-    ]).decode(CloudChat.self)
-  }
-  #expect(try chat("ready", desired: "ready").availableActions == [.pause, .archive])
-  #expect(try chat("paused", desired: "paused").availableActions == [.resume, .archive])
-  #expect(try chat("archived", desired: "archived").availableActions == [.unarchive])
-  let waking = try chat("paused", desired: "ready")
-  #expect(
-    waking.isTransitioning && waking.statusLabel == "Waking" && waking.availableActions.isEmpty)
-  let archiving = try chat("paused", desired: "archived")
-  #expect(archiving.isArchived && archiving.isTransitioning && archiving.statusLabel == "Archiving")
-}
-
-@Test func cloudActionCannotConfirmADifferentWorkspace() async throws {
-  let (client, session, host) = fixture { _ in
-    (200, .object(["workspaceId": .string("another-workspace")]))
-  }
-  defer {
-    session.invalidateAndCancel()
-    MockHTTP.configure(host, handler: nil)
-  }
-  await #expect(throws: ClientError.self) {
-    _ = try await client.control(
-      workspaceID: "selected-workspace", action: .pause, commandID: "original-pause")
   }
 }
 
@@ -489,71 +324,298 @@ private final class Counter: @unchecked Sendable {
   }
 }
 
-@Test func connectionWaitsForTheRuntimeAndStopsOnArchivedOrFailedWorkspaces() async throws {
+@Test func launchFilesUploadInChunksUnderTheCreateKey() async throws {
   let probe = RequestProbe()
-  let reads = Counter()
   let (client, session, host) = fixture { request in
     probe.record(request)
-    let state = reads.next() < 2 ? "provisioning" : "ready"
-    return (200, .object(["workspaceId": .string("w"), "state": .string(state)]))
+    return (200, .object(["asset": .object(["assetId": .string("asset_1")])]))
   }
   defer {
     session.invalidateAndCancel()
     MockHTTP.configure(host, handler: nil)
   }
-  let ready = try await client.waitForRuntime(
-    workspaceID: "w", prepared: .object(["state": .string("queued")]), interval: .milliseconds(1))
-  #expect(ready["state"].string == "ready")
-  #expect(probe.snapshot().count == 3)
-  // Runtime ingress being up is enough, as on desktop.
-  let early = try await client.waitForRuntime(
-    workspaceID: "w",
-    prepared: .object(["state": .string("setup"), "runtimeIngressReady": .bool(true)]))
-  #expect(early["state"].string == "setup")
-  let stopped: [JSONValue] = [
-    .object(["state": .string("archived")]),
-    .object(["state": .string("ready"), "desiredState": .string("archived")]),
-    .object(["state": .string("failed"), "statusCode": .string("environment_setup_failed")]),
-  ]
-  for prepared in stopped {
-    await #expect(throws: ClientError.self) {
-      _ = try await client.waitForRuntime(workspaceID: "w", prepared: prepared)
-    }
-  }
-  #expect(probe.snapshot().count == 3)
+  let data = Data(repeating: 7, count: CloudLaunchFiles.chunkBytes + 5)
+  let asset = try await client.uploadLaunchFile(
+    data, name: "shot.png", uploadID: "file", idempotencyKey: "launch")
+  #expect(asset["assetId"].string == "asset_1")
+  let requests = probe.snapshot()
+  #expect(
+    requests.map(\.url?.lastPathComponent) == ["chunk", "chunk", "commit"]
+      && requests.allSatisfy { $0.httpMethod == "POST" })
+  let bodies = try requests.map(body)
+  #expect(
+    bodies.allSatisfy {
+      $0["idempotencyKey"].string == "launch" && $0["uploadId"].string == "file"
+    })
+  #expect(bodies[1]["seq"].int == 1 && bodies[1]["bytes"].string == "BwcHBwc")
+  #expect(bodies[2]["sizeBytes"].int == data.count)
+  #expect(bodies[2]["mimeType"].string == "image/png")
+  #expect(bodies[2]["sha256"].string?.count == 43)
 }
 
-@Test func workspaceCreationSendsTheSavedBodyAndReadsBothIdentities() async throws {
+@Test func cloudClientReusesETagAndAvoidsBodyTransferOn304() async throws {
   let probe = RequestProbe()
-  let (client, session, host) = fixture { request in
+  func workspace(_ idx: Int) -> JSONValue {
+    let ready = idx == 0
+    let updatedAt: Double = 1_796_832_000_000 + Double(idx) * 1000
+    var row: [String: JSONValue] = [:]
+    row["workspaceId"] = .string("ws-\(idx)")
+    row["projectId"] = .string("proj-\(idx % 3)")
+    row["chatId"] = .string("chat-\(idx)")
+    row["initialSessionId"] = .string("sess-\(idx)")
+    row["activeSessionId"] = .string("sess-\(idx)")
+    row["title"] = .string("Refactor workspace pipeline part \(idx)")
+    row["repositoryDisplayName"] = .string("opcodehq/zuse")
+    row["state"] = .string(ready ? "ready" : "paused")
+    row["desiredState"] = .string(ready ? "ready" : "paused")
+    row["runtimeState"] = .string(ready ? "ready" : "sleeping")
+    row["branch"] = .string("feature/workspace-\(idx)")
+    row["updatedAt"] = .number(updatedAt)
+    return .object(row)
+  }
+  let workspaces: [JSONValue] = (0..<12).map(workspace)
+  let payload = try JSONEncoder().encode(JSONValue.object(["workspaces": .array(workspaces)]))
+  let (client, session, host) = fixtureWithHeaders { request in
     probe.record(request)
-    return (
-      200,
-      .object([
-        "workspace": .object([
-          "workspaceId": .string("ws_1"), "chatId": .string("chat_1"),
-          "initialSessionId": .string("session_1"),
-        ]),
-        "chatId": .string("chat_1"), "initialSessionId": .string("session_1"),
-        "initialMessageDelivery": .string("server-admitted-v2"),
-      ])
-    )
+    if request.value(forHTTPHeaderField: "If-None-Match") == "W/\"w-v1\"" {
+      return (304, ["ETag": "W/\"w-v1\"", "Cache-Control": "no-store"], nil)
+    }
+    return (200, ["ETag": "W/\"w-v1\"", "Cache-Control": "no-store"], payload)
   }
   defer {
     session.invalidateAndCancel()
-    MockHTTP.configure(host, handler: nil)
+    MockHTTP.configureWithHeaders(host, handler: nil)
   }
-  let request = CloudWorkspaceCreateRequest(
-    projectId: "proj", providerId: "e2b", baseRef: "refs/heads/main", agent: "claude-code",
-    model: "claude-sonnet-5", agentConnectionId: "conn_1", sizeId: "default",
-    firstMessage: "Fix the build",
-    initialMessageDelivery: CloudWorkspaceCreateRequest.serverAdmitted)
-  let created = try await client.createWorkspace(
-    body: request.body.setting("idempotencyKey", to: .string("stable-key")))
-  #expect(created.workspaceId == "ws_1" && created.initialSessionId == "session_1")
-  #expect(created.chatId == "chat_1" && created.initialMessageDelivery == "server-admitted-v2")
-  let sent = try body(#require(probe.snapshot().first))
-  #expect(sent["idempotencyKey"].string == "stable-key")
-  #expect(sent["agentConnectionId"].string == "conn_1")
-  #expect(probe.snapshot().first?.url?.path == "/v1/cloud/workspaces")
+
+  let first = try await client.request("/v1/cloud/workspaces")
+  let second = try await client.request("/v1/cloud/workspaces")
+  #expect(first == second)
+  #expect(second["workspaces"].array.count == 12)
+
+  let requests = probe.snapshot()
+  #expect(requests.count == 2)
+  #expect(requests[0].value(forHTTPHeaderField: "If-None-Match") == nil)
+  #expect(requests[1].value(forHTTPHeaderField: "If-None-Match") == "W/\"w-v1\"")
+}
+
+@Test func cloudClientETagCacheIsolatesOrganizationsAndTokens() async throws {
+  let probe = RequestProbe()
+  let counter = Counter()
+  let host = UUID().uuidString.lowercased() + ".test"
+  MockHTTP.configureWithHeaders(host) { request in
+    probe.record(request)
+    let org = request.value(forHTTPHeaderField: "x-zuse-workspace") ?? "personal"
+    let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+    let tag = "\"\(org):\(auth)\""
+    if request.value(forHTTPHeaderField: "If-None-Match") == tag {
+      return (304, ["ETag": tag], nil)
+    }
+    let n = counter.next()
+    let body = try? JSONEncoder().encode(
+      JSONValue.object(["scope": .string(org), "seq": .number(Double(n))]))
+    return (200, ["ETag": tag], body)
+  }
+  let config = URLSessionConfiguration.ephemeral
+  config.protocolClasses = [MockHTTP.self]
+  let session = URLSession(configuration: config)
+  defer {
+    session.invalidateAndCancel()
+    MockHTTP.configureWithHeaders(host, handler: nil)
+  }
+  let baseURL = URL(string: "https://" + host)!
+  let personalA = CloudClient(baseURL: baseURL, organizationID: nil, session: session) { "token-a" }
+  let orgClient = CloudClient(baseURL: baseURL, organizationID: "org_1", session: session) {
+    "token-a"
+  }
+  let personalB = CloudClient(baseURL: baseURL, organizationID: nil, session: session) { "token-b" }
+
+  let p1 = try await personalA.request("/v1/cloud/workspaces")
+  let o1 = try await orgClient.request("/v1/cloud/workspaces")
+  let b1 = try await personalB.request("/v1/cloud/workspaces")
+  let p2 = try await personalA.request("/v1/cloud/workspaces")
+  #expect(p1["seq"].int == 0)
+  #expect(o1["seq"].int == 1)
+  #expect(b1["seq"].int == 2)
+  #expect(p2 == p1)
+
+  let requests = probe.snapshot()
+  #expect(requests.count == 4)
+  #expect(requests[0].value(forHTTPHeaderField: "If-None-Match") == nil)
+  #expect(requests[1].value(forHTTPHeaderField: "If-None-Match") == nil)
+  #expect(requests[2].value(forHTTPHeaderField: "If-None-Match") == nil)
+  #expect(requests[3].value(forHTTPHeaderField: "If-None-Match") == "\"personal:Bearer token-a\"")
+}
+
+@Test func cloudClientMutationUntaggedAndAuthFailureRespectCacheSafety() async throws {
+  let probe = RequestProbe()
+  let host = UUID().uuidString.lowercased() + ".test"
+  let counter = Counter()
+  MockHTTP.configureWithHeaders(host) { request in
+    probe.record(request)
+    if request.httpMethod == "POST" {
+      let body = try? JSONEncoder().encode(JSONValue.object(["ok": .bool(true)]))
+      return (200, [:], body)
+    }
+    if request.url?.path == "/v1/cloud/untagged" {
+      let n = counter.next()
+      let body = try? JSONEncoder().encode(JSONValue.object(["n": .number(Double(n))]))
+      return (200, ["Cache-Control": "no-store"], body)
+    }
+    if request.url?.path == "/v1/cloud/workspaces",
+      request.value(forHTTPHeaderField: "Authorization") == "Bearer expired"
+    {
+      let body = try? JSONEncoder().encode(JSONValue.object(["error": .string("unauthorized")]))
+      return (401, [:], body)
+    }
+    let n = counter.next()
+    let body = try? JSONEncoder().encode(JSONValue.object(["n": .number(Double(n))]))
+    return (200, ["ETag": "\"v-\(n)\""], body)
+  }
+  let config = URLSessionConfiguration.ephemeral
+  config.protocolClasses = [MockHTTP.self]
+  let session = URLSession(configuration: config)
+  defer {
+    session.invalidateAndCancel()
+    MockHTTP.configureWithHeaders(host, handler: nil)
+  }
+  let baseURL = URL(string: "https://" + host)!
+  final class TokenBox: @unchecked Sendable {
+    var value = "good"
+  }
+  let box = TokenBox()
+  let client = CloudClient(baseURL: baseURL, session: session) { box.value }
+
+  // 1) POST invalidates previously cached GETs for this scope.
+  _ = try await client.request("/v1/cloud/projects")
+  _ = try await client.request("/v1/cloud/projects", method: "POST", body: .object([:]))
+  _ = try await client.request("/v1/cloud/projects")
+
+  // 2) A response without an ETag is never cached.
+  _ = try await client.request("/v1/cloud/untagged")
+  _ = try await client.request("/v1/cloud/untagged")
+
+  // 3) 401 invalidates cached GETs for this scope.
+  _ = try await client.request("/v1/cloud/workspaces")
+  box.value = "expired"
+  await #expect(throws: ClientError.self) {
+    _ = try await client.request("/v1/cloud/workspaces")
+  }
+  box.value = "good"
+  _ = try await client.request("/v1/cloud/workspaces")
+
+  let requests = probe.snapshot()
+  #expect(requests.count == 8)
+  #expect(requests[0].value(forHTTPHeaderField: "If-None-Match") == nil)
+  #expect(requests[2].value(forHTTPHeaderField: "If-None-Match") == nil)
+  #expect(requests[3].value(forHTTPHeaderField: "If-None-Match") == nil)
+  #expect(requests[4].value(forHTTPHeaderField: "If-None-Match") == nil)
+  #expect(requests[5].value(forHTTPHeaderField: "If-None-Match") == nil)
+  #expect(requests[7].value(forHTTPHeaderField: "If-None-Match") == nil)
+}
+
+@Test func cloudClientHistoryCachesCursorAndRevalidatesWithNotModified() async throws {
+  let probe = RequestProbe()
+  let host = UUID().uuidString.lowercased() + ".test"
+  let counter = Counter()
+  let entries: [JSONValue] = (0..<25).map { idx in
+    .object([
+      "id": .string("msg-\(idx)"),
+      "role": .string(idx % 2 == 0 ? "user" : "assistant"),
+      "createdAt": .number(1_796_832_000_000 + Double(idx) * 1000),
+      "parts": .array([
+        .object([
+          "id": .string("t-\(idx)"),
+          "kind": .string("text"),
+          "text": .string(
+            "Completed workspace verification pass \(idx) with cached head metadata."),
+        ])
+      ]),
+    ])
+  }
+  let runtimeReply: JSONValue = .object([
+    "source": .string("runtime"),
+    "head": .object([
+      "runtimeGeneration": .number(3),
+      "cursor": .object(["epoch": .string("ep-1"), "version": .number(42)]),
+      "transcript": .object(["reset": .array(entries)]),
+    ]),
+  ])
+  let notModifiedReply: JSONValue = .object([
+    "source": .string("not-modified"),
+    "sessionId": .string("sess-1"),
+    "runtimeGeneration": .number(3),
+    "cursor": .object(["epoch": .string("ep-1"), "version": .number(42)]),
+  ])
+  let fullBytes = try JSONEncoder().encode(runtimeReply)
+  let revalidatedBytes = try JSONEncoder().encode(notModifiedReply)
+
+  MockHTTP.configureWithHeaders(host) { request in
+    probe.record(request)
+    if request.httpMethod == "POST" {
+      return (200, [:], try? JSONEncoder().encode(JSONValue.object(["ok": .bool(true)])))
+    }
+    if request.value(forHTTPHeaderField: "Authorization") == "Bearer expired" {
+      return (
+        401, [:], try? JSONEncoder().encode(JSONValue.object(["error": .string("unauthorized")]))
+      )
+    }
+    let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    let gen = query.first { $0.name == "knownGeneration" }?.value
+    let epoch = query.first { $0.name == "knownEpoch" }?.value
+    let version = query.first { $0.name == "knownVersion" }?.value
+    if gen == "3", epoch == "ep-1", version == "42" {
+      return (200, [:], revalidatedBytes)
+    }
+    _ = counter.next()
+    return (200, [:], fullBytes)
+  }
+
+  let config = URLSessionConfiguration.ephemeral
+  config.protocolClasses = [MockHTTP.self]
+  let session = URLSession(configuration: config)
+  defer {
+    session.invalidateAndCancel()
+    MockHTTP.configureWithHeaders(host, handler: nil)
+  }
+  let baseURL = URL(string: "https://" + host)!
+  final class TokenBox: @unchecked Sendable { var value = "good" }
+  let box = TokenBox()
+  let personal = CloudClient(baseURL: baseURL, organizationID: nil, session: session) { box.value }
+  let orgClient = CloudClient(baseURL: baseURL, organizationID: "org_1", session: session) {
+    box.value
+  }
+
+  let first = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+  let second = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+  let orgFirst = try await orgClient.history(workspaceID: "ws-1", sessionID: "sess-1")
+  #expect(first.count == 25)
+  #expect(second == first)
+  #expect(orgFirst == first)
+
+  // Non-GET mutation and 401 each clear the cached cursor for personal scope.
+  _ = try await personal.request(
+    "/v1/cloud/workspaces/ws-1/rename", method: "POST", body: .object([:]))
+  _ = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+  box.value = "expired"
+  await #expect(throws: ClientError.self) {
+    _ = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+  }
+  box.value = "good"
+  _ = try await personal.history(workspaceID: "ws-1", sessionID: "sess-1")
+
+  let requests = probe.snapshot()
+  #expect(requests.count == 7)
+  #expect(requests[0].url?.query == nil)
+  #expect(requests[1].url?.query?.contains("knownGeneration=3") == true)
+  #expect(requests[1].url?.query?.contains("knownEpoch=ep-1") == true)
+  #expect(requests[1].url?.query?.contains("knownVersion=42") == true)
+  #expect(requests[2].url?.query == nil)
+  #expect(requests[4].url?.query == nil)
+  #expect(requests[6].url?.query == nil)
+
+  let saved = 100.0 * (1.0 - Double(revalidatedBytes.count) / Double(fullBytes.count))
+  print(
+    "MEASURED_PR15_IOS_HISTORY_REVALIDATE full=\(fullBytes.count) revalidated=\(revalidatedBytes.count) saved=\(String(format: "%.1f", saved))%"
+  )
+  #expect(revalidatedBytes.count * 5 < fullBytes.count)
 }

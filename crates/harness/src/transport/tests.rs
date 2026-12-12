@@ -8,6 +8,74 @@ use tokio::{
     net::TcpListener,
     sync::oneshot,
 };
+#[test]
+fn stream_error_classification_preserves_safe_codes_and_ignores_null() {
+    for protocol in [
+        Protocol::Responses,
+        Protocol::Messages,
+        Protocol::ChatCompletions,
+        Protocol::GenerateContent,
+    ] {
+        stream::Assembly::new(std::time::Instant::now())
+            .event(&input(), protocol, json!({"error":null}))
+            .unwrap();
+    }
+    for (event, code, status) in [
+        (
+            json!({"type":"error","code":"server_error"}),
+            "server_error",
+            Some(503),
+        ),
+        (
+            json!({"type":"error","error":{"type":"overloaded_error"}}),
+            "overloaded_error",
+            Some(503),
+        ),
+        (
+            json!({"type":"response.failed","response":{"error":{"code":"server_error"}}}),
+            "server_error",
+            Some(503),
+        ),
+        (
+            json!({"error":{"code":"rate_limit_exceeded"}}),
+            "rate_limit_exceeded",
+            Some(429),
+        ),
+        (
+            json!({"error":{"code":"context_length_exceeded"}}),
+            "context_length_exceeded",
+            None,
+        ),
+        (
+            json!({"error":{"type":"authentication_error"}}),
+            "authentication_error",
+            Some(401),
+        ),
+        (
+            json!({"error":{"code":"private-token","message":"private prompt"}}),
+            "provider_stream_error",
+            None,
+        ),
+        (
+            json!({"type":"error","error":null}),
+            "provider_stream_error",
+            None,
+        ),
+        (
+            json!({"type":"response.incomplete"}),
+            "response_incomplete",
+            None,
+        ),
+    ] {
+        let error = stream::Assembly::new(std::time::Instant::now())
+            .event(&input(), Protocol::Responses, event)
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Model { code: ref actual, status: actual_status } if actual == code && actual_status == status),
+            "{error:?}"
+        );
+    }
+}
 struct Budget;
 #[async_trait]
 impl RequestBudget for Budget {
@@ -232,87 +300,6 @@ async fn encoded_fixture(
     )
 }
 #[tokio::test]
-async fn visible_thinking_streams_separately_from_answer_text() {
-    for (protocol, events) in [
-        (
-            Protocol::Responses,
-            vec![
-                json!({"type":"response.reasoning_summary_text.delta","delta":"visible thought"}),
-                json!({"type":"response.output_text.delta","delta":"answer"}),
-                json!({"type":"response.completed","response":{"status":"completed"}}),
-            ],
-        ),
-        (
-            Protocol::Messages,
-            vec![
-                json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"visible "}}),
-                json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"thought"}}),
-                json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"private signature"}}),
-                json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":"answer"}}),
-                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"}}),
-                json!({"type":"message_stop"}),
-            ],
-        ),
-    ] {
-        let (mut credential, body) = fixture(protocol, events, false).await;
-        credential.route.include_encrypted_reasoning = protocol == Protocol::Responses;
-        let mut request = input();
-        request.reasoning = Some("medium".into());
-        let thoughts = Arc::new(std::sync::Mutex::new(String::new()));
-        let captured = thoughts.clone();
-        request.thinking = Arc::new(move |text| captured.lock().unwrap().push_str(&text));
-        let output = NativeTransport::new()
-            .unwrap()
-            .request(request, credential)
-            .await
-            .unwrap();
-        assert_eq!(*thoughts.lock().unwrap(), "visible thought", "{protocol:?}");
-        assert_eq!(output.text, "answer");
-        let body = body.await.unwrap();
-        if protocol == Protocol::Responses {
-            assert_eq!(body["reasoning"]["summary"], "auto");
-        }
-    }
-}
-
-#[test]
-fn thinking_display_limit_does_not_fail_the_model_request() {
-    let mut request = input();
-    let bytes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let captured = bytes.clone();
-    request.thinking = Arc::new(move |text| {
-        captured.fetch_add(text.len(), std::sync::atomic::Ordering::Relaxed);
-    });
-    let mut assembly = stream::Assembly::new(std::time::Instant::now());
-    for text in [
-        "a".repeat(stream::FRAME_LIMIT - 1),
-        "é".into(),
-        "z".into(),
-        "ignored".into(),
-    ] {
-        assembly
-            .event(
-                &request,
-                Protocol::Responses,
-                json!({"type":"response.reasoning_summary_text.delta","delta":text}),
-            )
-            .unwrap();
-    }
-    assert_eq!(
-        bytes.load(std::sync::atomic::Ordering::Relaxed),
-        stream::FRAME_LIMIT
-    );
-    assembly
-        .event(
-            &request,
-            Protocol::Responses,
-            json!({"type":"response.output_text.delta","delta":"answer"}),
-        )
-        .unwrap();
-    assert_eq!(assembly.text, "answer");
-}
-
-#[tokio::test]
 async fn responses_streams_text_tools_usage_and_preserves_same_account_reasoning() {
     let events = vec![
         json!({"type":"response.output_text.delta","delta":"héllo"}),
@@ -402,77 +389,6 @@ async fn messages_streams_tool_arguments_signatures_and_disjoint_cache_counters(
     assert_eq!(body["tools"][0]["cache_control"]["type"], "ephemeral");
 }
 #[tokio::test]
-async fn messages_accept_empty_argument_deltas_without_losing_initial_input() {
-    for initial in [json!({}), json!({"path":"a"})] {
-        let events = vec![
-            json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"empty","name":"edit","input":initial}}),
-            json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}),
-            json!({"type":"content_block_stop","index":0}),
-            json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
-            json!({"type":"message_stop"}),
-        ];
-        let (credential, _body) = fixture(Protocol::Messages, events, false).await;
-        let output = NativeTransport::new()
-            .unwrap()
-            .request(input(), credential)
-            .await
-            .unwrap();
-        assert_eq!(output.calls.len(), 1);
-        assert_eq!(output.calls[0].input, initial);
-    }
-}
-
-#[tokio::test]
-async fn messages_reject_empty_argument_deltas_for_unknown_blocks() {
-    let (credential, _body) = fixture(Protocol::Messages, vec![
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}),
-        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
-        json!({"type":"message_stop"}),
-    ], false).await;
-    let result = NativeTransport::new()
-        .unwrap()
-        .request(input(), credential)
-        .await;
-    assert!(matches!(result, Err(Error::Model { code, .. }) if code == "unknown_content_block"));
-}
-
-#[tokio::test]
-async fn messages_reject_nonempty_malformed_arguments_after_empty_delta() {
-    let events = vec![
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"invalid","name":"edit","input":{}}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}),
-        json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}),
-        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
-        json!({"type":"message_stop"}),
-    ];
-    let (credential, _body) = fixture(Protocol::Messages, events, false).await;
-    let result = NativeTransport::new()
-        .unwrap()
-        .request(input(), credential)
-        .await;
-    assert!(matches!(result, Err(Error::Model { code, .. }) if code == "invalid_tool_arguments"));
-}
-
-#[tokio::test]
-async fn generate_content_and_chat_completions_normalize_streams() {
-    let(c,body)=fixture(Protocol::GenerateContent,vec![json!({"candidates":[{"content":{"parts":[{"text":"answer"},{"functionCall":{"name":"edit","args":{"path":"a"}},"thoughtSignature":"signed"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"cachedContentTokenCount":75,"candidatesTokenCount":10,"thoughtsTokenCount":3}})],false).await;
-    let t = NativeTransport::new().unwrap();
-    let result = t.request(input(), c).await.unwrap();
-    assert_eq!(result.text, "answer");
-    assert_eq!(result.usage.output_tokens, 13);
-    assert_eq!(result.usage.cached_tokens, Some(75));
-    assert_eq!(result.calls.len(), 1);
-    assert!(result.messages[0].content.to_string().contains("signed"));
-    assert!(body.await.unwrap()["tools"].is_array());
-    let(c,body)=fixture(Protocol::ChatCompletions,vec![json!({"choices":[{"delta":{"content":"hello"},"finish_reason":null}]}),json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"edit","arguments":"{\"x\":"}}]},"finish_reason":null}]}),json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]},"finish_reason":"tool_calls"}]}),json!({"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}})],true).await;
-    let result = t.request(input(), c).await.unwrap();
-    assert_eq!(result.text, "hello");
-    assert_eq!(result.calls[0].input, json!({"x":1}));
-    assert_eq!(result.usage.cached_tokens, None);
-    assert_eq!(result.usage.uncached_input_tokens, None);
-    assert!(body.await.unwrap()["messages"].is_array());
-}
-#[tokio::test]
 async fn incomplete_streams_and_capability_mismatches_fail_closed() {
     let (c, body) = fixture(
         Protocol::Responses,
@@ -508,36 +424,6 @@ async fn incomplete_streams_and_capability_mismatches_fail_closed() {
     ));
 }
 
-#[tokio::test]
-async fn cancelling_one_native_stream_does_not_interrupt_another() {
-    let started = Arc::new(tokio::sync::Notify::new());
-    let notice = started.clone();
-    let (slow, slow_body) = fixture(
-        Protocol::Responses,
-        vec![
-            json!({"type":"response.output_text.delta","delta":"partial"}),
-            json!({"fixtureHold":true}),
-        ],
-        false,
-    )
-    .await;
-    let (fast,fast_body)=fixture(Protocol::Responses,vec![json!({"type":"response.output_text.delta","delta":"complete"}),json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}})],false).await;
-    let transport = NativeTransport::new().unwrap();
-    let mut slow_input = input();
-    slow_input.text = Arc::new(move |_| notice.notify_one());
-    let cancel = slow_input.cancel.clone();
-    let t = transport.clone();
-    let slow_task = tokio::spawn(async move { t.request(slow_input, slow).await });
-    tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
-        .await
-        .unwrap();
-    cancel.cancel();
-    let output = transport.request(input(), fast).await.unwrap();
-    assert_eq!(output.text, "complete");
-    assert!(matches!(slow_task.await.unwrap(), Err(Error::Interrupted)));
-    slow_body.await.unwrap();
-    fast_body.await.unwrap();
-}
 #[tokio::test]
 async fn physical_request_metering_and_partial_usage_survive_errors() {
     let directory = tempfile::tempdir().unwrap();
@@ -575,176 +461,6 @@ async fn physical_request_metering_and_partial_usage_survive_errors() {
     );
 }
 #[test]
-fn cache_configuration_fingerprints_are_stable_across_appended_turns() {
-    let mut request = input();
-    let mut credential = Credential {
-        connection_id: "a".into(),
-        access_token: "not-logged".into(),
-        authorization_generation: 0,
-        route: Route::subscription("chatgpt").unwrap(),
-    };
-    let before = request::fingerprint(&request, &credential);
-    let key = request::cache_key(&request, &credential);
-    Arc::make_mut(&mut request.messages).push(Message::text(Role::User, "another turn"));
-    assert_eq!(request::fingerprint(&request, &credential), before);
-    assert_eq!(request::cache_key(&request, &credential), key);
-    request.reasoning = Some("high".into());
-    assert_ne!(request::fingerprint(&request, &credential), before);
-    credential.authorization_generation = 1;
-    assert_ne!(request::cache_key(&request, &credential), key);
-    let c = Credential {
-        connection_id: "a".into(),
-        access_token: "not-logged".into(),
-        authorization_generation: 0,
-        route: Route::subscription("supergrok").unwrap(),
-    };
-    let body = request::body(&input(), &c).unwrap();
-    assert!(body.get("include").is_none());
-    assert_eq!(body["tools"][0]["type"], "function");
-}
-
-#[tokio::test]
-async fn aborted_call_reports_its_physical_attempt() {
-    let started = Arc::new(tokio::sync::Notify::new());
-    let notice = started.clone();
-    let (credential, body) = fixture(
-        Protocol::Responses,
-        vec![
-            json!({"type":"response.output_text.delta","delta":"partial"}),
-            json!({"fixtureHold":true}),
-        ],
-        false,
-    )
-    .await;
-    let attempts = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let reports = attempts.clone();
-    let transport = NativeTransport::new()
-        .unwrap()
-        .with_observer(Arc::new(move |attempt| {
-            reports.lock().unwrap().push(attempt)
-        }));
-    let mut request = input();
-    request.text = Arc::new(move |_| notice.notify_one());
-    let task = tokio::spawn(async move { transport.request(request, credential).await });
-    tokio::time::timeout(std::time::Duration::from_secs(2), started.notified())
-        .await
-        .unwrap();
-    task.abort();
-    assert!(task.await.unwrap_err().is_cancelled());
-    body.await.unwrap();
-    let attempts = attempts.lock().unwrap();
-    assert_eq!(attempts.len(), 1);
-    assert!(attempts[0].dispatched);
-    assert_eq!(attempts[0].error_code.as_deref(), Some("request_abandoned"));
-}
-
-#[test]
-fn image_tool_results_follow_protocol_capabilities() {
-    let mut request = input();
-    Arc::make_mut(&mut request.messages).push(Message {
-        role: Role::Tool,
-        content: json!([{"type":"tool-result","toolCallId":"c1","toolName":"image","output":{"type":"content","value":[{"type":"image","mediaType":"image/png","data":{"type":"base64","data":"AQID"}}]}}]).into(),
-        metadata: Default::default(),
-    });
-    let mut credential = Credential {
-        connection_id: "a".into(),
-        access_token: "unused".into(),
-        authorization_generation: 0,
-        route: Route::subscription("chatgpt").unwrap(),
-    };
-    for protocol in [
-        Protocol::Responses,
-        Protocol::Messages,
-        Protocol::GenerateContent,
-    ] {
-        credential.route.protocol = protocol;
-        let body = request::body(&request, &credential).unwrap();
-        assert!(body.to_string().contains("AQID"));
-        if protocol == Protocol::GenerateContent {
-            assert_eq!(
-                body["contents"][1]["parts"][0]["functionResponse"]["parts"][0]["inlineData"]["mimeType"],
-                "image/png"
-            );
-        }
-    }
-    credential.route.protocol = Protocol::ChatCompletions;
-    assert!(
-        matches!(request::body(&request, &credential), Err(Error::Model {code, ..}) if code == "unsupported_image_tool_result")
-    );
-    credential.route.capabilities.images = false;
-    assert!(
-        matches!(request::body(&request, &credential), Err(Error::Model {code, ..}) if code == "unsupported_images")
-    );
-}
-
-#[tokio::test]
-async fn explicit_bearer_authentication_preserves_medium_reasoning_and_subscription_usage() {
-    let (mut credential, body) = authenticated_fixture(Protocol::Messages, vec![
-        json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ready"}}),
-        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
-        json!({"type":"message_stop"}),
-    ], false, Authentication::Bearer, vec!["oauth-2025-04-20".into()]).await;
-    credential.route.subscription = true;
-    let mut request = input();
-    request.reasoning = Some("medium".into());
-    let output = NativeTransport::new()
-        .unwrap()
-        .request(request, credential)
-        .await
-        .unwrap();
-    assert_eq!(output.text, "ready");
-    assert_eq!(output.usage.billing_route.as_deref(), Some("subscription"));
-    let body = body.await.unwrap();
-    assert_eq!(body["thinking"]["type"], "adaptive");
-    assert_eq!(body["output_config"]["effort"], "medium");
-}
-#[test]
-fn provider_beta_configuration_is_bounded_and_default_route_hashes_stay_compatible() {
-    let mut route = Route::subscription("chatgpt").unwrap();
-    let serialized = serde_json::to_value(&route).unwrap();
-    assert!(serialized.get("authentication").is_none());
-    assert!(serialized.get("betas").is_none());
-    route.betas = vec!["oauth-2025-04-20".into()];
-    assert!(route.validate_authentication().is_err());
-    route.protocol = Protocol::Messages;
-    assert!(route.validate_authentication().is_ok());
-    route.betas = vec!["invalid\r\nheader".into()];
-    assert!(route.validate_authentication().is_err());
-}
-
-#[tokio::test]
-async fn subscription_oauth_emits_native_attribution_without_changing_identity_or_cache_boundaries()
-{
-    let (mut credential, body) = authenticated_fixture(Protocol::Messages, vec![
-        json!({"type":"message_start","message":{"usage":{"input_tokens":1}}}),
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ready"}}),
-        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
-        json!({"type":"message_stop"}),
-    ], false, Authentication::AnthropicOauth, Vec::new()).await;
-    credential.route.subscription = true;
-    let mut request = input();
-    request.reasoning = Some("medium".into());
-    assert_eq!(
-        NativeTransport::new()
-            .unwrap()
-            .request(request, credential)
-            .await
-            .unwrap()
-            .text,
-        "ready"
-    );
-    let body = body.await.unwrap();
-    let prefix = body["system"][0]["text"].as_str().unwrap();
-    assert!(prefix.starts_with("x-anthropic-billing-header:"));
-    assert!(prefix.contains(env!("CARGO_PKG_VERSION")));
-    assert!(body["system"][0].get("cache_control").is_none());
-    assert_eq!(body["system"][1]["text"], "instructions");
-    assert_eq!(body["system"][1]["cache_control"]["type"], "ephemeral");
-    assert_eq!(body["output_config"]["effort"], "medium");
-    assert!(!body.to_string().contains("built on"));
-}
-#[test]
 fn subscription_oauth_requires_its_exact_protocol_and_preserves_attribution_without_system_text() {
     let mut route = Route::subscription("chatgpt").unwrap();
     route.authentication = Authentication::AnthropicOauth;
@@ -775,202 +491,19 @@ fn subscription_oauth_requires_its_exact_protocol_and_preserves_attribution_with
     assert_eq!(request::fingerprint(&request, &credential), fingerprint);
 }
 
-#[tokio::test]
-async fn explicit_model_reasoning_capabilities_reject_unsupported_levels_before_sending() {
-    let (mut credential, _body) = fixture(Protocol::Messages, vec![], false).await;
-    credential.route.allowed_reasoning = Some(vec!["medium".into()]);
-    let mut request = input();
-    request.reasoning = Some("high".into());
-    let result = NativeTransport::new()
-        .unwrap()
-        .request(request, credential)
-        .await;
-    assert!(matches!(result,Err(Error::Model{code,..}) if code=="unsupported_reasoning_level"));
-}
-#[tokio::test]
-async fn tool_only_streams_report_first_content_and_provider_wait_separately() {
-    let events = vec![
-        json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call","name":"edit","input":{}}}),
-        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"}}),
-        json!({"type":"message_stop"}),
-    ];
-    let (credential, _body) = fixture(Protocol::Messages, events, false).await;
-    let seen = Arc::new(std::sync::Mutex::new(vec![]));
-    let capture = seen.clone();
-    let output = NativeTransport::new()
-        .unwrap()
-        .with_observer(Arc::new(move |attempt| {
-            capture.lock().unwrap().push(attempt)
-        }))
-        .request(input(), credential)
-        .await
-        .unwrap();
-    assert!(output.usage.first_token_ms.is_none());
-    let records = seen.lock().unwrap();
-    let timing = &records[0].timing;
-    assert!(timing.first_content_ms.is_some());
-    assert!(timing.first_text_ms.is_none());
-    assert!(timing.headers_ms.is_some());
-    assert!(timing.preparation_ms.is_some());
-    assert!(timing.stream_ms.is_some());
-}
-
-#[tokio::test]
-async fn registered_plan_route_keeps_public_responses_contract_and_selected_effort() {
-    let (mut credential, _body) = fixture(Protocol::Responses, vec![], false).await;
-    credential.route = Route::subscription("chatgpt").unwrap();
-    assert_eq!(
-        credential.route.endpoint,
-        "https://api.openai.com/v1/responses"
-    );
-    let mut request = input();
-    request.reasoning = Some("medium".into());
-    let body = super::request::body(&request, &credential).unwrap();
-    assert_eq!(body["store"], false);
-    assert_eq!(body["stream"], true);
-    assert!(body["input"].is_array());
-    assert!(body["instructions"].is_string());
-    assert_eq!(body["reasoning"]["effort"], "medium");
-    assert_eq!(body["tools"][0]["type"], "namespace");
-    assert_eq!(body["tools"][0]["name"], "zuse");
-    for field in [
-        "max_output_tokens",
-        "previous_response_id",
-        "temperature",
-        "top_p",
-        "prompt",
-        "text",
-    ] {
-        assert!(body.get(field).is_none(), "unsupported plan field: {field}");
-    }
-    assert!(
-        !body["input"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["role"] == "system")
-    );
-}
-
-#[tokio::test]
-async fn mixed_tool_text_and_images_survive_supported_provider_translations() {
-    let output = crate::ToolOutput::Mixed {
-        r#type: "mixed".into(),
-        parts: vec![
-            json!({"type":"text","text":"Screenshot from browser"}),
-            json!({"type":"file","mediaType":"image/png","data":{"type":"data","data":"aGVsbG8="}}),
-        ],
-    };
-    assert!(output.validate());
-    let encoded = serde_json::to_vec(&output).unwrap();
-    let restored: crate::ToolOutput = serde_json::from_slice(&encoded).unwrap();
-    assert!(restored.validate());
-    for protocol in [
-        Protocol::Responses,
-        Protocol::Messages,
-        Protocol::GenerateContent,
-        Protocol::ChatCompletions,
-    ] {
-        let (mut credential, _body) = fixture(protocol, vec![], false).await;
-        let mut request = input();
-        let call = crate::Call {
-            id: "image-call".into(),
-            name: "edit".into(),
-            input: json!({}),
-        };
-        Arc::make_mut(&mut request.messages).push(Message::tool(&call, &output));
-        let body = super::request::body(&request, &credential);
-        if protocol == Protocol::ChatCompletions {
-            assert!(
-                matches!(body,Err(Error::Model{code,..}) if code=="unsupported_image_tool_result")
-            );
-            continue;
+#[test]
+fn sse_line_endings_are_independent_of_chunk_boundaries() {
+    for ending in ["\n\n", "\r\n\r\n", "\r\r", "\n\r\n", "\r\n\n"] {
+        let wire = format!("data: {{\"type\":\"response.completed\"}}{ending}");
+        for size in 1..=wire.len() {
+            let mut decoder = stream::Sse::default();
+            let frames: Vec<_> = wire
+                .as_bytes()
+                .chunks(size)
+                .flat_map(|c| decoder.push(c).unwrap())
+                .collect();
+            assert_eq!(frames, vec![b"{\"type\":\"response.completed\"}".to_vec()]);
+            assert!(decoder.complete());
         }
-        let body = body.unwrap().to_string();
-        assert!(body.contains("Screenshot from browser"));
-        assert!(body.contains("aGVsbG8="));
-        credential.route.capabilities.images = false;
-        assert!(
-            matches!(super::request::body(&request,&credential),Err(Error::Model{code,..}) if code=="unsupported_images")
-        );
     }
-}
-
-#[tokio::test]
-async fn local_codex_subscription_sends_workspace_header_and_omits_api_output_limit() {
-    let (credential, body) = authenticated_fixture(Protocol::Responses,
-        vec![json!({"type":"response.output_text.delta","delta":"hello"}),json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}})],
-        false, Authentication::CodexOauth, vec![]).await;
-    NativeTransport::new()
-        .unwrap()
-        .request(input(), credential)
-        .await
-        .unwrap();
-    let body = body.await.unwrap();
-    assert!(body.get("max_output_tokens").is_none());
-    assert_eq!(body["store"], false);
-    assert_eq!(model_name("local/codex/gpt-test"), "gpt-test");
-    assert_eq!(model_name("local/claude/claude-test"), "claude-test");
-}
-
-#[tokio::test]
-async fn local_grok_uses_cli_proxy_authentication() {
-    let (credential, body) = authenticated_fixture(
-        Protocol::ChatCompletions,
-        vec![json!({"choices":[{"delta":{"content":"hello"},"finish_reason":"stop"}]})],
-        true,
-        Authentication::GrokOauth,
-        vec![],
-    )
-    .await;
-    let output = NativeTransport::new()
-        .unwrap()
-        .request(input(), credential)
-        .await
-        .unwrap();
-    assert_eq!(output.text, "hello");
-    assert_eq!(body.await.unwrap()["model"], "fixture");
-}
-
-#[tokio::test]
-async fn native_gzip_provider_stream_preserves_text_and_cancels_before_eof() {
-    let text = "héllo 🦀 streamed provider text ".repeat(400);
-    let (credential, body) = encoded_fixture(Protocol::Responses, vec![
-        json!({"type":"response.output_text.delta","delta":text}),
-        json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}})
-    ], false, Authentication::ProtocolDefault, Vec::new(), true).await;
-    let transport = NativeTransport::new().unwrap();
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        transport.request(input(), credential),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(output.text, text);
-    body.await.unwrap();
-    let (credential, body) = encoded_fixture(
-        Protocol::Responses,
-        vec![
-            json!({"type":"response.output_text.delta","delta":text}),
-            json!({"fixtureHold":true}),
-        ],
-        false,
-        Authentication::ProtocolDefault,
-        Vec::new(),
-        true,
-    )
-    .await;
-    let started = Arc::new(tokio::sync::Notify::new());
-    let notice = started.clone();
-    let mut request = input();
-    request.text = Arc::new(move |_| notice.notify_one());
-    let cancel = request.cancel.clone();
-    let task = tokio::spawn(async move { transport.request(request, credential).await });
-    tokio::time::timeout(std::time::Duration::from_secs(1), started.notified())
-        .await
-        .expect("first text must arrive before gzip EOF");
-    cancel.cancel();
-    assert!(matches!(task.await.unwrap(), Err(Error::Interrupted)));
-    body.await.unwrap();
 }

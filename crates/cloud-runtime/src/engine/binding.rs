@@ -17,6 +17,8 @@ pub struct TaskContext {
     generation: i64,
     disk: String,
     checkout: PathBuf,
+    catalog_update:
+        std::sync::Arc<std::sync::Mutex<Option<zuse_protocol::cloud_catalog::CatalogUpdate>>>,
 }
 impl TaskContext {
     pub fn new(
@@ -42,8 +44,51 @@ impl TaskContext {
             generation: boot.runtime_generation,
             disk,
             checkout: std::fs::canonicalize(checkout)?,
+            catalog_update: Default::default(),
         })
     }
+    pub(super) fn effective_boot(&self) -> CloudRuntimeBootstrap {
+        let mut boot = self.updates.borrow().clone();
+        if let Some(update) = self.catalog_update.lock().unwrap().as_ref()
+            && update.policy_revision >= snapshot(&boot).unwrap().policy_revision
+        {
+            boot.extra.insert(
+                "managedAgentCatalogs".into(),
+                serde_json::to_value(&update.catalogs).unwrap(),
+            );
+            boot.extra.insert(
+                "commandPolicyRevision".into(),
+                serde_json::json!(update.policy_revision),
+            );
+        }
+        boot
+    }
+    pub(super) fn update_catalog(
+        &self,
+        update: &zuse_protocol::cloud_catalog::CatalogUpdate,
+    ) -> Result<bool> {
+        let mut cached = self.catalog_update.lock().unwrap();
+        let boot = snapshot(&self.updates.borrow())?;
+        let previous = cached
+            .as_ref()
+            .filter(|c| c.policy_revision >= boot.policy_revision)
+            .unwrap_or(&boot);
+        if update.policy_revision < previous.policy_revision {
+            return Ok(false);
+        }
+        anyhow::ensure!(
+            update.extends(previous),
+            "cloud_model_catalog_update_invalid"
+        );
+        let changed = update.policy_revision > previous.policy_revision;
+        *cached = Some(update.clone());
+        Ok(changed)
+    }
+}
+fn snapshot(boot: &CloudRuntimeBootstrap) -> Result<zuse_protocol::cloud_catalog::CatalogUpdate> {
+    Ok(serde_json::from_value(serde_json::json!({"version":1,
+        "policyRevision":boot.extra.get("commandPolicyRevision").unwrap_or(&serde_json::json!(1)),
+        "catalogs":boot.extra.get("managedAgentCatalogs").unwrap_or(&serde_json::json!({}))}))?)
 }
 fn canonical_mode(boot: &CloudRuntimeBootstrap) -> bool {
     boot.extra.get("commandDeliveryMode") == Some(&serde_json::json!(wire::MODE))
@@ -103,7 +148,16 @@ impl EngineExecutor {
             .task_context
             .as_ref()
             .ok_or_else(|| reject("cloud_command_admission_update_required"))?;
-        let boot = context.updates.borrow().clone();
+        if let Some(update) = &binding.model_catalog {
+            require(
+                update.policy_revision == binding.policy_revision,
+                "cloud_model_catalog_update_invalid",
+            )?;
+            if context.update_catalog(update)? {
+                self.core.harness_models.invalidate_catalog();
+            }
+        }
+        let boot = context.effective_boot();
         require(
             canonical_mode(&boot)
                 && boot.workspace_id == context.workspace
@@ -114,9 +168,7 @@ impl EngineExecutor {
                     .as_ref()
                     .is_some_and(|s| s.storage_incarnation_id == context.disk)
                 && binding.version == wire::VERSION
-                && binding.policy_revision > 0
-                && boot.extra.get("commandPolicyRevision")
-                    == Some(&serde_json::json!(binding.policy_revision)),
+                && snapshot(&boot)?.accepts_revision(binding.policy_revision),
             "cloud_command_policy_or_runtime_fenced",
         )?;
         require(
@@ -177,11 +229,7 @@ impl EngineExecutor {
         // Files uploaded straight to this computer for this message: each
         // must be one of its own uploads. Together with files bound by the
         // server they stay within the per-message limit.
-        require(
-            request.attachments.len() + binding.attachments.len()
-                <= zuse_protocol::cloud_assets::MAX_ASSETS,
-            "cloud_command_assets_too_many",
-        )?;
+        message_files_fit(request.attachments.len(), &binding.attachments)?;
         let mut uploads = Vec::with_capacity(request.attachments.len());
         if !request.attachments.is_empty() {
             let dir = std::fs::canonicalize(self.core.uploads.dir())
@@ -196,14 +244,6 @@ impl EngineExecutor {
                 uploads.push(file.to_string_lossy().into_owned());
             }
         }
-        require(
-            binding
-                .attachments
-                .iter()
-                .try_fold(0usize, |sum, a| sum.checked_add(a.size_bytes))
-                .is_some_and(|total| total <= zuse_protocol::cloud_assets::MAX_BYTES),
-            "cloud_command_assets_too_large",
-        )?;
         Ok(Some(Checked {
             boot,
             cwd,
@@ -263,9 +303,16 @@ impl EngineExecutor {
         }
         self.conversation(&payload.session_id)?;
         let mut paths = run.uploads;
-        for asset in &binding.attachments {
-            let (verified, bytes) = context.authority.asset(&boot, asset).await?;
-            paths.push(self.core.uploads.import_cloud_asset(&verified, &bytes)?);
+        // Every file at once: each fetch mostly waits on object storage.
+        let fetched = futures::future::try_join_all(
+            binding
+                .attachments
+                .iter()
+                .map(|asset| context.authority.asset(&boot, asset)),
+        )
+        .await?;
+        for (verified, bytes) in &fetched {
+            paths.push(self.core.uploads.import_cloud_asset(verified, bytes)?);
         }
         request.prompt =
             zuse_protocol::message_attachments::with_attachments(&request.prompt, &paths);
@@ -292,4 +339,20 @@ mod tests {
             assert!(relative(path));
         }
     }
+}
+/// A run's files stay within one message's limits: `uploads` sent straight
+/// to this computer plus the server-held `held`, at most
+/// [`zuse_protocol::cloud_assets::MAX_ASSETS`] files, and the held ones at
+/// most [`zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES`] together.
+fn message_files_fit(uploads: usize, held: &[zuse_protocol::cloud_assets::Asset]) -> Result<()> {
+    require(
+        uploads + held.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
+        "cloud_command_assets_too_many",
+    )?;
+    require(
+        held.iter()
+            .try_fold(0usize, |sum, a| sum.checked_add(a.size_bytes))
+            .is_some_and(|total| total <= zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES),
+        "cloud_command_assets_too_large",
+    )
 }

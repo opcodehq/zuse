@@ -1,0 +1,549 @@
+//! Zuse-managed inference. The upstream key never reaches a client or a log.
+mod catalog;
+mod ledger;
+mod lifecycle;
+pub(crate) mod relay;
+mod stream;
+#[cfg(test)]
+pub(crate) mod tests;
+use crate::runtime::workload_secrets::InferenceGrant;
+use crate::{error::ApiError, routes::AppState, store::Store};
+use axum::{
+    Json,
+    body::Body,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+pub use catalog::Model;
+use futures::StreamExt;
+use ledger::{Admission, Ledger, VerifiedUsage};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::sync::{Semaphore, mpsc};
+use zeroize::Zeroizing;
+pub const MIGRATION: &str = include_str!("../../migrations/0095_managed_inference.sql");
+pub const BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+struct AdmittedRequest {
+    owner: String,
+    id: String,
+    model: Model,
+}
+
+pub struct Inference {
+    key: Zeroizing<String>,
+    models: Vec<Model>,
+    accounts: Option<std::collections::BTreeSet<String>>,
+    endpoint: String,
+    http: reqwest::Client,
+    slots: Arc<Semaphore>,
+}
+impl Inference {
+    /// No config files or credentials are written. Missing key disables the feature.
+    pub fn from_env() -> anyhow::Result<Option<Self>> {
+        let Some(key) = std::env::var("EXPLABS_API_KEY")
+            .ok()
+            .filter(|k| !k.is_empty())
+        else {
+            return Ok(None);
+        };
+        let raw = std::env::var("ZUSE_INFERENCE_MODELS").map_err(|_| {
+            anyhow::anyhow!("ZUSE_INFERENCE_MODELS is required when inference is enabled")
+        })?;
+        let models: Vec<Model> = serde_json::from_str(&raw)
+            .map_err(|_| anyhow::anyhow!("Invalid ZUSE_INFERENCE_MODELS"))?;
+        let accounts = match std::env::var("ZUSE_INFERENCE_ACCOUNTS") {
+            Ok(value) => Some(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|owner| !owner.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => return Err(error.into()),
+        };
+        Self::new(key, models, accounts).map(Some)
+    }
+    pub(crate) fn new(
+        key: String,
+        models: Vec<Model>,
+        accounts: Option<std::collections::BTreeSet<String>>,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !key.is_empty() && !models.is_empty() && models.len() <= 512,
+            "Invalid inference settings"
+        );
+        let mut ids = std::collections::HashSet::new();
+        for model in &models {
+            model.validate()?;
+            anyhow::ensure!(ids.insert(&model.id), "Duplicate inference model");
+        }
+        Ok(Self {
+            key: Zeroizing::new(key),
+            models,
+            accounts,
+            endpoint: "https://api.experientiallabs.ai/v1/responses".into(),
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(10))
+                .read_timeout(lifecycle::READ_IDLE)
+                .build()?,
+            slots: Arc::new(Semaphore::new(32)),
+        })
+    }
+    pub(crate) fn authorize(&self, owner: &str) -> Result<(), ApiError> {
+        if self
+            .accounts
+            .as_ref()
+            .is_none_or(|accounts| accounts.contains(owner))
+        {
+            Ok(())
+        } else {
+            Err(ApiError::forbidden("managed_inference_not_enabled"))
+        }
+    }
+    pub(crate) async fn launch_catalog(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        owner: &str,
+    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
+        if self.authorize(owner).is_err()
+            || !paid_subscription(connection, owner, chrono::Utc::now().timestamp_millis()).await?
+        {
+            return Ok(None);
+        }
+        let allowed = workspace_allowed_models(connection, owner).await?;
+        let models: Vec<_> = self
+            .models
+            .iter()
+            .filter(|model| managed_model_allowed(&allowed, &model.id))
+            .map(Model::launch_model)
+            .collect();
+        Ok(
+            (!models.is_empty()).then_some(zuse_protocol::cloud_catalog::CloudAgentModels {
+                id: zuse_protocol::HarnessId::Zuse,
+                name: "Zuse".into(),
+                default_model: String::new(),
+                models,
+            }),
+        )
+    }
+    async fn execute(
+        self: Arc<Self>,
+        ledger: Arc<dyn Ledger>,
+        owner: String,
+        id: String,
+        chat: String,
+        body: Value,
+        workload: Option<&InferenceGrant>,
+    ) -> Result<Response, ApiError> {
+        self.authorize(&owner)?;
+        let permit = self.slots.clone().try_acquire_owned().map_err(|_| {
+            ApiError::new(StatusCode::TOO_MANY_REQUESTS, "inference_capacity_exceeded")
+        })?;
+        let (body, model, estimate) = catalog::prepare(body, &self.models)?;
+        let bytes = serde_json::to_vec(&body)
+            .map_err(|_| ApiError::bad_request("invalid_inference_request"))?;
+        ledger
+            .admit(Admission {
+                owner: &owner,
+                id: &id,
+                chat: &chat,
+                model: &model,
+                estimate,
+                workload,
+            })
+            .await?;
+        let (sender, receiver) = mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
+        let response_id = id.clone();
+        let request = AdmittedRequest { owner, id, model };
+        // Own dispatch after durable admission even if the caller disconnects. A bounded
+        // deadline completes accounting without depending on the response consumer.
+        let forwarding_failed = Arc::new(AtomicBool::new(false));
+        let failed = forwarding_failed.clone();
+        tokio::spawn(async move {
+            let result = tokio::time::timeout(
+                lifecycle::STREAM_DEADLINE,
+                self.run(ledger.clone(), &request, bytes, &sender, &failed),
+            )
+            .await
+            .unwrap_or_else(|_| Err(ApiError::unavailable("inference_stream_deadline")));
+            if let Err(error) = &result {
+                tracing::warn!(
+                    code = error.code,
+                    "Managed inference requires reconciliation"
+                );
+                let event = format!(
+                    "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"code\":\"{}\"}}}}\n\n",
+                    error.code
+                );
+                if sender.try_send(Ok(event.into())).is_err() && !sender.is_closed() {
+                    failed.store(true, Ordering::Release);
+                }
+            }
+            // A terminal event closes the client stream before any billing wait.
+            drop(sender);
+            drop(permit);
+            let cleanup = async {
+                match result {
+                    Ok(Some(usage)) => {
+                        if ledger
+                            .complete(&request.owner, &request.id, usage)
+                            .await
+                            .is_ok()
+                        {
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = ledger.reconcile(&request.owner, &request.id).await;
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(10), cleanup).await;
+        });
+        let stream = futures::stream::unfold((receiver, false), move |(mut receiver, reported)| {
+            let failed = forwarding_failed.clone();
+            async move {
+                match receiver.recv().await {
+                    Some(value) => Some((value, (receiver, reported))),
+                    None if !reported && failed.load(Ordering::Acquire) => Some((
+                        Err(std::io::Error::other("inference_forwarding_interrupted")),
+                        (receiver, true),
+                    )),
+                    None => None,
+                }
+            }
+        });
+        Ok((
+            [
+                ("content-type", "text/event-stream"),
+                ("cache-control", "no-store"),
+                ("x-accel-buffering", "no"),
+                ("x-zuse-request-id", response_id.as_str()),
+            ],
+            Body::from_stream(stream),
+        )
+            .into_response())
+    }
+    async fn run(
+        &self,
+        ledger: Arc<dyn Ledger>,
+        request: &AdmittedRequest,
+        body: Vec<u8>,
+        sender: &mpsc::Sender<Result<axum::body::Bytes, std::io::Error>>,
+        forwarding_failed: &AtomicBool,
+    ) -> Result<Option<VerifiedUsage>, ApiError> {
+        let AdmittedRequest { owner, id, model } = request;
+        let response = self
+            .http
+            .post(&self.endpoint)
+            .bearer_auth(self.key.as_str())
+            .header("content-type", "application/json")
+            .header("accept", "text/event-stream")
+            .header("x-client-request-id", id.as_str())
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| ApiError::unavailable("inference_upstream_unreachable"))?;
+        if let Some(upstream) = response
+            .headers()
+            .get("x-request-id")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| s.len() <= 256)
+        {
+            ledger.upstream_id(owner, id, upstream).await?;
+        }
+        if !response.status().is_success() {
+            // Only explicit request/auth rejection proves no generation was admitted.
+            if matches!(
+                response.status().as_u16(),
+                400 | 401 | 403 | 404 | 422 | 429
+            ) {
+                ledger.release(owner, id).await?;
+                let _ = sender.try_send(Ok("event: error\ndata: {\"type\":\"error\",\"error\":{\"code\":\"inference_upstream_rejected\"}}\n\n".into()));
+                return Ok(None);
+            }
+            return Err(ApiError::unavailable("inference_upstream_failed"));
+        }
+        if !response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.starts_with("text/event-stream"))
+        {
+            return Err(ApiError::unavailable("invalid_inference_content_type"));
+        }
+        ledger.streaming(owner, id).await?;
+        let mut stream = response.bytes_stream();
+        let mut accounting = stream::Accounting::default();
+        let mut forwarding = true;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| ApiError::unavailable("inference_stream_interrupted"))?;
+            let end = accounting.push(&chunk)?;
+            let chunk = chunk.slice(..end);
+            // Continue reading usage after disconnect or backpressure. Never leave the
+            // upstream stream waiting on an absent UI consumer.
+            if forwarding {
+                match tokio::time::timeout(Duration::from_secs(1), sender.send(Ok(chunk))).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => forwarding = false,
+                    Err(_) => {
+                        forwarding = false;
+                        forwarding_failed.store(true, Ordering::Release);
+                    }
+                }
+            }
+            if accounting.terminal {
+                break;
+            }
+        }
+        if !accounting.terminal {
+            return Err(ApiError::unavailable("inference_stream_interrupted"));
+        }
+        // Return verified usage to settlement after the client stream closes.
+        Ok(accounting.usage.and_then(|(input_tokens, output_tokens)| {
+            model
+                .cost(input_tokens, output_tokens)
+                .ok()
+                .map(|charge_micros| VerifiedUsage {
+                    input_tokens,
+                    output_tokens,
+                    charge_micros,
+                })
+        }))
+    }
+}
+
+/// The native billing projection distinguishes a paid service period from a
+/// trial even when they refer to the same checkout offer and subscription.
+pub(crate) async fn paid_subscription(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    use zuse_protocol::cloud_billing::plans::{CLOUD_OFFERS, PlanId};
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM api_entitlements e
+           JOIN api_cloud_billing_periods p
+             ON p.account_id=e.account_id AND p.provider_subscription_id=e.provider_subscription_id
+            AND p.billing_provider=e.provider
+           WHERE e.account_id=$1 AND e.kind='cloud-workspace' AND e.offer_id=ANY($2)
+             AND e.status IN ('active','ended') AND e.period_start<=$3 AND e.paid_through>$3
+             AND p.plan_id=ANY($4) AND p.period_start<=$3 AND p.period_end>$3
+        )",
+    )
+    .bind(owner)
+    .bind(&CLOUD_OFFERS[..])
+    .bind(now)
+    .bind([PlanId::Cloud.as_str(), PlanId::CloudMax.as_str()])
+    .fetch_one(connection)
+    .await?)
+}
+
+pub(crate) async fn require_paid_subscription(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    if paid_subscription(connection, owner, now).await? {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "managed_inference_subscription_required",
+        ))
+    }
+}
+
+async fn workspace_allowed_models(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+) -> Result<Vec<String>, ApiError> {
+    let Some(org) = owner.strip_prefix("organization:") else {
+        return Ok(vec![]);
+    };
+    let policy = crate::routes::workspace_model_controls::policy_in(connection, org).await?;
+    Ok(serde_json::from_value(policy["allowedModels"].clone()).unwrap_or_default())
+}
+fn managed_model_allowed(allowed: &[String], model: &str) -> bool {
+    allowed.is_empty()
+        || allowed
+            .iter()
+            .any(|id| id == model || id.strip_prefix("managed/") == Some(model))
+}
+async fn principal(
+    runtime: Option<&crate::runtime::RuntimeControl>,
+    headers: &HeaderMap,
+    computer: Option<&str>,
+) -> Result<InferenceGrant, ApiError> {
+    let workload = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, token)| {
+            scheme.eq_ignore_ascii_case("bearer")
+                && token.starts_with(crate::tickets::INFERENCE_GRANT_PREFIX)
+        });
+    let Some((_, token)) = workload else {
+        return Err(ApiError::unauthorized(
+            "managed_inference_cloud_computer_required",
+        ));
+    };
+    if headers.get_all("authorization").iter().count() != 1
+        || headers.get_all("x-zuse-workspace").iter().count() > 1
+    {
+        return Err(ApiError::bad_request("invalid_inference_header"));
+    }
+    let runtime =
+        runtime.ok_or_else(|| ApiError::unauthorized("inference_workload_grant_rejected"))?;
+    let computer = computer.ok_or_else(|| ApiError::forbidden("inference_gateway_required"))?;
+    let grant = runtime.inference_grant_access(token).await?;
+    if grant.computer != computer {
+        return Err(ApiError::forbidden("inference_gateway_computer_mismatch"));
+    }
+    if headers.contains_key("x-zuse-workspace")
+        && headers
+            .get("x-zuse-workspace")
+            .and_then(|scope| scope.to_str().ok())
+            != Some(grant.owner.as_str())
+    {
+        return Err(ApiError::forbidden("inference_workload_scope_mismatch"));
+    }
+    Ok(grant)
+}
+pub async fn models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    models_relay(state.store, state.runtime.as_deref(), headers, None).await
+}
+pub(crate) async fn models_relay(
+    store: Store,
+    runtime: Option<&crate::runtime::RuntimeControl>,
+    headers: HeaderMap,
+    computer: Option<&str>,
+) -> Result<Json<Value>, ApiError> {
+    let grant = principal(runtime, &headers, computer).await?;
+    let owner = grant.owner;
+    let Some(inference) = &store.inference else {
+        return Ok(Json(json!({"data":[]})));
+    };
+    inference.authorize(&owner)?;
+    let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
+    let models: Vec<_> = inference
+        .models
+        .iter()
+        .filter(|model| managed_model_allowed(&allowed, &model.id))
+        .collect();
+    Ok(Json(json!({"data": models, "object":"list"})))
+}
+pub async fn responses(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    responses_relay(state.store, state.runtime.as_deref(), headers, body, None).await
+}
+pub(crate) async fn responses_relay(
+    store: Store,
+    runtime: Option<&crate::runtime::RuntimeControl>,
+    headers: HeaderMap,
+    body: Value,
+    computer: Option<&str>,
+) -> Result<Response, ApiError> {
+    let grant = principal(runtime, &headers, computer).await?;
+    let owner = grant.owner.clone();
+    let inference = store
+        .inference
+        .clone()
+        .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?;
+    let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
+    if let Some(model) = body["model"].as_str() {
+        if !managed_model_allowed(&allowed, model) {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "workspace_model_not_allowed",
+            ));
+        }
+    }
+    let id =
+        header(&headers, "x-zuse-request-id")?.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let chat = header(&headers, "x-zuse-chat-id")?.unwrap_or_else(|| id.clone());
+    inference
+        .execute(
+            Arc::new(ledger::Database(store)),
+            owner,
+            id,
+            chat,
+            body,
+            Some(&grant),
+        )
+        .await
+}
+/// A workspace-scoped alias checks that the grant belongs to the named workspace.
+pub async fn workspace_models(
+    State(state): State<AppState>,
+    Path(organization): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    models(
+        State(state),
+        crate::routes::workspace_scoped(headers, &organization)?,
+    )
+    .await
+}
+/// A workspace-scoped alias checks that the grant belongs to the named workspace.
+pub async fn workspace_responses(
+    State(state): State<AppState>,
+    Path(organization): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    responses(
+        State(state),
+        crate::routes::workspace_scoped(headers, &organization)?,
+        Json(body),
+    )
+    .await
+}
+fn header(headers: &HeaderMap, name: &str) -> Result<Option<String>, ApiError> {
+    if headers.get_all(name).iter().count() > 1 {
+        return Err(ApiError::bad_request("invalid_inference_header"));
+    }
+    headers
+        .get(name)
+        .map(|v| {
+            v.to_str()
+                .ok()
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 256
+                        && s.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.')
+                        })
+                })
+                .map(str::to_owned)
+                .ok_or_else(|| ApiError::bad_request("invalid_inference_header"))
+        })
+        .transpose()
+}
+impl Store {
+    pub(super) fn inference_pool(&self) -> &sqlx::PgPool {
+        self.inference_writer.as_ref().unwrap_or(&self.pool)
+    }
+    pub fn with_inference(mut self, inference: Inference, writer: sqlx::PgPool) -> Self {
+        self.inference_writer = Some(writer);
+        self.inference = Some(Arc::new(inference));
+        self
+    }
+}

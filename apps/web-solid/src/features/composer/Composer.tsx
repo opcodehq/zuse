@@ -1,3 +1,4 @@
+import { discardDraft } from "./drafts";
 import { ComputerRequests } from "./ComputerRequests";
 // The chat composer: landing heading, context and queue trays, the editor card and its toolbar.
 import { rpc } from "@/core/connection";
@@ -9,19 +10,21 @@ import { openShortcuts } from "@/features/extras/overlay";
 import { Icon } from "@/ui/Icon";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
 import { catalog, draftSpace, resolve, selectedChat, setCatalog, spaceName } from "./catalog";
-import { readableDraft } from "./completion";
+import { canonicalText, readableDraft } from "./completion";
 import "./composer.css";
 import { AccessPicker, AddMenu, ContextRing, PlanChip, PluginsButton, SendKey, type SendMode } from "./Controls";
-import { composer, draftFor, focusComposer, setDraft } from "./drafts";
+import { composer, draftFor, focusComposer, setDraft, snapshotDraft, clearDraft } from "./drafts";
 import { Editor, type EditorApi } from "./Editor";
 import { composerFlash, ComposerList, composerList, listKeyDown, mac, searchHistory, showFlash, StashButton, stashDraft, stashKeys } from "./Lists";
 import { cycleReasoning, ModelPill, openModelPicker, toggleFastMode } from "./ModelPicker";
 import { cancelQueueEdit, commitQueueEdit, queueEdit } from "./queueEdit";
 import { draftKey, hasContent, interrupt, runLive, runWorkspaceCommand, sendBlocked, stageFiles, submit } from "./send";
+import { toast } from "@/ui/primitives";
 import { ContextRow } from "./Targets";
+import { installTypeToFocus } from "./typeToFocus";
+import { CloudAccess, CloudModel, cloudProject, cloudProjectName, cloudSendBlocked, cloudTarget, CloudTray, sendCloud } from "./cloud";
 import { activateFirstQueued, TrayPill, TrayRows } from "./Tray";
 
-const NARROW = 440;
 const ATTACHMENT_TRAILER = /\n\nAttached images \(local files[^\n]*\):\n[\s\S]*$/;
 
 /** Text of each prompt this chat has sent, oldest first, for Up/Down recall. */
@@ -54,7 +57,8 @@ const startWithoutProject = () => {
 
 function Landing() {
   const space = () => draftSpace();
-  const onboarding = () => state.workspaceSynced && Object.keys(state.spaces).length === 0 && !catalog.draft.noProject;
+  const onboarding = () => !cloudTarget() && state.workspaceSynced && Object.keys(state.spaces).length === 0 && !catalog.draft.noProject;
+  const name = () => (cloudTarget() ? (cloudProject() ? cloudProjectName(cloudProject()!) : null) : space() ? spaceName(space()!) : null);
   return (
     <div class="cmp-landing">
       <Show
@@ -69,8 +73,8 @@ function Landing() {
           </div>
         }
       >
-        <h1 class="cmp-heading">{space() ? `What should we build in ${spaceName(space()!)}?` : "What should we build today?"}</h1>
-        <Show when={space()}>
+        <h1 class="cmp-heading">{name() ? `What should we build in ${name()}?` : "What should we build today?"}</h1>
+        <Show when={space() && !cloudTarget()}>
           <button type="button" class="cmp-link" onClick={startWithoutProject}>Start without a project</button>
         </Show>
       </Show>
@@ -81,10 +85,13 @@ function Landing() {
 function Live() {
   let editor: EditorApi | undefined;
   let fileInput: HTMLInputElement | undefined;
-  let card: HTMLDivElement | undefined;
-  const [narrow, setNarrow] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   const key = () => draftKey();
+  // A cloud launch sends only text, so a staged file would be dropped without notice.
+  const stage = (files: File[]) => {
+    if (cloudTarget()) toast("Cloud chats can't take attachments yet.");
+    else stageFiles(files, key());
+  };
   const r = createMemo(resolve);
   const live = () => runLive();
   const editing = () => !!queueEdit() && queueEdit()!.chatId === view.selectedChatId;
@@ -100,6 +107,10 @@ function Live() {
     if (composerList()) return;
     if (editing()) return void commitQueueEdit();
     recall = null;
+    if (cloudTarget()) {
+      if (sendCloud(canonicalText(snapshotDraft(key())))) clearDraft(key());
+      return;
+    }
     void submit({ steer, openModelPicker });
   };
 
@@ -150,7 +161,7 @@ function Live() {
         if (again) {
           lastEscape = 0;
           recall = null;
-          setDraft(key(), { text: "", mentions: [], skills: [] });
+          discardDraft(key());
         } else {
           lastEscape = now;
           showFlash("escape");
@@ -179,7 +190,7 @@ function Live() {
       event.preventDefault();
       if (index >= prompts.length) {
         recall = null;
-        setDraft(key(), { text: "", mentions: [], skills: [] });
+        discardDraft(key());
         return true;
       }
       const draft = readableDraft(prompts[index]!);
@@ -204,11 +215,7 @@ function Live() {
       registerShortcut({ keys: "alt+o", label: "Toggle fast mode", inInputs: true, run: toggleFastMode }),
     ];
     cleanups.push(() => disposers.forEach((dispose) => dispose()));
-    if (card) {
-      const observer = new ResizeObserver(([entry]) => setNarrow((entry?.contentRect.width ?? NARROW) < NARROW));
-      observer.observe(card);
-      cleanups.push(() => observer.disconnect());
-    }
+    cleanups.push(installTypeToFocus(stage));
 
     return () => cleanups.forEach(cleanup => cleanup());
   });
@@ -239,7 +246,7 @@ function Live() {
       dragDepth = 0;
       setDragging(false);
       const files = Array.from(event.dataTransfer?.files ?? []);
-      if (files.length) stageFiles(files, key());
+      if (files.length) stage(files);
       editor?.focus();
     },
   };
@@ -260,12 +267,13 @@ function Live() {
           fallback={
             <div class="cmp-context">
               <div class="cmp-tray-rows">
-                <Show when={r().noAgents}>
+                <Show when={cloudTarget()}><CloudTray /></Show>
+                <Show when={!cloudTarget() && r().noAgents}>
                   <TrayPill tone="warning" icon="terminal" title="No agents available" subtitle="Enable an installed agent in Settings → Providers, or install an agent CLI.">
                     <button type="button" class="cmp-text-action" onClick={() => navigate({ kind: "settings", section: "providers" })}>Settings</button>
                   </TrayPill>
                 </Show>
-                <TrayRows />
+                <Show when={!cloudTarget()}><TrayRows /></Show>
               </div>
               <ContextRow />
             </div>
@@ -287,7 +295,6 @@ function Live() {
             </div>
           </Show>
           <div
-            ref={card}
             class="cmp-card"
             data-drop={(dragging()) ? "true" : "false"}
             data-drop-label="Drop files to attach"
@@ -306,26 +313,28 @@ function Live() {
               onSubmit={(steer) => send(steer)}
               onModifiedSubmit={modifiedSubmit}
               onKeyDown={onKeyDown}
-              onPasteFiles={(files) => stageFiles(files, key())}
+              onPasteFiles={stage}
               onWorkspaceCommand={(row) => runWorkspaceCommand(row.command, openModelPicker)}
               ref={(api) => (editor = api)}
             />
             <div class="cmp-toolbar">
               <div class="cmp-toolbar-lead">
-                <AddMenu onAttach={() => fileInput?.click()} />
-                <AccessPicker narrow={narrow()} />
-                <PlanChip narrow={narrow()} />
-                <PluginsButton />
+                <Show when={!cloudTarget()} fallback={<CloudAccess />}>
+                  <AddMenu onAttach={() => fileInput?.click()} />
+                  <AccessPicker />
+                  <PlanChip />
+                  <PluginsButton />
+                </Show>
               </div>
               <div class="cmp-toolbar-trail">
                 <StashButton draftKey={key()} />
-                <ModelPill />
+                <Show when={!cloudTarget()} fallback={<CloudModel />}><ModelPill /></Show>
               </div>
               <div class="cmp-toolbar-end">
-                <ContextRing />
+                <Show when={!cloudTarget()}><ContextRing /></Show>
                 <SendKey
                   mode={mode()}
-                  blocked={blocked()}
+                  blocked={cloudTarget() ? cloudSendBlocked() : blocked()}
                   empty={!editing() && !hasContent()}
                   stopping={!!view.selectedChatId && !!composer.interrupting[view.selectedChatId]}
                   label={sendLabel()}
@@ -347,7 +356,7 @@ function Live() {
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
-            if (files.length) stageFiles(files, key());
+            if (files.length) stage(files);
             editor?.focus();
           }}
         />

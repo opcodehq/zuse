@@ -4,11 +4,12 @@ use zuse_model::{TranscriptBaseline, TranscriptFrame, cloud::Head};
 
 /// Capability failures are stable across RPC transports. Keep the original
 /// fixed 401/403 display errors compatible with controllers predating typed errors.
+/// The server refused this chat (403) or no longer has it. An unverified
+/// session (401) is not a refusal: the token is refreshed, and a real
+/// sign-out shows in the account status.
 pub(super) fn access_revoked(error: &zuse_rpc::RpcError) -> bool {
     matches!(error, zuse_rpc::RpcError::Capability(code) if code == "workspace_access_denied" || code == "workspace_not_found")
-        || matches!(error, zuse_rpc::RpcError::Failed(message) if matches!(message.as_str(),
-            "You do not have access to this workspace."
-                | "Cloud could not verify your session. Reconnect in Settings → General."))
+        || matches!(error, zuse_rpc::RpcError::Failed(message) if message == "You do not have access to this workspace.")
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -188,7 +189,7 @@ impl CloudConversation {
         // transcript arrives the saved copy is all there is to show.
         let live = self.live_transcript_replayed(cx);
         let painted = !self.state.read(cx).transcript.is_empty();
-        if self.access_revoked || self.history.fresh_received || live || painted {
+        if self.availability.revoked() || self.history.fresh_received || live || painted {
             tracing::info!(workspace = %self.target.workspace,
                 ms = self.opened_at.elapsed().as_millis() as u64,
                 fresh = self.history.fresh_received, live, painted,
@@ -212,7 +213,7 @@ impl CloudConversation {
                 }
                 this.history.provisional_read = None;
                 this.history.provisional_request = None;
-                if this.access_revoked
+                if this.availability.revoked()
                     || this.history.fresh_received
                     || this.live_transcript_replayed(cx)
                     || !this.state.read(cx).transcript.is_empty()
@@ -277,8 +278,7 @@ impl CloudConversation {
         state.engine().is_some() && state.transcript_replayed
     }
     pub(super) fn load_older(&mut self, cx: &mut Context<Self>) {
-        if !self.authorized
-            || self.access_revoked
+        if !self.availability.owner()
             || self.state.read(cx).engine().is_some()
             || self.history.retains_complete_live()
             || self.history.older_read.is_some()
@@ -301,7 +301,7 @@ impl CloudConversation {
         self.history.older_read = Some(cx.spawn(async move |this,cx| {
             let result = target.controller.client().call_scoped(methods::CLOUD_HISTORY, params).await;
             let _ = this.update(cx,|this,cx| {
-                if !this.authorized || this.access_revoked
+                if !this.availability.owner()
                     || this.target.subject != target.subject
                     || this.target.organization != target.organization
                     || this.target.workspace != target.workspace
@@ -332,9 +332,15 @@ impl CloudConversation {
         cx.notify();
     }
     pub(super) fn project_saved_history(&mut self, head: &Head, cx: &mut Context<Self>) {
-        if self.state.read(cx).engine().is_some() {
+        // Only a flowing live transcript outranks saved history. An attached
+        // connection that is reconnecting (after a sleep, a lost network)
+        // delivers nothing, and holding saved history back left finished
+        // steps showing as running for as long as it stayed down. When it
+        // returns, its opening frame replaces these rows again.
+        if self.live_connected(cx) {
             return;
         }
+        let admissions = self.composer.read(cx).cloud_admissions().clone();
         self.state.update(cx, |state, cx| {
             state.chats = head.conversations.clone();
             if !state.chats.iter().any(|chat| chat.id == head.chat.id) {
@@ -353,45 +359,12 @@ impl CloudConversation {
             // New durable admissions still get a scoped echo.
             let rows = crate::cloud_history::CloudHistory::admission_rows(
                 head,
-                self.admissions.as_array().map(Vec::as_slice).unwrap_or(&[]),
+                admissions.as_array().map(Vec::as_slice).unwrap_or(&[]),
                 state.transcript.clone(),
             );
             state.apply_transcript(rows);
             cx.notify();
         });
-    }
-    pub(super) fn render_older_history(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.authorized
-            || self.access_revoked
-            || self.state.read(cx).engine().is_some()
-            || self.history.retains_complete_live()
-            || self.history.head.as_ref()?.older_message_sequence.is_none()
-        {
-            return None;
-        }
-        let loading = self.history.older_read.is_some();
-        let enabled = !loading && self.history_read.is_none();
-        let theme = Theme::of(cx).clone();
-        Some(
-            popover::btn_ghost(
-                &theme,
-                if loading {
-                    "Loading earlier messages…"
-                } else {
-                    "Load earlier messages"
-                },
-                "native-cloud-history-older",
-            )
-            .id("native-cloud-history-older")
-            .debug_selector(|| "native-cloud-history-older".into())
-            .opacity(if enabled { 1. } else { 0.5 })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if enabled {
-                    this.load_older(cx);
-                }
-            }))
-            .into_any_element(),
-        )
     }
 }
 
@@ -446,6 +419,113 @@ mod tests {
             crate::cloud_history::CloudHistory::admission_rows(&head(&[], None), &more, transcript);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[2].id, "second");
+    }
+    /// The chat as the owner's long cloud chat had it: entries alternate
+    /// the user's message and the agent's reply, one second apart.
+    fn chat(range: std::ops::Range<i64>, before: Option<i64>) -> Head {
+        let mut head = head(&[], before);
+        let rows: Vec<zuse_model::SessionMessageEntry> = range
+            .map(|n| {
+                let (role, text) = if n % 2 == 1 {
+                    (zuse_model::MessageRole::User, format!("message {n}"))
+                } else {
+                    (zuse_model::MessageRole::Assistant, format!("reply {n}"))
+                };
+                zuse_model::SessionMessageEntry {
+                    id: format!("entry-{n}"),
+                    role,
+                    parts: vec![zuse_model::MessagePart::Text {
+                        id: format!("text-{n}"),
+                        text,
+                    }],
+                    created_at: n * 1_000_000,
+                    device_id: "cloud:task".into(),
+                    status: None,
+                    continuation_of: None,
+                    duration_ms: None,
+                }
+            })
+            .collect();
+        head.transcript.frame = TranscriptFrame::Reset { reset: rows.into() };
+        head
+    }
+    fn rows(head: &Head) -> Vec<zuse_model::SessionMessageEntry> {
+        let TranscriptFrame::Reset { reset } = &head.transcript.frame else {
+            panic!("reset")
+        };
+        reset.to_vec()
+    }
+    /// The server's record of each user message in `chat`, finished. The
+    /// computer records the first one under its own id.
+    fn sent(range: std::ops::Range<i64>) -> Vec<serde_json::Value> {
+        range
+            .filter(|n| n % 2 == 1)
+            .map(|n| {
+                let id = if n == 1 { "launch".to_owned() } else { format!("entry-{n}") };
+                json!({"commandId":format!("c{n}"),"messageId":id,"text":format!("message {n}"),
+                    "attachments":[],"executionState":if n == 7 { "cancelled" } else { "completed" },
+                    "createdAt":n * 1_000_000 - 500})
+            })
+            .collect()
+    }
+    fn ids(rows: &[zuse_model::SessionMessageEntry]) -> Vec<&str> {
+        rows.iter().map(|row| row.id.as_str()).collect()
+    }
+    /// The first page holds entries 17–48; the user's finished messages
+    /// from entries 1–16 are on the unloaded page and never show after the
+    /// latest turn without their replies.
+    #[test]
+    fn finished_messages_before_the_loaded_page_add_no_bubbles() {
+        let page = chat(17..49, Some(16));
+        let mut admissions = sent(1..49);
+        // Even an unreviewed unknown from that page stays with it.
+        admissions[2]["executionState"] = json!("outcome-unknown");
+        admissions[2]["unknownReviewed"] = json!(false);
+        let shown =
+            crate::cloud_history::CloudHistory::admission_rows(&page, &admissions, rows(&page));
+        assert_eq!(
+            ids(&shown),
+            ids(&rows(&page)),
+            "only the page's own entries"
+        );
+    }
+    /// Loading entries 1–16 shows each message exactly once, including the
+    /// first one the computer recorded under its own id.
+    #[test]
+    fn loading_the_earlier_page_shows_each_message_once() {
+        let mut state = State::default();
+        let first = chat(17..49, Some(16));
+        state.latest(first.clone()).unwrap();
+        let merged = state.older(&first, chat(1..17, None)).unwrap();
+        let admissions = sent(1..49);
+        let shown =
+            crate::cloud_history::CloudHistory::admission_rows(&merged, &admissions, rows(&merged));
+        let expected: Vec<String> = (1..49).map(|n| format!("entry-{n}")).collect();
+        assert_eq!(
+            ids(&shown),
+            expected.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+    }
+    /// A message the computer hasn't recorded yet still shows, after the
+    /// latest turn and oldest first, even when the same text was sent before.
+    #[test]
+    fn pending_messages_still_show_at_the_end_in_order() {
+        let page = chat(17..49, Some(16));
+        let mut admissions = sent(1..49);
+        admissions.push(
+            json!({"commandId":"q2","messageId":"queued-later","text":"and this",
+            "attachments":[],"executionState":"queued","createdAt":60_000_000}),
+        );
+        admissions.push(
+            json!({"commandId":"q1","messageId":"running-now","text":"message 47",
+            "attachments":[],"executionState":"running","createdAt":50_000_000}),
+        );
+        let shown =
+            crate::cloud_history::CloudHistory::admission_rows(&page, &admissions, rows(&page));
+        let loaded = rows(&page);
+        let mut expected = ids(&loaded);
+        expected.extend(["running-now", "queued-later"]);
+        assert_eq!(ids(&shown), expected);
     }
     #[test]
     fn older_page_requires_same_projection_cursor_and_contiguous_unique_range() {

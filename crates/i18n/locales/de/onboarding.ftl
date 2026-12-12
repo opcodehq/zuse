@@ -272,3 +272,16 @@ onboarding-flow_source_picked =
        *[other] { $picked } von { $count } Chats
     }
 onboarding-flow_chats_hint = Apps, die auf diesen Agenten aufbauen, speichern ihre Chats am selben Ort – sie erscheinen daher ebenfalls hier.
+onboarding-flow_launch_permissions_applying = Berechtigungen werden angewendet…
+onboarding-flow_launch_permissions_offline = Berechtigungen importierter Chats können offline nicht aktualisiert werden. Versuchen Sie es erneut, sobald eine Verbindung besteht.
+onboarding-flow_launch_permissions_conflict =
+    { $count ->
+        [one] 1 importierter Chat wurde nach dem Import geändert und behält seine neueren Einstellungen.
+       *[other] { $count } importierte Chats wurden nach dem Import geändert und behalten ihre neueren Einstellungen.
+    }
+onboarding-flow_launch_permissions_failed =
+    { $count ->
+        [one] Berechtigungen konnten auf 1 importierten Chat nicht angewendet werden: { $detail }
+       *[other] Berechtigungen konnten auf { $count } importierte Chats nicht angewendet werden: { $detail }
+    }
+onboarding-flow_launch_permissions_mixed = Berechtigungen konnten auf { $failed } importierte Chats nicht angewendet werden ({ $detail }); { $conflicts } wurden nach dem Import geändert und behalten ihre neueren Einstellungen.

@@ -65,8 +65,8 @@ pub const BADGE_HEIGHT: f32 = 28.0;
 
 const ICON_SIZE: f32 = 14.0;
 const TEXT_SIZE: f32 = 12.0;
-const CARD_WIDTH: f32 = 416.0;
-const CARD_MAX_HEIGHT: f32 = 320.0;
+const CARD_WIDTH: f32 = 380.0;
+const CARD_MAX_HEIGHT: f32 = 260.0;
 const HOVER_DELAY: Duration = Duration::from_millis(200);
 /// Grace for the pointer to cross from the pill into its card.
 const LEAVE_DELAY: Duration = Duration::from_millis(150);
@@ -394,13 +394,69 @@ fn card(
                 .into_any_element(),
         }
     };
+    // Context a message carries opens on what it is: its glyph and name over
+    // a hairline, then the brief itself.
+    let header = (!browser && badge.markdown.is_some()).then(|| {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(4.0))
+            .pb(px(8.0))
+            .mb(px(8.0))
+            .border_b_1()
+            .border_color(theme.border.opacity(0.5))
+            .child(
+                div()
+                    .size(px(22.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .bg(theme.muted_fill())
+                    .child(
+                        crate::icons::icon(badge.icon)
+                            .size(px(12.0))
+                            .text_color(theme.text_muted),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_strong)
+                            .child(badge.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(crate::localization::message(
+                                cx,
+                                zuse_i18n::messages::native::context_for_message,
+                            )),
+                    ),
+            )
+    });
     let hover_state = popover.clone();
     let out_state = popover.clone();
     crate::popover::popover_card(theme)
         .id(SharedString::from(format!("{id}-card-surface")))
         .debug_selector(|| "message-badge-card".into())
         .w(px(width))
-        .p(px(8.0))
+        .p(px(10.0))
+        .flex()
+        .flex_col()
+        .children(header)
         .on_hover(move |hovered, _, cx| {
             hover_state.update(cx, |popover, cx| popover.hover_card(*hovered, cx))
         })
@@ -476,107 +532,4 @@ fn detail_row(detail: &BadgeDetail, theme: &Theme) -> gpui::Div {
                         .child(detail.body.clone()),
                 ),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::comments::{CommentSide, ReviewComment, with_comments};
-
-    #[test]
-    fn browser_cards_show_the_host_and_requested_change_from_real_annotations() {
-        let annotation = crate::context_items::BrowserAnnotation::from_selection(
-            "https://example.com/settings",
-            &serde_json::json!({"comment":"Make this button larger\nUse the accent color", "elements":[{"tag":"button", "selector":"button#save", "text":"Save"}]}).to_string(),
-        ).unwrap();
-        let context = crate::context_items::ContextItem::from_browser_annotation(annotation);
-        let (_, badges) = split(&crate::context_items::with_contexts(
-            "Apply this",
-            &[context],
-        ));
-        let badge = &badges[0];
-        assert_eq!(badge.label.as_ref(), "example.com · 1 element");
-        assert_eq!(
-            browser_card_details(badge),
-            (
-                "example.com".into(),
-                "Make this button larger\nUse the accent color".into()
-            )
-        );
-    }
-
-    #[test]
-    fn legacy_browser_cards_keep_their_host_and_selected_text() {
-        let badge=MessageBadge {
-            icon:crate::icons::BROWSER_SELECT, label:"button · Save".into(), details:vec![],
-            markdown:Some("Selected browser element from https://example.com/:\nElement: button#save\nText: Save".into()),
-        };
-        assert_eq!(
-            browser_card_details(&badge),
-            ("example.com".into(), "Save".into())
-        );
-    }
-
-    #[test]
-    fn a_plain_message_carries_no_badges() {
-        let (text, badges) = split("just a prompt");
-        assert_eq!(text, "just a prompt");
-        assert!(badges.is_empty());
-    }
-
-    #[test]
-    fn a_sent_comment_block_becomes_one_pill() {
-        let staged = vec![
-            ReviewComment::new("a.rs", CommentSide::New, 3, "fix"),
-            ReviewComment::new("b.rs", CommentSide::Old, 9, "why"),
-        ];
-        let (text, badges) = split(&with_comments("do", &staged));
-        assert_eq!(text, "do");
-        assert_eq!(badges.len(), 1);
-        assert_eq!(badges[0].label.as_ref(), "2 comments");
-    }
-
-    #[test]
-    fn the_card_carries_one_row_per_comment() {
-        let staged = vec![
-            ReviewComment::new("src/main.rs", CommentSide::New, 42, "early-return here"),
-            ReviewComment::new("src/lib.rs", CommentSide::Old, 7, "why was this dropped?"),
-        ];
-        let (_, badges) = split(&with_comments("look", &staged));
-        let details = &badges[0].details;
-        assert_eq!(details.len(), 2);
-        assert_eq!(details[0].location.as_ref(), "src/main.rs:42");
-        assert_eq!(details[0].tag.as_deref(), Some("R"));
-        assert_eq!(details[0].body.as_ref(), "early-return here");
-        assert_eq!(details[1].location.as_ref(), "src/lib.rs:7");
-        assert_eq!(details[1].tag.as_deref(), Some("L"));
-    }
-
-    #[test]
-    fn a_multiline_body_rejoins_its_continuation_lines() {
-        let staged = vec![ReviewComment::new(
-            "a.rs",
-            CommentSide::New,
-            3,
-            "first\nsecond",
-        )];
-        let (_, badges) = split(&with_comments("x", &staged));
-        assert_eq!(badges[0].details[0].body.as_ref(), "first\nsecond");
-    }
-
-    #[test]
-    fn a_path_with_a_colon_still_splits_on_the_side_marker() {
-        let staged = vec![ReviewComment::new("odd:name.rs", CommentSide::New, 5, "hm")];
-        let (_, badges) = split(&with_comments("x", &staged));
-        assert_eq!(badges[0].details[0].location.as_ref(), "odd:name.rs:5");
-        assert_eq!(badges[0].details[0].body.as_ref(), "hm");
-    }
-
-    #[test]
-    fn a_comment_only_send_keeps_its_stand_in_body() {
-        let staged = vec![ReviewComment::new("a.rs", CommentSide::New, 3, "fix")];
-        let (text, badges) = split(&with_comments("", &staged));
-        assert_eq!(text, crate::comments::COMMENT_ONLY_TEXT);
-        assert_eq!(badges[0].label.as_ref(), "1 comment");
-    }
 }

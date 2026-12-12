@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 import ZuseCore
@@ -12,6 +11,7 @@ import ZuseCore
   var body: some Scene {
     WindowGroup {
       WorkspaceView(workspace: workspace).tint(AppTheme.accent)
+        .background { ChatMarkdownWarmUp() }
         .background(AppTheme.surface.ignoresSafeArea())
         .preferredColorScheme(appearance == "dark" ? .dark : appearance == "light" ? .light : nil)
         .nativeWindowMinimum()
@@ -40,22 +40,24 @@ import ZuseCore
 struct WorkspaceView: View {
   @Bindable var workspace: WorkspaceModel
   @State private var linkedInvitation: String?
-  @State private var photo: PhotosPickerItem?
-  @State private var showPhotoPicker = false
-  @State private var photoTarget: UUID?
-  @State private var photoImport = UUID()
-  @State private var showFilePicker = false
-  @State private var attachmentTarget: UUID?
+  @State private var addingToMessage = false
   @State private var connectionMethod: ConnectionMethod?
   @State private var showDiff = false
   @State private var newChat: NewChatRoute?
   @State private var showProject = false
   @State private var showComputers = false
-  @State private var composerHeight: CGFloat = 80
   @State private var modelCatalog: [ModelProvider] = []
+  /// The computer can change a chat's agent, and its model mid-turn.
+  @State private var switchesAgents = false
   @State private var branchName: String?
+  @State private var dictation = Dictation()
   #if os(iOS)
-    @State private var composerFocused = false
+    /// Kept out of this view's own state, where the keyboard coming up would redraw the whole app.
+    @State private var composerFocus = ComposerFocus()
+    private var composerFocused: Bool {
+      get { composerFocus.active }
+      nonmutating set { if composerFocus.active != newValue { composerFocus.active = newValue } }
+    }
   #else
     @FocusState private var composerFocused: Bool
   #endif
@@ -160,7 +162,13 @@ struct WorkspaceView: View {
     if newChat != nil { closeNewChat() }
     tab = .chats
     section = .chats
-    selection = session
+    let chat = workspace.chat(of: session)
+    // A further session opens as its pane.
+    if chat.id != session.id {
+      panes.open(chat.id, .session, target: session.id, title: session.title)
+      panes.setOverview(chat.id, false)
+    }
+    selection = chat
     chatsColumn = .detail
   }
   /// Leaves the chat open in the Chats tab, back to its list.
@@ -244,7 +252,10 @@ struct WorkspaceView: View {
           },
           showChanges: { showDiff = true },
           showPanes: {
-            if let session = workspace.selectedSession { togglePaneOverview(session) }
+            if let chat = workspace.selectedChat { togglePaneOverview(chat) }
+          },
+          newSession: {
+            if let chat = workspace.selectedChat { paneContext(chat).newSession() }
           },
           left: {
             switch target {
@@ -364,7 +375,7 @@ struct WorkspaceView: View {
         zapperPath.append(.document(zapper: first.id, path: "NOTES.md"))
       }
     }
-    /// `--more=<issues|archived|computers|appearance|account|help>` opens a More page,
+    /// `--more=<issues|archived|computers|appearance|account|privacy|help>` opens a More page,
     /// `--issue-detail-preview` the issue waiting on you and `--search=<text>` a search.
     private func openMorePreview(_ arguments: [String]) {
       if let value = arguments.first(where: { $0.hasPrefix("--more=") })?.dropFirst(7) {
@@ -375,6 +386,7 @@ struct WorkspaceView: View {
         case "computers": morePath.append(MoreRoute.computers)
         case "appearance": morePath.append(MoreRoute.appearance)
         case "account": morePath.append(MoreRoute.account)
+        case "privacy": morePath.append(MoreRoute.privacy)
         case "help": morePath.append(MoreRoute.help)
         default: break
         }
@@ -384,6 +396,7 @@ struct WorkspaceView: View {
         case "account": settingsPage = .account
         case "appearance": settingsPage = .appearance
         case "archived": settingsPage = .archived
+        case "privacy": settingsPage = .privacy
         case "help": settingsPage = .help
         default: section = .settings
         }
@@ -408,14 +421,7 @@ struct WorkspaceView: View {
   #endif
   private var interactiveWorkspace: some View {
     observedWorkspace
-      .fileImporter(
-        isPresented: $showFilePicker, allowedContentTypes: [.item], onCompletion: importFile
-      )
-      .photosPicker(
-        isPresented: $showPhotoPicker, selection: $photo, matching: .images,
-        preferredItemEncoding: .current
-      )
-      .onChange(of: photo) { _, value in importPhoto(value) }
+      .sheet(isPresented: $addingToMessage) { AddToMessageSheet(add: attachFiles) }
   }
   private var routedWorkspace: some View {
     layout
@@ -440,13 +446,13 @@ struct WorkspaceView: View {
       .onReceive(NotificationCenter.default.publisher(for: .nativeOpenPullRequest)) { note in
         if let url = note.object as? String { openPullRequestLink(url) }
       }
-      .task(id: "pr|" + workspace.connectionState + (workspace.selectedSession?.id ?? "")) {
+      .task(id: "pr|" + workspace.connectionState + (workspace.selectedChat?.id ?? "")) {
         chatPullRequest = nil
-        guard workspace.connectionState == "Connected", let session = workspace.selectedSession
+        guard workspace.connectionState == "Connected", let session = workspace.selectedChat
         else { return }
         chatPullRequest = await workspace.pullRequests.checkoutPullRequest(chatID: session.id)
       }
-      .task(id: workspace.connectionState + (workspace.selectedSession?.id ?? "")) {
+      .task(id: workspace.connectionState + (workspace.selectedChat?.id ?? "")) {
         modelCatalog = []
         branchName = nil
         #if DEBUG
@@ -462,7 +468,8 @@ struct WorkspaceView: View {
             let models = try await ModelProvider.load(rpc)
             try Task.checkCancellation()
             modelCatalog = models
-            if let session = workspace.selectedSession {
+            switchesAgents = await rpc.canonical
+            if let session = workspace.selectedChat {
               let branch: String?
               if await rpc.canonical {
                 branch = try await CanonicalWorkspace(rpc).branch(chatID: session.id)
@@ -493,13 +500,21 @@ struct WorkspaceView: View {
   }
   private var observedWorkspace: some View {
     routedWorkspace
-      .onChange(of: workspace.selectedSession) { _, session in
-        guard let session else { return }
+      .onChange(of: workspace.selectedSession?.id) {
+        dictation.end()
+        dictation.reviewing = false
+        guard let session = workspace.selectedSession else { return }
         // Zapper conversations stay in the stack that opened them.
         if workspace.zappers.keepsChat(session.id) { return }
         // Only a chat the user asked for goes on screen; restores and reconnects stay put.
         guard workspace.takeOpenRequest(for: session.id) || newChat != nil else { return }
-        if selection?.id != session.id || newChat != nil { openChat(session) }
+        let chat = workspace.chat(of: session)
+        if selection?.id != chat.id || newChat != nil || chat.id != session.id {
+          openChat(session)
+        } else if panes.deck(chat.id).focusedPane?.kind == .session {
+          // Already on screen, but on another of its sessions.
+          panes.focus(chat.id, ChatPaneDeck.mainID)
+        }
       }
       .onChange(of: chatsColumn) { _, column in
         // Popping the pushed page on iPhone returns to the list, and from a cloud chat, to
@@ -518,11 +533,7 @@ struct WorkspaceView: View {
       .onChange(of: selection) {
         if selection != nil && newChat != nil { closeNewChat() }
         if selection != nil { chatsColumn = .detail }
-        if let selection, selection.id != workspace.selectedSession?.id,
-          !workspace.openComputerChat(selection)
-        {
-          workspace.selectSession(selection)
-        }
+        if let selection { bringForward(selection) }
       }
       .onChange(of: tab) { old, new in
         if new == .search && old != .search { tabBeforeSearch = old }
@@ -540,7 +551,6 @@ struct WorkspaceView: View {
         showDiff = false
         chatActions = nil
       }
-      .onChange(of: workspace.draft) { workspace.persistDraft() }
       .onChange(of: workspace.connectionState) { _, state in
         if state != "Connected" { showDiff = false }
       }
@@ -560,8 +570,7 @@ struct WorkspaceView: View {
     await cloud
     let launchTab = AppTab.launchArgument
     if let session = workspace.selectedSession, !workspace.zappers.keepsChat(session.id) {
-      selection = session
-      chatsColumn = .detail
+      openChat(session)
       if launchTab == nil { tab = .chats }
     }
     if let launchTab {
@@ -575,13 +584,20 @@ struct WorkspaceView: View {
         section = .settings
       }
       if arguments.contains("--new-chat-preview") {
-        openNewChat(cloud: false, focus: arguments.contains("--focus-composer"))
+        openNewChat(
+          cloud: false,
+          prompt: arguments.first { $0.hasPrefix("--draft=") }.map { String($0.dropFirst(8)) }
+            ?? "", focus: arguments.contains("--focus-composer"))
+      }
+      if arguments.contains(where: { $0.hasPrefix("--computer-preview=") }), launchTab == nil {
+        showComputers = true
       }
       if arguments.contains("--pairing-preview") { connectionMethod = .add }
       if arguments.contains("--chat-actions-preview"), let session = selection {
         try? await Task.sleep(for: .milliseconds(500))
         chatActions = .chat(session)
       }
+      if arguments.contains("--ai-consent-preview") { _ = await AIConsent.shared.request() }
       openMorePreview(arguments)
       await openZapperPreview(arguments)
       openPullRequestPreview(arguments)
@@ -615,67 +631,18 @@ struct WorkspaceView: View {
     case .search: break
     }
   }
-  private func importFile(_ result: Result<URL, Error>) {
-    let target = attachmentTarget
-    guard target == workspace.sessionSelection, let lease = workspace.beginAttachmentImport() else {
-      return
-    }
+  private func attachFiles(_ load: @escaping @MainActor () async throws -> [ComposerFile]) {
+    let target = workspace.sessionSelection
+    guard let lease = workspace.beginAttachmentImport() else { return }
     Task {
       defer { workspace.endAttachmentImport(lease) }
       do {
-        let url = try result.get()
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let resources = try url.resourceValues(forKeys: [.fileSizeKey, .contentTypeKey])
-        guard (resources.fileSize ?? 0) <= Attachments.maximumBytes else {
-          throw ClientError("Attachments must be 100 MB or smaller.")
+        for file in try await load() {
+          guard target == workspace.sessionSelection else { return }
+          await workspace.attach(file.data, name: file.name, mimeType: file.mimeType)
         }
-        let data = try await Task.detached(priority: .userInitiated) {
-          let file = try FileHandle(forReadingFrom: url)
-          defer { try? file.close() }
-          return try file.read(upToCount: Attachments.maximumBytes + 1) ?? Data()
-        }.value
-        guard target == workspace.sessionSelection else { return }
-        await workspace.attach(
-          data, name: url.lastPathComponent,
-          mimeType: resources.contentType?.preferredMIMEType ?? "application/octet-stream")
       } catch {
         if target == workspace.sessionSelection { workspace.error = error.localizedDescription }
-      }
-    }
-  }
-  private func importPhoto(_ value: PhotosPickerItem?) {
-    guard let value else { return }
-    guard let target = photoTarget else {
-      photo = nil
-      return
-    }
-    let operation = photoImport
-    // Clear immediately so the same image can be chosen again, including after a failed import.
-    photo = nil
-    guard target == workspace.sessionSelection, let lease = workspace.beginAttachmentImport() else {
-      return
-    }
-    Task {
-      defer { workspace.endAttachmentImport(lease) }
-      do {
-        guard target == workspace.sessionSelection else { return }
-        guard let data = try await value.loadTransferable(type: Data.self), !data.isEmpty else {
-          throw ClientError("The selected photo could not be read. Please choose it again.")
-        }
-        guard target == workspace.sessionSelection, operation == photoImport else { return }
-        guard
-          let type = value.supportedContentTypes.first(where: {
-            $0.conforms(to: .image) && $0.preferredMIMEType != nil
-              && $0.preferredFilenameExtension != nil
-          }), let fileExtension = type.preferredFilenameExtension,
-          let mimeType = type.preferredMIMEType
-        else { throw ClientError("The selected photo has an unsupported image format.") }
-        await workspace.attach(data, name: "Photo." + fileExtension, mimeType: mimeType)
-      } catch {
-        if target == workspace.sessionSelection, operation == photoImport {
-          workspace.error = error.localizedDescription
-        }
       }
     }
   }
@@ -798,14 +765,15 @@ struct WorkspaceView: View {
       } else if let session = selection {
         chatScreen(session)
       } else {
+        // One page whichever computer it's on, so switching keeps what was written.
         NewChatSetupView(workspace: workspace, showsClose: false, close: {})
-          .id(workspace.operationScope ?? "new-chat")
+          .id("new-chat")
       }
     }
     .inspector(isPresented: $showDiff) {
       // Built only while open: a hidden inspector still adds its toolbar to the chat's, which
       // put a stray "Done" beside a live chat's buttons on iPad.
-      if showDiff, let session = workspace.selectedSession, let rpc = workspace.rpc {
+      if showDiff, let session = workspace.selectedChat, let rpc = workspace.rpc {
         DiffView(rpc: rpc, session: session).inspectorColumnWidth(min: 320, ideal: 440, max: 680)
       }
     }
@@ -937,7 +905,7 @@ struct WorkspaceView: View {
     .inspector(isPresented: $showDiff) {
       // Built only while open: a hidden inspector still adds its toolbar to the chat's, which
       // put a stray "Done" beside a live chat's buttons on iPad.
-      if showDiff, let session = workspace.selectedSession, let rpc = workspace.rpc {
+      if showDiff, let session = workspace.selectedChat, let rpc = workspace.rpc {
         DiffView(rpc: rpc, session: session).inspectorColumnWidth(min: 320, ideal: 440, max: 680)
       }
     }
@@ -957,6 +925,7 @@ struct WorkspaceView: View {
         case .computers: ComputersView(workspace: workspace)
         case .appearance: AppearanceSettingsView()
         case .archived: ArchivedChatsView(workspace: workspace, open: openChat)
+        case .privacy: PrivacySettingsView()
         case .help: HelpSettingsView { morePath.append(MoreRoute.computers) }
         }
       }
@@ -1041,23 +1010,36 @@ struct WorkspaceView: View {
   /// One chat's transcript and composer, shown from the home list or inside a Zapper.
   /// A chat page owns the bottom edge for its composer, so the tab bar steps aside.
   private func chatScreen(_ session: SessionRow) -> some View {
-    chatPage(session).hidesTabBar()
+    Isolated { chatPage(session) }.hidesTabBar()
   }
   @ViewBuilder private func chatPage(_ session: SessionRow) -> some View {
     let deck = panes.deck(session.id)
-    ChatPaneHost(context: paneContext(session)) {
-      chatBody(session)
+    let front = frontSession(session)
+    let known = KnownSessions(
+      sessions: workspace.addedSessions(to: session),
+      complete: workspace.knowsAllSessions(of: session))
+    ChatPaneHost(context: paneContext(session)) { pane in
+      let shown = pane.map { self.session($0, of: session) } ?? session
+      let page = pane?.id ?? ChatPaneDeck.mainID
+      Isolated {
+        chatBody(
+          shown, of: session, drawn: draws(page, deck, session.id), front: page == deck.focus)
+      }
     }
-    .navigationTitle(session.title.isEmpty ? "Chat" : session.title)
+    .navigationTitle(front.title.isEmpty ? "Chat" : front.title)
     .compactNavigationTitle()
     .hidesTabBarWhenCompact()
     // Each stack shows its own chat; the one transcript follows whichever is on screen.
-    .onAppear {
-      if workspace.selectedSession?.id != session.id { workspace.selectSession(session) }
+    .onAppear { bringForward(session) }
+    .onChange(of: [session.id, deck.focus], initial: true) { panes.drawAround(session.id) }
+    // Moving off a conversation puts the keyboard away.
+    .onChange(of: deck.focus) {
+      composerFocused = false
+      bringForward(session)
     }
-    // Moving off the conversation puts the keyboard away.
-    .onChange(of: deck.focus) { _, focus in
-      if focus != ChatPaneDeck.mainID { composerFocused = false }
+    // Sessions started elsewhere get their panes here too.
+    .onChange(of: known, initial: true) { _, known in
+      panes.sync(session.id, sessions: known.sessions, complete: known.complete)
     }
     #if DEBUG
       // `--draft=<text>` writes a draft and `--focus-composer` raises the keyboard, for
@@ -1081,7 +1063,44 @@ struct WorkspaceView: View {
         }
       }
     #endif
-    .toolbar { chatToolbar(session, deck: deck) }
+    .toolbar { chatToolbar(session, front: front, deck: deck) }
+  }
+  private struct KnownSessions: Equatable {
+    let sessions: [SessionRow]
+    let complete: Bool
+  }
+  /// The session in one of a chat's panes.
+  private func session(_ pane: ChatPane, of chat: SessionRow) -> SessionRow {
+    workspace.addedSessions(to: chat).first { $0.id == pane.target }
+      ?? SessionRow(
+        id: pane.target ?? "", projectId: chat.projectId, title: pane.title,
+        providerId: chat.providerId, model: chat.model, worktreeId: chat.worktreeId,
+        threadId: chat.id)
+  }
+  /// The session of a chat that is in front. Beside a terminal or files, it is the last one.
+  private func frontSession(_ chat: SessionRow) -> SessionRow {
+    let deck = panes.deck(chat.id)
+    var front = chat
+    if let pane = deck.focusedPane, pane.kind == .session {
+      front = session(pane, of: chat)
+    } else if deck.focus != ChatPaneDeck.mainID, let open = workspace.selectedSession,
+      workspace.chat(of: open).id == chat.id
+    {
+      return open
+    }
+    // The open session has the latest title and model.
+    if let open = workspace.selectedSession, open.id == front.id { return open }
+    return front
+  }
+  /// The one live transcript and composer go to the session in front.
+  private func bringForward(_ chat: SessionRow) {
+    let front = frontSession(chat)
+    if workspace.selectedSession?.id != front.id { workspace.selectSession(front) }
+  }
+  /// Conversations wait to be drawn until they are about to be swiped to.
+  private func draws(_ page: String, _ deck: ChatPaneDeck, _ chat: String) -> Bool {
+    page == deck.focus || panes.spread == chat
+      || (panes.drawn.chat == chat && panes.drawn.pages.contains(page))
   }
   /// What a chat's panes can reach on this page.
   private func paneContext(_ session: SessionRow) -> ChatPaneContext {
@@ -1095,18 +1114,10 @@ struct WorkspaceView: View {
     #endif
     return ChatPaneContext(
       workspace: workspace, store: panes, session: session, zapper: zapper,
-      pullRequest: workspace.selectedSession?.id == session.id ? pullRequest : nil,
+      pullRequest: workspace.selectedChat?.id == session.id ? pullRequest : nil,
       showsChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
         && !workspace.zappers.keepsChat(session.id),
-      preview: preview, push: push,
-      openChat: { thread in
-        if zapper != nil || workspace.zappers.keepsChat(session.id) {
-          push(.chat(thread))
-        } else {
-          openChat(thread)
-        }
-      },
-      closeZapper: closeZapper)
+      preview: preview, push: push, closeZapper: closeZapper)
   }
   /// Zooms a chat's pages out to the overview, or back to the page in front.
   private func togglePaneOverview(_ session: SessionRow) {
@@ -1114,9 +1125,9 @@ struct WorkspaceView: View {
       panes.setOverview(session.id, !panes.isOverview(session.id))
     }
   }
-  @ToolbarContentBuilder private func chatToolbar(_ session: SessionRow, deck: ChatPaneDeck)
-    -> some ToolbarContent
-  {
+  @ToolbarContentBuilder private func chatToolbar(
+    _ session: SessionRow, front: SessionRow, deck: ChatPaneDeck
+  ) -> some ToolbarContent {
     if let zapper = coordinatedBy(session) {
       // A Zapper's conversation: its face and name lead to the overview.
       ToolbarItem(placement: .principal) {
@@ -1131,7 +1142,10 @@ struct WorkspaceView: View {
           }
           .buttonStyle(.plain)
           .accessibilityLabel("\(zapper.config.name) overview")
-          ChatPageDots(count: deck.pageIDs.count, index: deck.focusIndex) {
+          ChatPageDots(
+            count: deck.pageIDs.count, index: deck.focusIndex,
+            position: { panes.swipePosition(session.id) }
+          ) {
             togglePaneOverview(session)
           }
         }
@@ -1157,13 +1171,16 @@ struct WorkspaceView: View {
     } else {
       ToolbarItem(placement: .principal) {
         ChatHeaderTitle(
-          title: session.title.isEmpty ? "Chat" : session.title,
+          title: front.title.isEmpty ? "Chat" : front.title,
           subtitle: [
-            workspace.projects.first { $0.id == session.projectId }?.name, branchName,
+            workspace.projects.first { $0.id == session.projectId }?.name
+              ?? workspace.openCloudChat?.repositoryName, branchName,
           ].compactMap { $0 }.joined(separator: " · "),
+          status: workspace.cloudStartupHeading,
           pullRequest: chatPullRequest,
           openPullRequest: { openPullRequestLink($0.url) },
           pages: (deck.pageIDs.count, deck.focusIndex),
+          pagePosition: { panes.swipePosition(session.id) },
           openPanes: { togglePaneOverview(session) })
       }
       if !isCompact && !workspace.zappers.keepsChat(session.id) {
@@ -1174,7 +1191,7 @@ struct WorkspaceView: View {
       }
       if !workspace.zappers.keepsChat(session.id) {
         ToolbarItem(placement: .primaryAction) {
-          Button("More", systemImage: "ellipsis") { chatActions = .chat(session) }
+          Button("More", systemImage: "ellipsis") { chatActions = .chat(front) }
             .tint(.primary)
             .accessibilityIdentifier("chat-actions")
         }
@@ -1182,45 +1199,77 @@ struct WorkspaceView: View {
     }
   }
   /// The conversation itself: transcript, pending sends, questions and the composer.
-  @ViewBuilder private func chatBody(_ session: SessionRow) -> some View {
-    VStack(spacing: 0) {
-      if let status = workspace.cloudStartupStatus {
-        CloudStartupBanner(status: status)
-          .transition(.move(edge: .top).combined(with: .opacity))
-      }
-      if workspace.transcript.olderSequence != nil {
+  /// Only the open session is live; the others show what they last had. Unless `drawn`, not even
+  /// that.
+  private func chatBody(_ session: SessionRow, of chat: SessionRow, drawn: Bool, front: Bool)
+    -> some View
+  {
+    let live =
+      workspace.selectedSession.map { $0.id == session.id } ?? (session.id == chat.id)
+    let kept = drawn ? workspace.sessionPages[session.id] ?? [] : []
+    let opening =
+      !workspace.sessionReady || workspace.openingTranscript || workspace.loadingHistory
+      || (workspace.isCloudActive && workspace.connectionState != "Connected"
+        && !workspace.connectionIssue)
+    let messages =
+      live && !(workspace.transcript.messages.isEmpty && opening)
+      ? workspace.transcript.messages : kept
+    return ChatColumn {
+      Isolated { if live { composer } else { restingComposer(session) } }
+    } conversation: { composerHeight in
+      if live, workspace.transcript.olderSequence != nil {
         Button(workspace.paging ? "Loading…" : "Load earlier messages") {
           Task { await workspace.loadOlder() }
         }
         .font(.caption).disabled(workspace.paging || !workspace.sessionReady).padding(6)
       }
+      #if os(macOS)
+        if live, workspace.hasEarlierMessages {
+          Button(workspace.loadingEarlier ? "Loading…" : "Load earlier messages") {
+            workspace.loadEarlierMessages()
+          }
+          .font(.caption).disabled(workspace.loadingEarlier).padding(6)
+        }
+      #endif
       TranscriptView(
-        messages: workspace.transcript.messages, sessionID: session.id, rpc: workspace.rpc,
-        running: workspace.transcript.activeTurnID != nil,
+        messages: messages, sending: live ? workspace.sendingMessages : [],
+        sessionID: session.id, rpc: workspace.rpc,
+        running: live && workspace.transcript.activeTurnID != nil,
+        starting: live ? workspace.cloudStartup?.inline : nil,
         // Clear of the fade above the composer, so the latest line reads at full strength.
-        bottomInset: composerHeight + 20,
+        bottomInset: composerHeight + 44,
+        hasEarlier: live && workspace.hasEarlierMessages, loadingEarlier: workspace.loadingEarlier,
+        front: front,
+        loadEarlier: { workspace.loadEarlierMessages() },
         respond: { message, text in try await workspace.respondToUI(message, text: text) },
         openChanges: workspace.rpc != nil && workspace.connectionState == "Connected"
-          && !workspace.zappers.keepsChat(session.id) ? { showDiff = true } : nil,
+          && !workspace.zappers.keepsChat(chat.id) ? { showDiff = true } : nil,
         openFile: { target, name in
           composerFocused = false
-          paneContext(session).open(.filePreview, target: target.identity, title: name)
+          paneContext(chat).open(.filePreview, target: target.identity, title: name)
         }
       )
+      .environment(\.retryCloudStart, { workspace.retryCloudStart() })
+      .environment(\.chatAgent, session.providerId)
+      // With no rows yet the list has no width of its own.
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
       .overlay {
-        if workspace.transcript.messages.isEmpty && workspace.transcript.activeTurnID == nil {
+        if live && messages.isEmpty && workspace.sendingMessages.isEmpty
+          && workspace.transcript.activeTurnID == nil
+        {
           ChatEmptyState(
             zapper: coordinatedBy(session),
-            loading: !workspace.sessionReady && workspace.connectionState != "Preview · offline"
+            loading: opening
+              && workspace.connectionState != "Preview · offline"
           )
           .padding(.bottom, composerHeight)
           .allowsHitTesting(false)
         }
       }
-      if !workspace.outbox.isEmpty {
+      if live, !workspace.waitingMessages.isEmpty {
         ScrollView(.horizontal) {
           HStack {
-            ForEach(workspace.outbox) { message in
+            ForEach(workspace.waitingMessages) { message in
               VStack(alignment: .leading, spacing: 5) {
                 Text(message.text).lineLimit(2)
                 HStack {
@@ -1241,7 +1290,7 @@ struct WorkspaceView: View {
           }.padding(.horizontal)
         }.frame(maxHeight: 100)
       }
-      if !workspace.transcript.interactions.isEmpty {
+      if live, !workspace.transcript.interactions.isEmpty {
         ForEach(workspace.transcript.interactions, id: \.interactionIdentity) { interaction in
           if interaction["_tag"].string == "Permission", let id = interaction["id"].string {
             PermissionView(
@@ -1255,26 +1304,30 @@ struct WorkspaceView: View {
         }
       }
     }
-    .background(AppTheme.surface)
-    .overlay(alignment: .bottom) {
-      composer.background {
-        GeometryReader { geometry in
-          LinearGradient(
-            stops: [
-              // Text fades out before it reaches the composer instead of showing through it.
-              .init(color: AppTheme.surface.opacity(0), location: 0),
-              .init(color: AppTheme.surface.opacity(0.75), location: 0.4),
-              .init(color: AppTheme.surface.opacity(0.95), location: 1),
-            ], startPoint: .top, endPoint: .bottom
-          )
-          .frame(height: geometry.size.height + 64)
-          .offset(y: -64)
-          .allowsHitTesting(false)
-          .preference(key: ComposerHeightKey.self, value: geometry.size.height)
-        }
-      }
+    .task(id: drawn && !live && workspace.sessionPages[session.id] == nil) {
+      if drawn && !live { await workspace.loadSessionPage(session.id) }
     }
-    .onPreferenceChange(ComposerHeightKey.self) { composerHeight = $0 }
+  }
+  /// The composer's place in a session that isn't open.
+  private func restingComposer(_ session: SessionRow) -> some View {
+    HStack(spacing: 4) {
+      Image(systemName: "plus").font(.system(size: 20)).frame(width: 44, height: 48)
+      Text("Ask Zuse").font(.system(size: 17)).foregroundStyle(.tertiary)
+      Spacer()
+      modelMenu(session).frame(maxWidth: 164).fixedSize()
+      #if os(iOS)
+        DictationButton(dictation: dictation, text: .constant(""))
+      #else
+        ComposerSendGlyph(symbol: "arrow.up", enabled: false, busy: false)
+      #endif
+    }
+    .foregroundStyle(.secondary).padding(.horizontal, 3)
+    .frame(height: 46)
+    .allowsHitTesting(false)
+    .composerGlass()
+    .frame(maxWidth: 720).frame(maxWidth: .infinity)
+    .padding(.horizontal, 12).padding(.vertical, 6)
+    .accessibilityHidden(true)
   }
   /// The Zapper whose coordinator conversation this is, if any.
   private func coordinatedBy(_ session: SessionRow) -> Zapper? {
@@ -1282,7 +1335,8 @@ struct WorkspaceView: View {
   }
   /// The composer rests on one line and opens while you write.
   private var composerExpanded: Bool {
-    composerFocused || !workspace.attachments.isEmpty
+    composerFocused || !workspace.attachments.isEmpty || dictation.active
+      || (dictation.reviewing && !workspace.draft.isEmpty)
   }
   /// Where a message from the composer will run.
   private var composerContext: String? {
@@ -1291,18 +1345,22 @@ struct WorkspaceView: View {
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
   private var composerPlaceholder: String {
-    if workspace.connectionIssue { return "Reconnecting to your computer…" }
+    if dictation.phase == .listening { return "Listening…" }
+    if workspace.connectionIssue, !workspace.isCloudActive {
+      return "Reconnecting to your computer…"
+    }
     return workspace.transcript.activeTurnID != nil ? "Send a follow-up…" : "Ask Zuse"
   }
   private var hasDraft: Bool {
     !workspace.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       || !workspace.attachments.isEmpty
   }
-  /// Mid-turn a written message is a follow-up, and the host queues it.
+  /// Mid-turn a written message is a follow-up that waits for the agent to finish.
   private var stopsTurn: Bool { workspace.transcript.activeTurnID != nil && !hasDraft }
   private var composer: some View {
     VStack(spacing: 8) {
       connectionNotice
+      QueuedMessages(workspace: workspace) { composerFocused = true }
       VStack(spacing: 0) {
         if !workspace.attachments.isEmpty {
           ScrollView(.horizontal) {
@@ -1330,9 +1388,14 @@ struct WorkspaceView: View {
           .padding(.top, composerExpanded ? 12 : 12).padding(.bottom, composerExpanded ? 2 : 12)
         if composerExpanded {
           HStack(spacing: 4) {
-            attachmentMenu
-            Spacer(minLength: 4)
-            modelMenu
+            if dictation.active {
+              DictationBar(dictation: dictation)
+            } else {
+              attachmentMenu
+              Spacer(minLength: 4)
+              modelMenu(workspace.selectedSession)
+              dictateControl
+            }
             sendControl
           }.padding(.horizontal, 4)
         }
@@ -1341,8 +1404,13 @@ struct WorkspaceView: View {
       .overlay(alignment: .trailing) {
         if !composerExpanded {
           HStack(spacing: 4) {
-            modelMenu.frame(maxWidth: 128)
-            sendControl
+            modelMenu(workspace.selectedSession).frame(maxWidth: 164)
+            #if os(iOS)
+              // With nothing to send, you can say it instead.
+              if hasDraft || stopsTurn { sendControl } else { dictateControl }
+            #else
+              sendControl
+            #endif
           }.padding(.trailing, 3)
         }
       }
@@ -1353,8 +1421,20 @@ struct WorkspaceView: View {
     }
     .frame(maxWidth: 720).frame(maxWidth: .infinity)
     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 6)
+    .dictationProblem(dictation)
+    .onDisappear { dictation.end() }
+    // From here the keyboard says whether the composer is open.
+    .onChange(of: composerFocused) { if composerFocused { dictation.reviewing = false } }
   }
-  @ViewBuilder private var composerInput: some View {
+  private var dictateControl: some View {
+    DictationButton(dictation: dictation, text: $workspace.draft)
+      .disabled(!workspace.composerEditable && workspace.connectionState != "Preview · offline")
+  }
+  private var composerInput: some View {
+    // Here rather than on the whole app, which would redraw with every letter.
+    composerField.onChange(of: workspace.draft) { workspace.persistDraft() }
+  }
+  @ViewBuilder private var composerField: some View {
     #if os(iOS)
       ComposerInput(
         text: $workspace.draft,
@@ -1378,7 +1458,9 @@ struct WorkspaceView: View {
         Spacer(minLength: 4)
         Button("Retry") { workspace.retrySessionRestoration() }
       }.font(.caption).padding(.horizontal, 12).padding(.vertical, 9).floatingGlass(radius: 14)
-    } else if workspace.connectionState == "Preview · offline" {
+    } else if workspace.connectionState == "Preview · offline",
+      !ProcessInfo.processInfo.arguments.contains("--store-preview")
+    {
       HStack(spacing: 5) {
         Image(systemName: "wifi.slash")
         Text("Offline preview")
@@ -1386,7 +1468,7 @@ struct WorkspaceView: View {
         .padding(.horizontal, 8).padding(.vertical, 3)
         .background(.ultraThinMaterial, in: Capsule())
         .frame(maxWidth: .infinity, alignment: .leading)
-    } else if workspace.connectionIssue {
+    } else if workspace.connectionIssue, !workspace.cloudStartFailed {
       HStack(spacing: 8) {
         Circle().fill(.orange).frame(width: 6, height: 6)
         Text(
@@ -1402,17 +1484,8 @@ struct WorkspaceView: View {
     }
   }
   private var attachmentMenu: some View {
-    Menu {
-      Button("Photo library", systemImage: "photo") {
-        photo = nil
-        photoTarget = workspace.sessionSelection
-        photoImport = UUID()
-        showPhotoPicker = true
-      }
-      Button("Choose file", systemImage: "doc") {
-        attachmentTarget = workspace.sessionSelection
-        showFilePicker = true
-      }
+    Button {
+      addingToMessage = true
     } label: {
       Group {
         if workspace.uploading || workspace.importingAttachment {
@@ -1421,26 +1494,30 @@ struct WorkspaceView: View {
           Image(systemName: "plus").font(.system(size: 20))
         }
       }.frame(width: 44, height: 48).contentShape(Rectangle())
-    }.foregroundStyle(.secondary).accessibilityLabel("Add attachment")
+    }.buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Add attachment")
       .disabled(
         !workspace.composerEditable || workspace.uploading || workspace.importingAttachment
           || workspace.connectionState != "Connected")
   }
-  @ViewBuilder private var modelMenu: some View {
-    if let session = workspace.selectedSession {
+  @ViewBuilder private func modelMenu(_ session: SessionRow?) -> some View {
+    if let session {
       ModelPickerButton(
         catalog: modelCatalog, providerID: session.providerId, modelID: session.model,
-        lockedProvider: isSampleCatalog ? nil : session.providerId, sample: isSampleCatalog,
+        // A Zapper's agent is chosen on its own page.
+        lockedProvider: isSampleCatalog
+          || (switchesAgents && !workspace.zappers.keepsChat(session.id))
+          ? nil : session.providerId,
+        sample: isSampleCatalog,
         modelOptions: Binding(
           get: { workspace.selectedModelOptions }, set: { workspace.selectedModelOptions = $0 })
-      ) { _, model in
+      ) { agent, model in
         #if DEBUG
           if isSampleCatalog {
             workspace.choosePreviewModel(model)
             return
           }
         #endif
-        Task { await workspace.setModel(model) }
+        workspace.setModel(model, agent: agent)
       }.disabled(modelPickerDisabled)
     }
   }
@@ -1458,7 +1535,7 @@ struct WorkspaceView: View {
       }
     #endif
     return !workspace.sessionReady || workspace.connectionState != "Connected"
-      || workspace.transcript.activeTurnID != nil || modelCatalog.isEmpty
+      || (workspace.transcript.activeTurnID != nil && !switchesAgents) || modelCatalog.isEmpty
   }
   private var sendControl: some View {
     Button {
@@ -1466,6 +1543,7 @@ struct WorkspaceView: View {
         if stopsTurn {
           await workspace.stop()
         } else {
+          dictation.end()
           await workspace.send()
         }
       }
@@ -1520,15 +1598,21 @@ extension JSONValue {
 private struct ChatHeaderTitle: View {
   let title: String
   let subtitle: String
+  /// Takes the subtitle's place while the chat is getting ready.
+  var status: String?
   var pullRequest: PullRequestCheckoutSummary?
   var openPullRequest: (PullRequestCheckoutSummary) -> Void = { _ in }
   /// How many pages the chat has and which is in front, drawn as dots.
   var pages: (count: Int, index: Int)?
+  var pagePosition: () -> CGFloat? = { nil }
   var openPanes: (() -> Void)?
   var body: some View {
     VStack(spacing: 1) {
       Text(title).font(.system(size: 17, weight: .semibold)).lineLimit(1)
-      if !subtitle.isEmpty || pullRequest != nil {
+      if let status {
+        ShimmerText(text: status, size: 13).lineLimit(1).transition(.opacity)
+          .accessibilityIdentifier("cloud-startup-status")
+      } else if !subtitle.isEmpty || pullRequest != nil {
         HStack(spacing: 5) {
           if !subtitle.isEmpty {
             Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
@@ -1552,31 +1636,14 @@ private struct ChatHeaderTitle: View {
         }
       }
       if let pages {
-        ChatPageDots(count: pages.count, index: pages.index, action: openPanes).padding(.top, 2)
+        ChatPageDots(
+          count: pages.count, index: pages.index, position: pagePosition, action: openPanes
+        ).padding(.top, 2)
       }
     }
+    .animation(.easeOut(duration: 0.25), value: status)
     .frame(maxWidth: 240)
     .accessibilityElement(children: pullRequest == nil && openPanes == nil ? .combine : .contain)
     .accessibilityAddTraits(.isHeader)
-  }
-}
-
-/// A thin, non-blocking status bar shown at the top of a cloud chat while its computer boots in
-/// the background, so the launch drops straight into the thread instead of a setup screen.
-/// Reconnect and failure states are handled by `connectionNotice`, not here.
-private struct CloudStartupBanner: View {
-  let status: CloudStartupStatus
-  var body: some View {
-    HStack(spacing: 10) {
-      ProgressView().controlSize(.small)
-      Text("\(status.detail)…").font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-      Spacer(minLength: 0)
-    }
-    .padding(.horizontal, 16).padding(.vertical, 9)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .background(AppTheme.card)
-    .overlay(alignment: .bottom) { Divider() }
-    .accessibilityElement(children: .combine)
-    .accessibilityIdentifier("cloud-startup-banner")
   }
 }

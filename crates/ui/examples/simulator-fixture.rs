@@ -112,11 +112,24 @@ fn main() -> anyhow::Result<()> {
                 });
                 cx.background_executor().timer(Duration::from_millis(200)).await;
                 let requirements=vec![zuse_protocol::simulators::Requirement{platform:zuse_protocol::simulators::Platform::Ios,ready:false,message:"iOS Simulator requires a Mac with Xcode".into()},zuse_protocol::simulators::Requirement{platform:zuse_protocol::simulators::Platform::Android,ready:false,message:"Install Android SDK Platform-Tools and Emulator, then create an AVD in Android Studio".into()}];
-                for (name,state) in [("simulator-setup",zuse_protocol::simulators::State{requirements:requirements.clone(),..Default::default()}),("simulator-picker",zuse_protocol::simulators::State{enabled:true,devices:vec![zuse_protocol::simulators::Device{id:"ios:fixture".into(),name:"iPhone 17 Pro".into(),platform:zuse_protocol::simulators::Platform::Ios,runtime:"iOS 26.0".into(),booted:false,serial:None},zuse_protocol::simulators::Device{id:"android:Fixture_Pixel".into(),name:"Pixel 9".into(),platform:zuse_protocol::simulators::Platform::Android,runtime:"Android 16".into(),booted:true,serial:Some("emulator-5554".into())},zuse_protocol::simulators::Device{id:"android:Fixture_Pixel_Tablet".into(),name:"Pixel Tablet".into(),platform:zuse_protocol::simulators::Platform::Android,runtime:"Android 16".into(),booted:false,serial:None}],..Default::default()})] {
+                for (name,state) in [("simulator-setup",zuse_protocol::simulators::State{requirements:requirements.clone(),..Default::default()}),("simulator-picker",zuse_protocol::simulators::State{enabled:true,devices:vec![zuse_protocol::simulators::Device{id:"ios:fixture".into(),name:"iPhone 17 Pro".into(),platform:zuse_protocol::simulators::Platform::Ios,runtime:"iOS 26.0".into(),booted:false,serial:None,cloud:false},zuse_protocol::simulators::Device{id:"android:Fixture_Pixel".into(),name:"Pixel 9".into(),platform:zuse_protocol::simulators::Platform::Android,runtime:"Android 16".into(),booted:true,serial:Some("emulator-5554".into()),cloud:false},zuse_protocol::simulators::Device{id:"android:Fixture_Pixel_Tablet".into(),name:"Pixel Tablet".into(),platform:zuse_protocol::simulators::Platform::Android,runtime:"Android 16".into(),booted:false,serial:None,cloud:false}],..Default::default()})] {
                     window.update(cx,|shell,window,cx|shell.fixture_simulator(state,None,window,cx))?;
                     cx.background_executor().timer(Duration::from_millis(600)).await;
                     capture(window.into(),cx,&output.join(format!("{name}.png"))).await?;
                 }
+                // Revyl cloud phones need no host tools, so they list while local setup is unfinished.
+                let cloud_phone=|platform,model:&str,runtime:&str| zuse_protocol::simulators::Device{id:format!("revyl:{}:{model}@{runtime}",if platform==zuse_protocol::simulators::Platform::Ios {"ios"} else {"android"}),name:model.into(),platform,runtime:format!("{runtime} · Revyl cloud"),booted:false,serial:None,cloud:true};
+                let cloud_devices=vec![
+                    cloud_phone(zuse_protocol::simulators::Platform::Ios,"iPhone 18 Pro","iOS 27.0"),
+                    cloud_phone(zuse_protocol::simulators::Platform::Ios,"iPhone 17 Pro Max","iOS 27.0"),
+                    cloud_phone(zuse_protocol::simulators::Platform::Ios,"iPhone 16","iOS 26.2"),
+                    cloud_phone(zuse_protocol::simulators::Platform::Android,"Pixel 7","Android 14"),
+                    cloud_phone(zuse_protocol::simulators::Platform::Android,"Pixel Tablet","Android 14"),
+                ];
+                let installing=zuse_protocol::simulators::Setup{status:zuse_protocol::simulators::SetupStatus::Installing,step:1,detail:"Installing Device Hub 0.15.3…".into(),..Default::default()};
+                window.update(cx,|shell,window,cx|shell.fixture_simulator(zuse_protocol::simulators::State{enabled:true,agent_access:true,setup:Some(installing),requirements:requirements.clone(),devices:cloud_devices.clone(),..Default::default()},None,window,cx))?;
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                capture(window.into(),cx,&output.join("simulator-cloud-picker.png")).await?;
                 use zuse_protocol::simulators::{Setup, SetupStatus, AgentStatus, SetupRequirement};
                 let host_requirements=vec![
                     SetupRequirement{label:"Node.js".into(),ready:true,detail:"v24.22.1".into()},
@@ -150,9 +163,9 @@ fn main() -> anyhow::Result<()> {
                 let mut png=std::io::Cursor::new(Vec::new());image::DynamicImage::ImageRgba8(pixels).write_to(&mut png,image::ImageFormat::Png)?;
                 use base64::Engine as _;
                 let frame=zuse_protocol::simulators::Frame{data:base64::engine::general_purpose::STANDARD.encode(png.into_inner()),mime_type:"image/png".into(),width:390,height:844};
-                let device=zuse_protocol::simulators::Device{id:"android:Fixture_Pixel".into(),name:"Pixel 9".into(),platform:zuse_protocol::simulators::Platform::Android,runtime:"Android 16".into(),booted:true,serial:Some("emulator-5554".into())};
+                let device=zuse_protocol::simulators::Device{id:"android:Fixture_Pixel".into(),name:"Pixel 9".into(),platform:zuse_protocol::simulators::Platform::Android,runtime:"Android 16".into(),booted:true,serial:Some("emulator-5554".into()),cloud:false};
                 let state=zuse_protocol::simulators::State{enabled:true,agent_access:true,devices:vec![device.clone()],sessions:vec![device],..Default::default()};
-                window.update(cx,|shell,w,cx|shell.fixture_simulator(state,Some(frame),w,cx))?;
+                window.update(cx,|shell,w,cx|shell.fixture_simulator(state,Some(frame.clone()),w,cx))?;
                 for (name,mode) in [("simulator-viewer-dark",appearance::AppearanceMode::Dark),("simulator-viewer-light",appearance::AppearanceMode::Light)] {
                     cx.update(|cx|appearance::set_mode(mode,cx));
                     cx.background_executor().timer(Duration::from_millis(600)).await;
@@ -169,6 +182,11 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                 }
+                let mut phone=cloud_devices[0].clone();phone.booted=true;
+                window.update(cx,|shell,w,cx|shell.fixture_simulator(zuse_protocol::simulators::State{enabled:true,agent_access:true,devices:cloud_devices.clone(),sessions:vec![phone],..Default::default()},Some(frame.clone()),w,cx))?;
+                cx.update(|cx|appearance::set_mode(appearance::AppearanceMode::Dark,cx));
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                capture(window.into(),cx,&output.join("simulator-cloud-viewer.png")).await?;
                 std::fs::write(output.join("result.txt"),"Production Shell and SimulatorPane with scripted onboarding, helper installation/progress/failure, picker and viewer states. No real device execution.\n")?;Ok(())
             }.await;
             if let Err(error)=run {*result.lock().unwrap()=Some(format!("{error:#}"));}

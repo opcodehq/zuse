@@ -13,8 +13,8 @@ import { now } from "./util";
 
 function AccountButton() {
   const label = () => planLabel();
-  const upgrade = () => label() === "Upgrade";
-  const tip = () => account.accountError ?? account.planError ?? label();
+  const upgrade = () => label() === "Free";
+  const tip = () => account.accountError ?? account.planError ?? (upgrade() ? "Free plan · Upgrade to Cloud" : label());
   return (
     <Tooltip content={tip()}>
       <button
@@ -69,13 +69,11 @@ function ProviderDetail(props: { name: string; icon: string; account: AgentAccou
             }}
           </For>
         </Match>
-        <Match when={true}>
+        <Match when={!props.account?.usageError}>
           <div class="sb-detail-empty">
             {account.pending.usage
               ? "Loading usage…"
-              : props.account
-                ? "Usage limits are unavailable for this account."
-                : "Sign in to this provider to see usage limits."}
+              : "Usage limits are unavailable for this account."}
           </div>
         </Match>
       </Switch>
@@ -90,6 +88,7 @@ function usageEntries(): Entry[] {
       kind: "custom",
       label: provider.name,
       icon: provider.icon,
+      get visible() { return !!providerAccount(provider.harness); },
       get meta() {
         const first = providerAccount(provider.harness)?.usageWindows[0];
         return first ? `${percentLeft(first)}% left` : undefined;
@@ -105,10 +104,12 @@ function usageEntries(): Entry[] {
   return entries;
 }
 
-export function Footer() {
-  const working = () => workingThreads(now());
-  const settingsOpen = () => view.route.kind === "settings";
-  const gitOpen = () => (view.route.kind === "chat" || view.route.kind === "zappers") && view.rightPanel === "git";
+export function Footer(props: { onSettings?: () => void; settingsOpen?: boolean; onGit?: () => void; gitEnabled?: boolean; gitOpen?: boolean; working?: number }) {
+  const working = () => props.working ?? workingThreads(now());
+  const settingsOpen = () => props.settingsOpen ?? view.route.kind === "settings";
+  const gitEnabled = () => props.gitEnabled ?? !!view.selectedChatId;
+  const workingAvailable = () => props.working !== undefined || available();
+  const gitOpen = () => props.gitOpen ?? ((view.route.kind === "chat" || view.route.kind === "zappers") && view.rightPanel === "git");
   return (
     <div class="sb-foot">
       <Show when={!(signedIn() && account.subscribed === null && !account.planError)}>
@@ -134,24 +135,24 @@ export function Footer() {
           </button>
         )}
       />
-      <span class="sb-agents" role="status" aria-label={`${available() ? working() : "Unknown"} agents working`} title="Agents working">
+      <span class="sb-agents" role="status" aria-label={`${workingAvailable() ? working() : "Unknown"} agents working`} title="Agents working">
         <Icon name="bot" size={14} />
-        {available() ? working() : "—"}
+        {workingAvailable() ? working() : "—"}
       </span>
-      <Tooltip content={view.selectedChatId ? (gitOpen() ? "Close Git" : "Git") : "Open a chat to see its Git status"}>
+      <Tooltip content={gitEnabled() ? (gitOpen() ? "Close Git" : "Git") : "Open a chat to see its Git status"}>
         <button
           type="button"
           class="sb-fbtn"
           aria-label="Git"
           aria-pressed={(gitOpen()) ? "true" : "false"}
-          disabled={!view.selectedChatId}
-          onClick={() => toggleRightPanel("git")}
+          disabled={!gitEnabled()}
+          onClick={() => props.onGit ? props.onGit() : toggleRightPanel("git")}
         >
           <Icon name="git-branch" size={14} />
         </button>
       </Tooltip>
       <Tooltip content={`${settingsOpen() ? "Close settings" : "Settings"} · ${formatKeys("mod+,")}`}>
-        <button type="button" class="sb-fbtn" aria-label={settingsOpen() ? "Close settings" : "Settings"} aria-pressed={(settingsOpen()) ? "true" : "false"} onClick={toggleSettings}>
+        <button type="button" class="sb-fbtn" aria-label={settingsOpen() ? "Close settings" : "Settings"} aria-pressed={(settingsOpen()) ? "true" : "false"} onClick={() => props.onSettings ? props.onSettings() : toggleSettings()}>
           <Icon name="dither-gear" size={14} />
         </button>
       </Tooltip>

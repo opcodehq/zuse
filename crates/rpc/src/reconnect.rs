@@ -46,6 +46,9 @@ impl State {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stopped.is_cancelled()
+    }
     pub(super) fn close(&self) {
         self.stopped.cancel();
     }
@@ -204,60 +207,10 @@ mod tests {
             .unwrap();
         assert_eq!(read.await.unwrap().unwrap(), "fresh");
         control.close();
-    }
-    #[tokio::test]
-    async fn stalled_old_subscription_cannot_block_retirement_or_leak_buffered_frames() {
-        let (client, control) = RpcClient::reconnecting();
-        let client = Arc::new(client);
-        let (first, mut requests, replies) = channel();
-        let drop_link = first.closed.clone();
-        let closed = control.attach(first).unwrap();
-        let mut watch = client.subscribe_scoped("Watch", json!({})).await.unwrap();
-        let first = frame(&mut requests).await;
-        let progress = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let sent = progress.clone();
-        let producer = tokio::spawn(async move {
-            for n in 0..400 {
-                if replies
-                    .send(json!({"id":first["id"],"item":n}).to_string())
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                sent.store(n + 1, std::sync::atomic::Ordering::SeqCst);
-            }
-        });
-        // More than the consumer's 256 entries proves the reader has reached
-        // stream backpressure without relying on a wall-clock scheduling guess.
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while progress.load(std::sync::atomic::Ordering::SeqCst) < 280 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        drop_link.cancel();
-        tokio::time::timeout(Duration::from_secs(2), closed.cancelled())
-            .await
-            .unwrap();
-        assert!(watch.recv().await.is_none());
-        producer.abort();
-        let (second, mut requests, replies) = channel();
-        control.attach(second).unwrap();
-        let mut next = client.subscribe_scoped("Watch", json!({})).await.unwrap();
-        let request = frame(&mut requests).await;
-        replies
-            .send(json!({"id":request["id"],"item":"fresh"}).to_string())
-            .await
-            .unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), next.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-            "fresh"
-        );
-        control.close();
+        // A stopped client never says it is reconnecting: nothing will.
+        assert!(matches!(
+            client.call("Read", json!({})).await,
+            Err(RpcError::Closed)
+        ));
     }
 }

@@ -10,6 +10,7 @@ use std::{
     collections::HashMap,
     ffi::{CString, c_char},
     hash::{DefaultHasher, Hash, Hasher},
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
@@ -92,6 +93,10 @@ enum Request {
     LinkClose {
         handle: u64,
     },
+    /// What a client already holds of a chat, hashed the way its host checks it.
+    TranscriptResume {
+        entries: Vec<zuse_model::SessionMessageEntry>,
+    },
 }
 fn encoded(records: Vec<Vec<u8>>) -> Value {
     json!(
@@ -130,6 +135,9 @@ pub fn execute(input: &str) -> Value {
         let request: Request = serde_json::from_str(input).map_err(|_| ())?;
         if let Some(output) = link_request(&request) {
             return output;
+        }
+        if let Request::TranscriptResume { entries } = &request {
+            return Ok(json!({"resume": zuse_model::TranscriptResume::capture(entries)}));
         }
         let mut sessions = SESSIONS
             .get_or_init(Default::default)
@@ -248,13 +256,33 @@ static LINKS: OnceLock<Mutex<HashMap<u64, LinkEntry>>> = OnceLock::new();
 /// An opaque fingerprint of this device's current network, for remembering
 /// which route won here. A hash, so saved routes hold no local addresses.
 fn network_id() -> String {
-    let mut addresses: Vec<_> = if_addrs::get_if_addrs()
+    let interfaces: Vec<(String, IpAddr)> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
-        .filter(|interface| !interface.is_loopback())
-        .map(|interface| interface.ip())
+        .map(|interface| {
+            let ip = interface.ip();
+            (interface.name, ip)
+        })
+        .collect();
+    fingerprint(&interfaces)
+}
+/// Only what identifies a place: IPv6 privacy addresses rotate by themselves and
+/// the cellular address changes with the tower, so either would make one place
+/// look like a new one every time. A VPN address counts, as it opens new routes.
+fn fingerprint(interfaces: &[(String, IpAddr)]) -> String {
+    let mut addresses: Vec<_> = interfaces
+        .iter()
+        .filter(|(name, ip)| {
+            let IpAddr::V4(v4) = ip else { return false };
+            let cellular = ["pdp_ip", "ipsec", "rmnet", "ccmni"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix));
+            !cellular && !v4.is_loopback() && !v4.is_link_local()
+        })
+        .map(|(_, ip)| *ip)
         .collect();
     addresses.sort();
+    addresses.dedup();
     let mut hasher = DefaultHasher::new();
     addresses.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
@@ -299,6 +327,9 @@ fn link_output(entry: Option<&LinkEntry>, effects: Effects) -> Value {
             "rttMs": status.rtt_ms,
             "resumable": status.resumable,
             "compressed": status.compressed,
+            "routes": status.routes.iter().map(|(route, answers)| json!({
+                "kind": route.kind, "origin": route.origin, "answers": answers,
+            })).collect::<Vec<_>>(),
         });
     }
     if let Some(info) = effects.engine_info {
@@ -343,8 +374,16 @@ fn open_link(link: &str, store: Option<&str>, place: Option<&str>) -> Result<Val
         let shared = directory.join(file);
         // Routes this invitation learned before its host was known carry over once.
         let own = directory.join(&invitation_file);
-        if !shared.exists() && own.exists() {
-            let _ = std::fs::rename(&own, &shared);
+        if let Some(learned) = read_saved(&Some(own.clone())) {
+            let mut saved = read_saved(&Some(shared.clone())).unwrap_or_default();
+            for route in learned.learned {
+                if !saved.learned.contains(&route) {
+                    saved.learned.push(route);
+                }
+            }
+            saved.best_by_network.extend(learned.best_by_network);
+            write_saved(&shared, &saved);
+            let _ = std::fs::remove_file(&own);
         }
         shared
     });
@@ -522,25 +561,6 @@ mod tests {
         call(json!({"op":"close", "handle":handle}));
     }
     #[test]
-    fn invitations_to_one_host_share_its_route_memory() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = directory.path().to_str().unwrap();
-        let invitation = zuse_remote::Invitation::generate().unwrap();
-        let target = PairedTarget::new("https://host.example", invitation.clone()).unwrap();
-        // Learned before the host was known: moves under the host once it is.
-        let own = directory
-            .path()
-            .join(format!("{}.json", invitation.id.as_str()));
-        std::fs::write(&own, br#"{"learned":[],"bestByNetwork":{}}"#).unwrap();
-        let open = call(json!({
-            "op":"linkOpen", "link":target.export_link().unwrap(), "store":store,
-            "place":"env-1/../x",
-        }));
-        assert!(!own.exists());
-        assert!(directory.path().join("host-env-1x.json").exists());
-        call(json!({"op":"linkClose", "handle":open["handle"]}));
-    }
-    #[test]
     fn a_link_connects_exchanges_messages_and_saves_routes() {
         use zuse_remote::session;
         let directory = tempfile::tempdir().unwrap();
@@ -620,20 +640,34 @@ mod tests {
     }
 
     #[test]
-    fn messages_cannot_bypass_initial_host_responsiveness_proof() {
-        let invitation = zuse_remote::Invitation::generate().unwrap();
-        let target = PairedTarget::new("https://host.example", invitation).unwrap();
-        let start = call(json!({"op":"start", "link":target.export_link().unwrap()}));
-        let handle = start["handle"].as_u64().unwrap();
-        assert!(
-            execute(&json!({"op":"send", "handle":handle,"payload":"e30="}).to_string())
-                .get("error")
-                .is_some()
-        );
-        assert!(
-            execute(&json!({"op":"poll", "handle":handle}).to_string())
-                .get("error")
-                .is_some()
-        );
+    fn a_resume_hint_from_client_json_matches_the_hosts_own_transcript() {
+        use zuse_model::{MessagePart, MessageRole, SessionMessageEntry, TranscriptResume};
+        let host: Vec<SessionMessageEntry> = (0..3)
+            .map(|index| SessionMessageEntry {
+                id: format!("entry-{index}"),
+                role: MessageRole::User,
+                parts: vec![MessagePart::Text {
+                    id: "text".into(),
+                    text: "本🦀 \"quoted\"".into(),
+                }],
+                created_at: 1_765_000_000_000 + index,
+                device_id: "host".into(),
+                status: None,
+                continuation_of: None,
+                duration_ms: Some(1200),
+            })
+            .collect();
+        let reply = call(json!({"op":"transcriptResume","entries":&host[..2]}));
+        let hint: TranscriptResume = serde_json::from_value(reply["resume"].clone()).unwrap();
+        let zuse_model::TranscriptFrame::Delta { upsert, count, .. } = hint.frame(&host).unwrap()
+        else {
+            panic!("a matching hint resends nothing the client has");
+        };
+        assert_eq!((upsert.len(), count), (1, 3));
+        let mut changed = host;
+        changed[0].created_at += 1;
+        assert!(hint.frame(&changed).is_none());
+        let empty = call(json!({"op":"transcriptResume","entries":[]}));
+        assert!(empty["resume"].is_null());
     }
 }

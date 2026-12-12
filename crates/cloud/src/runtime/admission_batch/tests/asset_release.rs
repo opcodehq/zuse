@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use zuse_protocol::cloud_task_commands as w;
 
 #[derive(Default)]
-struct Memory(Mutex<BTreeMap<String, Vec<u8>>>);
+pub(super) struct Memory(Mutex<BTreeMap<String, Vec<u8>>>);
 impl Memory {
-    fn keys(&self, asset: &str) -> usize {
+    pub(super) fn keys(&self, asset: &str) -> usize {
         self.0
             .lock()
             .unwrap()
@@ -45,13 +45,47 @@ impl crate::objects::Objects for Memory {
         self.0.lock().unwrap().remove(key);
         Ok(())
     }
+    fn presign(
+        &self,
+        request: crate::objects::Presign,
+        key: &str,
+        _now_ms: i64,
+    ) -> Result<String, crate::error::ApiError> {
+        Ok(match request {
+            crate::objects::Presign::Get => format!("https://objects.test/{key}?get"),
+            crate::objects::Presign::Put { length } => {
+                format!("https://objects.test/{key}?put={length}")
+            }
+        })
+    }
+}
+impl Memory {
+    /// What an app does with a signed PUT link: store the sealed part.
+    pub(super) fn put_link(&self, url: &str, bytes: &[u8]) {
+        let (key, query) = url
+            .strip_prefix("https://objects.test/")
+            .unwrap()
+            .split_once('?')
+            .unwrap();
+        assert_eq!(query, format!("put={}", bytes.len()), "signed length");
+        self.0.lock().unwrap().insert(key.into(), bytes.to_vec());
+    }
+    /// What a computer does with a signed GET link.
+    pub(super) fn get_link(&self, url: &str) -> Vec<u8> {
+        let key = url
+            .strip_prefix("https://objects.test/")
+            .unwrap()
+            .strip_suffix("?get")
+            .unwrap();
+        self.0.lock().unwrap().get(key).cloned().unwrap()
+    }
 }
 
-const WS: &str = "release-task";
-const SESSION: &str = "session-release-task";
+pub(super) const WS: &str = "release-task";
+pub(super) const SESSION: &str = "session-release-task";
 const DISK: &str = "disk:release-task";
 
-fn access() -> crate::access::Access {
+pub(super) fn access() -> crate::access::Access {
     crate::access::Access {
         actor: crate::auth::Principal {
             account_id: "user-test".into(),
@@ -62,7 +96,7 @@ fn access() -> crate::access::Access {
     }
 }
 
-async fn upload(control: &RuntimeControl, name: &str, now: i64) -> Value {
+pub(super) async fn upload(control: &RuntimeControl, name: &str, now: i64) -> Value {
     let bytes = format!("private bytes of {name}").into_bytes();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     control
@@ -98,12 +132,17 @@ async fn upload(control: &RuntimeControl, name: &str, now: i64) -> Value {
     committed["asset"].clone()
 }
 
-fn run(cid: &str, assets: &[&Value]) -> w::Request {
+pub(super) fn run(cid: &str, assets: &[&Value]) -> w::Request {
     serde_json::from_value(json!({"commandId":cid,"sessionId":SESSION,"action":{"type":"submit","messageId":format!("m:{cid}"),"attachments":assets,"payload":{"kind":"run","messageId":format!("m:{cid}"),"request":{"prompt":"read the file","harness":"codex","model":"fixture","cwd":".","sandbox":"workspace-write"}}}})).unwrap()
 }
 
 /// Lease the next command, acknowledge delivery, and report these states.
-async fn execute(control: &RuntimeControl, expected: &str, states: &[w::ExecutionState], now: i64) {
+pub(super) async fn execute(
+    control: &RuntimeControl,
+    expected: &str,
+    states: &[w::ExecutionState],
+    now: i64,
+) {
     let request = zuse_protocol::cloud_commands::LeaseRequest {
         control_only: false,
         max_items: None,
@@ -179,19 +218,19 @@ async fn state(pool: &PgPool, asset: &Value) -> (String, Option<String>) {
     sqlx::query_as("SELECT state,release_reason FROM zuse_rust_launch_assets WHERE workspace_id=$1 AND asset_id=$2").bind(WS).bind(asset["assetId"].as_str().unwrap()).fetch_one(pool).await.unwrap()
 }
 
-struct Fixture {
-    control: Arc<RuntimeControl>,
-    application: PgPool,
-    pool: PgPool,
+pub(super) struct Fixture {
+    pub(super) control: Arc<RuntimeControl>,
+    pub(super) application: PgPool,
+    pub(super) pool: PgPool,
     admin: PgPool,
     schema: String,
-    objects: Arc<Memory>,
-    now: i64,
+    pub(super) objects: Arc<Memory>,
+    pub(super) now: i64,
     pending: Vec<zuse_protocol::cloud_assets::Asset>,
     _staging: tokio::sync::MutexGuard<'static, ()>,
 }
 impl Fixture {
-    async fn close(self) {
+    pub(super) async fn close(self) {
         let Fixture {
             application,
             pool,
@@ -219,7 +258,7 @@ impl Fixture {
 
 /// One online server-admitted computer whose launch command holds `pending`
 /// first-message files (declared, not yet uploaded), under the restricted role.
-async fn fixture(pending: &[&str]) -> Fixture {
+pub(super) async fn fixture(pending: &[&str]) -> Fixture {
     let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").expect("isolated PostgreSQL required");
     let parsed = reqwest::Url::parse(&url).unwrap();
     assert!(matches!(
@@ -229,14 +268,7 @@ async fn fixture(pending: &[&str]) -> Fixture {
     let admin = PgPool::connect(&url).await.unwrap();
     let schema = "zuse_staging".to_owned();
     let _staging = crate::STAGING_SCHEMA_LOCK.lock().await;
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    crate::reset_staging_test_schema(&admin).await;
     let scope = schema.clone();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(5)
@@ -265,6 +297,7 @@ async fn fixture(pending: &[&str]) -> Fixture {
         include_str!("../../../../migrations/0008_delete.sql"),
         include_str!("../../../../migrations/0008_launch_assets.sql"),
         include_str!("../../../../migrations/0009_computers.sql"),
+        include_str!("../../../../migrations/0089_member_agent_connections.sql"),
         include_str!("../../../../migrations/0010_managed_bases.sql"),
         include_str!("../../../../migrations/0011_transcript_heads.sql"),
         include_str!("../../../../migrations/0012_provider_receipts.sql"),
@@ -280,6 +313,7 @@ async fn fixture(pending: &[&str]) -> Fixture {
         include_str!("../../../../migrations/0026_task_command_admission.sql"),
         include_str!("../../../../migrations/0034_runtime_releases.sql"),
         crate::runtime::assets::RELEASE_MIGRATION,
+        include_str!("../../../../migrations/0063_direct_attachment_uploads.sql"),
         // Re-running is harmless (the bootstrap applies every file each time).
         crate::runtime::assets::RELEASE_MIGRATION,
     ] {
@@ -423,6 +457,15 @@ async fn delivered_attachments_leave_object_storage_and_undelivered_ones_expire(
     let shared = upload(&control, "shared", now).await;
     let shared_id = shared["assetId"].as_str().unwrap();
     assert_eq!(objects.keys(shared_id), 2, "one chunk plus its manifest");
+    // Chunks from older apps go straight to object storage: none of their
+    // bytes are staged in PostgreSQL.
+    let staged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM zuse_rust_task_asset_chunks WHERE ciphertext IS NOT NULL",
+    )
+    .fetch_one(&application)
+    .await
+    .unwrap();
+    assert_eq!(staged, 0);
     for cid in ["run:a", "run:b"] {
         let request = run(cid, &[&shared]);
         let accepted = control
@@ -695,18 +738,402 @@ async fn a_first_turn_waits_for_files_still_uploading() {
     fixture.close().await;
 }
 
-/// A file that never arrives doesn't hold the turn unseen: past the wait the
-/// computer takes the turn and reports the missing file.
+/// Upload `bytes` the way an app does when the server hands out links: start,
+/// seal each part under the file's key, PUT it to object storage, commit.
+/// `skip` leaves that part out.
+async fn upload_direct(
+    control: &RuntimeControl,
+    objects: &Memory,
+    name: &str,
+    bytes: &[u8],
+    skip: Option<usize>,
+    now: i64,
+) -> Result<Value, crate::error::ApiError> {
+    use zuse_protocol::cloud_assets as wire;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let start = control
+        .workspace_asset_direct_start(
+            WS,
+            &access(),
+            wire::DirectStart {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: name.into(),
+                size_bytes: bytes.len(),
+            },
+            now,
+        )
+        .await?;
+    assert_eq!(start.parts.len(), wire::part_count(bytes.len()));
+    let key = wire::cipher::key(&start.key).unwrap();
+    for (link, plain) in start.parts.iter().zip(bytes.chunks(wire::PART_BYTES)) {
+        if Some(link.seq) != skip {
+            let sealed = wire::cipher::seal(&key, &start.asset_id, link.seq, bytes.len(), plain);
+            objects.put_link(&link.url, &sealed);
+        }
+    }
+    control
+        .workspace_asset_direct_commit(
+            WS,
+            &access(),
+            wire::Commit {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: name.into(),
+                mime_type: "text/plain".into(),
+                original_name: format!("{name}.txt"),
+                size_bytes: bytes.len(),
+                sha256: b64.encode(sha2::Sha256::digest(bytes)),
+            },
+            now,
+        )
+        .await
+}
+
+/// What a computer does: ask for links, fetch and open every part.
+async fn fetch_direct(
+    control: &RuntimeControl,
+    objects: &Memory,
+    asset: &str,
+    now: i64,
+) -> Vec<u8> {
+    use zuse_protocol::cloud_assets as wire;
+    let download = control
+        .runtime_asset_with(WS, "runtime-fixture", asset, now, true)
+        .await
+        .unwrap();
+    assert!(download.bytes.is_empty(), "no bytes through the server");
+    let links = download.links.unwrap();
+    let key = wire::cipher::key(&links.key).unwrap();
+    let mut bytes = Vec::new();
+    for link in &links.parts {
+        let sealed = objects.get_link(&link.url);
+        bytes.extend(
+            wire::cipher::open(&key, asset, link.seq, download.asset.size_bytes, &sealed).unwrap(),
+        );
+    }
+    bytes
+}
+
+/// Direct uploads: the app puts sealed parts straight into object storage,
+/// the computer fetches them straight from there, and neither the bytes nor
+/// anything readable of them ever reaches PostgreSQL.
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_first_turn_stops_waiting_for_a_file_that_never_arrives() {
-    let fixture = fixture(&["lost"]).await;
-    let (control, now) = (fixture.control.clone(), fixture.now);
-    let wait = zuse_protocol::cloud_assets::PENDING_ASSET_WAIT_MS;
-    assert!(leased(&control, now + wait - 1).await.is_empty());
-    assert_eq!(
-        leased(&control, now + wait).await,
-        vec![format!("launch:{WS}")]
+async fn direct_uploads_never_pass_file_bytes_through_the_server() {
+    use w::ExecutionState::{Running, Starting};
+    let fixture = fixture(&["shot"]).await;
+    let (control, application, objects, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.objects.clone(),
+        fixture.now,
     );
+    let launch = format!("launch:{WS}");
+    let shot = b"private bytes of shot".to_vec();
+
+    // A part that never arrived: the commit refuses, the first turn waits.
+    let error = upload_direct(&control, &objects, "shot", &shot, Some(0), now)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "launch_asset_incomplete");
+    assert!(leased(&control, now + 1).await.is_empty());
+    // Sent again under the same id: same key, and the commit records exactly
+    // what the first turn declared.
+    let committed = upload_direct(&control, &objects, "shot", &shot, None, now + 2)
+        .await
+        .unwrap();
+    assert_eq!(committed["asset"], json!(fixture.pending[0]));
+    // A retried commit is the same file.
+    assert_eq!(
+        upload_direct(&control, &objects, "shot", &shot, None, now + 3)
+            .await
+            .unwrap(),
+        committed
+    );
+    let shot_id = fixture.pending[0].asset_id.clone();
+
+    // A computer on an older runtime can't take it inline: this server
+    // never relays the bytes.
+    let error = control
+        .runtime_asset_with(WS, "runtime-fixture", &shot_id, now, false)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "cloud_runtime_update_required");
+    assert_eq!(fetch_direct(&control, &objects, &shot_id, now).await, shot);
+
+    // A multi-part file of an existing chat.
+    let big: Vec<u8> = (0..zuse_protocol::cloud_assets::PART_BYTES * 2 + 77)
+        .map(|i| (i * 31 % 251) as u8)
+        .collect();
+    let stored = upload_direct(&control, &objects, "big", &big, None, now)
+        .await
+        .unwrap();
+    let big_id = stored["asset"]["assetId"].as_str().unwrap().to_owned();
+    assert_eq!(objects.keys(&big_id), 3, "three sealed parts, nothing else");
+    assert_eq!(fetch_direct(&control, &objects, &big_id, now).await, big);
+    // An app reading it back gets links too.
+    let read = control
+        .workspace_asset_read(WS, &access(), &big_id, 0)
+        .await
+        .unwrap();
+    assert!(
+        read["links"]["parts"]
+            .as_array()
+            .is_some_and(|p| p.len() == 3)
+    );
+    assert!(read.get("data").is_none());
+    // A part stored at the wrong size never commits.
+    let start = control
+        .workspace_asset_direct_start(
+            WS,
+            &access(),
+            zuse_protocol::cloud_assets::DirectStart {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: "short".into(),
+                size_bytes: 40,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    objects.0.lock().unwrap().insert(
+        format!("workspaces/{WS}/api-assets/{}/0.part", start.asset_id),
+        vec![0; 10],
+    );
+    let error = control
+        .workspace_asset_direct_commit(
+            WS,
+            &access(),
+            zuse_protocol::cloud_assets::Commit {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: "short".into(),
+                mime_type: "text/plain".into(),
+                original_name: "short.txt".into(),
+                size_bytes: 40,
+                sha256: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(sha2::Sha256::digest([0u8; 40])),
+            },
+            now,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "launch_asset_incomplete");
+
+    // Nothing of the files is in PostgreSQL: no chunk rows, and every stored
+    // value is sealed.
+    let chunks: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_task_asset_chunks")
+        .fetch_one(&application)
+        .await
+        .unwrap();
+    assert_eq!(chunks, 0);
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT to_jsonb(a)::text FROM zuse_rust_launch_assets a WHERE workspace_id=$1",
+    )
+    .bind(WS)
+    .fetch_all(&application)
+    .await
+    .unwrap();
+    assert!(!rows.is_empty());
+    for row in rows {
+        assert!(
+            !row.contains("private bytes"),
+            "readable bytes in PostgreSQL"
+        );
+        assert!(!row.contains("shot.txt"), "readable metadata in PostgreSQL");
+    }
+
+    // Delivered: its parts leave object storage.
+    execute(&control, &launch, &[Starting, Running], now + 4).await;
+    assert_eq!(
+        state(&application, &committed["asset"]).await,
+        ("released".into(), Some("delivered".into()))
+    );
+    assert_eq!(objects.keys(&shot_id), 0);
+    fixture.close().await;
+}
+
+/// A file uploaded as soon as it was attached and then removed from the draft
+/// before Send leaves object storage at once; a file a message holds never
+/// does, and a discarded id can't be resumed.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn a_removed_attachment_leaves_object_storage_but_a_held_one_stays() {
+    use zuse_protocol::cloud_assets as wire;
+    let fixture = fixture(&["held"]).await;
+    let (control, application, objects, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.objects.clone(),
+        fixture.now,
+    );
+    let owner = access();
+    let discard = |upload: &str| {
+        control.workspace_asset_direct_discard(
+            WS,
+            &owner,
+            wire::DirectDiscard {
+                idempotency_key: format!("workspace:{WS}"),
+                upload_id: upload.into(),
+            },
+            now + 1,
+        )
+    };
+    // Committed, then its chip removed.
+    let bytes: Vec<u8> = (0..wire::PART_BYTES + 9).map(|i| i as u8).collect();
+    let removed = upload_direct(&control, &objects, "removed", &bytes, None, now)
+        .await
+        .unwrap();
+    let removed_id = removed["asset"]["assetId"].as_str().unwrap().to_owned();
+    assert_eq!(objects.keys(&removed_id), 2);
+    assert_eq!(discard("removed").await.unwrap()["discarded"], true);
+    assert_eq!(
+        state(&application, &removed["asset"]).await,
+        ("released".into(), Some("expired".into()))
+    );
+    assert_eq!(objects.keys(&removed_id), 0, "its parts are gone");
+    // Dropping it again is a no-op, and the id can't be resumed.
+    assert_eq!(discard("removed").await.unwrap()["discarded"], false);
+    let error = upload_direct(&control, &objects, "removed", &bytes, None, now + 2)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "launch_asset_released");
+    // Removed mid-upload (one part landed, never committed).
+    let partial = upload_direct(&control, &objects, "partial", &bytes, Some(1), now)
+        .await
+        .unwrap_err();
+    assert_eq!(partial.code, "launch_asset_incomplete");
+    assert_eq!(discard("partial").await.unwrap()["discarded"], true);
+    let partial_id = control.asset_id("user-test", WS, "partial").unwrap();
+    assert_eq!(objects.keys(&partial_id), 0, "the landed part is gone");
+    // Never started: nothing to drop.
+    assert_eq!(discard("never").await.unwrap()["discarded"], false);
+    // The first turn holds this one: it stays until delivered.
+    let held = upload_direct(
+        &control,
+        &objects,
+        "held",
+        b"private bytes of held",
+        None,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(discard("held").await.unwrap()["discarded"], false);
+    assert_eq!(
+        state(&application, &held["asset"]).await,
+        ("ready".into(), None)
+    );
+    assert_eq!(objects.keys(&fixture.pending[0].asset_id), 1);
+    fixture.close().await;
+}
+
+/// REGRESSION (2026-12-05): a 0.27.16 app's directly uploaded images went to
+/// a computer on runtime 0.27.15, which fetches files only inline. It leased
+/// the run, couldn't fetch them and left the outcome unknown, shown as
+/// "Computer lost this turn" on every Retry. Such a run now waits for a
+/// runtime that reads object storage, before anything reaches the mailbox;
+/// server-held files of older apps still go to that computer.
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn directly_uploaded_files_wait_for_a_runtime_that_reads_them() {
+    use w::ExecutionState::{Completed, Starting};
+    let fixture = fixture(&[]).await;
+    let (control, application, pool, objects, now) = (
+        fixture.control.clone(),
+        fixture.application.clone(),
+        fixture.pool.clone(),
+        fixture.objects.clone(),
+        fixture.now,
+    );
+    execute(
+        &control,
+        &format!("launch:{WS}"),
+        &[Starting, Completed],
+        now,
+    )
+    .await;
+    let mailbox = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM zuse_rust_mailbox_commands WHERE workspace_id=$1",
+        )
+        .bind(WS)
+        .fetch_one(&application)
+        .await
+        .unwrap()
+    };
+    let actions = |cid: &'static str| {
+        let application = application.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM zuse_rust_task_command_actions WHERE workspace_id=$1 AND command_id=$2")
+                .bind(WS)
+                .bind(cid)
+                .fetch_one(&application)
+                .await
+                .unwrap()
+        }
+    };
+
+    // A file stored through the server (older apps) still runs here.
+    let legacy = upload(&control, "legacy", now).await;
+    control
+        .task_command_submit(WS, &access(), run("run:legacy", &[&legacy]), now)
+        .await
+        .unwrap();
+    execute(&control, "run:legacy", &[Starting, Completed], now).await;
+    let before = mailbox().await;
+
+    // A directly uploaded one: refused before the mailbox. This computer
+    // can't update in place, so the app offers Update computer.
+    let shot = b"private bytes of shot".to_vec();
+    let direct = upload_direct(&control, &objects, "shot", &shot, None, now)
+        .await
+        .unwrap()["asset"]
+        .clone();
+    let refused = control
+        .task_command_submit(WS, &access(), run("run:direct", &[&direct]), now + 1)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
+    );
+    assert_eq!(actions("run:direct").await, 0, "nothing admitted");
+    assert_eq!(mailbox().await, before, "nothing for the computer to lease");
+
+    // A current app sends it queued while it waits; it holds its file.
+    let accepted = control
+        .task_command_submit_with(
+            WS,
+            &access(),
+            run("run:direct-waiting", &[&direct]),
+            crate::runtime::task_commands::Submit {
+                queue_while_waiting: true,
+            },
+            now + 2,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        accepted["waitingFor"],
+        zuse_protocol::cloud_runtime_updates::RUNTIME_UPDATE_UNAVAILABLE
+    );
+    assert!(control.work_task_drain_for(WS, now + 2).await.unwrap());
+    assert_eq!(mailbox().await, before, "still waiting");
+
+    // Update computer finished on a runtime that reads object storage: the
+    // waiting message goes out.
+    sqlx::query("UPDATE api_cloud_workspaces SET request_config=jsonb_set(request_config,'{runtimeBootstrapReceipt,capabilities}',$2) WHERE workspace_id=$1").bind(WS).bind(json!([w::ASSET_LINKS_CAPABILITY])).execute(&pool).await.unwrap();
+    let mut tx = application.begin().await.unwrap();
+    let (row, _, _) = locked_workspace_with(&mut tx, WS, WorkspaceLock::Command)
+        .await
+        .unwrap();
+    RuntimeControl::resume_waiting_queues_tx(&mut tx, &row, now + 3)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(control.work_task_drain_for(WS, now + 3).await.unwrap());
+    let claimed: Option<String> = sqlx::query_scalar("SELECT claimed_command_id FROM zuse_rust_task_command_queue WHERE workspace_id=$1 AND queue_id='m:run:direct-waiting'").bind(WS).fetch_one(&application).await.unwrap();
+    assert!(claimed.is_some(), "sent once the computer can read it");
+    assert_eq!(mailbox().await, before + 1);
     fixture.close().await;
 }

@@ -14,10 +14,10 @@ impl Shell {
             Event::Cancel(id) => {
                 this.sidebar_control_tasks.remove(id);
             }
-            Event::CloudSettings => this.open_settings(SettingsSection::Cloud, cx),
+            Event::CloudSettings => this.open_settings(SettingsSection::Billing, cx),
             Event::FullUsage => this.open_usage(None, false, cx),
             Event::Call { id, method, params } => {
-                let Some(engine) = state.read(cx).engine().map(|e| e.controller()) else {
+                let Some(engine) = crate::computers::local_engine(cx) else {
                     controls.update(cx, |controls, cx| {
                         controls.receive(
                             *id,
@@ -59,17 +59,40 @@ impl Shell {
     }
     pub(super) fn update_sidebar_controls(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
+        let working = self.sidebar_working_count(cx);
         let properties = Properties {
             account: state.cloud_account.clone(),
             available: state.engine().is_some(),
             target: state.effective_device_id(),
-            working: state
-                .sidebar_chats(Utc::now(), None)
-                .into_iter()
-                .filter(|(s, _)| *s == zuse_protocol::ChatIndicator::Working)
-                .count(),
+            working,
         };
         self.sidebar_controls
             .update(cx, |controls, cx| controls.set_properties(properties, cx));
+    }
+    pub(super) fn sidebar_working_count(&self, cx: &App) -> usize {
+        let restrict_device = !self.computers.remote().is_empty();
+        let states: Vec<_> = self
+            .computer_sources(cx)
+            .into_iter()
+            .map(|source| source.data.client(cx))
+            .collect();
+        states
+            .into_iter()
+            .map(|state| {
+                let state = state.read(cx);
+                state
+                    .sidebar_chats(Utc::now(), None)
+                    .into_iter()
+                    .filter(|(status, chat)| {
+                        *status == zuse_protocol::ChatIndicator::Working
+                            && (!restrict_device
+                                || state
+                                    .local_device_id
+                                    .as_deref()
+                                    .is_none_or(|id| id == chat.device_id))
+                    })
+                    .count()
+            })
+            .sum()
     }
 }

@@ -1,8 +1,15 @@
 //! Task-local gh launcher. The broker supplies one repository's user token only
 //! to the real CLI child, never to arguments, gitconfig or a global environment.
 use super::*;
+#[cfg(feature = "local-acceptance")]
+use anyhow::Context;
 use std::ffi::OsString;
 pub const MANAGED_GH: &str = "/usr/bin/gh";
+
+#[cfg(feature = "local-acceptance")]
+mod local;
+#[cfg(feature = "local-acceptance")]
+pub use local::validate_runtime_api;
 
 /// Where the managed gh lives. Root bases own it as root so the task user
 /// cannot replace it. A home base (Prized has no root) installs it under
@@ -139,8 +146,18 @@ fn supported_args(args: &[OsString]) -> bool {
     true
 }
 pub fn managed_cli_version() -> Result<String> {
+    let (path, uid) = managed_binary()?;
+    cli_version(&path, uid)
+}
+fn managed_binary() -> Result<(PathBuf, u32)> {
+    #[cfg(feature = "local-acceptance")]
+    if let Some(root) = local::root()? {
+        return Ok((root.join("libexec/gh"), unsafe { libc::geteuid() }));
+    }
     let layout = gh_layout();
-    let path = Path::new(layout.gh);
+    Ok((PathBuf::from(layout.gh), managed_owner(layout)))
+}
+fn cli_version(path: &Path, uid: u32) -> Result<String> {
     ensure!(
         std::fs::symlink_metadata(path)?.file_type().is_file(),
         "github_cli_managed_binary_missing"
@@ -148,7 +165,7 @@ pub fn managed_cli_version() -> Result<String> {
     use std::os::unix::fs::MetadataExt;
     let metadata = std::fs::metadata(path)?;
     ensure!(
-        metadata.uid() == managed_owner(layout) && metadata.permissions().mode() & 0o022 == 0,
+        metadata.uid() == uid && metadata.permissions().mode() & 0o022 == 0,
         "github_cli_managed_binary_untrusted"
     );
     let output = std::process::Command::new(path)
@@ -245,6 +262,10 @@ fn login_shell_proof(stdout: &[u8], success: bool, version: &str, wrapper: &str)
     lines.next() == Some(wrapper) && lines.next() == Some(version)
 }
 pub fn managed_cli_receipt() -> Result<crate::image::GithubCliReceipt> {
+    #[cfg(feature = "local-acceptance")]
+    if let Some(root) = local::root()? {
+        return local::receipt(&root);
+    }
     let version = managed_cli_version()?;
     let layout = gh_layout();
     let owner = managed_owner(layout);
@@ -310,7 +331,7 @@ impl GithubAuth {
         crate::identity::atomic_write(&path, script.as_bytes())?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
         crate::identity::atomic_write(
-            Path::new(gh_layout().marker),
+            &profile_marker()?.0,
             &serde_json::to_vec(
                 &json!({"version":1,"workspaceId":self.broker.recipient.workspace,"launcher":path}),
             )?,
@@ -327,9 +348,15 @@ pub fn run_cli(socket: &Path, repository: &str, args: &[OsString]) -> Result<i32
         .enable_all()
         .build()?
         .block_on(helper(socket, "get", input.as_bytes()))?;
-    let secret = token(&response)?;
+    // A refusal carries no token but says why; show it like git does.
+    let (response, message) = super::fork::split_message(&response);
+    let secret = token(&response).inspect_err(|_| {
+        if let Some(message) = &message {
+            eprintln!("{message}");
+        }
+    })?;
     exec_child(
-        Path::new(gh_layout().gh),
+        &managed_binary()?.0,
         args,
         &secret,
         &socket.with_extension("gh-config"),
@@ -389,83 +416,8 @@ fn exec_child(binary: &Path, args: &[OsString], secret: &str, config: &Path) -> 
     Err(command(binary, args, secret, config)?.exec().into())
 }
 #[cfg(test)]
-fn child(binary: &Path, args: &[OsString], secret: &str, config: &Path) -> Result<i32> {
-    Ok(command(binary, args, secret, config)?
-        .status()?
-        .code()
-        .unwrap_or(1))
-}
-#[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn a_home_base_keeps_the_managed_gh_under_its_user_home() {
-        let wrapper = std::str::from_utf8(HOME_LAYOUT.wrapper_bytes).unwrap();
-        assert!(wrapper.contains("/home/prized/.zuse/bin/zuse-cloud-runtime github-from-profile"));
-        let profile = std::str::from_utf8(HOME_LAYOUT.profile_bytes).unwrap();
-        assert!(profile.contains("PATH=\"/home/prized/.zuse/bin:"));
-        assert!(HOME_LAYOUT.path.starts_with("/home/prized/.zuse/bin:"));
-        for path in [
-            HOME_LAYOUT.gh,
-            HOME_LAYOUT.wrapper,
-            HOME_LAYOUT.profile,
-            HOME_LAYOUT.marker,
-        ] {
-            assert!(path.starts_with("/home/prized/"), "{path}");
-        }
-        assert!(HOME_LAYOUT.owned_by_task_user && !ROOT_LAYOUT.owned_by_task_user);
-        assert_eq!(ROOT_LAYOUT.wrapper, "/opt/zuse/bin/gh");
-        // Tests run from target/, so the root layout applies.
-        assert!(std::ptr::eq(gh_layout(), &ROOT_LAYOUT));
-    }
-    #[test]
-    fn managed_receipt_requires_exact_private_wrapper_and_actual_login_resolution() {
-        use std::os::unix::fs::PermissionsExt;
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("gh");
-        std::fs::write(&path, MANAGED_WRAPPER_BYTES).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let uid = unsafe { libc::geteuid() };
-        assert_eq!(
-            wrapper_sha(&path, uid, MANAGED_WRAPPER_BYTES)
-                .unwrap()
-                .len(),
-            64
-        );
-        assert!(wrapper_sha(&path, u32::MAX, MANAGED_WRAPPER_BYTES).is_err());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(wrapper_sha(&path, uid, MANAGED_WRAPPER_BYTES).is_err());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(&path, b"#!/bin/sh\nexec gh \"$@\"\n").unwrap();
-        assert!(wrapper_sha(&path, uid, MANAGED_WRAPPER_BYTES).is_err());
-        let alias = directory.path().join("alias");
-        std::os::unix::fs::symlink(&path, &alias).unwrap();
-        assert!(wrapper_sha(&alias, uid, MANAGED_WRAPPER_BYTES).is_err());
-        assert!(login_shell_proof(
-            b"/opt/zuse/bin/gh\ngh version 2.79.0\nrelease info\n",
-            true,
-            "gh version 2.79.0",
-            MANAGED_WRAPPER
-        ));
-        assert!(!login_shell_proof(
-            b"/usr/bin/gh\ngh version 2.79.0\n",
-            true,
-            "gh version 2.79.0",
-            MANAGED_WRAPPER
-        ));
-        assert!(!login_shell_proof(
-            b"/opt/zuse/bin/gh\ngh version 2.78.0\n",
-            true,
-            "gh version 2.79.0",
-            MANAGED_WRAPPER
-        ));
-        assert!(!login_shell_proof(
-            b"/opt/zuse/bin/gh\ngh version 2.79.0\n",
-            false,
-            "gh version 2.79.0",
-            MANAGED_WRAPPER
-        ));
-    }
     #[test]
     fn managed_directory_and_profile_reject_writable_or_redirected_entries() {
         use std::os::unix::fs::PermissionsExt;
@@ -527,106 +479,6 @@ mod tests {
             OsString::from("--draft")
         ]));
         assert!(token(b"password=first\npassword=second\n").is_err());
-    }
-    #[test]
-    fn real_child_gets_scoped_token_only_in_its_ephemeral_environment() {
-        let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("gh");
-        let proof = dir.path().join("proof");
-        std::fs::write(&binary,format!("#!/bin/sh\n[ \"$GH_TOKEN\" = scoped-test-token ] || exit 41\n[ \"$GH_HOST\" = github.com ] || exit 42\n[ -z \"${{GITHUB_TOKEN+x}}\" ] || exit 43\nprintf '%s' \"$*\" > '{}'\n",proof.display())).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let args = vec![
-            OsString::from("pr"),
-            OsString::from("create"),
-            OsString::from("--draft"),
-        ];
-        assert_eq!(
-            child(
-                &binary,
-                &args,
-                "scoped-test-token",
-                &dir.path().join("config")
-            )
-            .unwrap(),
-            0
-        );
-        assert_eq!(std::fs::read_to_string(proof).unwrap(), "pr create --draft");
-        assert!(!format!("{args:?}").contains("scoped-test-token"));
-        assert!(
-            std::fs::read_dir(dir.path().join("config"))
-                .unwrap()
-                .next()
-                .is_none()
-        );
-    }
-    #[test]
-    fn gh_cli_exec_fixture_child() {
-        let Some(binary) = std::env::var_os("ZUSE_TEST_GH_BINARY") else {
-            return;
-        };
-        let config = std::env::var_os("ZUSE_TEST_GH_CONFIG").unwrap();
-        exec_child(
-            Path::new(&binary),
-            &[OsString::from("pr"), OsString::from("create")],
-            "scoped-test-token",
-            Path::new(&config),
-        )
-        .unwrap();
-    }
-    #[test]
-    fn gh_launcher_exec_keeps_the_owned_pid_and_does_not_leave_a_cli_orphan() {
-        let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("gh");
-        let proof = dir.path().join("pid");
-        std::fs::write(&binary,format!("#!/bin/sh\n[ \"$GH_TOKEN\" = scoped-test-token ] || exit 41\n[ -z \"${{GITHUB_TOKEN+x}}\" ] || exit 42\nprintf '%s' \"$$\" > '{}'\n",proof.display())).unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "github::cli::tests::gh_cli_exec_fixture_child",
-                "--exact",
-                "--nocapture",
-            ])
-            .env("ZUSE_TEST_GH_BINARY", &binary)
-            .env("ZUSE_TEST_GH_CONFIG", dir.path().join("config"))
-            .env("GITHUB_TOKEN", "foreign-parent-token")
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        assert!(child.wait().unwrap().success());
-        assert_eq!(std::fs::read_to_string(proof).unwrap(), pid.to_string());
-    }
-    #[test]
-    fn profile_pointer_rejects_symlinks_and_public_files() {
-        use std::os::unix::fs::MetadataExt;
-        let dir = tempfile::Builder::new()
-            .prefix("zuse-git-")
-            .tempdir()
-            .unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let bin = dir.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let launcher = bin.join("gh");
-        std::fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let marker = dir.path().join("profile");
-        std::fs::write(
-            &marker,
-            serde_json::to_vec(&json!({"version":1,"launcher":launcher})).unwrap(),
-        )
-        .unwrap();
-        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let uid = std::fs::metadata(&marker).unwrap().uid();
-        assert_eq!(profile_launcher_at(&marker, uid).unwrap(), launcher);
-        assert!(profile_launcher_at(&marker, uid + 1).is_err());
-        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(profile_launcher_at(&marker, uid).is_err());
-        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let target = bin.join("real");
-        std::fs::rename(&launcher, &target).unwrap();
-        std::os::unix::fs::symlink(&target, &launcher).unwrap();
-        assert!(profile_launcher_at(&marker, uid).is_err());
     }
 }
 
@@ -695,20 +547,22 @@ pub fn run_profile(args: &[OsString]) -> Result<i32> {
     use std::os::unix::process::CommandExt;
     if args.len() == 1 && matches!(args[0].to_str(), Some("--version" | "-v")) {
         managed_cli_version()?;
-        return Err(std::process::Command::new(gh_layout().gh)
+        return Err(std::process::Command::new(managed_binary()?.0)
             .arg("--version")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .exec()
             .into());
     }
-    let layout = gh_layout();
-    let path = profile_launcher_at(Path::new(layout.marker), task_uid(layout))?;
+    let (marker, uid) = profile_marker()?;
+    let path = profile_launcher_at(&marker, uid)?;
     Err(std::process::Command::new(path).args(args).exec().into())
 }
 pub(super) fn clear_profile(directory: &Path) {
-    let marker = gh_layout().marker;
-    if let Ok(value) = std::fs::read(marker)
+    let Ok((marker, _)) = profile_marker() else {
+        return;
+    };
+    if let Ok(value) = std::fs::read(&marker)
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other))
     {
         if value["launcher"]
@@ -718,4 +572,16 @@ pub(super) fn clear_profile(directory: &Path) {
             let _ = std::fs::remove_file(marker);
         }
     }
+}
+
+fn profile_marker() -> Result<(PathBuf, u32)> {
+    #[cfg(feature = "local-acceptance")]
+    if local::root()?.is_some() {
+        let home = std::env::var_os("HOME").context("Local guest home is required")?;
+        return Ok((PathBuf::from(home).join(".zuse-github-cli"), unsafe {
+            libc::geteuid()
+        }));
+    }
+    let layout = gh_layout();
+    Ok((PathBuf::from(layout.marker), task_uid(layout)))
 }

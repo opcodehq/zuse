@@ -3,6 +3,7 @@ pub mod authority;
 pub mod capabilities;
 pub mod cloud_dns;
 pub mod identity;
+pub mod out_of_memory;
 pub mod storage;
 pub use authority::Authority;
 pub use identity::{Identity, IdentityBinding};
@@ -46,6 +47,9 @@ pub mod workload_secrets;
 #[cfg(all(unix, feature = "engine"))]
 pub mod grok_auth;
 
+#[cfg(all(unix, feature = "engine"))]
+pub mod antigravity_auth;
+
 #[cfg(feature = "engine")]
 pub mod lifecycle;
 #[cfg(all(unix, feature = "engine"))]
@@ -59,6 +63,8 @@ pub mod recovery;
 
 pub mod image;
 
+pub mod handoff;
+
 #[cfg(unix)]
 pub mod github;
 
@@ -68,5 +74,18 @@ pub mod native_sockets;
 #[cfg(feature = "engine")]
 pub mod automations;
 #[cfg(feature = "engine")]
+pub mod phones;
+#[cfg(feature = "engine")]
 pub mod plugins;
 pub mod project_cache;
+#[cfg(feature = "engine")]
+pub mod zappers;
+
+#[cfg(all(target_os = "linux", feature = "engine"))]
+pub mod preview_startup;
+#[cfg(feature = "engine")]
+pub mod previews;
+#[cfg(feature = "engine")]
+pub mod publications;
+
+pub mod inference_relay;

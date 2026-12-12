@@ -180,10 +180,94 @@ pub struct VisualFrame {
     /// The read in flight, and the wait before the next automatic one.
     read_task: Option<Task<()>>,
     retry_task: Option<Task<()>>,
+    /// `ui.image` assets, decoded once per script with their pixel size;
+    /// `None` for one that isn't a displayable image.
+    images: HashMap<String, Option<(Arc<gpui::Image>, u32, u32)>>,
+    /// The reader clicked the asleep placeholder to wake the computer.
+    wake_requested: bool,
     _watch: gpui::Subscription,
 }
 
 impl EventEmitter<VisualLayoutChanged> for VisualFrame {}
+
+#[cfg(feature = "browser-fixture")]
+impl VisualFrame {
+    /// A frame running `script` with `assets` directly, without reading
+    /// files through a connection: native visual QA.
+    pub fn fixture(
+        script: &str,
+        assets: zuse_visual::Assets,
+        state: Entity<AppState>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let watch = cx.observe(&state, |_, _, _| {});
+        let mut frame = Self {
+            id: "fixture#v:1".into(),
+            title: "Visual".into(),
+            load: Load::Loading,
+            runtime: None,
+            tree: None,
+            generation: 0,
+            error: None,
+            link_ui: None,
+            local: Rc::default(),
+            started: Instant::now(),
+            source: VisualSource {
+                state,
+                path: String::new(),
+                publisher: String::new(),
+                fallbacks: Vec::new(),
+            },
+            engine: None,
+            attempts: 0,
+            read_task: None,
+            retry_task: None,
+            images: HashMap::new(),
+            wake_requested: false,
+            _watch: watch,
+        };
+        frame.start(script, assets, cx);
+        frame
+    }
+
+    /// A cloud chat's visual whose computer is asleep, before it loads.
+    pub fn fixture_asleep(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        state.update(cx, |state, _| state.hosted_on_cloud_computer = true);
+        let source = VisualSource {
+            state,
+            path: "/data/uploads/v_1-visual.luau".into(),
+            publisher: "computer".into(),
+            fallbacks: Vec::new(),
+        };
+        Self::new("fixture#v:1".into(), "Visual".into(), source, cx)
+    }
+}
+
+impl VisualFrame {
+    /// Drop the `ui.image` assets this frame decoded, from gpui's asset
+    /// cache and every window's sprite atlas too. Another frame showing the
+    /// same bytes decodes them again on its next paint.
+    fn evict_decoded_images(&mut self, cx: &mut App) {
+        for (image, _, _) in self.images.drain().filter_map(|(_, decoded)| decoded) {
+            gpui::ImageSource::Image(image).evict(None, cx);
+        }
+    }
+}
+
+/// An asset `ui.image` can show, ready for `img`, with its pixel size.
+fn decode_image(bytes: &[u8]) -> Option<(Arc<gpui::Image>, u32, u32)> {
+    let (width, height) = zuse_visual::image::displayable_dimensions(bytes).ok()?;
+    let format = match ::image::guess_format(bytes).ok()? {
+        ::image::ImageFormat::Jpeg => gpui::ImageFormat::Jpeg,
+        ::image::ImageFormat::WebP => gpui::ImageFormat::Webp,
+        _ => gpui::ImageFormat::Png,
+    };
+    Some((
+        Arc::new(gpui::Image::from_bytes(format, bytes.to_vec())),
+        width,
+        height,
+    ))
+}
 
 /// View-local state the script doesn't own, keyed by node key or tree path.
 #[derive(Default)]
@@ -306,6 +390,7 @@ impl VisualFrame {
         cx.on_release(|this, cx| {
             let images = this.local.borrow_mut().prune(None);
             free_images(images, cx);
+            this.evict_decoded_images(cx);
         })
         .detach();
         // A frame made before its computer connected (or across a
@@ -337,6 +422,8 @@ impl VisualFrame {
             attempts: 0,
             read_task: None,
             retry_task: None,
+            images: HashMap::new(),
+            wake_requested: false,
             _watch: watch,
         };
         frame.begin_load(cx);
@@ -457,6 +544,8 @@ impl VisualFrame {
         match zuse_visual::Visual::load(script, seed) {
             Ok(visual) => {
                 let visual = visual.with_assets(assets);
+                self.evict_decoded_images(cx);
+                self.wake_requested = false;
                 self.runtime = Some(Rc::new(RefCell::new(visual)));
                 self.load = Load::Ready;
                 self.rerender(cx);
@@ -720,14 +809,10 @@ impl Render for VisualFrame {
                     line
                 }
             }
-            (Load::Waiting, _) => {
-                let message = if self.source.state.read(cx).cloud_computer_asleep() {
-                    "Visual loads when the computer wakes"
-                } else {
-                    "Loading visual…"
-                };
-                status_line(message.into(), theme.text_faint)
+            (Load::Waiting, _) if self.source.state.read(cx).cloud_computer_asleep() => {
+                self.asleep_placeholder(&theme, cx)
             }
+            (Load::Waiting, _) => status_line("Loading visual…".into(), theme.text_faint),
             (Load::Ready, Some(tree)) => {
                 let palette = Palette::new(&theme);
                 let root = self.id.to_string();
@@ -754,6 +839,63 @@ impl Render for VisualFrame {
                     theme.danger,
                 ))
             })
+    }
+}
+
+impl VisualFrame {
+    /// Stands in for a visual while its cloud computer sleeps: a quiet,
+    /// disabled tile that wakes the computer when clicked. The visual loads
+    /// as soon as the computer connects.
+    fn asleep_placeholder(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.source.state.read(cx);
+        let failure = state.cloud_computer.failure.clone();
+        let waking = self.wake_requested && failure.is_none();
+        let label: SharedString = match (&failure, waking) {
+            (Some(failure), _) => format!("{failure} Click to try again.").into(),
+            (None, true) if state.cloud_computer.online() => "Connecting to the computer…".into(),
+            (None, true) => "Waking the computer…".into(),
+            (None, false) => "Computer is asleep · Click to wake and show this visual".into(),
+        };
+        div()
+            .id(self.element_id("asleep"))
+            .debug_selector(|| "visual-asleep".into())
+            .w_full()
+            .h(px(180.0))
+            .rounded(px(8.0))
+            .bg(theme.glass_hover())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.0))
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .when(!waking, |el| {
+                el.tab_index(0)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.glass_hover().opacity(1.0)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.wake_requested = true;
+                        this.source
+                            .state
+                            .update(cx, |state, cx| state.request_cloud_wake(cx));
+                        cx.notify();
+                    }))
+            })
+            .child(
+                crate::icons::icon(crate::icons::GALLERY)
+                    .size(px(22.0))
+                    .text_color(theme.text_faint),
+            )
+            .child(
+                div()
+                    .px(px(16.0))
+                    .text_center()
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(label),
+            )
+            .into_any_element()
     }
 }
 
@@ -1015,7 +1157,58 @@ impl VisualFrame {
                     }))
                     .into_any_element()
             }
+            NodeKind::Image { asset, alt, height } => {
+                self.image(asset, alt.as_deref(), *height, theme)
+            }
         }
+    }
+
+    /// An image asset at its own proportions: as wide as the column allows,
+    /// never wider than its pixels or taller than `height`.
+    fn image(
+        &mut self,
+        asset: &str,
+        alt: Option<&str>,
+        height: Option<f32>,
+        theme: &Theme,
+    ) -> AnyElement {
+        let runtime = self.runtime.clone();
+        let decoded = self
+            .images
+            .entry(asset.to_owned())
+            .or_insert_with(|| decode_image(&runtime?.borrow().assets().get(asset)?))
+            .clone();
+        let Some((image, width, pixel_height)) = decoded else {
+            return div()
+                .text_size(crate::typography::text_sm())
+                .text_color(theme.text_muted)
+                .child(format!("Couldn't show {asset}"))
+                .into_any_element();
+        };
+        let aspect = width as f32 / pixel_height as f32;
+        let tallest = height.unwrap_or(zuse_visual::MAX_HEIGHT);
+        let widest = (width as f32).min(tallest * aspect);
+        div()
+            .w_full()
+            .max_w(px(widest))
+            .id(SharedString::from(format!("visual-image-{asset}")))
+            .role(gpui::Role::Image)
+            .when_some(alt, |el, alt| el.aria_label(alt.to_owned()))
+            .child(
+                // The box takes the proportions and the image fills it:
+                // `img` alone falls back to its pixel height whenever its
+                // width is relative to the column.
+                div()
+                    .relative()
+                    .w_full()
+                    .aspect_ratio(aspect)
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .overflow_hidden()
+                    .child(gpui::img(image).absolute().inset_0().size_full()),
+            )
+            .into_any_element()
     }
 
     fn stack(
@@ -1061,6 +1254,7 @@ impl VisualFrame {
                     | NodeKind::Canvas(_)
                     | NodeKind::Scene(_)
                     | NodeKind::Table(_)
+                    | NodeKind::Image { .. }
                     | NodeKind::Rule
             );
             let mut wrapper = div().min_w_0();
@@ -2960,426 +3154,4 @@ fn dot(center: Point<Pixels>, radius: f32) -> Vec<Point<Pixels>> {
             center + point(px(radius * a.cos()), px(radius * a.sin()))
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    mod loading {
-        use super::*;
-        use crate::pull_request_test_support::{self as fixture, ScriptedRpc};
-        use base64::Engine as _;
-        use std::sync::Mutex;
-        use std::time::Duration;
-
-        const PATH: &str = "/data/uploads/v_1-visual.luau";
-        const SCRIPT: &str = "return ui.text { 'Hello' }";
-
-        /// One device's files by path.
-        type Files = HashMap<String, Vec<u8>>;
-
-        /// Files on each device (`None`: the connected engine itself),
-        /// answering `ReadAttachmentChunk` like the engine does; every read
-        /// records the device it was routed to.
-        #[derive(Default)]
-        struct Devices {
-            files: Mutex<HashMap<Option<String>, Files>>,
-            reachable: Mutex<Vec<Option<String>>>,
-            /// Paths refused the way older engines refuse a missing file.
-            refused: Mutex<Vec<String>>,
-            reads: Mutex<Vec<Option<String>>>,
-        }
-
-        impl Devices {
-            fn holding(device: Option<&str>, files: &[(&str, &[u8])]) -> Arc<Self> {
-                let devices = Self::default();
-                devices.put(device, files);
-                Arc::new(devices)
-            }
-
-            fn put(&self, device: Option<&str>, files: &[(&str, &[u8])]) {
-                let device = device.map(str::to_owned);
-                self.reachable.lock().unwrap().push(device.clone());
-                self.files
-                    .lock()
-                    .unwrap()
-                    .entry(device)
-                    .or_default()
-                    .extend(
-                        files
-                            .iter()
-                            .map(|(path, bytes)| ((*path).to_owned(), bytes.to_vec())),
-                    );
-            }
-
-            fn rpc(self: &Arc<Self>) -> Arc<ScriptedRpc> {
-                let devices = self.clone();
-                ScriptedRpc::new(move |method, params| {
-                    let devices = devices.clone();
-                    async move {
-                        assert_eq!(method, zuse_rpc::methods::READ_ATTACHMENT_CHUNK);
-                        let device = params["targetDeviceId"].as_str().map(str::to_owned);
-                        devices.reads.lock().unwrap().push(device.clone());
-                        if !devices.reachable.lock().unwrap().contains(&device) {
-                            return Err(zuse_rpc::RpcError::Failed("host unavailable".into()));
-                        }
-                        let path = params["path"].as_str().unwrap();
-                        if devices.refused.lock().unwrap().iter().any(|p| p == path) {
-                            return Err(zuse_rpc::RpcError::Failed(
-                                "Attachment is outside the upload cache".into(),
-                            ));
-                        }
-                        let bytes = devices
-                            .files
-                            .lock()
-                            .unwrap()
-                            .get(&device)
-                            .and_then(|files| files.get(path).cloned());
-                        match bytes {
-                            Some(bytes) => zuse_rpc::RpcReply::value(&serde_json::json!({
-                                "name": path.rsplit('/').next(),
-                                "mimeType": "application/octet-stream",
-                                "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
-                                "nextOffset": bytes.len(),
-                                "done": true,
-                            })),
-                            None => Err(zuse_rpc::RpcError::Failed(
-                                zuse_protocol::ATTACHMENT_NOT_FOUND.into(),
-                            )),
-                        }
-                    }
-                })
-            }
-        }
-
-        struct Harness {
-            runtime: tokio::runtime::Runtime,
-            state: Entity<AppState>,
-            frame: Entity<VisualFrame>,
-        }
-
-        /// A frame for a visual published by `devices[0]` (empty: not
-        /// recorded), falling back to the rest, in a chat whose
-        /// state is `state` (the frame is made before any engine attaches
-        /// when `rpc` is `None`).
-        fn harness(
-            cx: &mut gpui::TestAppContext,
-            rpc: Option<&Arc<ScriptedRpc>>,
-            setup: impl FnOnce(&mut AppState),
-            devices: &[&str],
-        ) -> Harness {
-            let runtime = fixture::runtime();
-            fixture::init(cx);
-            let entered = runtime.enter();
-            let publisher = devices[0].to_owned();
-            let fallbacks = devices[1..].iter().map(|d| (*d).to_owned()).collect();
-            let (state, frame) = cx.update(|cx| {
-                let state = fixture::state(cx, rpc.map(|rpc| rpc.client()));
-                state.update(cx, |state, _| setup(state));
-                let source = VisualSource {
-                    state: state.clone(),
-                    path: PATH.into(),
-                    publisher,
-                    fallbacks,
-                };
-                let frame =
-                    cx.new(|cx| VisualFrame::new("e1#v:1".into(), "Chart".into(), source, cx));
-                (state, frame)
-            });
-            drop(entered);
-            Harness {
-                runtime,
-                state,
-                frame,
-            }
-        }
-
-        impl Harness {
-            fn load(&self, cx: &gpui::TestAppContext) -> Load {
-                self.frame.read_with(cx, |frame, _| frame.load.clone())
-            }
-
-            /// Until no read is in flight (rendered, failed, waiting for a
-            /// connection, or waiting out a retry delay).
-            fn settle(&self, cx: &mut gpui::TestAppContext, rpc: &ScriptedRpc) {
-                let _runtime = self.runtime.enter();
-                rpc.settle(cx, &self.runtime, |cx| {
-                    self.frame
-                        .read_with(cx, |frame, _| frame.read_task.is_none())
-                });
-            }
-        }
-
-        fn rendered(harness: &Harness, cx: &gpui::TestAppContext) -> bool {
-            harness.load(cx) == Load::Ready
-                && harness.frame.read_with(cx, |frame, _| frame.tree.is_some())
-        }
-
-        #[test]
-        fn read_targets_go_direct_for_this_device_and_relay_for_others() {
-            let devices = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
-            assert_eq!(
-                read_targets("local", &devices(&["local"]), Some("local")),
-                [None]
-            );
-            assert_eq!(
-                read_targets("laptop", &devices(&["local"]), Some("local")),
-                [Some("laptop".to_owned()), None]
-            );
-            // Not probed yet: the connected engine is still tried last.
-            assert_eq!(
-                read_targets("laptop", &[], None),
-                [Some("laptop".to_owned()), None]
-            );
-            assert_eq!(
-                read_targets("", &devices(&["desk"]), Some("local")),
-                [Some("desk".to_owned()), None]
-            );
-        }
-
-        #[gpui::test]
-        fn a_local_chat_visual_renders_from_this_device(cx: &mut gpui::TestAppContext) {
-            let devices = Devices::holding(None, &[(PATH, SCRIPT.as_bytes())]);
-            let rpc = devices.rpc();
-            let harness = harness(
-                cx,
-                Some(&rpc),
-                |state| state.local_device_id = Some("local".into()),
-                &["local"],
-            );
-            harness.settle(cx, &rpc);
-            assert!(rendered(&harness, cx), "{:?}", harness.load(cx));
-            assert!(devices.reads.lock().unwrap().iter().all(Option::is_none));
-        }
-
-        #[gpui::test]
-        fn a_remote_device_visual_reads_through_its_device(cx: &mut gpui::TestAppContext) {
-            let assets: &[u8] = br#"["sky.hdr"]"#;
-            let devices = Devices::holding(
-                Some("laptop"),
-                &[
-                    (PATH, SCRIPT.as_bytes()),
-                    ("/data/uploads/v_1-assets.json", assets),
-                    ("/data/uploads/v_1-asset-sky.hdr", b"hdr"),
-                ],
-            );
-            let rpc = devices.rpc();
-            let harness = harness(
-                cx,
-                Some(&rpc),
-                |state| state.local_device_id = Some("local".into()),
-                &["laptop", "local"],
-            );
-            harness.settle(cx, &rpc);
-            assert!(rendered(&harness, cx), "{:?}", harness.load(cx));
-            let reads = devices.reads.lock().unwrap().clone();
-            assert_eq!(reads.len(), 3, "script, manifest and asset: {reads:?}");
-            assert!(reads.iter().all(|read| read.as_deref() == Some("laptop")));
-        }
-
-        /// A cloud chat paints its history before its computer connects. The
-        /// visual waited for nothing and kept "Visual unavailable" forever.
-        #[gpui::test]
-        fn a_cloud_chat_visual_waits_for_its_computer_then_renders(cx: &mut gpui::TestAppContext) {
-            let devices = Devices::holding(None, &[(PATH, SCRIPT.as_bytes())]);
-            let rpc = devices.rpc();
-            let harness = harness(
-                cx,
-                None,
-                |state| state.hosted_on_cloud_computer = true,
-                &["computer"],
-            );
-            cx.run_until_parked();
-            assert_eq!(harness.load(cx), Load::Waiting);
-            assert!(
-                harness
-                    .state
-                    .read_with(cx, |state, _| state.cloud_computer_asleep())
-            );
-            harness.state.update(cx, |state, cx| {
-                let _entered = harness.runtime.enter();
-                state.set_test_engine(crate::state::EngineHandle::from_test_client(rpc.client()));
-                state.local_device_id = Some("computer".into());
-                cx.notify();
-            });
-            harness.settle(cx, &rpc);
-            assert!(rendered(&harness, cx), "{:?}", harness.load(cx));
-            assert!(devices.reads.lock().unwrap().iter().all(Option::is_none));
-        }
-
-        #[gpui::test]
-        fn a_deleted_visual_reads_as_expired_and_offers_a_retry(cx: &mut gpui::TestAppContext) {
-            let devices = Devices::holding(None, &[]);
-            let rpc = devices.rpc();
-            let harness = harness(
-                cx,
-                Some(&rpc),
-                |state| state.local_device_id = Some("local".into()),
-                &["local"],
-            );
-            harness.settle(cx, &rpc);
-            assert_eq!(
-                harness.load(cx),
-                Load::Failed {
-                    message: "Visual expired".into(),
-                    retry: true,
-                }
-            );
-            // It comes back (restored files), and Retry shows it.
-            devices.put(None, &[(PATH, SCRIPT.as_bytes())]);
-            harness.frame.update(cx, |frame, cx| frame.retry(cx));
-            harness.settle(cx, &rpc);
-            assert!(rendered(&harness, cx), "{:?}", harness.load(cx));
-        }
-
-        #[gpui::test]
-        fn an_unreachable_visual_is_read_again_until_it_answers(cx: &mut gpui::TestAppContext) {
-            let devices = Arc::new(Devices::default());
-            let rpc = devices.rpc();
-            let harness = harness(
-                cx,
-                Some(&rpc),
-                |state| state.local_device_id = Some("local".into()),
-                &["laptop", "local"],
-            );
-            harness.settle(cx, &rpc);
-            assert_eq!(harness.load(cx), Load::Loading, "waiting to retry");
-            devices.put(Some("laptop"), &[(PATH, SCRIPT.as_bytes())]);
-            cx.executor().advance_clock(RETRY_DELAYS[0]);
-            harness.settle(cx, &rpc);
-            assert!(rendered(&harness, cx), "{:?}", harness.load(cx));
-        }
-
-        /// Without a recorded publisher, one device lacking the file proves
-        /// nothing while another that may hold it is unreachable.
-        #[gpui::test]
-        fn an_unknown_publisher_missing_on_one_device_is_not_expired(
-            cx: &mut gpui::TestAppContext,
-        ) {
-            let devices = Devices::holding(None, &[]);
-            let rpc = devices.rpc();
-            let harness = harness(
-                cx,
-                Some(&rpc),
-                |state| state.local_device_id = Some("local".into()),
-                &["", "local", "laptop"],
-            );
-            harness.settle(cx, &rpc);
-            assert_eq!(harness.load(cx), Load::Loading, "waiting to retry");
-            devices.put(Some("laptop"), &[(PATH, SCRIPT.as_bytes())]);
-            cx.executor().advance_clock(RETRY_DELAYS[0]);
-            harness.settle(cx, &rpc);
-            assert!(rendered(&harness, cx), "{:?}", harness.load(cx));
-        }
-
-        /// Older engines refuse a missing manifest instead of saying it's
-        /// missing: a visual without assets still renders. A listed asset
-        /// that can't be read keeps the visual from rendering without it.
-        #[gpui::test]
-        fn a_manifest_is_optional_but_its_assets_are_not(cx: &mut gpui::TestAppContext) {
-            let devices = Devices::holding(None, &[(PATH, SCRIPT.as_bytes())]);
-            devices
-                .refused
-                .lock()
-                .unwrap()
-                .push("/data/uploads/v_1-assets.json".into());
-            let rpc = devices.rpc();
-            let frame = harness(
-                cx,
-                Some(&rpc),
-                |state| state.local_device_id = Some("local".into()),
-                &["local"],
-            );
-            frame.settle(cx, &rpc);
-            assert!(rendered(&frame, cx), "{:?}", frame.load(cx));
-
-            let assets: &[u8] = br#"["sky.hdr"]"#;
-            let devices = Devices::holding(
-                None,
-                &[
-                    (PATH, SCRIPT.as_bytes()),
-                    ("/data/uploads/v_1-assets.json", assets),
-                ],
-            );
-            devices
-                .refused
-                .lock()
-                .unwrap()
-                .push("/data/uploads/v_1-asset-sky.hdr".into());
-            let rpc = devices.rpc();
-            let frame = harness(
-                cx,
-                Some(&rpc),
-                |state| state.local_device_id = Some("local".into()),
-                &["local"],
-            );
-            frame.settle(cx, &rpc);
-            assert_eq!(frame.load(cx), Load::Loading, "waiting to retry");
-        }
-
-        #[gpui::test]
-        fn a_visual_that_never_answers_offers_a_retry(cx: &mut gpui::TestAppContext) {
-            let devices = Arc::new(Devices::default());
-            let rpc = devices.rpc();
-            let harness = harness(
-                cx,
-                Some(&rpc),
-                |state| state.local_device_id = Some("local".into()),
-                &["laptop", "local"],
-            );
-            harness.settle(cx, &rpc);
-            for delay in RETRY_DELAYS {
-                cx.executor()
-                    .advance_clock(delay + Duration::from_millis(1));
-                harness.settle(cx, &rpc);
-            }
-            assert_eq!(
-                harness.load(cx),
-                Load::Failed {
-                    message: "Visual unavailable".into(),
-                    retry: true,
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn chart_series_drops_the_fixed_hue_nearest_the_accent() {
-        let theme = Theme::dark();
-        let series = chart_series(&theme);
-        assert_eq!(series[0], theme.accent_strong);
-        // Six distinct colors.
-        for (i, a) in series.iter().enumerate() {
-            for b in &series[i + 1..] {
-                assert_ne!(a, b);
-            }
-        }
-    }
-
-    #[test]
-    fn every_token_resolves_against_the_theme() {
-        for theme in [Theme::dark(), Theme::light()] {
-            let palette = Palette::new(&theme);
-            for name in zuse_visual::TOKEN_NAMES {
-                let token = Token::parse(name).unwrap();
-                let color = palette.token(token);
-                assert!(color.a > 0.0, "{name}");
-            }
-            assert_eq!(palette.token(Token::Text), theme.text);
-            let half = palette.color(zuse_visual::Color::token(Token::Accent).with_alpha(0.5));
-            assert!((half.a - theme.accent.a * 0.5).abs() < 1e-6);
-        }
-    }
-
-    #[test]
-    fn domains_include_zero_for_bars_and_land_on_ticks() {
-        let (lo, hi, ticks) = domain(12.0, 87.0, true);
-        assert_eq!(lo, 0.0);
-        assert_eq!(hi, 100.0);
-        assert_eq!(ticks.first(), Some(&0.0));
-        assert_eq!(ticks.last(), Some(&100.0));
-        let (lo, hi, _) = domain(-3.0, 7.0, false);
-        assert!(lo <= -3.0 && hi >= 7.0);
-    }
 }

@@ -6,8 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-hosted-browser = ["dep:zuse-engine", "dep:zuse-serve"]
-runtime-acceptance = ["zuse-cloud-runtime/engine", "dep:zuse-engine", "zuse-engine/test-support", "dep:zuse-rpc"]
+local-acceptance = []
+hosted-browser = ["dep:zuse-serve"]
+runtime-acceptance = ["zuse-cloud-runtime/engine", "zuse-engine/test-support", "dep:zuse-rpc"]
 
 [[example]]
 name = "cloud-ui-host"
@@ -19,7 +20,7 @@ brokeboy = { git = "https://github.com/opcodehq/brokeboy", rev = "1e35dc7925f7b4
 tracing.workspace = true
 zuse-automations.workspace = true
 zuse-cloud-projection.workspace = true
-zuse-engine = { workspace = true, optional = true }
+zuse-engine.workspace = true
 zuse-serve = { workspace = true, optional = true }
 zuse-cloud-runtime = { path = "../cloud-runtime", features = ["engine"] }
 zuse-providers.workspace = true
@@ -51,14 +52,18 @@ sha2.workspace = true
 subtle.workspace = true
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "json"] }
 tokio.workspace = true
-tower-http = { workspace = true, features = ["cors"] }
+tower-http = { workspace = true, features = ["cors", "compression-gzip"] }
 uuid.workspace = true
-zuse-protocol.workspace = true
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+zuse-protocol = { workspace = true, features = ["asset-cipher"] }
+zuse-revyl.workspace = true
 zuse-usage.workspace = true
 zeroize = "1"
 
 [dev-dependencies]
 tracing-subscriber.workspace = true
+# The chat queue's scenario suite, run against the Postgres store.
+zuse-protocol = { workspace = true, features = ["asset-cipher", "test-support"] }
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 zuse-rpc.workspace = true
 zuse-doc.workspace = true

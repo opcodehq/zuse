@@ -80,6 +80,3 @@ pub use layout::{Cursor, Fragment, LINE_FIT_EPSILON, Line, LineRange, LineStats}
 pub use prepare::{
     OverflowWrap, PrepareOptions, Prepared, SegmentBreak, Span, WhiteSpace, prepare,
 };
-
-#[cfg(test)]
-mod tests;

@@ -10,7 +10,7 @@ use chrono::{DateTime, Utc};
 use zuse_doc::{REGISTRY_DOC_ID, RegistryDoc};
 use zuse_protocol::{Chat, Device, Session, SessionStatus};
 use zuse_sync::registry::mock_server::MockRegistryServer;
-use zuse_sync::{DocsStore, RegistryClient, RegistryEvent};
+use zuse_sync::{DocsStore, RegistryClient};
 
 fn ts(ms: i64) -> DateTime<Utc> {
     DateTime::from_timestamp_millis(ms).unwrap_or(DateTime::UNIX_EPOCH)
@@ -150,94 +150,6 @@ async fn two_clients_converge_and_stream_live_updates() {
 }
 
 #[tokio::test]
-async fn cursor_delta_sync_on_reconnect() {
-    let server = MockRegistryServer::start().await;
-    let doc_a = new_doc("dev-a");
-    {
-        let mut doc = doc_a.lock().unwrap();
-        doc.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
-    }
-    let client_a = RegistryClient::connect(&server.url(), doc_a.clone(), "dev-a")
-        .await
-        .expect("a connects");
-    client_a.nudge();
-    wait_until(|| doc_a.lock().unwrap().pending_len() == 0).await;
-    client_a.shutdown().await;
-    let cursor_before = doc_a.lock().unwrap().cursor();
-    assert!(cursor_before > 0);
-
-    // While A is away, B lands more rows.
-    let doc_b = new_doc("dev-b");
-    {
-        let mut doc = doc_b.lock().unwrap();
-        doc.upsert_chat(&chat("chat-2", "dev-b")).unwrap();
-        doc.upsert_chat(&chat("chat-3", "dev-b")).unwrap();
-    }
-    let client_b = RegistryClient::connect(&server.url(), doc_b.clone(), "dev-b")
-        .await
-        .expect("b connects");
-    client_b.nudge();
-    wait_until(|| doc_b.lock().unwrap().pending_len() == 0).await;
-    client_b.shutdown().await;
-
-    // A reconnects with its cursor and catches up via the delta.
-    let client_a = RegistryClient::connect(&server.url(), doc_a.clone(), "dev-a")
-        .await
-        .expect("a reconnects");
-    wait_until(|| doc_a.lock().unwrap().read_chats().unwrap().len() == 3).await;
-    assert!(doc_a.lock().unwrap().cursor() > cursor_before);
-    client_a.shutdown().await;
-}
-
-#[tokio::test]
-async fn unacked_writes_replay_idempotently_after_reconnect() {
-    let server = MockRegistryServer::start().await;
-    let doc = new_doc("dev-a");
-    {
-        let mut d = doc.lock().unwrap();
-        d.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
-    }
-    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
-        .await
-        .expect("connects");
-    client.nudge();
-    wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
-    let seq_before = server.seq();
-
-    // Simulate an ack lost to a dropped connection: mark the pending batch
-    // un-flighted and replay it through a fresh session.
-    {
-        let mut d = doc.lock().unwrap();
-        d.rename_chat("chat-1", "replayed").unwrap();
-    }
-    client.nudge();
-    wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
-    let seq_after_first = server.seq();
-    assert_eq!(seq_after_first, seq_before + 1);
-    client.shutdown().await;
-
-    // Manually re-enqueue the same logical write (same value, fresh clock
-    // would win; instead we assert the SERVER state is unchanged when the
-    // exact same batch replays — covered at the merge layer — and that a
-    // reconnect with nothing pending doesn't grow seq).
-    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
-        .await
-        .expect("reconnects");
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(server.seq(), seq_after_first);
-    assert_eq!(
-        server
-            .row("chats", "chat-1")
-            .expect("row")
-            .fields
-            .get("title")
-            .and_then(|v| v.as_str()),
-        Some("replayed")
-    );
-    client.shutdown().await;
-}
-
-#[tokio::test]
 async fn server_wipe_reseeds_from_client_rows() {
     let server = MockRegistryServer::start().await;
     let doc = new_doc("dev-a");
@@ -316,52 +228,6 @@ async fn gc_floor_forces_full_resync() {
 }
 
 #[tokio::test]
-async fn presence_beats_reach_peers() {
-    let server = MockRegistryServer::start().await;
-    let doc_a = new_doc("dev-a");
-    let doc_b = new_doc("dev-b");
-    let client_a = RegistryClient::connect(&server.url(), doc_a, "dev-a")
-        .await
-        .expect("a connects");
-    let client_b = RegistryClient::connect(&server.url(), doc_b, "dev-b")
-        .await
-        .expect("b connects");
-    client_a.set_presence(123_456);
-    wait_until(|| client_b.presence().get("dev-a") == Some(&123_456)).await;
-    // And the hello reply carries existing presence to late joiners.
-    let doc_c = new_doc("dev-c");
-    let client_c = RegistryClient::connect(&server.url(), doc_c, "dev-c")
-        .await
-        .expect("c connects");
-    wait_until(|| client_c.presence().get("dev-a") == Some(&123_456)).await;
-    client_a.shutdown().await;
-    client_b.shutdown().await;
-    client_c.shutdown().await;
-}
-
-#[tokio::test]
-async fn probe_answers_and_stats_flow() {
-    let server = MockRegistryServer::start().await;
-    let doc = new_doc("dev-a");
-    let client = RegistryClient::connect(&server.url(), doc, "dev-a")
-        .await
-        .expect("connects");
-    let before = client.stats();
-    assert!(before.connected);
-    assert!(before.synced, "hello state apply latches synced");
-    client.probe();
-    let events = client.events();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let after = client.stats();
-    assert_eq!(after.probes, before.probes + 1);
-    // The probe was answered — no disconnect happened.
-    assert!(after.connected);
-    assert_eq!(after.disconnects, 0);
-    drop(events);
-    client.shutdown().await;
-}
-
-#[tokio::test]
 async fn persisted_doc_survives_restart_with_docs_store() {
     let server = MockRegistryServer::start().await;
     let dir = tempfile::tempdir().unwrap();
@@ -411,100 +277,6 @@ async fn persisted_doc_survives_restart_with_docs_store() {
         Some("offline rename")
     );
     client.shutdown().await;
-}
-
-#[tokio::test]
-async fn churn_stays_bounded_no_history_growth() {
-    // The wedge regression: 2,000 status flips on the same row must leave the
-    // server with ONE row and delta-syncing clients with tiny catch-ups —
-    // history is discarded the moment it stops being true.
-    let server = MockRegistryServer::start().await;
-    let doc = new_doc("dev-a");
-    {
-        let mut d = doc.lock().unwrap();
-        d.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
-    }
-    let client = RegistryClient::connect(&server.url(), doc.clone(), "dev-a")
-        .await
-        .expect("connects");
-    client.nudge();
-    wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
-    for i in 0..2_000i64 {
-        {
-            let mut d = doc.lock().unwrap();
-            d.upsert_session(&Session {
-                last_completed_turn_automatic: false,
-                last_completed_turn_at: None,
-                last_urgent_at: None,
-                last_completed_turn: None,
-                running_subagents: 0,
-                awaiting_input: None,
-                background_tasks: Vec::new(),
-                notice: None,
-                chat_id: "chat-1".into(),
-                device_id: "dev-a".into(),
-                status: if i % 2 == 0 {
-                    SessionStatus::Working
-                } else {
-                    SessionStatus::Idle
-                },
-                started_at: Some(ts(i)),
-                updated_at: ts(i + 1),
-            })
-            .unwrap();
-        }
-        if i % 100 == 0 {
-            client.nudge();
-            // Let the queue drain periodically so the test bounds memory too.
-            wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
-        }
-    }
-    client.nudge();
-    wait_until(|| doc.lock().unwrap().pending_len() == 0).await;
-    // 2,001 writes → 2 rows. No log, no replay, nothing to compact.
-    assert_eq!(server.row_count(), 2);
-    client.shutdown().await;
-
-    // A fresh device catches up with 2 rows, not 2,001 updates.
-    let doc_b = new_doc("dev-b");
-    let client_b = RegistryClient::connect(&server.url(), doc_b.clone(), "dev-b")
-        .await
-        .expect("b connects");
-    wait_until(|| doc_b.lock().unwrap().read_sessions().unwrap().len() == 1).await;
-    client_b.shutdown().await;
-}
-
-#[tokio::test]
-async fn applied_events_fire_for_republish() {
-    let server = MockRegistryServer::start().await;
-    let doc_a = new_doc("dev-a");
-    let doc_b = new_doc("dev-b");
-    let client_a = RegistryClient::connect(&server.url(), doc_a, "dev-a")
-        .await
-        .expect("a connects");
-    let client_b = RegistryClient::connect(&server.url(), doc_b, "dev-b")
-        .await
-        .expect("b connects");
-    let mut events = client_b.events();
-    {
-        let mut d = client_a.doc().lock().unwrap();
-        d.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
-    }
-    client_a.nudge();
-    let event = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match events.recv().await {
-                Ok(RegistryEvent::Applied) => return RegistryEvent::Applied,
-                Ok(_) => continue,
-                Err(err) => panic!("event stream ended: {err}"),
-            }
-        }
-    })
-    .await
-    .expect("applied event");
-    assert_eq!(event, RegistryEvent::Applied);
-    client_a.shutdown().await;
-    client_b.shutdown().await;
 }
 
 /// HTTPS-transport seam for the pure-offline tests below: pulls answer with

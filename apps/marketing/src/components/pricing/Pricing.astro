@@ -1,0 +1,151 @@
+---
+import MinutesCalculator from "@/components/demos/MinutesCalculator";
+import DownloadButton from "@/components/site/DownloadButton.astro";
+import GlassArt from "@/components/site/GlassArt.astro";
+import Base from "@/layouts/Base.astro";
+import type { WebsiteLocale } from "@/i18n/registry";
+import { PRICING_COPY } from "@/lib/pricing-copy";
+import { getSEO } from "@/lib/seo";
+import { createPricingStructuredData } from "@/lib/structured-data/pricing-structured-data";
+import { openGraphLocale } from "@/lib/website-localization";
+
+/** /pricing and its translations: one design, the copy picked by locale. */
+interface Props {
+	locale: WebsiteLocale;
+}
+
+const { locale } = Astro.props;
+const copy = PRICING_COPY[locale];
+// Translated plans keep their own call to action. The header's DownloadButton
+// script still points every [data-download] link at the visitor's platform.
+const path = locale === "en" ? "/pricing" : `/${locale}/pricing`;
+// Same metadata as the previous site: the translations only set og:locale.
+const seo = getSEO({
+	title: copy.metaTitle,
+	description: copy.metaDescription,
+	path,
+	alternatesOf: "/pricing",
+	...(locale === "en" ? {} : { ogLocale: openGraphLocale(locale) }),
+});
+---
+
+
+<Base seo={seo} lang={locale} structuredData={[createPricingStructuredData(path, copy.breadcrumb)]}>
+	<main>
+		<section class="relative">
+			<GlassArt class="inset-x-0 -top-16 h-[620px] max-md:opacity-60" />
+			<div class="container-page relative pt-16 md:pt-24">
+				<h1 class="max-w-[16ch] text-5xl md:text-[72px]">{copy.titleLine}</h1>
+				<p class="text-ink-2 mt-5 max-w-[48ch] text-lg md:text-xl">
+					{copy.titleAccent} {copy.description}
+				</p>
+			</div>
+		</section>
+
+		<section class="container-page tiles relative mt-14 lg:grid-cols-3" aria-label={copy.plansLabel}>
+			{
+				copy.plans.map((plan) => (
+					<div
+						class:list={["tile p-7", plan.featured && "tile-featured"]}
+					>
+						<div class="flex items-center justify-between gap-3">
+							<p class="text-ink text-lg font-medium">{plan.name}</p>
+							{plan.featured && (
+								<span class="bg-accent text-accent-ink rounded-md px-2 py-0.5 text-xs font-medium">{copy.badge}</span>
+							)}
+						</div>
+						<p class="text-muted text-sm">{plan.audience}</p>
+						<p class="mt-8 flex items-baseline gap-2">
+							<span class="text-ink text-6xl font-medium tracking-tight">{plan.price}</span>
+							<span class="text-muted text-sm">{plan.period}</span>
+						</p>
+						<ul class="mt-8 grid gap-3">
+							{plan.features.map((feature) => (
+								<li class="text-ink-2 flex gap-3 text-[15px]">
+									<svg viewBox="0 0 16 16" width="16" height="16" class="mt-1 flex-none text-[#65a30d]" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+										<path d="m3.5 8.5 3 3 6-7" />
+									</svg>
+									{feature}
+								</li>
+							))}
+						</ul>
+						<div class="mt-auto pt-10">
+							{
+								locale === "en" ? (
+									<DownloadButton class="w-full" />
+								) : (
+									<a href="/download" data-download class="btn btn-primary w-full">
+										{plan.cta}
+									</a>
+								)
+							}
+							<p class="text-muted mt-3 text-center text-xs">{plan.note}</p>
+						</div>
+					</div>
+				))
+			}
+		</section>
+
+		<section class="container-page mt-5">
+			<div class="night flex flex-col gap-6 px-7 py-8 md:flex-row md:items-center md:justify-between md:px-10">
+				<div class="relative z-10">
+					<p class="text-sm text-[#a7ab9f]">{copy.enterpriseEyebrow}</p>
+					<h2 class="mt-1 text-3xl">{copy.enterpriseTitle}</h2>
+					<p class="mt-2 max-w-[52ch] text-[#a7ab9f]">{copy.enterpriseBody}</p>
+				</div>
+				<a href="https://cal.com/swaraj/15min" target="_blank" rel="noopener noreferrer" class="btn relative z-10 w-fit bg-white text-[#0d0d0e] hover:bg-white/90">
+					{copy.enterpriseCta}
+				</a>
+			</div>
+		</section>
+
+		<section class="container-page pt-28">
+			<h2 class="max-w-[18ch] text-4xl md:text-[56px]">{copy.calculatorTitle}</h2>
+			<p class="text-ink-2 mt-4 max-w-[52ch] text-lg">{copy.calculatorBody}</p>
+			<div class="mt-10">
+				<MinutesCalculator client:visible copy={copy.calculator} />
+			</div>
+		</section>
+
+		<section class="container-page pt-28">
+			<h2 class="text-4xl md:text-[56px]">{copy.costsTitle}</h2>
+			<div class="tiles mt-10 md:grid-cols-3">
+				{
+					copy.costs.map((cost) => (
+						<div class="tile p-7">
+							<h3 class="text-2xl">{cost.title}</h3>
+							<p class="text-ink-2 mt-3">{cost.body}</p>
+						</div>
+					))
+				}
+			</div>
+			<p class="text-muted mt-5 max-w-[80ch] text-sm">{copy.minuteNote}</p>
+		</section>
+
+		<section class="container-page pt-28 pb-12">
+			<h2 class="text-4xl md:text-[56px]">{copy.compareTitle}</h2>
+			<div class="mt-10 overflow-x-auto">
+				<table class="w-full min-w-[640px] text-left text-[15px]">
+					<thead>
+						<tr class="border-line border-b">
+							<th class="text-muted py-4 pr-4 font-normal">{copy.planLabel}</th>
+							{copy.columns.map((c) => <th class="text-ink py-4 pr-4 font-medium">{c}</th>)}
+						</tr>
+					</thead>
+					<tbody>
+						{
+							copy.comparison.map(([label, ...cells]) => (
+								<tr class="border-line border-b">
+									<td class="text-ink-2 py-4 pr-4">{label}</td>
+									{cells.map((cell) => (
+										<td class:list={["py-4 pr-4", cell === "—" ? "text-faint" : "text-ink"]}>{cell}</td>
+									))}
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+	</main>
+</Base>

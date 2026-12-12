@@ -1,0 +1,8 @@
+---
+/** MDX tables scroll sideways on narrow screens instead of widening the page. */
+import type { HTMLAttributes } from "astro/types";
+
+type Props = HTMLAttributes<"table">;
+---
+
+<div class="overflow-x-auto"><table {...Astro.props}><slot /></table></div>

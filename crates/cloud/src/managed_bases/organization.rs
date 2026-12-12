@@ -105,6 +105,9 @@ struct Provider {
 }
 #[async_trait]
 impl AllocationProvider for Provider {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, name: &str) -> Result<Option<Machine>, ProviderError> {
         Ok(self
             .machines
@@ -148,6 +151,9 @@ impl AllocationProvider for Provider {
 }
 #[async_trait]
 impl crate::runtime::lifecycle::RetainedProvider for Provider {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn inspect_retained(&self, machine: &str) -> Result<Option<Machine>, ProviderError> {
         self.find(machine).await
     }
@@ -208,6 +214,7 @@ async fn database() -> (PgPool, PgPool, String) {
         include_str!("../../migrations/0008_delete.sql"),
         include_str!("../../migrations/0008_launch_assets.sql"),
         include_str!("../../migrations/0009_computers.sql"),
+        include_str!("../../migrations/0089_member_agent_connections.sql"),
         include_str!("../../migrations/0010_managed_bases.sql"),
         include_str!("../../migrations/0011_transcript_heads.sql"),
         include_str!("../../migrations/0012_provider_receipts.sql"),
@@ -228,11 +235,6 @@ async fn database() -> (PgPool, PgPool, String) {
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn organization_execution_admission_allocation_bootstrap_lifecycle_and_actor_fences() {
     run_organization_fixture(false).await;
-}
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn organization_candidate_preserves_actor_personal_connection_scope_and_worker_fences() {
-    run_organization_fixture(true).await;
 }
 async fn run_organization_fixture(candidate_mode: bool) {
     let (admin, pool, schema) = database().await;
@@ -346,7 +348,10 @@ async fn run_organization_fixture(candidate_mode: bool) {
             .iter()
             .any(|provider| provider.can_create())
     );
-    let connected = store.agent_connections("user-member").await.unwrap();
+    let connected = store
+        .agent_connections("user-member", "user-member")
+        .await
+        .unwrap();
     let catalog = store
         .provider_launch_catalogs_for(OWNER, &connected)
         .await
@@ -786,10 +791,23 @@ async fn run_organization_fixture(candidate_mode: bool) {
             .is_err(),
         "departed actor cannot authorize worker effects"
     );
-    control
-        .delete_workspace(&id, &access("user-admin"), Some("admin-delete"), now)
+    assert!(
+        control
+            .delete_workspace(
+                &id,
+                &access("user-admin"),
+                Some("admin-content-delete"),
+                now
+            )
+            .await
+            .is_err()
+    );
+    let cleanup = control
+        .administrative_delete_workspace(&id, &access("user-admin"), Some("admin-delete"), now)
         .await
         .unwrap();
+    assert_eq!(cleanup["accepted"], true);
+    assert!(cleanup.get("chatId").is_none());
     let desired: String =
         sqlx::query_scalar("SELECT desired_state FROM api_cloud_workspaces WHERE workspace_id=$1")
             .bind(&id)

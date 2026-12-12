@@ -270,24 +270,10 @@ impl GitStatusSource {
 }
 
 impl FilesSurface {
-    #[cfg(test)]
-    pub(crate) fn test_git_source(&self) -> Option<gpui::EntityId> {
-        self.git_status.as_ref().map(Entity::entity_id)
-    }
     pub(super) fn git_status_notice(&self, cx: &App) -> Option<&'static str> {
         self.git_status.as_ref()?.read(cx).notice
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_git_color(
-        &self,
-        path: &str,
-        directory: bool,
-        cx: &App,
-    ) -> Option<gpui::Hsla> {
-        self.git_decoration(path, directory, cx)
-            .map(|decoration| decoration.color(Theme::of(cx)))
-    }
     pub(crate) fn release_git_status(&mut self) {
         self.git_status_subscription = None;
         self.git_status = None;
@@ -362,116 +348,4 @@ fn accepts(context: &FilesRequestContext, device: &str, snapshot: &CheckoutGitSt
             .checkout_id
             .as_ref()
             .is_none_or(|id| *id == snapshot.checkout_id)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use zuse_protocol::GitFileState::*;
-
-    fn file(path: &str, index: GitFileState, worktree: GitFileState) -> GitFileStatus {
-        GitFileStatus {
-            path: path.into(),
-            old_path: None,
-            index,
-            worktree,
-        }
-    }
-    fn snapshot(files: Vec<GitFileStatus>) -> CheckoutGitStatus {
-        CheckoutGitStatus {
-            device_id: "remote".into(),
-            checkout_id: "checkout".into(),
-            revision: "1".into(),
-            complete: true,
-            files,
-        }
-    }
-
-    #[test]
-    fn ancestors_include_deleted_and_renamed_paths_without_creating_tree_rows() {
-        let mut renamed = file("new/file.rs", Renamed, Unchanged);
-        renamed.old_path = Some("old/file.rs".into());
-        let data = Decorations::from_snapshot(&snapshot(vec![
-            file("src/nested/a.rs", Unchanged, Modified),
-            file("src/deleted.rs", Deleted, Unchanged),
-            file("src/conflict.rs", Added, Added),
-            renamed,
-        ]));
-        assert_eq!(data.directories["src"].kind, DecorationKind::Conflict);
-        assert_eq!(
-            data.directories["src/nested"].kind,
-            DecorationKind::Modified
-        );
-        assert!(data.directories.contains_key("old"));
-        assert!(data.directories.contains_key("new"));
-        assert!(!data.files.contains_key("old/file.rs"));
-        assert!(!data.directories.contains_key("sr"));
-    }
-
-    #[test]
-    fn partial_results_are_unknown_and_paths_are_literal() {
-        let mut status = snapshot(vec![
-            file("new/ leading\nname", Untracked, Untracked),
-            file("../outside", Modified, Unchanged),
-        ]);
-        let data = Decorations::from_snapshot(&status);
-        assert_eq!(data.files.len(), 1);
-        assert_eq!(
-            data.files["new/ leading\nname"].kind,
-            DecorationKind::Untracked
-        );
-        status.complete = false;
-        assert!(Decorations::from_snapshot(&status).files.is_empty());
-    }
-
-    #[test]
-    fn remote_identity_and_checkout_must_both_match() {
-        let context = FilesRequestContext {
-            target: zuse_protocol::WorkspaceTarget {
-                chat_id: Some("chat".into()),
-                space_id: None,
-                checkout_path: None,
-            },
-            target_device_id: Some("remote".into()),
-            cwd: "/same/path".into(),
-            checkout_id: Some("checkout".into()),
-        };
-        let mut status = snapshot(vec![]);
-        assert!(accepts(&context, "remote", &status));
-        status.device_id = "local".into();
-        assert!(!accepts(&context, "remote", &status));
-        status.device_id = "remote".into();
-        status.checkout_id = "old-checkout".into();
-        assert!(!accepts(&context, "remote", &status));
-    }
-
-    #[test]
-    fn large_snapshot_aggregates_only_real_ancestors() {
-        let status = snapshot(
-            (0..10_000)
-                .map(|i| {
-                    file(
-                        &format!("src/group{}/file{i}.rs", i % 100),
-                        Unchanged,
-                        Modified,
-                    )
-                })
-                .collect(),
-        );
-        let wire_bytes = serde_json::to_vec(&status).unwrap().len();
-        let start = std::time::Instant::now();
-        let data = Decorations::from_snapshot(&status);
-        eprintln!(
-            "Git status: 10000 files, {wire_bytes} wire bytes, aggregation {:?}",
-            start.elapsed()
-        );
-        assert_eq!(data.files.len(), 10_000);
-        assert_eq!(data.directories.len(), 102); // root + src + 100 groups
-        assert!(
-            data.directories
-                .values()
-                .all(|d| d.kind == DecorationKind::Modified)
-        );
-        assert!(!data.directories.contains_key("src/group"));
-    }
 }

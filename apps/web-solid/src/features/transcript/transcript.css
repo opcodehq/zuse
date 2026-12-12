@@ -15,9 +15,12 @@
 .t-tabs { flex: none; height: 36px; display: flex; align-items: center; gap: 4px; padding: 0 8px; font-size: var(--text-xs); }
 .t-tab-strip { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .t-tab {
-  flex: none; width: 160px; height: 28px; padding: 0 9px; font-size: var(--text-md); display: flex; align-items: center; gap: 6px;
+  flex: 0 1 160px; min-width: 120px; height: 28px; padding: 0 9px; font-size: var(--text-md); display: flex; align-items: center; gap: 6px;
   border-radius: 7px; color: var(--text-muted); cursor: pointer; user-select: none;
 }
+.t-tab-strip[data-fade="end"] { mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
+.t-tab-strip[data-fade="start"] { mask-image: linear-gradient(to right, transparent, #000 28px); }
+.t-tab-strip[data-fade="both"] { mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
 .t-tab:hover { background: color-mix(in srgb, var(--hover) 60%, transparent); color: var(--text); }
 .t-tab[data-active] { background: var(--tab-selected); box-shadow: var(--tab-shadow); color: color-mix(in srgb, var(--text) 70%, var(--text-muted)); font-weight: 500; }
 .t-tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -26,6 +29,7 @@
   border-radius: 4px; background: none; color: var(--text-muted); visibility: hidden;
 }
 .t-tab[data-active] .t-tab-close, .t-tab:hover .t-tab-close, .t-tab:focus-visible .t-tab-close { visibility: visible; }
+@media (hover: none), (pointer: coarse) { .t-tab-close { visibility: visible; } }
 .t-tab-close:hover { background: var(--hover); }
 .t-strip-btn {
   flex: none; width: 24px; height: 24px; display: grid; place-items: center; border: 0; padding: 0;
@@ -44,7 +48,7 @@
 .t-viewport { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .t-scroller {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-anchor: none; position: relative; scrollbar-gutter: stable;
-  outline: none; contain: strict;
+  overscroll-behavior-y: contain; outline: none; contain: strict;
 }
 .t-scroller:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent); }
 .t-list { position: relative; width: 100%; }
@@ -101,6 +105,8 @@
 .t-meta { height: 32px; padding-top: 8px; display: flex; align-items: center; gap: 8px; opacity: 0; transition: opacity 120ms ease-out; }
 .t-meta[data-align="end"] { justify-content: flex-end; }
 .t-entry:hover .t-meta, .t-meta:focus-within, .t-meta:has([data-expanded]) { opacity: 1; }
+/* Touch screens have no hover, so keep the copy, fork, and time controls visible. */
+@media (hover: none), (pointer: coarse) { .t-meta { opacity: 1; } }
 .t-meta-time { display: flex; gap: 12px; font-size: var(--text-xs); color: color-mix(in srgb, var(--text-muted) 55%, transparent); }
 .t-meta-btn {
   width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--radius-sm);
@@ -114,6 +120,11 @@
   border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
   background: color-mix(in srgb, var(--text) 4.5%, transparent); font-size: var(--text-sm);
 }
+.t-notice-box { margin: 4px 0; }
+.t-notice-box > .t-notice { margin: 0; }
+.t-qa { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding: 8px 10px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); font-size: var(--text-sm); line-height: 18px; }
+.t-qa-question { color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+.t-qa-answer { color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .t-notice-tile { flex: none; width: 20px; height: 20px; display: grid; place-items: center; border-radius: 6px; background: var(--t-ink-3); color: var(--text-muted); }
 .t-notice-label { flex: none; font-weight: 500; color: var(--text-muted); }
 .t-notice-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
@@ -159,7 +170,7 @@
 .t-jump {
   pointer-events: auto; min-height: 24px; display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
   border-radius: 6px; border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); background: var(--raised);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.15); color: var(--text-muted); font-size: 10px;
+  box-shadow: none; color: var(--text-muted); font-size: 10px;
 }
 .t-jump:hover { border-color: var(--border); color: var(--text); }
 /* Desktop activity_pulse(0, 0.35): full, down to 0.35 by 45%, back up from 92%, every 750 ms. */
@@ -274,6 +285,13 @@
   background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--text-strong);
 }
 .t-root .md pre code { padding: 0; background: none; border-radius: 0; font-size: inherit; color: inherit; }
+/* Code inside a list item or quote is marked's plain <pre>, not a .code-block; it scrolls sideways like one. */
+.t-root .md pre:not(.code-body) {
+  margin: 8px 0; padding: 10px 12px; overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--t-ink-1);
+  font: 12.5px/18px var(--font-mono); color: var(--text); white-space: pre; tab-size: 4;
+}
+.t-root .md li > pre:first-child { margin-top: 0; }
+.t-root .md li > pre:last-child { margin-bottom: 0; }
 .t-root .md-table { overflow-x: auto; }
 .t-root .md table { border-collapse: collapse; font-size: var(--text-md); line-height: 22px; }
 .t-root .md th { font-weight: 700; text-align: left; color: var(--text-strong); }
@@ -301,7 +319,7 @@
 .t-root .code-body[data-wrap] { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Long blocks render in runs of lines; unwrapped, a run's height is exact, so off-screen runs can skip layout. */
 .t-root .code-run { display: block; }
-.t-root .code-body:not([data-wrap]) .code-run { content-visibility: auto; contain-intrinsic-block-size: calc(var(--lines) * 18px); }
+.t-root .code-body:not([data-wrap]) .code-run { min-width: calc(var(--cols, 0) * 1ch); content-visibility: auto; contain-intrinsic-block-size: calc(var(--lines) * 18px); }
 
 /* Tool groups, chips and the activity rail */
 .t-root .tool-group, .t-root .tool-fold { min-width: 0; font-size: var(--text-sm); }
@@ -364,6 +382,7 @@
 .t-root .del { color: color-mix(in srgb, var(--danger) 85%, transparent); }
 .t-root .chip-trail { flex: none; width: 18px; height: 18px; display: grid; place-items: center; opacity: 0; color: var(--text-muted); }
 .t-root .chip-head:hover .chip-trail, .t-root .chip-head:focus-visible .chip-trail, .t-root .chip-trail[data-open] { opacity: 1; }
+@media (hover: none), (pointer: coarse) { .t-root .chip-trail { opacity: 1; } }
 .t-root .chip-head.subagent { gap: 6px; }
 .t-root .subagent-status { flex: none; width: 14px; height: 14px; display: grid; place-items: center; color: var(--text-muted); }
 .t-root .subagent-status[data-status="done"] { color: var(--success); }
@@ -381,6 +400,15 @@
 .t-root .chip-output pre {
   margin: 0; padding: 6px 10px; max-height: 432px; overflow: auto; font: 12px/18px var(--font-mono); color: var(--text); white-space: pre;
 }
+.t-root .chip-output { position: relative; }
+.t-root .chip-wrap-toggle {
+  position: absolute; top: 4px; right: 4px; z-index: 1; width: 22px; height: 22px; display: grid; place-items: center; padding: 0; opacity: 0;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--t-ink-1); color: var(--text-muted);
+}
+.t-root .chip-output:hover .chip-wrap-toggle, .t-root .chip-wrap-toggle:focus-visible, .t-root .chip-wrap-toggle[aria-pressed="true"] { opacity: 1; }
+.t-root .chip-wrap-toggle:hover, .t-root .chip-wrap-toggle[aria-pressed="true"] { color: var(--text); }
+@media (hover: none), (pointer: coarse) { .t-root .chip-wrap-toggle { opacity: 1; } }
+.t-root .chip-output pre[data-wrap] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .t-root .chip-more-lines { padding: 0 10px 6px; font-size: var(--text-xs); color: var(--text-muted); }
 .t-root .chip-more {
   display: block; width: 100%; height: 24px; padding: 0 10px; border: 0; border-top: 1px solid var(--border); background: none;
@@ -427,3 +455,20 @@
 .t-find-button:disabled { color: var(--text-faint); cursor: default; }
 ::highlight(t-find) { background-color: color-mix(in srgb, var(--accent) 26%, transparent); }
 ::highlight(t-find-active) { background-color: color-mix(in srgb, var(--accent) 78%, transparent); color: var(--on-accent); }
+
+/* Native text selection remains available throughout the conversation. */
+.t-column { -webkit-user-select: text; user-select: text; }
+.t-annotation-popover { position: fixed; z-index: 80; max-width: calc(100vw - 16px); color: var(--text); background: var(--float); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 30px var(--scrim); font: inherit; font-size: var(--text-sm); }
+.t-annotation-popover button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; border-radius: 6px; padding: 6px 8px; }
+.t-annotation-popover button:hover { background: var(--wash); }
+.t-annotation-popover .t-annotate-trigger { padding: 8px 12px; }
+/* A single note field and a quiet submit control, anchored to the selection. */
+.t-annotation-popover form { width: 260px; max-width: calc(100vw - 18px); padding: 8px; display: flex; align-items: flex-end; gap: 6px; }
+.t-annotation-popover textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 120px; resize: none; font: inherit; line-height: 20px; color: var(--text); background: transparent; border: 0; border-radius: 0; padding: 2px 4px; outline: none; box-shadow: none; }
+.t-annotation-popover textarea::placeholder { color: var(--text-faint); }
+.t-annotation-popover .t-annotation-add { flex: none; width: 24px; height: 24px; padding: 0; margin-bottom: 2px; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+.t-annotation-popover .t-annotation-add:hover:not(:disabled) { background: var(--accent-strong); }
+.t-annotation-popover button:disabled { opacity: .4; cursor: default; }
+.t-annotation-popover button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+::highlight(chat-annotation) { background: var(--selection); color: inherit; }

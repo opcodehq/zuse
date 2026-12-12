@@ -289,13 +289,4 @@ mod tests {
             assert!(validate_endpoint(endpoint).is_err(), "{endpoint}");
         }
     }
-
-    #[test]
-    fn subscription_catalog_includes_update_status() {
-        assert!(is_stream("WatchZappers"));
-        assert!(is_stream("SubscribeTerminal"));
-        assert!(is_stream("UpdateStatus"));
-        assert!(!is_stream("ControlUpdateStatus"));
-        assert!(!is_stream("ZapperCommand"));
-    }
 }

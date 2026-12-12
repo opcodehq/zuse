@@ -1,0 +1,8 @@
+---
+import Landing from "@/components/landing/Landing.astro";
+
+// Served by the Worker so the homepage can also answer in Markdown (see middleware.ts).
+export const prerender = false;
+---
+
+<Landing locale="en" />

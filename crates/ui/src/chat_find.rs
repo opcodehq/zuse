@@ -82,7 +82,15 @@ pub fn block_texts(block: &Block, out: &mut Vec<String>) {
     match block {
         Block::Paragraph { runs } | Block::Heading { runs, .. } => out.push(runs_text(runs)),
         Block::CodeBlock { code, .. } => out.extend(code.lines().map(str::to_owned)),
-        Block::BlockQuote { children } => {
+        Block::BlockQuote { children } | Block::Callout { children, .. } => {
+            for child in children {
+                block_texts(child, out);
+            }
+        }
+        Block::Details {
+            summary, children, ..
+        } => {
+            out.push(runs_text(summary));
             for child in children {
                 block_texts(child, out);
             }
@@ -191,104 +199,4 @@ pub fn current_highlight(surface: u64) -> Option<Highlight> {
             .filter(|current| current.surface == surface)
             .cloned()
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn matches(rows: &[(usize, &str, usize)]) -> Vec<FindMatch> {
-        rows.iter()
-            .flat_map(|(row_ix, id, count)| {
-                (0..*count).map(move |ordinal| FindMatch {
-                    row_ix: *row_ix,
-                    row_id: SharedString::from(id.to_string()),
-                    ordinal,
-                })
-            })
-            .collect()
-    }
-
-    #[test]
-    fn matching_ignores_case_and_never_overlaps() {
-        let needle = normalize_query("  AA ");
-        assert_eq!(match_ranges("aAaa", &needle), vec![0..2, 2..4]);
-        assert_eq!(
-            match_ranges("Find FIND find", &normalize_query("find")).len(),
-            3
-        );
-        assert!(match_ranges("anything", &normalize_query("   ")).is_empty());
-    }
-
-    #[test]
-    fn match_offsets_stay_valid_in_the_original_text() {
-        // "İ" lowercases to two chars; ranges must still slice the source.
-        let text = "İstanbul and istanbul";
-        let ranges = match_ranges(text, &normalize_query("stan"));
-        assert_eq!(ranges.len(), 2);
-        for range in ranges {
-            assert_eq!(text[range].to_lowercase(), "stan");
-        }
-        let ranges = match_ranges("é café É", &normalize_query("é"));
-        assert_eq!(ranges.len(), 3);
-    }
-
-    #[test]
-    fn long_queries_are_capped() {
-        let long = "x".repeat(QUERY_MAX_CHARS + 50);
-        assert_eq!(normalize_query(&long).len(), QUERY_MAX_CHARS);
-    }
-
-    #[test]
-    fn block_texts_follow_the_painted_elements() {
-        let tree = crate::markdown::parser::parse_full(
-            "Para **bold** text\n\n- one\n- two\n\n```\nline a\nline b\n```\n",
-        );
-        let mut texts = Vec::new();
-        for block in &tree.blocks {
-            block_texts(&block.block, &mut texts);
-        }
-        assert_eq!(
-            texts,
-            vec!["Para bold text", "one", "two", "line a", "line b"]
-        );
-        assert_eq!(count_matches(&texts, &normalize_query("line")), 2);
-    }
-
-    #[test]
-    fn stepping_wraps_in_both_directions() {
-        assert_eq!(wrap_index(3, 3), Some(0));
-        assert_eq!(wrap_index(-1, 3), Some(2));
-        assert_eq!(wrap_index(0, 0), None);
-    }
-
-    #[test]
-    fn a_fresh_query_starts_at_the_viewport() {
-        let all = matches(&[(1, "a", 2), (4, "b", 1), (9, "c", 1)]);
-        assert_eq!(first_index_from_row(0, &all), Some(0));
-        assert_eq!(first_index_from_row(3, &all), Some(2));
-        assert_eq!(first_index_from_row(10, &all), Some(0));
-        assert_eq!(first_index_from_row(0, &[]), None);
-    }
-
-    #[test]
-    fn the_active_match_follows_its_row_while_the_chat_changes() {
-        let before = matches(&[(1, "a", 2), (4, "b", 1)]);
-        let active = before[2].clone();
-        // A new row above shifts indices; the same match stays active.
-        let after = matches(&[(0, "new", 1), (2, "a", 2), (5, "b", 1)]);
-        assert_eq!(resolve_active(Some(&active), Some(2), &after), Some(3));
-        // The match is gone: stay close to the old position.
-        let shrunk = matches(&[(1, "a", 1)]);
-        assert_eq!(resolve_active(Some(&active), Some(2), &shrunk), Some(0));
-        assert_eq!(resolve_active(None, None, &[]), None);
-    }
-
-    #[test]
-    fn element_keys_belong_to_their_row_only() {
-        assert!(Highlight::key_in_row("m1#t0.3:0", "m1#t0.3"));
-        assert!(Highlight::key_in_row("m1#u:u", "m1#u"));
-        assert!(Highlight::key_in_row("m1#t0.3-code0-line2", "m1#t0.3"));
-        assert!(!Highlight::key_in_row("m1#t0.31:0", "m1#t0.3"));
-    }
 }

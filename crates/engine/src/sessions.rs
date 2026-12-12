@@ -17,7 +17,10 @@
 //! Every dying path must instead carry its own visible error (child crash with stderr,
 //! spawn failure, stream error, engine-restart recovery).
 
+mod handoff_fence;
 mod usage_resume;
+
+pub(crate) use handoff_fence::HandoffFence;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -36,10 +39,21 @@ use zuse_protocol::{
 };
 use zuse_providers::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 
-use crate::doc_host::{ChatDocHandle, DocHost};
+use crate::doc_host::{ChatDocHandle, DocHost, WeakDocHost};
 use crate::registry::{HarnessDescriptor, HarnessRegistry};
 use crate::run_journal::RunJournal;
 use crate::{EngineError, new_id, now_ms};
+
+/// Background work the chat runtimes hold (see
+/// [`SessionsEngine::background_work`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackgroundWork {
+    /// Background subagents, tasks and shells still running, at least one
+    /// per runtime that reports any.
+    pub tasks: usize,
+    /// Epoch ms any of those runtimes last showed progress.
+    pub progress_at: i64,
+}
 
 /// One journaled event: the durable seq plus the event, as broadcast to subscribers.
 #[derive(Debug, Clone)]
@@ -145,6 +159,7 @@ impl Drop for VoiceCall {
 }
 
 struct RunHandle {
+    external_grant: Option<String>,
     voice: Option<zuse_providers::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
@@ -183,6 +198,36 @@ struct RunHandle {
     retiring: Arc<std::sync::atomic::AtomicBool>,
     /// Epoch ms the run task last proved it is alive (see `run_alive_at`).
     alive_at: Arc<std::sync::atomic::AtomicI64>,
+    /// Monotonic sequence stamped when this runtime enters idle/parked state,
+    /// or `0` while a turn is active. Used for LRU eviction across chats so
+    /// switching through many chats never leaves dozens of idle agent processes
+    /// resident in memory.
+    parked_seq: Arc<std::sync::atomic::AtomicU64>,
+    /// Wakes the run task's select loop to re-check whether it can cleanly
+    /// retire under the parked-runtime memory budget.
+    evict_parked: Arc<tokio::sync::Notify>,
+    /// Harnesses with an explicit long parked window (e.g. Devin whose resume
+    /// replays history) are exempt from aggressive LRU eviction.
+    preserve_long_parked: bool,
+}
+
+/// Default number of idle between-turn agent runtimes kept warm across all
+/// chats. Keeping 1 warm gives instant back-to-back replies in the active
+/// thread while preventing multi-chat workflows from retaining gigabytes of
+/// idle agent + MCP processes. Override with `ZUSE_MAX_PARKED_RUNTIMES`.
+const DEFAULT_MAX_PARKED_RUNTIMES: usize = 1;
+
+static NEXT_PARKED_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_parked_seq() -> u64 {
+    NEXT_PARKED_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn max_parked_runtimes() -> usize {
+    std::env::var("ZUSE_MAX_PARKED_RUNTIMES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_MAX_PARKED_RUNTIMES)
 }
 
 /// One accepted-but-unconfirmed steer: enough to re-dispatch it verbatim.
@@ -291,6 +336,10 @@ struct Inner {
     execution: crate::execution::ExecutionAdmission,
     filesystem_gate: Arc<tokio::sync::RwLock<()>>,
     filesystem_admissions: Mutex<HashMap<String, usize>>,
+    /// Chats a handoff capture is reading the folder of: their new turns
+    /// wait until it finishes (see [`handoff_fence`]).
+    handoff_fenced: Mutex<HashMap<String, usize>>,
+    handoff_released: tokio::sync::Notify,
     voice: crate::voice::VoiceManager,
     device_id: String,
     /// The engine is shutting down: dying runs re-dispatch nothing.
@@ -310,10 +359,9 @@ struct Inner {
     /// previous turn can't be mistaken for this one's.
     turn_starts: Mutex<HashMap<String, u64>>,
     registry: Arc<HarnessRegistry>,
-    /// Set-once (first wins), cleared on runtime retirement: sessions and
-    /// doc-host reference each other through Arcs, so this back-edge must be
-    /// severable for a replaced engine graph to drop.
-    doc_host: Mutex<Option<DocHost>>,
+    /// Set once by [`crate::chat_runtime::ChatRuntime`]. Weak: the doc host
+    /// owns this engine as its executor, never the other way round.
+    doc_host: OnceLock<WeakDocHost>,
     /// chat_id → live run.
     runs: Mutex<HashMap<String, RunHandle>>,
     /// chat_id → broadcast hub (retained across runs so subscribers survive turns).
@@ -331,6 +379,7 @@ struct Inner {
     /// run config from this (chat config rows land with the workspace doc in M4).
     last_requests: Mutex<HashMap<String, RunRequest>>,
     usage_resume: Mutex<usage_resume::Store>,
+    usage_resume_connection: OnceLock<UsageResumeConnection>,
     usage_scheduler_started: std::sync::atomic::AtomicBool,
     /// Harness-native session ids per chat (resume continuity across turns) —
     /// the live-process cache over the durable copy on the workspace chat row
@@ -352,11 +401,14 @@ struct Inner {
     /// for the Changes pane's "Latest turn" scope. Absent in bare tests.
     turn_listener: OnceLock<TurnListener>,
     provider_context: OnceLock<ProviderContext>,
+    execution_admission: OnceLock<ExecutionAdmission>,
     execution_observer: OnceLock<crate::execution_progress::Observer>,
     turn_stall_fallback: OnceLock<std::time::Duration>,
     zappers: OnceLock<crate::zappers::Zappers>,
-    /// Text to put before a chat's next prompt (pull request activity kept
-    /// as context); taken once it is handed to a run.
+    mcp_access: OnceLock<crate::rpc::mcp_access::Access>,
+    /// Text to put before a chat's next prompt (outside activity kept as
+    /// context by [`crate::ChatRuntime::deliver`]); taken once it is handed
+    /// to a run.
     prompt_context: OnceLock<PromptContext>,
     /// This engine hosts cloud chats that can run commands on the owner's
     /// computers; their agents get the computer tools up front.
@@ -395,7 +447,21 @@ pub type TurnListener =
 
 /// Host context applied only to provider delivery, after the original user
 /// message is persisted. It must not mutate transcript or retry identities.
+pub type ExecutionAdmission = Arc<
+    dyn Fn(HarnessId) -> futures::future::BoxFuture<'static, Result<CancellationToken, EngineError>>
+        + Send
+        + Sync,
+>;
 pub type ProviderContext = Arc<dyn Fn(&mut RunRequest) -> Result<(), EngineError> + Send + Sync>;
+pub type UsageResumeConnection = Arc<
+    dyn Fn(
+            HarnessId,
+            Option<(String, String)>,
+        )
+            -> futures::future::BoxFuture<'static, Result<Option<(String, i64)>, EngineError>>
+        + Send
+        + Sync,
+>;
 
 // Permission matching retains its exact host-only ToolApproval. Only the new
 // display projection is masked before it can enter transcripts or viewer RPCs.
@@ -539,18 +605,21 @@ impl SessionsEngine {
                 execution: crate::execution::ExecutionAdmission::default(),
                 filesystem_gate: Arc::new(tokio::sync::RwLock::new(())),
                 filesystem_admissions: Mutex::new(HashMap::new()),
+                handoff_fenced: Mutex::new(HashMap::new()),
+                handoff_released: tokio::sync::Notify::new(),
                 voice: crate::voice::VoiceManager::default(),
                 device_id,
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 cancelled_sends: Mutex::new(HashMap::new()),
                 ipc_port: std::sync::atomic::AtomicU16::new(0),
                 usage_resume: Mutex::new(usage_resume::Store::open(journal.usage_resume_path())),
+                usage_resume_connection: OnceLock::new(),
                 usage_scheduler_started: std::sync::atomic::AtomicBool::new(false),
                 journal,
                 continuing_turns: Mutex::new(Default::default()),
                 turn_starts: Mutex::new(HashMap::new()),
                 registry,
-                doc_host: Mutex::new(None),
+                doc_host: OnceLock::new(),
                 runs: Mutex::new(HashMap::new()),
                 hubs: Mutex::new(HashMap::new()),
                 statuses: Mutex::new(HashMap::new()),
@@ -564,9 +633,11 @@ impl SessionsEngine {
                 scratch_root: OnceLock::new(),
                 turn_listener: OnceLock::new(),
                 provider_context: OnceLock::new(),
+                execution_admission: OnceLock::new(),
                 execution_observer: OnceLock::new(),
                 turn_stall_fallback: OnceLock::new(),
                 zappers: OnceLock::new(),
+                mcp_access: OnceLock::new(),
                 prompt_context: OnceLock::new(),
                 cloud_computers: std::sync::atomic::AtomicBool::new(false),
                 machine_setup: std::sync::atomic::AtomicBool::new(false),
@@ -581,6 +652,23 @@ impl SessionsEngine {
 
     pub fn set_zappers(&self, zappers: crate::zappers::Zappers) {
         let _ = self.inner.zappers.set(zappers);
+        // The control port may be bound before the Zapper store opens:
+        // publish discovery now, or `control.json` is never written.
+        let port = self
+            .inner
+            .ipc_port
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if port != 0 {
+            if let Some(zappers) = self.inner.zappers.get() {
+                if let Err(error) = zappers.publish_discovery(port) {
+                    tracing::warn!(%error, "control discovery publication failed");
+                }
+            }
+        }
+    }
+
+    pub(crate) fn set_mcp_access(&self, access: crate::rpc::mcp_access::Access) {
+        let _ = self.inner.mcp_access.set(access.without_tools());
     }
 
     pub(crate) fn set_prompt_context(&self, context: PromptContext) {
@@ -595,6 +683,14 @@ impl SessionsEngine {
             .managed_recovery
             .store(true, std::sync::atomic::Ordering::Release);
     }
+    /// `text` with registered secrets masked, as transcripts store it.
+    fn mask_secrets<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
+        match self.inner.secret_filter.get() {
+            Some(filter) => std::borrow::Cow::Owned(filter.mask(text)),
+            None => std::borrow::Cow::Borrowed(text),
+        }
+    }
+
     pub fn set_secret_filter(&self, filter: Arc<zuse_providers::credentials::redaction::Secrets>) {
         let _ = self.inner.secret_filter.set(filter);
     }
@@ -623,27 +719,34 @@ impl SessionsEngine {
             .store(port, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Wire the doc host (called once at engine assembly; the two services are mutually
-    /// referential by design — sessions stream into docs, docs execute commands here).
-    pub fn set_doc_host(&self, host: DocHost) {
-        // First set wins (the OnceLock contract this slot replaced).
-        let mut slot = lock(&self.inner.doc_host);
-        if slot.is_none() {
-            *slot = Some(host);
-        }
-    }
-
-    /// Sever the doc-host back-edge (runtime retirement; the doc host's
-    /// `shutdown_workers` clears its own sessions edge). Every access site
-    /// already treats a missing doc host as "not wired".
-    pub fn clear_doc_host(&self) {
-        lock(&self.inner.doc_host).take();
+    /// Where runs stream their docs (first wins). Only
+    /// [`crate::chat_runtime::ChatRuntime`] calls this.
+    pub(crate) fn set_doc_host(&self, host: WeakDocHost) {
+        let _ = self.inner.doc_host.set(host);
     }
 
     /// Bind generated-image intake to the same profile store used by attachment RPCs.
     /// Where projectless chats' scratch folders resolve (set once at boot).
     pub(crate) fn set_scratch_root(&self, root: std::path::PathBuf) {
         let _ = self.inner.scratch_root.set(root);
+    }
+
+    /// Leave a note the agent reads ahead of the next prompt in `chat_id`,
+    /// once: what moved when the chat came here from another computer. Kept
+    /// on disk, so a restart before the next message does not lose it.
+    pub fn set_handoff_note(&self, chat_id: &str, note: &str) -> Result<(), EngineError> {
+        let path = self
+            .inner
+            .handoff_note_path(chat_id)
+            .ok_or_else(|| EngineError::Other("Handoff notes are unavailable".into()))?;
+        std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+        std::fs::write(&path, note)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_handoff_note(&self, chat_id: &str) -> Option<String> {
+        self.inner.take_handoff_note(chat_id)
     }
 
     pub fn set_generated_images(
@@ -672,6 +775,86 @@ impl SessionsEngine {
         let _ = self.inner.turn_listener.set(listener);
     }
 
+    pub fn set_execution_admission(
+        &self,
+        admission: ExecutionAdmission,
+    ) -> Result<(), EngineError> {
+        self.inner
+            .execution_admission
+            .set(admission)
+            .map_err(|_| EngineError::Other("execution_admission_already_configured".into()))
+    }
+    pub(crate) fn monitor_workspace_authority(
+        &self,
+        authority: Arc<crate::workspace_authority::WorkspaceAuthority>,
+    ) {
+        let weak = Arc::downgrade(&self.inner);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(crate::workspace_authority::POLL).await;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let engine = Self { inner };
+                // Retained idle harnesses still hold live credentials and may
+                // own background tasks. Renew while a runtime exists, not only
+                // while its foreground turn is marked Working.
+                if lock(&engine.inner.runs).is_empty() {
+                    continue;
+                }
+                if authority.refresh().await.is_err() && authority.cancelled() {
+                    let chats = engine
+                        .watch_sessions()
+                        .borrow()
+                        .iter()
+                        .map(|session| session.chat_id.clone())
+                        .collect::<Vec<_>>();
+                    for chat in chats {
+                        let _ = engine.terminate(&chat).await;
+                    }
+                }
+            }
+        });
+    }
+    pub fn stop_on_account_change(
+        &self,
+        mut account: watch::Receiver<crate::account::AccountStatus>,
+    ) {
+        let weak = Arc::downgrade(&self.inner);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let mut owner = account.borrow().user.as_ref().map(|user| user.id.clone());
+            while account.changed().await.is_ok() {
+                let current = account
+                    .borrow_and_update()
+                    .user
+                    .as_ref()
+                    .map(|user| user.id.clone());
+                if current == owner {
+                    continue;
+                }
+                owner = current;
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let engine = Self { inner };
+                let chats = engine
+                    .watch_sessions()
+                    .borrow()
+                    .iter()
+                    .map(|session| session.chat_id.clone())
+                    .collect::<Vec<_>>();
+                for chat in chats {
+                    let _ = engine.terminate(&chat).await;
+                }
+            }
+        });
+    }
     pub fn set_provider_context(&self, context: ProviderContext) -> Result<(), EngineError> {
         self.inner
             .provider_context
@@ -679,7 +862,7 @@ impl SessionsEngine {
             .map_err(|_| EngineError::Other("provider_context_already_configured".into()))
     }
 
-    pub fn set_execution_observer(
+    pub(crate) fn set_execution_observer(
         &self,
         observer: crate::execution_progress::Observer,
     ) -> Result<(), EngineError> {
@@ -697,7 +880,6 @@ impl SessionsEngine {
         command: &str,
         message: &str,
         state: crate::execution_progress::State,
-        reason: Option<crate::execution_progress::FailureReason>,
     ) -> Result<(), EngineError> {
         let Some(observer) = self.inner.execution_observer.get() else {
             return Ok(());
@@ -708,14 +890,16 @@ impl SessionsEngine {
             message_id: message.into(),
             assistant_message_id: None,
             state,
-            reason,
             at: now_ms(),
         })
     }
     /// Turns that report no progress for this long end as stalled when their
     /// agent names no stall window of its own (see the turn-stall watchdog in
     /// `drive_run`). Unset (the default) keeps each agent's own choice only.
-    pub fn set_turn_stall_fallback(&self, window: std::time::Duration) -> Result<(), EngineError> {
+    pub(crate) fn set_turn_stall_fallback(
+        &self,
+        window: std::time::Duration,
+    ) -> Result<(), EngineError> {
         self.inner
             .turn_stall_fallback
             .set(window)
@@ -725,7 +909,14 @@ impl SessionsEngine {
     /// event, or its 15 s liveness tick while the harness stream is open (a
     /// long tool call keeps ticking). `None` when no run is active. The cloud
     /// runtime turns this into the turn heartbeat the server watches.
-    pub fn run_alive_at(&self, chat_id: &str) -> Option<i64> {
+    /// The newest liveness tick of any run on this engine.
+    pub(crate) fn latest_run_alive_at(&self) -> Option<i64> {
+        lock(&self.inner.runs)
+            .values()
+            .map(|handle| handle.alive_at.load(std::sync::atomic::Ordering::Relaxed))
+            .max()
+    }
+    pub(crate) fn run_alive_at(&self, chat_id: &str) -> Option<i64> {
         lock(&self.inner.runs)
             .get(chat_id)
             .map(|handle| handle.alive_at.load(std::sync::atomic::Ordering::Relaxed))
@@ -744,24 +935,24 @@ impl SessionsEngine {
         host.open(chat_id)
     }
 
-    pub fn execution_admission(&self) -> &crate::execution::ExecutionAdmission {
+    pub(crate) fn execution_admission(&self) -> &crate::execution::ExecutionAdmission {
         &self.inner.execution
     }
     /// Gate model turns independently of terminal/files and the retained-sleep
     /// execution barrier. A stale preparation attempt cannot reopen a new one.
-    pub fn require_preparation(&self) -> u64 {
+    pub(crate) fn require_preparation(&self) -> u64 {
         let mut state = lock(&self.inner.preparation);
         state.0 = state.0.checked_add(1).expect("preparation epoch exhausted");
         state.1 = false;
         state.0
     }
-    pub fn preparation_epoch(&self) -> u64 {
+    pub(crate) fn preparation_epoch(&self) -> u64 {
         lock(&self.inner.preparation).0
     }
-    pub fn agent_preparation_ready(&self) -> bool {
+    pub(crate) fn agent_preparation_ready(&self) -> bool {
         lock(&self.inner.preparation).1
     }
-    pub fn complete_preparation(&self, epoch: u64) -> Result<(), EngineError> {
+    pub(crate) fn complete_preparation(&self, epoch: u64) -> Result<(), EngineError> {
         let mut state = lock(&self.inner.preparation);
         if state.0 != epoch || state.1 {
             return Err(EngineError::Other(
@@ -818,13 +1009,54 @@ impl SessionsEngine {
     }
 
     fn require_unarchived(&self, chat_id: &str) -> Result<(), EngineError> {
-        let host = lock(&self.inner.doc_host).clone();
+        let host = self.inner.doc_host();
         if let Some(workspace) = host.as_ref().and_then(|host| host.workspace()) {
             if workspace.chat(chat_id)?.is_some_and(|chat| chat.archived) {
                 return Err(EngineError::Other(
                     "Unarchive this thread before running its agent.".into(),
                 ));
             }
+        }
+        // One chat, one active location: a chat that moved away is inactive.
+        if let Some(moved) = self.chat_move(chat_id) {
+            return Err(EngineError::Other(moved_away(&moved)));
+        }
+        Ok(())
+    }
+
+    /// Where `chat_id` moved, while it is inactive here.
+    pub fn chat_move(&self, chat_id: &str) -> Option<zuse_protocol::handoff::LocalMove> {
+        let path = self.inner.chat_move_path(chat_id)?;
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
+    /// Record (or with `None` clear) that `chat_id` moved to another
+    /// computer. Kept on disk, so the chat stays inactive across restarts.
+    pub fn set_chat_move(
+        &self,
+        chat_id: &str,
+        moved: Option<&zuse_protocol::handoff::LocalMove>,
+    ) -> Result<(), EngineError> {
+        let path = self
+            .inner
+            .chat_move_path(chat_id)
+            .ok_or_else(|| EngineError::Other("Chat moves are unavailable".into()))?;
+        match moved {
+            Some(moved) => {
+                std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
+                let temporary = path.with_extension("tmp");
+                std::fs::write(
+                    &temporary,
+                    serde_json::to_vec(moved).map_err(|e| EngineError::Other(e.to_string()))?,
+                )?;
+                std::fs::rename(temporary, path)?;
+            }
+            None => match std::fs::remove_file(&path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error.into());
+                }
+                _ => {}
+            },
         }
         Ok(())
     }
@@ -876,7 +1108,7 @@ impl SessionsEngine {
     /// question it is still owed an answer to (see [`is_active`]). A persistent
     /// session parked BETWEEN turns is not: it holds a warm child with nothing
     /// outstanding, and takes the next prompt straight through its mailbox.
-    pub fn turn_in_flight(&self, chat_id: &str) -> bool {
+    pub(crate) fn turn_in_flight(&self, chat_id: &str) -> bool {
         lock(&self.inner.statuses)
             .get(chat_id)
             .is_some_and(is_active)
@@ -890,13 +1122,32 @@ impl SessionsEngine {
             .is_some_and(|h| h.turn.background_live())
     }
 
+    /// The background work every live runtime holds beside its turns, with
+    /// when any of those runtimes last showed progress. `None` when no
+    /// runtime holds background work.
+    pub fn background_work(&self) -> Option<BackgroundWork> {
+        let runs = lock(&self.inner.runs);
+        let mut out: Option<BackgroundWork> = None;
+        for handle in runs.values().filter(|h| h.turn.background_live()) {
+            let work = out.get_or_insert(BackgroundWork {
+                tasks: 0,
+                progress_at: 0,
+            });
+            work.tasks = work
+                .tasks
+                .saturating_add(handle.turn.background_count().max(1));
+            work.progress_at = work.progress_at.max(handle.turn.activity_at());
+        }
+        out
+    }
+
     /// Any run currently working or blocked on input — the auto-updater's
     /// "don't restart from under a session" gate. Background work doesn't
     /// count: a dev server left running must not hold updates off forever.
     /// An archived chat's status
     /// never counts: its runs are fenced, and a status left behind by one
     /// must not block updates forever.
-    pub fn any_active(&self) -> bool {
+    pub(crate) fn any_active(&self) -> bool {
         self.active_turn_count() > 0
             || lock(&self.inner.runs)
                 .values()
@@ -968,6 +1219,19 @@ impl SessionsEngine {
     /// The last request dispatched for a chat (steer→new-turn fallback).
     pub fn last_request(&self, chat_id: &str) -> Option<RunRequest> {
         lock(&self.inner.last_requests).get(chat_id).cloned()
+    }
+
+    pub(crate) fn external_run_posture(
+        &self,
+        chat_id: &str,
+    ) -> Option<(String, zuse_protocol::SandboxLevel, bool)> {
+        let runs = lock(&self.inner.runs);
+        let run = runs.get(chat_id)?;
+        Some((
+            run.external_grant.clone()?,
+            run.runtime_config.request.sandbox,
+            run.runtime_config.request.auto_approve,
+        ))
     }
 
     /// Bounded journal tail reads for persisted automation run cursors.
@@ -1145,6 +1409,22 @@ impl SessionsEngine {
         idle: bool,
         turn_protection: Option<Arc<str>>,
     ) -> Result<String, EngineError> {
+        let account_lifetime = if let Some(admission) = self.inner.execution_admission.get() {
+            match admission(harness_id).await {
+                Ok(lifetime) => lifetime,
+                Err(error) => return Err(self.refuse_turn(chat_id, harness_id, idle, error)),
+            }
+        } else {
+            CancellationToken::new()
+        };
+        if account_lifetime.is_cancelled() {
+            return Err(self.refuse_turn(
+                chat_id,
+                harness_id,
+                idle,
+                EngineError::Other("Your account changed during execution admission.".into()),
+            ));
+        }
         if !self.agent_preparation_ready() {
             return Err(EngineError::Other("runtime_preparation_pending".into()));
         }
@@ -1158,6 +1438,7 @@ impl SessionsEngine {
                 startup_retry,
                 idle,
                 turn_protection,
+                account_lifetime,
             ))
             .await;
         // A Zapper turn that never started was never seen: its next turn
@@ -1171,6 +1452,64 @@ impl SessionsEngine {
         dispatched
     }
 
+    /// Execution admission refused this turn before anything reached the
+    /// agent. Without a record the user's message would sit in the transcript
+    /// unanswered, so the turn ends the way a run that failed to start does:
+    /// an error entry with the reason and an errored session.
+    fn refuse_turn(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        idle: bool,
+        error: EngineError,
+    ) -> EngineError {
+        let message = error.to_string();
+        tracing::warn!(chat = %chat_id, harness = ?harness_id, error = %message, "execution admission refused the turn");
+        if idle {
+            // A background warm start has no turn to fail.
+            return EngineError::ExecutionRefused(message);
+        }
+        match self.doc_handle(chat_id) {
+            Ok(handle) => {
+                let parts = [MessagePart::Error {
+                    id: "e0".into(),
+                    message: message.clone(),
+                }];
+                if let Err(err) = finish_segment(
+                    handle.doc(),
+                    None,
+                    &new_id(),
+                    &self.inner.device_id,
+                    now_ms(),
+                    &parts,
+                    MessageStatus::Complete,
+                ) {
+                    tracing::warn!(chat = %chat_id, error = %err, "refused turn entry failed");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "refused turn entry unavailable");
+            }
+        }
+        self.inner.publish(
+            chat_id,
+            &AgentEvent::Error {
+                message: message.clone(),
+            },
+        );
+        self.inner.publish(
+            chat_id,
+            &AgentEvent::Done {
+                status: DoneStatus::Errored,
+                result: None,
+                error: Some(message.clone()),
+                session_id: None,
+            },
+        );
+        self.set_status(chat_id, SessionStatus::Errored, false);
+        EngineError::ExecutionRefused(message)
+    }
+
     async fn dispatch_admitted(
         &self,
         chat_id: &str,
@@ -1180,11 +1519,18 @@ impl SessionsEngine {
         startup_retry: bool,
         idle: bool,
         turn_protection: Option<Arc<str>>,
+        account_lifetime: CancellationToken,
     ) -> Result<String, EngineError> {
-        let admission = self.filesystem_admission().await;
+        let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         if !idle {
             let user_id = message_id.get_or_insert_with(new_id);
+            if let Some(zappers) = self.inner.zappers.get() {
+                let masked = self.mask_secrets(&request.prompt);
+                zappers
+                    .capture_request(chat_id, user_id, &masked)
+                    .map_err(|e| EngineError::Other(e.to_string()))?;
+            }
             self.begin_usage_turn(chat_id, user_id)?;
         }
         let _activity = self.claim_filesystem_admission(chat_id);
@@ -1241,6 +1587,19 @@ impl SessionsEngine {
         let scratch_root = self.chat_scratch_root();
         request.cwd = crate::repos::resolve_chat_cwd(&request.cwd, &scratch_root)
             .map_err(EngineError::Other)?;
+        if let Some(access) = self.inner.mcp_access.get() {
+            access
+                .check_run(
+                    chat_id,
+                    &request,
+                    self.inner
+                        .doc_host()
+                        .and_then(|host| host.workspace_host())
+                        .as_ref(),
+                    &self.inner.device_id,
+                )
+                .map_err(|error| EngineError::Other(error.to_string()))?;
+        }
         if let Some(stamp) = self.inner.request_stamp.get() {
             stamp(chat_id, harness_id, &mut request);
         }
@@ -1418,6 +1777,12 @@ impl SessionsEngine {
                 .is_some_and(|ids| ids.remove(id))
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
+            // It never ran, so it isn't an open request either.
+            if let Some(zappers) = self.inner.zappers.get()
+                && let Err(error) = zappers.drop_request(chat_id, id)
+            {
+                tracing::warn!(chat = %chat_id, %error, "cancelled owner request still listed");
+            }
             return Ok(String::new());
         }
         let harness = self.inner.registry.resolve(harness_id)?;
@@ -1552,7 +1917,7 @@ impl SessionsEngine {
                 rx
             })
         };
-        let interrupt_token = CancellationToken::new();
+        let interrupt_token = account_lifetime.child_token();
         let turn = TurnControl::default();
         // Mirror the runtime's background tasks onto the chat's session row
         // until the runtime (and its control) goes away.
@@ -1584,9 +1949,22 @@ impl SessionsEngine {
             turn: turn.clone(),
         };
 
+        let parked_seq = Arc::new(std::sync::atomic::AtomicU64::new(if idle {
+            next_parked_seq()
+        } else {
+            0
+        }));
+        let evict_parked = Arc::new(tokio::sync::Notify::new());
+        let preserve_long_parked = harness.parked_idle_window().is_some();
+
         lock(&self.inner.runs).insert(
             chat_id.to_string(),
             RunHandle {
+                external_grant: self
+                    .inner
+                    .mcp_access
+                    .get()
+                    .and_then(|access| access.bound_grant(chat_id).ok().flatten()),
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
@@ -1605,6 +1983,9 @@ impl SessionsEngine {
                 fork_history_sent: fork_history_sent.clone(),
                 retiring: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 alive_at: Arc::new(std::sync::atomic::AtomicI64::new(now_ms())),
+                parked_seq: parked_seq.clone(),
+                evict_parked: evict_parked.clone(),
+                preserve_long_parked,
             },
         );
         self.set_status(
@@ -1655,6 +2036,8 @@ impl SessionsEngine {
                 startup_retry,
                 fork_history_sent,
                 started,
+                parked_seq,
+                evict_parked,
             },
             turn,
         ));
@@ -1756,7 +2139,7 @@ impl SessionsEngine {
         message_id: Option<String>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        let admission = self.filesystem_admission().await;
+        let admission = self.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         let _activity = self.claim_filesystem_admission(chat_id);
         drop(admission);
@@ -1781,6 +2164,11 @@ impl SessionsEngine {
         zuse_protocol::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
+        if let Some(zappers) = self.inner.zappers.get() {
+            zappers
+                .capture_request(chat_id, &user_id, &self.mask_secrets(prompt))
+                .map_err(|e| EngineError::Other(e.to_string()))?;
+        }
         self.begin_usage_turn(chat_id, &user_id)?;
         let bootstrap = self.warm_fork_history(chat_id, harness_id, prompt, &history_sent)?;
         let delivered = bootstrap.as_deref().unwrap_or(prompt);
@@ -2475,7 +2863,7 @@ impl SessionsEngine {
     }
 
     /// Graceful shutdown: interrupt every live run so streaming entries settle.
-    pub async fn shutdown(&self) {
+    pub(crate) async fn shutdown(&self) {
         self.inner
             .shutting_down
             .store(true, std::sync::atomic::Ordering::Release);
@@ -2613,16 +3001,6 @@ impl Inner {
         assistant: Option<String>,
         state: crate::execution_progress::State,
     ) -> bool {
-        self.observe_execution_failure(chat, message, assistant, state, None)
-    }
-    fn observe_execution_failure(
-        &self,
-        chat: &str,
-        message: &str,
-        assistant: Option<String>,
-        state: crate::execution_progress::State,
-        reason: Option<crate::execution_progress::FailureReason>,
-    ) -> bool {
         let Some(observer) = self.execution_observer.get() else {
             return true;
         };
@@ -2632,7 +3010,6 @@ impl Inner {
             command_id: None,
             assistant_message_id: assistant,
             state,
-            reason,
             at: now_ms(),
         };
         if observer(&fact).is_err() {
@@ -2949,9 +3326,9 @@ impl Inner {
         }
     }
 
-    /// The doc host, once wired. `None` before assembly or after retirement.
+    /// The doc host, once wired. `None` before assembly or once it dropped.
     fn doc_host(&self) -> Option<DocHost> {
-        lock(&self.doc_host).clone()
+        self.doc_host.get().and_then(WeakDocHost::upgrade)
     }
 
     /// A message the user already sent follows the turn that is ending
@@ -2999,6 +3376,12 @@ impl Inner {
                 ("ZUSE_DEVICE_ID".to_owned(), self.device_id.clone()),
             ]
             .into_iter()
+            .chain(
+                self.mcp_access
+                    .get()
+                    .and_then(|access| access.session_token(chat_id))
+                    .map(|token| ("ZUSE_EXTERNAL_MCP_TOKEN".to_owned(), token)),
+            )
             .chain(
                 self.cloud_computers
                     .load(std::sync::atomic::Ordering::Acquire)
@@ -3246,6 +3629,9 @@ impl Inner {
         let mut runs = lock(&self.runs);
         if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
             runs.remove(chat_id);
+            if let Some(access) = self.mcp_access.get() {
+                access.retire_session(chat_id);
+            }
         }
         lock(&self.usage_resume).stopped_runs.remove(run_id);
     }
@@ -3271,6 +3657,77 @@ fn note_fork_history_session(doc: &SessionDoc, carried: bool, session_id: &str) 
 }
 
 impl Inner {
+    /// Enforce the global parked-runtime LRU budget (`ZUSE_MAX_PARKED_RUNTIMES`,
+    /// default 1). Notifies the oldest idle runtimes beyond the cap to re-check
+    /// and cleanly retire from inside their own run loop. Never touches active
+    /// turns, voice calls, runtimes with background work or pending steers, or
+    /// harnesses with explicit long parked windows (e.g. Devin).
+    fn enforce_parked_budget(&self, just_parked_chat: &str) {
+        let budget = max_parked_runtimes();
+        let victims: Vec<Arc<tokio::sync::Notify>> = {
+            let runs = lock(&self.runs);
+            let mut candidates: Vec<(u64, bool, Arc<tokio::sync::Notify>)> = runs
+                .iter()
+                .filter_map(|(chat_id, handle)| {
+                    if handle.preserve_long_parked
+                        || handle.retiring.load(std::sync::atomic::Ordering::Acquire)
+                        || handle.voice_active.live()
+                        || handle.turn.background_live()
+                        || !lock(&handle.routed_steers).is_empty()
+                    {
+                        return None;
+                    }
+                    let seq = handle.parked_seq.load(std::sync::atomic::Ordering::Acquire);
+                    (seq > 0).then(|| {
+                        (
+                            seq,
+                            chat_id == just_parked_chat,
+                            handle.evict_parked.clone(),
+                        )
+                    })
+                })
+                .collect();
+            if candidates.len() <= budget {
+                return;
+            }
+            // Oldest first; if budget > 0, never evict the just-parked chat ahead
+            // of older parked chats.
+            candidates.sort_by_key(|(seq, is_current, _)| (*is_current, *seq));
+            let evict_count = candidates.len().saturating_sub(budget);
+            candidates
+                .into_iter()
+                .take(evict_count)
+                .map(|(_, _, notify)| notify)
+                .collect()
+        };
+        for notify in victims {
+            notify.notify_one();
+        }
+    }
+
+    fn chat_move_path(&self, chat_id: &str) -> Option<std::path::PathBuf> {
+        use sha2::Digest as _;
+        let root = self.scratch_root.get()?.parent()?.join("handoff-moves");
+        Some(root.join(format!(
+            "{:x}.json",
+            sha2::Sha256::digest(chat_id.as_bytes())
+        )))
+    }
+
+    fn handoff_note_path(&self, chat_id: &str) -> Option<std::path::PathBuf> {
+        use sha2::Digest as _;
+        let root = self.scratch_root.get()?.parent()?.join("handoff-notes");
+        Some(root.join(format!("{:x}.md", sha2::Sha256::digest(chat_id.as_bytes()))))
+    }
+
+    /// The note [`SessionsEngine::set_handoff_note`] left, removed as it is read.
+    fn take_handoff_note(&self, chat_id: &str) -> Option<String> {
+        let path = self.handoff_note_path(chat_id)?;
+        let note = std::fs::read_to_string(&path).ok()?;
+        let _ = std::fs::remove_file(&path);
+        Some(note).filter(|note| !note.trim().is_empty())
+    }
+
     /// `prompt` with the conversation a provider session lacks in
     /// front of it, or `None` when it lacks nothing. A fresh session gets the
     /// bounded transcript (`current` excluded); a continued one only the fork's
@@ -3511,25 +3968,6 @@ fn historical_item(entry: &SessionMessageEntry, harness: HarnessId) -> Option<se
     };
     serialized_handoff_cost(&item, HANDOFF_BYTES)?;
     serde_json::to_value(item).ok()
-}
-
-#[cfg(test)]
-fn bounded_history_context(
-    chat_id: &str,
-    side_chat: bool,
-    history: &[serde_json::Value],
-) -> String {
-    select_history_context(
-        chat_id,
-        side_chat,
-        history.len(),
-        |i| history[i]["role"] == "user",
-        |i| history[i]["role"] == "assistant",
-        |i| {
-            serialized_handoff_cost(&history[i], HANDOFF_BYTES)?;
-            Some(history[i].clone())
-        },
-    )
 }
 
 fn select_history_context(
@@ -3879,6 +4317,7 @@ fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
                 diff,
                 output_ref,
                 output_bytes,
+                computer_label,
                 diff_ref,
                 diff_stats,
                 subagent_ref,
@@ -3897,6 +4336,7 @@ fn render_parts(parts: &[MessagePart]) -> Vec<MessagePart> {
                 diff: diff.clone(),
                 output_ref: output_ref.clone(),
                 output_bytes: *output_bytes,
+                computer_label: computer_label.clone(),
                 diff_ref: diff_ref.clone(),
                 diff_stats: diff_stats.clone(),
                 subagent_ref: subagent_ref.clone(),
@@ -4030,6 +4470,8 @@ struct RunResumeState {
     fork_history_sent: Arc<std::sync::atomic::AtomicBool>,
     /// Set once the harness stream is open (see [`RunHandle::started`]).
     started: Arc<std::sync::atomic::AtomicBool>,
+    parked_seq: Arc<std::sync::atomic::AtomicU64>,
+    evict_parked: Arc<tokio::sync::Notify>,
 }
 
 fn cursor_unstarted_history(
@@ -4146,6 +4588,11 @@ async fn drive_run(
     let continuing = lock(&inner.continuing_turns).remove(&chat_id);
     if continuing {
         request.prompt = continuation_prompt(&request.prompt);
+    }
+    // The first prompt after a chat moved here from another computer says
+    // what moved and what stayed behind.
+    if let Some(note) = inner.take_handoff_note(&chat_id) {
+        request.prompt = format!("{note}\n\n{}", request.prompt);
     }
     // Fresh provider sessions inherit prior transcript context. A side chat
     // uses its frozen conversation, retaining its parent's independent session.
@@ -4318,12 +4765,13 @@ async fn drive_run(
             if !resume_state.idle {
                 // A driver may have crossed turn/start before returning an
                 // error (for example a lost response). Never infer no effects.
-                inner.observe_execution_failure(
+                inner.observe_execution(
                     &chat_id,
                     &resume_state.user_message_id,
                     None,
-                    crate::execution_progress::State::OutcomeUnknown,
-                    Some(crate::execution_progress::FailureReason::classify(&message)),
+                    crate::execution_progress::State::OutcomeUnknown(
+                        crate::execution_progress::FailureClass::classify(&message),
+                    ),
                 );
             }
             // A Slack thread waits for this message's receipt; without one it
@@ -4419,7 +4867,7 @@ async fn drive_run(
     let session_idle = idle_override.unwrap_or_else(|| {
         harness
             .parked_idle_window()
-            .unwrap_or(std::time::Duration::from_secs(5 * 60))
+            .unwrap_or(std::time::Duration::from_secs(45))
     });
     // Keep the existing lost-subagent grace independent of ordinary idle
     // retention. Reducing parked-process memory must not shorten the window
@@ -4434,6 +4882,10 @@ async fn drive_run(
     });
     let mut idle_since: Option<tokio::time::Instant> =
         resume_state.idle.then(tokio::time::Instant::now);
+    if resume_state.idle {
+        inner.enforce_parked_budget(&chat_id);
+    }
+    let mut flushed_visible_in_turn = false;
     // A parked runtime whose agent reports background work (see
     // `TurnControl::background_live`) is not idle: reaping it killed that
     // work. The reaper re-checks a full idle window later instead.
@@ -4604,6 +5056,41 @@ async fn drive_run(
                     }
                     break SessionStatus::Idle;
                 }
+                // Parked-runtime LRU budget eviction: another chat finished and
+                // parked, pushing idle runtimes past `ZUSE_MAX_PARKED_RUNTIMES`.
+                // Re-check all guards inside this run loop so active steers,
+                // voice calls, background work, or open subagents are never
+                // disturbed.
+                _ = resume_state.evict_parked.notified(),
+                    if idle_since.is_some()
+                        && !resume_state.voice_active.live()
+                        && !turn.background_live()
+                        && !held_for_background
+                        && subagents.is_empty() =>
+                {
+                    let has_routed_steer = lock(&inner.runs)
+                        .get(&chat_id)
+                        .filter(|h| h.run_id == run_id)
+                        .is_some_and(|h| !lock(&h.routed_steers).is_empty());
+                    if !has_routed_steer
+                        && !resume_state.voice_active.live()
+                        && !turn.background_live()
+                    {
+                        tracing::info!(
+                            chat = %chat_id,
+                            "evicting parked persistent session for memory budget"
+                        );
+                        if let Some(token) = lock(&inner.runs)
+                            .get(&chat_id)
+                            .filter(|h| h.run_id == run_id)
+                            .map(|h| h.interrupt_token.clone())
+                        {
+                            token.cancel();
+                        }
+                        break SessionStatus::Idle;
+                    }
+                    continue;
+                }
                 // Idle reaper (zuse SESSION_IDLE_MS): a parked persistent session
                 // nobody returned to within its window releases its child. The turn
                 // was finalized at Done, so this end is clean — no aborted stamp.
@@ -4656,7 +5143,12 @@ async fn drive_run(
                 }
                 Some(event) = engine_rx.recv() => event,
                 next = stream.next() => match next {
-                    Some(Ok(event)) => event,
+                    Some(Ok(event)) => {
+                        // Progress the cloud computer's background-work
+                        // report carries (see `background_work`).
+                        turn.note_activity();
+                        event
+                    }
                     // A stream error while PARKED is a post-turn child death —
                     // the turn was already finalized, so the run ends clean
                     // instead of stamping a completed session Errored.
@@ -4772,14 +5264,19 @@ async fn drive_run(
                     folded.clear();
                     open_tools.clear();
                     dirty = false;
+                    flushed_visible_in_turn = false;
                     entry_id = new_id();
                     segment_started = now_ms();
                     idle_since = Some(tokio::time::Instant::now());
+                    resume_state
+                        .parked_seq
+                        .store(next_parked_seq(), std::sync::atomic::Ordering::Release);
                     reap_deferred_until = None;
                     self_continued_turn = false;
                     inner.set_status_with_completion(
                         &chat_id, SessionStatus::Idle, false, completed_turn,
                     );
+                    inner.enforce_parked_budget(&chat_id);
                     continue;
                 }
                 // Turn-stall watchdog (see the knob above). Subagent and workflow traffic
@@ -5249,6 +5746,10 @@ async fn drive_run(
                     "parked session resumed by self-continued agent output"
                 );
                 idle_since = None;
+                resume_state
+                    .parked_seq
+                    .store(0, std::sync::atomic::Ordering::Release);
+                flushed_visible_in_turn = false;
                 self_continued_turn = true;
                 // The park cleared the fold; rotate to a fresh entry and
                 // fall through — this event is the new segment's first part.
@@ -5261,10 +5762,17 @@ async fn drive_run(
                         if resume_state.idle && !saw_session_started => {}
                     AgentEvent::Steered { .. } => {
                         idle_since = None;
+                        resume_state
+                            .parked_seq
+                            .store(0, std::sync::atomic::Ordering::Release);
+                        flushed_visible_in_turn = false;
                         inner.set_status(&chat_id, SessionStatus::Working, true);
                     }
                     AgentEvent::Done { .. } => {
                         idle_since = None;
+                        resume_state
+                            .parked_seq
+                            .store(0, std::sync::atomic::Ordering::Release);
                     }
                     // A question with NO turn behind it (post-turn permission
                     // noise): answer it empty right here. Un-parking into
@@ -5341,24 +5849,45 @@ async fn drive_run(
         // user entry, resume and all, in case the crash was transient. A
         // helper that is down hard fails the retry too and surfaces its
         // crash text (the harness now appends exit status + stderr).
-        if resume_state.resume_injected
-            && !resume_state.idle
+        let pre_start_crash_retry = !resume_state.idle
             && !resume_state.startup_retry
             && !saw_session_started
             && folded.is_empty()
             && !interrupted
-            && matches!(
-                &event,
+            && !stalled
+            && !usage_blocked
+            && !inner
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+            && !inner
+                .managed_recovery
+                .load(std::sync::atomic::Ordering::Acquire)
+            && match &event {
                 AgentEvent::Done {
                     status: DoneStatus::Errored,
+                    error,
                     ..
+                } => {
+                    if resume_state.resume_injected {
+                        true
+                    } else {
+                        let err_text = error.as_deref().unwrap_or_default();
+                        inner.journal.resume_attempts(&chat_id) == 0
+                            && crate::execution_progress::FailureClass::classify(err_text)
+                                == crate::execution_progress::FailureClass::HarnessCrash
+                            && !usage_resume::is_usage_limit(err_text)
+                    }
                 }
-            )
-            && let Some(retry) = retry_request.take()
-        {
+                _ => false,
+            };
+        if pre_start_crash_retry && let Some(retry) = retry_request.take() {
+            if !resume_state.resume_injected {
+                let _ = inner.journal.note_resume_attempt(&chat_id);
+            }
             tracing::warn!(
                 chat = %chat_id,
-                "run died before session start; retrying once (resume kept)"
+                resume_injected = resume_state.resume_injected,
+                "run died before session start; retrying once"
             );
             inner.remove_run(&chat_id, &run_id);
             if continuing {
@@ -5395,6 +5924,173 @@ async fn drive_run(
             return;
         }
 
+        // Mid-turn harness crash recovery: if the agent child died unexpectedly
+        // (e.g. SIGKILL / unexpected EOF) AFTER establishing a resumable session,
+        // automatically resume ONCE with `--resume <session_id>` so a transient
+        // child crash does not abandon an active turn. Strictly gated:
+        // - Only `FailureClass::HarnessCrash` (never auth, capacity, network, timeout, stall).
+        // - Never on user interrupt, usage limit, shutdown, or managed cloud recovery.
+        // - Bounded to 1 consecutive auto-resume (reset on any clean turn completion).
+        if saw_session_started
+            && !interrupted
+            && !stalled
+            && !usage_blocked
+            && !inner
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+            && !inner
+                .managed_recovery
+                .load(std::sync::atomic::Ordering::Acquire)
+            && inner.journal.resume_attempts(&chat_id) == 0
+            && let AgentEvent::Done {
+                status: DoneStatus::Errored,
+                error,
+                session_id,
+                ..
+            } = &event
+        {
+            if let Some(sid) = session_id.as_deref() {
+                inner.remember_owned_harness_session(&chat_id, sid, &run_cwd, harness_id);
+                note_fork_history_session(&doc, carried_history, sid);
+            }
+            let err_text = error.as_deref().unwrap_or_default();
+            let is_crash = crate::execution_progress::FailureClass::classify(err_text)
+                == crate::execution_progress::FailureClass::HarnessCrash
+                && !usage_resume::is_usage_limit(err_text);
+            let has_orphans = lock(&inner.runs)
+                .get(&chat_id)
+                .filter(|h| h.run_id == run_id)
+                .is_some_and(|h| !lock(&h.routed_steers).is_empty());
+            if is_crash && !has_orphans {
+                let engine = SessionsEngine {
+                    inner: inner.clone(),
+                };
+                let base_request = consumed_request
+                    .clone()
+                    .or_else(|| retry_request.clone())
+                    .or_else(|| engine.last_request(&chat_id));
+                if let Some(mut resume_req) = base_request.filter(|req| {
+                    inner
+                        .resume_for_harness(&chat_id, &req.cwd, harness_id)
+                        .is_some()
+                }) {
+                    let attempt = inner.journal.note_resume_attempt(&chat_id);
+                    tracing::warn!(
+                        chat = %chat_id,
+                        harness = ?harness_id,
+                        attempt,
+                        error = %err_text,
+                        "agent process crashed mid-turn; auto-resuming session once"
+                    );
+                    let pending = lock(&inner.runs)
+                        .get(&chat_id)
+                        .filter(|h| h.run_id == run_id)
+                        .map(|h| h.pending_inputs.clone());
+                    if let Some(pending) = pending {
+                        for (_, tx) in lock(&pending).drain() {
+                            let _ = tx.send(Vec::new());
+                        }
+                    }
+                    for part in folded.iter_mut() {
+                        if let MessagePart::Input { resolved, .. } = part {
+                            *resolved = true;
+                        }
+                    }
+                    if writer.is_some() || !folded.is_empty() {
+                        if let Err(err) = finish_segment(
+                            doc_ref,
+                            writer.take(),
+                            &entry_id,
+                            &device_id,
+                            segment_started,
+                            &folded,
+                            MessageStatus::Complete,
+                        ) {
+                            tracing::warn!(
+                                chat = %chat_id,
+                                error = %err,
+                                "crash-resume partial segment finish failed"
+                            );
+                        }
+                        inner.note_message(&chat_id, &folded_text(&folded));
+                    }
+                    for (parent_id, sink) in subagents.drain() {
+                        let doc_id = sink.doc_id.clone();
+                        let _ =
+                            doc_ref.update_subagent_chip(&parent_id, None, Some("failed"), None);
+                        if let Some(json) = sink.finish(&device_id, MessageStatus::Aborted)
+                            && let Some(host) = inner.doc_host()
+                        {
+                            host.upload_tool_sidecar(
+                                &chat_id,
+                                zuse_doc::SidecarPayload {
+                                    part_id: doc_id,
+                                    output: Some(json),
+                                    diff: None,
+                                },
+                            );
+                        }
+                    }
+                    inner.set_running_subagents(&chat_id, 0);
+                    flush_workflows(doc_ref, &chat_id, &mut pending_workflows);
+                    for tool_id in live_workflows.drain() {
+                        let _ = doc_ref.update_subagent_chip(&tool_id, None, Some("failed"), None);
+                    }
+                    inner.set_background_tasks(&chat_id, Vec::new());
+
+                    let original = resume_req.prompt.trim().to_owned();
+                    resume_req.prompt = if original.is_empty() {
+                        "Continue from where you left off.".into()
+                    } else {
+                        format!(
+                            "The previous agent process exited unexpectedly mid-turn. Resume from where you left off without repeating completed work, and finish this request:\n\n{original}"
+                        )
+                    };
+                    resume_req.resume = None;
+
+                    let notice = "Agent exited unexpectedly — resuming…".to_owned();
+                    inner.set_notice(&chat_id, Some(notice.clone()));
+                    inner.publish(
+                        &chat_id,
+                        &AgentEvent::Notice {
+                            message: Some(notice),
+                        },
+                    );
+                    inner.remove_run(&chat_id, &run_id);
+                    if continuing {
+                        lock(&inner.continuing_turns).insert(chat_id.clone());
+                    }
+                    let chat = chat_id.clone();
+                    let message_id = source_message_id.clone();
+                    let retry_protection = turn_protection.clone();
+                    tokio::spawn(async move {
+                        if let Err(err) = engine
+                            .dispatch_with(
+                                &chat,
+                                harness_id,
+                                resume_req,
+                                Some(message_id),
+                                true,
+                                retry_protection,
+                            )
+                            .await
+                        {
+                            tracing::error!(
+                                chat = %chat,
+                                error = %err,
+                                "mid-turn crash auto-resume dispatch failed"
+                            );
+                            engine.inner.set_notice(&chat, None);
+                            engine
+                                .inner
+                                .set_status(&chat, SessionStatus::Errored, false);
+                        }
+                    });
+                    return;
+                }
+            }
+        }
+
         // A steer boundary splits the assistant entry exactly where the fold resets.
         if let AgentEvent::Steered {
             next_assistant_message_id,
@@ -5422,6 +6118,7 @@ async fn drive_run(
             inner.note_message(&chat_id, &folded_text(&folded));
             folded.clear();
             dirty = false;
+            flushed_visible_in_turn = false;
             entry_id = next_assistant_message_id.clone().unwrap_or_else(new_id);
             segment_started = now_ms();
             // The elapsed timer is per user message, not per child process: a
@@ -5653,34 +6350,22 @@ async fn drive_run(
                             .iter()
                             .any(|steer| steer.message_id == message)
                     });
-                let state = match status {
-                    DoneStatus::Interrupted => crate::execution_progress::State::Cancelled,
-                    _ if delivery_pending => crate::execution_progress::State::OutcomeUnknown,
-                    DoneStatus::Completed => crate::execution_progress::State::Completed,
-                    DoneStatus::Errored => crate::execution_progress::State::Failed,
-                };
-                let reason = matches!(
-                    state,
-                    crate::execution_progress::State::Failed
-                        | crate::execution_progress::State::OutcomeUnknown
-                )
-                .then(|| {
+                use crate::execution_progress::{FailureClass, State};
+                let class = || {
                     if stalled {
-                        crate::execution_progress::FailureReason::Stalled
+                        FailureClass::Stalled
                     } else {
-                        crate::execution_progress::FailureReason::classify(
-                            error.as_deref().unwrap_or_default(),
-                        )
+                        FailureClass::classify(error.as_deref().unwrap_or_default())
                     }
-                });
+                };
+                let state = match status {
+                    DoneStatus::Interrupted => State::Cancelled,
+                    _ if delivery_pending => State::OutcomeUnknown(class()),
+                    DoneStatus::Completed => State::Completed,
+                    DoneStatus::Errored => State::Failed(class()),
+                };
                 stalled = false;
-                if !inner.observe_execution_failure(
-                    &chat_id,
-                    &message,
-                    Some(entry_id.clone()),
-                    state,
-                    reason,
-                ) {
+                if !inner.observe_execution(&chat_id, &message, Some(entry_id.clone()), state) {
                     break SessionStatus::Errored;
                 }
             }
@@ -5794,11 +6479,16 @@ async fn drive_run(
                 usage_reset_unknown = false;
                 folded.clear();
                 dirty = false;
+                flushed_visible_in_turn = false;
                 entry_id = new_id();
                 segment_started = now_ms();
                 // Resume-retry is strictly a first-turn concern.
                 saw_session_started = true;
                 idle_since = Some(tokio::time::Instant::now());
+                resume_state.parked_seq.store(
+                    if pending_steer { 0 } else { next_parked_seq() },
+                    std::sync::atomic::Ordering::Release,
+                );
                 reap_deferred_until = None;
                 self_continued_turn = false;
                 // Accepted steers still own this runtime. Publishing Idle
@@ -5816,6 +6506,9 @@ async fn drive_run(
                 if stopped_in_place {
                     turn.settle_stop();
                 }
+                if !pending_steer {
+                    inner.enforce_parked_budget(&chat_id);
+                }
                 continue;
             }
             final_completed_turn = completed_turn;
@@ -5825,10 +6518,30 @@ async fn drive_run(
             };
         }
 
-        if !folded.is_empty() && !dirty {
-            dirty = true;
-            flush_at =
-                tokio::time::Instant::now() + std::time::Duration::from_millis(STREAM_COMMIT_MS);
+        if !folded.is_empty() {
+            let first_visible_text = !flushed_visible_in_turn
+                && matches!(&event, AgentEvent::TextDelta { text } if !text.is_empty());
+            if first_visible_text {
+                // Publish the first visible word immediately instead of
+                // holding it for STREAM_COMMIT_MS (120ms). Subsequent chunks
+                // in the turn still coalesce at STREAM_COMMIT_MS.
+                if let Err(err) = sync_segment(
+                    doc_ref,
+                    &mut writer,
+                    &entry_id,
+                    &device_id,
+                    segment_started,
+                    &folded,
+                ) {
+                    tracing::warn!(chat = %chat_id, error = %err, "first-delta segment sync failed");
+                }
+                flushed_visible_in_turn = true;
+                dirty = false;
+            } else if !dirty {
+                dirty = true;
+                flush_at = tokio::time::Instant::now()
+                    + std::time::Duration::from_millis(STREAM_COMMIT_MS);
+            }
         }
     };
 
@@ -5858,17 +6571,17 @@ async fn drive_run(
         // never evidence that an admitted model action did not execute. An
         // interrupt is the user's (or the engine's) own stop; anything else
         // means the agent's stream ended under the turn.
-        inner.observe_execution_failure(
+        use crate::execution_progress::{FailureClass, State};
+        inner.observe_execution(
             &chat_id,
             &message,
             Some(entry_id.clone()),
-            crate::execution_progress::State::OutcomeUnknown,
-            Some(if stalled {
-                crate::execution_progress::FailureReason::Stalled
+            State::OutcomeUnknown(if stalled {
+                FailureClass::Stalled
             } else if interrupted {
-                crate::execution_progress::FailureReason::Unknown
+                FailureClass::Unknown
             } else {
-                crate::execution_progress::FailureReason::HarnessCrash
+                FailureClass::HarnessCrash
             }),
         );
     }
@@ -5914,6 +6627,10 @@ async fn drive_run(
             inner: inner.clone(),
         };
         if let Some(request) = consumed_request.or_else(|| engine.last_request(&chat_id)) {
+            let connection = match inner.usage_resume_connection.get() {
+                Some(resolve) => resolve(harness_id, None).await.unwrap_or(None),
+                None => None,
+            };
             if let Err(error) = engine.record_usage_limit(
                 &chat_id,
                 &run_id,
@@ -5921,6 +6638,7 @@ async fn drive_run(
                 request,
                 Some(source_message_id.clone()),
                 usage_resets_at.filter(|_| !usage_reset_unknown),
+                connection,
             ) {
                 tracing::warn!(%chat_id, %error, "could not save usage-limit continuation");
             }
@@ -6103,80 +6821,6 @@ mod tests {
     }
 
     #[test]
-    fn handoff_budget_counts_unicode_escaping_and_prioritizes_intact_items() {
-        let item = |id: &str, role: &str, text: String| {
-            serde_json::json!({
-                "messageId":id,"role":role,"status":"aborted","text":text
-            })
-        };
-        let history = vec![
-            item("original", "user", "original task".into()),
-            item("huge", "assistant", "🦀\"\n".repeat(250_000)),
-            item("older", "assistant", "x".repeat(60_000)),
-            item("latest-user", "user", "🦀\"\n".repeat(1_000)),
-            item(
-                "latest-assistant",
-                "assistant",
-                "recent error: incomplete".into(),
-            ),
-        ];
-        assert!(serde_json::to_vec(&history).unwrap().len() > 1_048_576);
-        let before = history.clone();
-        let context = bounded_history_context("chat", false, &history);
-        assert!(serde_json::to_vec(&context).unwrap().len() <= HANDOFF_BYTES);
-        let parsed = handoff_json(&context);
-        assert_eq!(parsed["omittedMessages"], 2);
-        assert_eq!(
-            parsed["messages"],
-            serde_json::json!([history[0], history[3], history[4]])
-        );
-        assert!(
-            parsed["retrieval"]["guidance"]
-                .as_str()
-                .unwrap()
-                .contains("message_id")
-        );
-        assert_eq!(history, before);
-    }
-
-    #[test]
-    fn handoff_visits_many_messages_once_and_skips_oversized_visible_parts() {
-        let count = 25_000;
-        let visits = std::cell::RefCell::new(vec![0; count]);
-        let context = select_history_context(
-            "chat",
-            false,
-            count,
-            |i| i % 2 == 0,
-            |i| i % 2 == 1,
-            |i| {
-                visits.borrow_mut()[i] += 1;
-                Some(serde_json::json!({"messageId":i,"text":"\"\n🦀".repeat(20)}))
-            },
-        );
-        assert!(visits.borrow().iter().all(|&calls| calls == 1));
-        assert!(serde_json::to_vec(&context).unwrap().len() <= HANDOFF_BYTES);
-        let parsed = handoff_json(&context);
-        let selected = parsed["messages"].as_array().unwrap();
-        assert_eq!(
-            parsed["omittedMessages"].as_u64().unwrap() as usize,
-            count - selected.len()
-        );
-        for id in [0, count - 2, count - 1] {
-            assert!(selected.iter().any(|item| item["messageId"] == id));
-        }
-        let entry: SessionMessageEntry = serde_json::from_value(serde_json::json!({
-            "id":"huge", "role":"assistant", "createdAt":0,"deviceId":"test",
-            "parts":[{"kind":"text","id":"t","text":"x".repeat(8_000_000)}]
-        }))
-        .unwrap();
-        assert!(historical_item(&entry, HarnessId::Codex).is_none());
-        let mut scratch = HistoryText(Vec::new());
-        assert!(std::io::Write::write_all(&mut scratch, &[b'x'; HANDOFF_BYTES + 1]).is_err());
-        assert!(scratch.0.is_empty());
-    }
-
-    #[test]
     fn fresh_handoff_preserves_prompt_and_doc_excludes_current_and_future() {
         let dir = tempfile::tempdir().unwrap();
         let sessions = SessionsEngine::new(
@@ -6265,32 +6909,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn preparation_blocks_agent_effects_without_closing_terminal_admission() {
+    async fn account_execution_admission_refuses_before_any_harness_effect() {
         let dir = tempfile::tempdir().unwrap();
         let sessions = SessionsEngine::new(
-            "preparing-device".into(),
+            "device".into(),
             Arc::new(RunJournal::open(dir.path()).unwrap()),
             Arc::new(HarnessRegistry::new()),
         );
-        let first = sessions.require_preparation();
-        // The diagnostic terminal uses execution admission, which must remain
-        // available while the separate model gate is closed.
-        drop(sessions.execution_admission().enter().unwrap());
+        sessions
+            .set_execution_admission(Arc::new(|_| {
+                Box::pin(async { Err(EngineError::Other("account ownership changed".into())) })
+            }))
+            .unwrap();
         let error = sessions
-            .dispatch("not-yet-created", HarnessId::Mock, request(), None)
+            .dispatch("chat", HarnessId::Mock, request(), None)
             .await
             .unwrap_err();
-        assert!(error.to_string().contains("runtime_preparation_pending"));
+        assert!(
+            matches!(&error, EngineError::ExecutionRefused(why) if why.contains("account ownership changed"))
+        );
         assert!(!sessions.any_active());
-        assert!(sessions.watch_sessions().borrow().is_empty());
-        let second = sessions.require_preparation();
-        assert!(sessions.complete_preparation(first).is_err());
-        assert!(!sessions.agent_preparation_ready());
-        sessions.complete_preparation(second).unwrap();
-        assert!(sessions.agent_preparation_ready());
-        assert!(sessions.complete_preparation(second).is_err());
+        // No agent ran; the refused turn ends errored instead of silently.
+        assert_eq!(
+            sessions.session_status("chat").map(|s| s.status),
+            Some(SessionStatus::Errored)
+        );
     }
-
     #[tokio::test]
     async fn steering_waits_for_stop_settlement_even_after_reserving_mailbox_capacity() {
         let registry = Arc::new(HarnessRegistry::new());
@@ -6390,132 +7034,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["first", "third"]
         );
-    }
-
-    #[test]
-    fn confirmed_steer_with_unknown_id_leaves_the_ledger_alone() {
-        let mut ledger = std::collections::VecDeque::from([routed_steer("first")]);
-        assert!(take_confirmed_steer(&mut ledger, Some("missing")).is_none());
-        assert_eq!(ledger.len(), 1);
-        assert_eq!(ledger[0].message_id, "first");
-    }
-
-    #[test]
-    fn confirmed_steer_without_id_confirms_the_oldest() {
-        let mut ledger =
-            std::collections::VecDeque::from([routed_steer("first"), routed_steer("second")]);
-        let confirmed = take_confirmed_steer(&mut ledger, None).unwrap();
-        assert_eq!(confirmed.message_id, "first");
-        assert_eq!(ledger.len(), 1);
-        assert_eq!(ledger[0].message_id, "second");
-    }
-
-    #[tokio::test]
-    async fn urgent_metadata_survives_restart_and_ordinary_run() {
-        let dir = tempfile::tempdir().unwrap();
-        let assemble = || {
-            crate::EngineCore::assemble_with_profile(
-                crate::EngineProfile::local(dir.path()).unwrap(),
-                Arc::new(HarnessRegistry::new()),
-                HarnessId::Mock,
-                None,
-            )
-            .unwrap()
-        };
-        let core = assemble();
-        core.workspace
-            .create_chat("root", None, Some(&core.device_id), None, None)
-            .unwrap();
-        // A first-ever already-failed row must stamp, even without a Working edge.
-        core.sessions
-            .inner
-            .set_status("root", SessionStatus::Errored, false);
-        let urgent = core
-            .sessions
-            .session_status("root")
-            .unwrap()
-            .last_urgent_at
-            .unwrap();
-        // Registry timestamps use canonical milliseconds.
-        let urgent = chrono::DateTime::from_timestamp_millis(urgent.timestamp_millis()).unwrap();
-        assert_eq!(
-            core.workspace.read_sessions().unwrap()[0].last_urgent_at,
-            Some(urgent)
-        );
-        core.shutdown().await;
-        drop(core);
-        let restarted = assemble();
-        assert!(restarted.sessions.session_status("root").is_none());
-        restarted
-            .sessions
-            .inner
-            .set_status("root", SessionStatus::Working, true);
-        restarted
-            .sessions
-            .inner
-            .set_status("root", SessionStatus::Idle, false);
-        assert_eq!(
-            restarted
-                .sessions
-                .session_status("root")
-                .unwrap()
-                .last_urgent_at,
-            Some(urgent)
-        );
-        assert_eq!(
-            restarted.workspace.read_sessions().unwrap()[0].last_urgent_at,
-            Some(urgent)
-        );
-        assert!(
-            restarted
-                .sessions
-                .session_status("root")
-                .unwrap()
-                .last_completed_turn
-                .is_none()
-        );
-        // A remote owner and a different workspace cannot seed this runtime.
-        let mut remote = restarted.sessions.session_status("root").unwrap();
-        remote.chat_id = "remote".into();
-        remote.device_id = "remote-host".into();
-        restarted.workspace.record_session(&remote);
-        restarted
-            .sessions
-            .inner
-            .set_status("remote", SessionStatus::Working, true);
-        assert!(
-            restarted
-                .sessions
-                .session_status("remote")
-                .unwrap()
-                .last_urgent_at
-                .is_none()
-        );
-        let isolated = tempfile::tempdir().unwrap();
-        let other = SessionsEngine::new(
-            restarted.device_id.clone(),
-            Arc::new(RunJournal::open(isolated.path()).unwrap()),
-            Arc::new(HarnessRegistry::new()),
-        );
-        other.inner.set_status("root", SessionStatus::Working, true);
-        assert!(
-            other
-                .session_status("root")
-                .unwrap()
-                .last_urgent_at
-                .is_none()
-        );
-        other
-            .inner
-            .set_status("question", SessionStatus::AwaitingInput, false);
-        assert!(
-            other
-                .session_status("question")
-                .unwrap()
-                .last_urgent_at
-                .is_some()
-        );
-        restarted.shutdown().await;
     }
 
     /// Every metadata writer snapshots a session row and records it in the
@@ -6673,531 +7191,6 @@ mod tests {
         core.shutdown().await;
     }
 
-    struct GatedCompletionFixture(Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>);
-    #[async_trait::async_trait]
-    impl zuse_providers::Harness for GatedCompletionFixture {
-        fn id(&self) -> HarnessId {
-            HarnessId::Codex
-        }
-        fn display_name(&self) -> &str {
-            "Gated completion fixture"
-        }
-        fn supports_steering(&self) -> bool {
-            false
-        }
-        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
-            zuse_protocol::SteeringMode::TurnBoundary
-        }
-        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
-            &[]
-        }
-        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
-            Ok(vec![])
-        }
-        async fn run(
-            &self,
-            _: RunRequest,
-            _: zuse_providers::RunControls,
-        ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
-            zuse_providers::HarnessError,
-        > {
-            use futures::StreamExt;
-            let rx = lock(&self.0).take().unwrap();
-            Ok(futures::stream::unfold(rx, |mut rx| async move {
-                rx.recv().await.map(|event| (Ok(event), rx))
-            })
-            .boxed())
-        }
-    }
-
-    #[tokio::test]
-    async fn automatic_running_completion_survives_summary_pruning() {
-        let dir = tempfile::tempdir().unwrap();
-        let (send, recv) = tokio::sync::mpsc::unbounded_channel();
-        let registry = HarnessRegistry::new();
-        registry.register(Arc::new(GatedCompletionFixture(Mutex::new(Some(recv)))));
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(dir.path()).unwrap(),
-            Arc::new(registry),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        let zappers = core.zappers.clone();
-        let mut config = crate::zappers::tests::config();
-        config.home_device_id = core.device_id.clone();
-        zappers
-            .command(crate::zappers::tests::command(
-                "release",
-                "create-release",
-                zuse_protocol::zappers::ZapperAction::Create { config },
-            ))
-            .unwrap();
-        let chat = zappers.get("release").unwrap().coordinator_chat_id;
-        core.workspace
-            .create_chat(&chat, None, Some(&core.device_id), None, None)
-            .unwrap();
-        zappers
-            .record_turn_summary("wake-running", "1 thread report")
-            .unwrap();
-        core.sessions.set_zappers(zappers.clone());
-        core.sessions
-            .dispatch(
-                &chat,
-                HarnessId::Codex,
-                request(),
-                Some("wake-running".into()),
-            )
-            .await
-            .unwrap();
-        for n in 0..600 {
-            zappers
-                .record_turn_summary(&format!("other-{n}"), "update")
-                .unwrap();
-        }
-        zappers.prune_turn_summaries(Default::default()).unwrap();
-        assert!(zappers.engine_queued_turn(&chat, "wake-running"));
-        zappers
-            .command(crate::zappers::tests::command(
-                "release",
-                "delete-while-running",
-                zuse_protocol::zappers::ZapperAction::Delete,
-            ))
-            .unwrap();
-        send.send(AgentEvent::SessionStarted {
-            harness: HarnessId::Codex,
-            model: "fixture".into(),
-            tools: vec![],
-            cwd: "/tmp".into(),
-            session_id: "gated".into(),
-            assistant_message_id: "gated-answer".into(),
-        })
-        .unwrap();
-        send.send(AgentEvent::TextDelta {
-            text: "Finished".into(),
-        })
-        .unwrap();
-        send.send(AgentEvent::Done {
-            status: DoneStatus::Completed,
-            result: None,
-            error: None,
-            session_id: Some("gated".into()),
-        })
-        .unwrap();
-        drop(send);
-        let mut rows = core.sessions.watch_sessions();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if rows
-                    .borrow()
-                    .iter()
-                    .any(|s| s.chat_id == chat && s.last_completed_turn.is_some())
-                {
-                    break;
-                }
-                rows.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-        let row = core.sessions.session_status(&chat).unwrap();
-        assert!(row.last_completed_turn_automatic);
-        assert!(
-            core.workspace
-                .read_sessions()
-                .unwrap()
-                .iter()
-                .find(|s| s.chat_id == chat)
-                .unwrap()
-                .last_completed_turn_automatic
-        );
-        assert!(!Inner::completed_turn("owner", "owner-message", Some("wake-running")).automatic);
-        core.shutdown().await;
-        drop(core);
-        zappers.prune_turn_summaries(Default::default()).unwrap();
-        assert!(
-            !zappers.engine_queued_turn(&chat, "wake-running"),
-            "completed task released its lease"
-        );
-    }
-
-    struct RetryCompletionFixture {
-        streams:
-            Mutex<std::collections::VecDeque<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>,
-        started: tokio::sync::mpsc::UnboundedSender<RunRequest>,
-    }
-    #[async_trait::async_trait]
-    impl zuse_providers::Harness for RetryCompletionFixture {
-        fn id(&self) -> HarnessId {
-            HarnessId::Codex
-        }
-        fn display_name(&self) -> &str {
-            "Retry completion fixture"
-        }
-        fn supports_steering(&self) -> bool {
-            true
-        }
-        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
-            zuse_protocol::SteeringMode::StepBoundary
-        }
-        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
-            &[]
-        }
-        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
-            Ok(vec![])
-        }
-        async fn run(
-            &self,
-            request: RunRequest,
-            controls: zuse_providers::RunControls,
-        ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
-            zuse_providers::HarnessError,
-        > {
-            use futures::StreamExt;
-            let rx = lock(&self.streams)
-                .pop_front()
-                .expect("only two admissions expected");
-            self.started.send(request).unwrap();
-            // Keep the mailbox receiver alive without confirming its steers.
-            Ok(
-                futures::stream::unfold((rx, controls), |(mut rx, controls)| async move {
-                    rx.recv().await.map(|event| (Ok(event), (rx, controls)))
-                })
-                .boxed(),
-            )
-        }
-    }
-
-    async fn deletion_between_attempts_keeps_provenance(startup_retry: bool) {
-        let dir = tempfile::tempdir().unwrap();
-        let (first_tx, first_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (second_tx, second_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (started_tx, mut started) = tokio::sync::mpsc::unbounded_channel();
-        let registry = HarnessRegistry::new();
-        registry.register(Arc::new(RetryCompletionFixture {
-            streams: Mutex::new([first_rx, second_rx].into()),
-            started: started_tx,
-        }));
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(dir.path()).unwrap(),
-            Arc::new(registry),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        let mut config = crate::zappers::tests::config();
-        config.home_device_id = core.device_id.clone();
-        core.zappers
-            .command(crate::zappers::tests::command(
-                "release",
-                "create",
-                zuse_protocol::zappers::ZapperAction::Create { config },
-            ))
-            .unwrap();
-        let chat = core.zappers.get("release").unwrap().coordinator_chat_id;
-        core.workspace
-            .create_chat(&chat, None, Some(&core.device_id), None, None)
-            .unwrap();
-        core.zappers
-            .record_turn_summary("retry-wake", "1 report")
-            .unwrap();
-        if startup_retry {
-            core.sessions.inner.remember_owned_harness_session(
-                &chat,
-                "old-session",
-                core.zappers.workspace("release").unwrap().to_str().unwrap(),
-                HarnessId::Codex,
-            );
-        }
-        core.sessions
-            .dispatch(
-                &chat,
-                HarnessId::Codex,
-                request(),
-                Some(
-                    if startup_retry {
-                        "retry-wake"
-                    } else {
-                        "initial-owner"
-                    }
-                    .into(),
-                ),
-            )
-            .await
-            .unwrap();
-        let first = tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let session_started = |id: &str, cwd: String| AgentEvent::SessionStarted {
-            harness: HarnessId::Codex,
-            model: "fixture".into(),
-            tools: vec![],
-            cwd,
-            session_id: id.into(),
-            assistant_message_id: format!("answer-{id}"),
-        };
-        if startup_retry {
-            assert_eq!(first.resume.as_deref(), Some("old-session"));
-        } else {
-            first_tx.send(session_started("first", first.cwd)).unwrap();
-            assert_eq!(
-                core.sessions
-                    .steer(&chat, "automatic update", Some("retry-wake".into()))
-                    .await
-                    .unwrap(),
-                SteerOutcome::Accepted
-            );
-        }
-        // Delete only after the original admission/steer captured its trust.
-        core.zappers
-            .command(crate::zappers::tests::command(
-                "release",
-                "delete-between-attempts",
-                zuse_protocol::zappers::ZapperAction::Delete,
-            ))
-            .unwrap();
-        first_tx
-            .send(AgentEvent::Done {
-                status: DoneStatus::Errored,
-                result: None,
-                error: Some("attempt ended".into()),
-                session_id: None,
-            })
-            .unwrap();
-        drop(first_tx);
-        let second = tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
-            .await
-            .unwrap()
-            .expect("captured source is redispatched");
-        second_tx
-            .send(session_started("second", second.cwd))
-            .unwrap();
-        second_tx
-            .send(AgentEvent::TextDelta {
-                text: "Automatic result".into(),
-            })
-            .unwrap();
-        second_tx
-            .send(AgentEvent::Done {
-                status: DoneStatus::Completed,
-                result: None,
-                error: None,
-                session_id: Some("second".into()),
-            })
-            .unwrap();
-        let mut rows = core.sessions.watch_sessions();
-        let completed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if let Some(row) = rows
-                    .borrow()
-                    .iter()
-                    .find(|s| s.chat_id == chat && s.last_completed_turn.is_some())
-                {
-                    break row.clone();
-                }
-                rows.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-        assert!(
-            completed.last_completed_turn_automatic,
-            "deletion cannot erase the captured wake across a handoff"
-        );
-        assert!(
-            core.workspace
-                .read_sessions()
-                .unwrap()
-                .iter()
-                .find(|s| s.chat_id == chat)
-                .unwrap()
-                .last_completed_turn_automatic
-        );
-        // A subsequent confirmed owner steer must replace, rather than inherit, trust.
-        assert_eq!(
-            core.sessions
-                .steer(&chat, "owner follow-up", Some("confirmed-owner".into()))
-                .await
-                .unwrap(),
-            SteerOutcome::Accepted
-        );
-        second_tx
-            .send(AgentEvent::Steered {
-                assistant_message_id: None,
-                next_assistant_message_id: Some("owner-answer".into()),
-                message_id: Some("confirmed-owner".into()),
-            })
-            .unwrap();
-        second_tx
-            .send(AgentEvent::TextDelta {
-                text: "Owner result".into(),
-            })
-            .unwrap();
-        second_tx
-            .send(AgentEvent::Done {
-                status: DoneStatus::Completed,
-                result: None,
-                error: None,
-                session_id: Some("second".into()),
-            })
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if rows.borrow().iter().any(|s| {
-                    s.chat_id == chat
-                        && s.last_completed_turn.is_some()
-                        && s.last_completed_turn != completed.last_completed_turn
-                        && !s.last_completed_turn_automatic
-                }) {
-                    break;
-                }
-                rows.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap();
-        core.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn startup_retry_keeps_provenance_when_coordinator_is_deleted_between_attempts() {
-        deletion_between_attempts_keeps_provenance(true).await;
-    }
-
-    #[tokio::test]
-    async fn orphan_steer_redispatch_keeps_provenance_when_coordinator_is_deleted_between_attempts()
-    {
-        deletion_between_attempts_keeps_provenance(false).await;
-    }
-
-    /// The completion flag describes the turn that produced the marker, never
-    /// the next admission: a coalesced snapshot taken after the next turn
-    /// started must keep the completed turn's provenance in both directions.
-    #[test]
-    fn completion_provenance_follows_the_completed_turn_across_queue_handoffs() {
-        use zuse_protocol::notifications::{NotificationSound, SessionNotificationState};
-        let dir = tempfile::tempdir().unwrap();
-        let sessions = SessionsEngine::new(
-            "local".into(),
-            Arc::new(RunJournal::open(dir.path()).unwrap()),
-            Arc::new(HarnessRegistry::new()),
-        );
-        let zappers = crate::zappers::Zappers::open(dir.path(), "local").unwrap();
-        crate::zappers::tests::create(&zappers, "release");
-        let chat = zappers.get("release").unwrap().coordinator_chat_id;
-        zappers
-            .record_turn_summary("wake-1", "2 thread reports")
-            .unwrap();
-        let protection = zappers.protect_turn(&chat, "wake-1");
-        sessions.set_zappers(zappers);
-        let inner = &sessions.inner;
-        let row = || {
-            sessions
-                .watch_sessions()
-                .borrow()
-                .iter()
-                .find(|s| s.chat_id == chat)
-                .cloned()
-                .unwrap()
-        };
-        let now = Utc::now;
-
-        // Provenance comes from the executed message id only.
-        assert!(Inner::completed_turn("t", "wake-1", protection.as_deref()).automatic);
-        assert!(!Inner::completed_turn("t", "typed-1", protection.as_deref()).automatic);
-
-        // Human turn running, then an automatic wake completes and a human
-        // turn starts before any watcher looked.
-        inner.set_status(&chat, SessionStatus::Working, true);
-        let before = SessionNotificationState::new(&row(), now());
-        let done = Inner::completed_turn("turn-wake", "wake-1", protection.as_deref());
-        inner.set_status_with_completion(&chat, SessionStatus::Idle, false, Some(done));
-        inner.set_status(&chat, SessionStatus::Working, true);
-        let coalesced = row();
-        assert_eq!(coalesced.last_completed_turn.as_deref(), Some("turn-wake"));
-        assert!(coalesced.last_completed_turn_automatic);
-        assert_eq!(
-            SessionNotificationState::new(&coalesced, now()).sound_since(&before, false),
-            None,
-            "an automatic completion never chimes when the next human turn starts"
-        );
-
-        // A human turn completes, then an automatic wake starts: the
-        // completion still chimes from the coalesced Working row.
-        let before = SessionNotificationState::new(&coalesced, now());
-        let done = Inner::completed_turn("turn-typed", "typed-1", protection.as_deref());
-        inner.set_status_with_completion(&chat, SessionStatus::Idle, false, Some(done));
-        inner.set_status(&chat, SessionStatus::Working, true);
-        let coalesced = row();
-        assert_eq!(coalesced.last_completed_turn.as_deref(), Some("turn-typed"));
-        assert!(!coalesced.last_completed_turn_automatic);
-        // The completion time is the completion's, not the newer Working row's.
-        let completed_at = coalesced.last_completed_turn_at.expect("completion time");
-        assert!(completed_at <= coalesced.updated_at);
-        assert_eq!(
-            SessionNotificationState::new(&coalesced, now()).sound_since(&before, false),
-            Some(NotificationSound::Done)
-        );
-
-        // Heartbeats, failures and interruptions never relabel the marker.
-        inner.set_status(&chat, SessionStatus::Errored, false);
-        let failed = row();
-        assert_eq!(failed.last_completed_turn.as_deref(), Some("turn-typed"));
-        assert!(!failed.last_completed_turn_automatic);
-        assert_eq!(failed.last_completed_turn_at, Some(completed_at));
-        // Entering a failure is an urgent event (it can wake a snooze chosen
-        // before it); staying failed, completions and Working never move it.
-        let urgent = failed
-            .last_urgent_at
-            .expect("failure stamps the urgent time");
-        assert!(urgent <= failed.updated_at);
-        inner.set_status(&chat, SessionStatus::Errored, false);
-        assert_eq!(row().last_urgent_at, Some(urgent));
-        inner.set_status(&chat, SessionStatus::Working, true);
-        assert_eq!(row().last_urgent_at, Some(urgent));
-        // Every question is a new request, even one asked while waiting.
-        inner.set_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
-        let asked = row()
-            .last_urgent_at
-            .expect("question stamps the urgent time");
-        assert!(asked >= urgent);
-        // A second request while already waiting still re-stamps urgency. Seed
-        // a known-older value so the advance is detectable without depending on
-        // clock resolution (two `Utc::now()` calls can land in the same ms).
-        let seeded = asked - chrono::Duration::hours(1);
-        lock(&inner.statuses).get_mut(&chat).unwrap().last_urgent_at = Some(seeded);
-        inner.set_awaiting_input(&chat, zuse_protocol::AwaitingInputKind::Question);
-        assert!(
-            row().last_urgent_at.unwrap() > seeded,
-            "repeat request re-stamps"
-        );
-
-        // The pair survives the registry round trip a restart restores from.
-        let restored: Session =
-            serde_json::from_value(serde_json::to_value(&coalesced).unwrap()).unwrap();
-        assert_eq!(restored, coalesced);
-    }
-
-    #[tokio::test]
-    async fn recovered_runs_wait_until_the_engine_has_a_port() {
-        let dir = tempfile::tempdir().unwrap();
-        let sessions = SessionsEngine::new(
-            "host-device".into(),
-            Arc::new(RunJournal::open(dir.path()).unwrap()),
-            Arc::new(HarnessRegistry::new()),
-        );
-        let binder = sessions.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            binder.set_ipc_port(27654);
-        });
-        sessions.inner.await_ipc_port().await;
-        assert!(sessions.inner.zuse_mcp("chat").is_some());
-    }
-
     #[test]
     fn replaced_executables_still_launch_the_mcp_server() {
         assert_eq!(mcp_command("/opt/zuse (deleted)"), "/opt/zuse");
@@ -7235,355 +7228,7 @@ mod tests {
         assert!(request.mcp.is_none());
     }
 
-    #[test]
-    fn cursor_recovery_converts_rich_messages_before_json_encoding() {
-        let doc = zuse_doc::SessionDoc::init("cursor-rich-recovery").unwrap();
-        let skill = zuse_protocol::invocation::Invocation::Skill {
-            name: "review \"quoted\"".into(),
-            path: "/repo/quoted \"path\"/SKILL.md".into(),
-            command: None,
-        }
-        .link();
-        let previous = format!("Previous {skill}\nSecond line with \\ and \"quotes\"");
-        doc.push_message(&zuse_doc::SessionMessageEntry {
-            id: "u1".into(),
-            role: zuse_doc::MessageRole::User,
-            parts: vec![zuse_doc::MessagePart::Text {
-                id: "u1-text".into(),
-                text: previous.clone(),
-            }],
-            created_at: 0,
-            device_id: "test".into(),
-            status: None,
-            continuation_of: None,
-            duration_ms: None,
-        })
-        .unwrap();
-        let current = format!("Current {skill}\nKeep **Markdown**");
-        let delivered = super::cursor_unstarted_history(&doc, "u2", &current, false).unwrap();
-        let (_, json) = delivered.split_once('\n').unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(json).unwrap();
-        assert_eq!(
-            parsed["currentUserMessage"],
-            zuse_protocol::invocation::harness_prompt(&current, zuse_protocol::HarnessId::Cursor)
-        );
-        assert_eq!(
-            parsed["previousUserMessages"][0],
-            zuse_protocol::invocation::harness_prompt(&previous, zuse_protocol::HarnessId::Cursor)
-        );
-    }
-
-    #[test]
-    fn cursor_without_a_session_id_retains_only_preceding_user_messages() {
-        let doc = zuse_doc::SessionDoc::init("cursor-unstarted").unwrap();
-        for (id, role, text) in [
-            (
-                "u1",
-                zuse_doc::MessageRole::User,
-                "first interrupted request",
-            ),
-            ("a1", zuse_doc::MessageRole::Assistant, "partial output"),
-            ("u2", zuse_doc::MessageRole::User, "current request"),
-            ("u3", zuse_doc::MessageRole::User, "future pending request"),
-        ] {
-            doc.push_message(&zuse_doc::SessionMessageEntry {
-                id: id.into(),
-                role,
-                parts: vec![zuse_doc::MessagePart::Text {
-                    id: format!("{id}-text"),
-                    text: text.into(),
-                }],
-                created_at: 0,
-                device_id: "test".into(),
-                status: None,
-                continuation_of: None,
-                duration_ms: None,
-            })
-            .unwrap();
-        }
-        assert_eq!(
-            super::cursor_unstarted_history(&doc, "u1", "first interrupted request", false)
-                .unwrap(),
-            "first interrupted request"
-        );
-        let prompt = super::cursor_unstarted_history(&doc, "u2", "current request", false).unwrap();
-        assert!(prompt.contains("first interrupted request"));
-        assert!(prompt.contains("current request"));
-        assert!(!prompt.contains("partial output"));
-        assert!(!prompt.contains("future pending request"));
-        assert!(prompt.contains("do not rerun prior tools or side effects"));
-        assert_eq!(
-            super::cursor_unstarted_history(&doc, "u2", "current request", true).unwrap(),
-            "current request",
-            "content from the preceding turn is already in the native session"
-        );
-        assert!(
-            super::cursor_unstarted_history(&doc, "u3", "future pending request", true)
-                .unwrap()
-                .contains("current request"),
-            "an unacknowledged prompt after an older checkpoint must survive"
-        );
-        assert_eq!(doc.read_entries().unwrap().len(), 4);
-    }
-
     use zuse_protocol::{HarnessId, RunRequest, SandboxLevel};
-
-    #[tokio::test]
-    async fn image_generation_inline_media_is_stored_before_nested_publication() {
-        use super::*;
-        use base64::Engine as _;
-        let dir = tempfile::tempdir().unwrap();
-        let sessions = SessionsEngine::new(
-            "host".into(),
-            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
-            Arc::new(HarnessRegistry::new()),
-        );
-        let uploads = crate::uploads::Uploads::from_root(&dir.path().join("uploads"));
-        sessions.set_generated_images(uploads, dir.path().join("unused-source-root"));
-        let data = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nfixture");
-        let event = AgentEvent::Subagent {
-            parent_tool_use_id: "child".into(),
-            event: Box::new(AgentEvent::GeneratedImageData {
-                id: "tool:image".into(),
-                mime_type: "image/png".into(),
-                data: data.clone(),
-            }),
-        };
-        let mut seen = std::collections::HashSet::new();
-        let events = sessions
-            .inner
-            .prepare_generated_image("chat", event.clone(), &mut seen)
-            .await;
-        assert_eq!(events.len(), 1);
-        let AgentEvent::Subagent { event, .. } = &events[0] else {
-            panic!("lost parent")
-        };
-        let AgentEvent::GeneratedImage { path, .. } = event.as_ref() else {
-            panic!("raw media reached publication")
-        };
-        assert!(std::path::Path::new(path).is_file());
-        let serialized = serde_json::to_string(&events).unwrap();
-        assert!(!serialized.contains(&data));
-        let replay = AgentEvent::Subagent {
-            parent_tool_use_id: "child".into(),
-            event: Box::new(AgentEvent::GeneratedImageData {
-                id: "tool:image".into(),
-                mime_type: "image/png".into(),
-                data,
-            }),
-        };
-        assert!(
-            sessions
-                .inner
-                .prepare_generated_image("chat", replay, &mut seen)
-                .await
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn generated_image_failure_is_sanitized_even_inside_subagents() {
-        use super::*;
-        let dir = tempfile::tempdir().unwrap();
-        let sessions = SessionsEngine::new(
-            "host".into(),
-            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
-            Arc::new(HarnessRegistry::new()),
-        );
-        let source = "/outside/private/source.png";
-        let event = AgentEvent::Subagent {
-            parent_tool_use_id: "child".into(),
-            event: Box::new(AgentEvent::GeneratedImage {
-                id: "i:image".into(),
-                path: source.into(),
-                name: "secret".into(),
-                mime_type: "bad".into(),
-            }),
-        };
-        let events = sessions
-            .inner
-            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new())
-            .await;
-        assert_eq!(events.len(), 2);
-        let mut parts = vec![];
-        fold_event_into_parts(
-            &mut parts,
-            &AgentEvent::ToolCall {
-                id: "i".into(),
-                call: zuse_protocol::ToolCall::Unknown {
-                    name: "Generate image".into(),
-                    input: None,
-                },
-            },
-        );
-        for event in &events {
-            sessions.inner.publish("chat", event);
-            let AgentEvent::Subagent {
-                parent_tool_use_id,
-                event,
-            } = event
-            else {
-                panic!("lost owner")
-            };
-            assert_eq!(parent_tool_use_id, "child");
-            fold_event_into_parts(&mut parts, event);
-        }
-        assert!(matches!(
-            parts[0],
-            MessagePart::Tool {
-                is_error: true,
-                resolved: true,
-                ..
-            }
-        ));
-        assert!(matches!(parts[1], MessagePart::Error { .. }));
-        let journal =
-            serde_json::to_string(&sessions.inner.journal.replay("chat", 0).unwrap()).unwrap();
-        assert!(!journal.contains(source));
-        assert!(!journal.contains("secret"));
-    }
-
-    /// The backwards journal scan must answer exactly what the old full forward
-    /// replay did: newest non-empty id, cwd from the governing `SessionStarted`.
-    #[tokio::test]
-    async fn journal_harness_session_matches_forward_scan() {
-        fn started(id: &str, cwd: &str) -> AgentEvent {
-            AgentEvent::SessionStarted {
-                harness: zuse_protocol::HarnessId::ClaudeCode,
-                model: "m".into(),
-                tools: Vec::new(),
-                cwd: cwd.into(),
-                session_id: id.into(),
-                assistant_message_id: "a".into(),
-            }
-        }
-        fn done(id: Option<&str>) -> AgentEvent {
-            AgentEvent::Done {
-                status: DoneStatus::Completed,
-                result: None,
-                error: None,
-                session_id: id.map(Into::into),
-            }
-        }
-        fn text() -> AgentEvent {
-            AgentEvent::TextDelta { text: "t".into() }
-        }
-        /// The pre-change implementation, verbatim, over a forward replay.
-        fn forward(events: Vec<(u64, AgentEvent)>) -> Option<(String, String)> {
-            let mut current_cwd = String::new();
-            let mut found: Option<(String, String)> = None;
-            for (_, event) in events {
-                match event {
-                    AgentEvent::SessionStarted {
-                        session_id, cwd, ..
-                    } => {
-                        current_cwd = cwd;
-                        if !session_id.is_empty() {
-                            found = Some((session_id, current_cwd.clone()));
-                        }
-                    }
-                    AgentEvent::Done {
-                        session_id: Some(session_id),
-                        ..
-                    } if !session_id.is_empty() => {
-                        found = Some((session_id, current_cwd.clone()));
-                    }
-                    _ => {}
-                }
-            }
-            found
-        }
-
-        /// (chat id, journaled events, expected `(session id, cwd)`).
-        type Case = (
-            &'static str,
-            Vec<AgentEvent>,
-            Option<(&'static str, &'static str)>,
-        );
-        let cases: Vec<Case> = vec![
-            ("empty", vec![], None),
-            ("no-ids", vec![text(), done(None), done(Some(""))], None),
-            (
-                "started-only",
-                vec![started("s1", "/a"), text()],
-                Some(("s1", "/a")),
-            ),
-            (
-                "done-inherits-run-cwd",
-                vec![started("s1", "/a"), text(), done(Some("s2"))],
-                Some(("s2", "/a")),
-            ),
-            (
-                "done-before-any-started",
-                vec![text(), done(Some("s1"))],
-                Some(("s1", "")),
-            ),
-            (
-                "empty-started-sets-cwd-for-later-done",
-                vec![started("s1", "/a"), started("", "/b"), done(Some("s2"))],
-                Some(("s2", "/b")),
-            ),
-            (
-                "later-empty-started-does-not-override",
-                vec![
-                    started("s1", "/a"),
-                    done(Some("s2")),
-                    started("", "/b"),
-                    text(),
-                ],
-                Some(("s2", "/a")),
-            ),
-            (
-                "newest-run-wins",
-                vec![
-                    started("s1", "/a"),
-                    done(Some("s1")),
-                    started("s3", "/c"),
-                    text(),
-                ],
-                Some(("s3", "/c")),
-            ),
-            (
-                "empty-done-ids-ignored",
-                vec![started("s1", "/a"), done(Some("")), done(None)],
-                Some(("s1", "/a")),
-            ),
-            (
-                "only-empty-started-then-done-from-older-run",
-                vec![
-                    started("s1", "/a"),
-                    done(Some("s9")),
-                    started("", "/b"),
-                    done(None),
-                ],
-                Some(("s9", "/a")),
-            ),
-        ];
-
-        let dir = tempfile::tempdir().unwrap();
-        let sessions = SessionsEngine::new(
-            "host".into(),
-            Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()),
-            Arc::new(HarnessRegistry::new()),
-        );
-        for (chat, events, want) in cases {
-            for event in &events {
-                sessions.inner.journal.append(chat, event).unwrap();
-            }
-            let want = want.map(|(id, cwd)| (id.to_string(), cwd.to_string()));
-            let replayed = sessions.inner.journal.replay(chat, 0).unwrap();
-            assert_eq!(forward(replayed), want, "{chat}: reference");
-            assert_eq!(sessions.inner.journal_harness_session(chat), want, "{chat}");
-        }
-        // Torn tail: the last complete SessionStarted still governs.
-        let path = dir.path().join("journals").join("started-only.jsonl");
-        let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-        std::io::Write::write_all(&mut f, b"{\"seq\":3,\"event\":{\"type\":\"done\"").unwrap();
-        assert_eq!(
-            sessions.inner.journal_harness_session("started-only"),
-            Some(("s1".into(), "/a".into()))
-        );
-    }
 
     fn request() -> RunRequest {
         RunRequest {
@@ -7601,209 +7246,6 @@ mod tests {
             attachments: Vec::new(),
             worktree: None,
         }
-    }
-
-    struct IdleStartupFixture {
-        idle_calls: Arc<std::sync::atomic::AtomicUsize>,
-        inference_calls: Arc<std::sync::atomic::AtomicUsize>,
-        fail: bool,
-    }
-    #[async_trait::async_trait]
-    impl zuse_providers::Harness for IdleStartupFixture {
-        fn id(&self) -> HarnessId {
-            HarnessId::Codex
-        }
-        fn display_name(&self) -> &str {
-            "Offline idle fixture"
-        }
-        fn supports_steering(&self) -> bool {
-            false
-        }
-        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
-            zuse_protocol::SteeringMode::TurnBoundary
-        }
-        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
-            &[]
-        }
-        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
-            Ok(vec![])
-        }
-        async fn start_idle(
-            &self,
-            request: RunRequest,
-            _controls: zuse_providers::RunControls,
-        ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
-            zuse_providers::HarnessError,
-        > {
-            use futures::StreamExt;
-            self.idle_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            assert!(request.prompt.is_empty());
-            assert_eq!(request.resume.as_deref(), Some("old-native-thread"));
-            let event = if self.fail {
-                AgentEvent::Done {
-                    status: zuse_protocol::DoneStatus::Errored,
-                    result: None,
-                    error: Some("offline startup failed".into()),
-                    session_id: None,
-                }
-            } else {
-                AgentEvent::SessionStarted {
-                    harness: HarnessId::Codex,
-                    model: "fixture".into(),
-                    tools: vec![],
-                    cwd: request.cwd,
-                    session_id: "new-native-thread".into(),
-                    assistant_message_id: "fixture-empty".into(),
-                }
-            };
-            Ok(futures::stream::iter([Ok(event)])
-                .chain(futures::stream::pending())
-                .boxed())
-        }
-        async fn run(
-            &self,
-            _request: RunRequest,
-            _controls: zuse_providers::RunControls,
-        ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
-            zuse_providers::HarnessError,
-        > {
-            self.inference_calls
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Err(zuse_providers::HarnessError::Protocol(
-                "fixture forbids inference".into(),
-            ))
-        }
-    }
-
-    async fn idle_startup_case(fail: bool) {
-        use super::*;
-        let temp = tempfile::tempdir().unwrap();
-        let idle_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let inference_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let registry = crate::HarnessRegistry::new();
-        registry.register(Arc::new(IdleStartupFixture {
-            idle_calls: idle_calls.clone(),
-            inference_calls: inference_calls.clone(),
-            fail,
-        }));
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(temp.path()).unwrap(),
-            Arc::new(registry),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        core.workspace
-            .create_chat("idle", None, Some(&core.device_id), None, None)
-            .unwrap();
-        let mut request = request();
-        request.prompt.clear();
-        core.sessions.inner.remember_owned_harness_session(
-            "idle",
-            "old-native-thread",
-            &request.cwd,
-            HarnessId::Codex,
-        );
-        core.sessions.start_idle("idle", request).await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let completed = if fail {
-                    core.sessions
-                        .session_status("idle")
-                        .is_some_and(|s| s.status == SessionStatus::Errored)
-                } else {
-                    core.sessions.inner.resume_for("idle", "/tmp").as_deref()
-                        == Some("new-native-thread")
-                };
-                if completed {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(idle_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(inference_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let entries = core
-            .doc_host
-            .open("idle")
-            .unwrap()
-            .doc()
-            .read_entries()
-            .unwrap();
-        assert!(
-            !entries
-                .iter()
-                .any(|entry| entry.role == zuse_doc::MessageRole::User)
-        );
-        if !fail {
-            assert!(entries.is_empty());
-            assert_eq!(
-                core.sessions.session_status("idle").unwrap().status,
-                SessionStatus::Idle
-            );
-            assert_eq!(
-                core.workspace.chat_harness_session("idle").unwrap().0,
-                "new-native-thread"
-            );
-            let events = core.sessions.inner.journal.replay("idle", 0).unwrap();
-            assert!(events.iter().any(|(_, event)| matches!(event, AgentEvent::SessionStarted { session_id, .. } if session_id == "new-native-thread")));
-        }
-        core.sessions.shutdown().await;
-    }
-    #[tokio::test]
-    async fn voice_idle_startup_failure_never_retries_as_inference() {
-        idle_startup_case(true).await;
-    }
-    #[tokio::test]
-    async fn voice_idle_startup_remembers_thread_without_creating_messages() {
-        idle_startup_case(false).await;
-    }
-
-    #[test]
-    fn live_routing_requires_the_same_runtime_configuration() {
-        let initial = request();
-        let config = RuntimeConfig::new(
-            HarnessId::Grok,
-            &initial,
-            Arc::new(zuse_providers::AcpHarness::grok()),
-        );
-
-        let mut follow_up = initial.clone();
-        follow_up.prompt = "second".into();
-        follow_up.resume = Some("session-1".into());
-        assert!(config.can_route(HarnessId::Grok, &follow_up));
-        assert!(!config.can_route(HarnessId::Devin, &follow_up));
-
-        // Images ride the mailbox: they never force a replacement runtime.
-        follow_up.attachments.push("/tmp/image.png".into());
-        assert!(config.can_route(HarnessId::Grok, &follow_up));
-
-        // Another client's spelling of the same option value is the same runtime.
-        let mut spelled = initial.clone();
-        spelled
-            .model_options
-            .insert("fastMode".into(), serde_json::json!(true));
-        let config = RuntimeConfig::new(
-            HarnessId::Grok,
-            &spelled,
-            Arc::new(zuse_providers::AcpHarness::grok()),
-        );
-        follow_up
-            .model_options
-            .insert("fastMode".into(), serde_json::json!("true"));
-        assert!(config.can_route(HarnessId::Grok, &follow_up));
-
-        follow_up.model = Some("grok-4.5".into());
-        assert!(!config.can_route(HarnessId::Grok, &follow_up));
-        follow_up.model = initial.model.clone();
-
-        follow_up.reasoning = Some(zuse_protocol::ReasoningLevel::Medium);
-        assert!(!config.can_route(HarnessId::Grok, &follow_up));
     }
 
     #[test]
@@ -7837,67 +7279,6 @@ mod tests {
 
         follow_up.cwd = "/elsewhere".into();
         assert!(!config.can_route(HarnessId::ClaudeCode, &follow_up));
-    }
-
-    #[test]
-    fn clean_tool_ids_ride_verbatim_and_fit_id_re() {
-        let id = subagent_doc_id("chat-abc123", "toolu_01EjFLnNhCiMR2PBNKcVvkT");
-        assert_eq!(id, "chat-abc123--sub--toolu_01EjFLnNhCiMR2PBNKcVvkT");
-        assert!(id.len() <= 128);
-        assert!(
-            id.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        );
-    }
-
-    #[test]
-    fn unclean_or_oversized_ids_hash_deterministically() {
-        let dirty = subagent_doc_id("chat", "call/with:odd chars");
-        assert!(
-            dirty
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
-            "{dirty}"
-        );
-        assert_eq!(dirty, subagent_doc_id("chat", "call/with:odd chars"));
-        let long_chat = "c".repeat(100);
-        let long = subagent_doc_id(&long_chat, &"t".repeat(64));
-        assert!(long.len() <= 128, "{}", long.len());
-        // Distinct inputs stay distinct.
-        assert_ne!(
-            subagent_doc_id("chat", "a:b"),
-            subagent_doc_id("chat", "a:c")
-        );
-    }
-
-    #[tokio::test]
-    async fn subagent_sink_flush_clears_dirty_when_nothing_folded() {
-        use super::*;
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(zuse_sync::DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store,
-            crate::doc_host::DocHostConfig {
-                device_id: "dev-test".into(),
-                default_harness: HarnessId::Mock,
-                edge: None,
-            },
-        );
-        let handle = host.open("chat-sub-flush--sub--t1").unwrap();
-        let mut sink = SubagentSink {
-            doc_id: "chat-sub-flush--sub--t1".into(),
-            doc: handle.writer(),
-            entry_id: "entry-1".into(),
-            started_at: 0,
-            entry_index: None,
-            written: Vec::new(),
-            folded: Vec::new(),
-            dirty: true,
-        };
-        // Nothing to write is still a completed flush — left set, the flag
-        // holds the run loop's commit guard open on a past deadline.
-        sink.flush("dev-test");
-        assert!(!sink.dirty);
     }
 
     /// A live Codex mailbox fixture uses the native driver's real preflight,
@@ -8040,134 +7421,6 @@ mod tests {
         assert!(delivered.try_recv().is_err());
     }
 
-    /// Feed-by-hand harness: the test pushes wire events through a channel
-    /// and decides when the stream ends.
-    struct FeedHarness {
-        feed: Mutex<Option<mpsc::UnboundedReceiver<AgentEvent>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl Harness for FeedHarness {
-        fn id(&self) -> HarnessId {
-            HarnessId::Mock
-        }
-        fn display_name(&self) -> &str {
-            "Feed"
-        }
-        fn supports_steering(&self) -> bool {
-            true
-        }
-        fn steering_mode(&self) -> zuse_protocol::SteeringMode {
-            zuse_protocol::SteeringMode::StepBoundary
-        }
-        fn reasoning_levels(&self) -> &[zuse_protocol::ReasoningLevel] {
-            &[zuse_protocol::ReasoningLevel::Medium]
-        }
-        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, zuse_providers::HarnessError> {
-            Ok(vec![])
-        }
-        async fn run(
-            &self,
-            _request: RunRequest,
-            _controls: RunControls,
-        ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, zuse_providers::HarnessError>>,
-            zuse_providers::HarnessError,
-        > {
-            let mut feed = self
-                .feed
-                .lock()
-                .unwrap()
-                .take()
-                .expect("FeedHarness serves one run per test");
-            Ok(futures::stream::poll_fn(move |cx| feed.poll_recv(cx).map(|e| e.map(Ok))).boxed())
-        }
-    }
-
-    // A tagged subagent event that folds to NO parts used to leave its sink
-    // dirty forever: the commit branch's guard stayed true on a deadline in
-    // the past and the run loop burned a core until real content arrived.
-    #[tokio::test]
-    async fn archived_chats_never_hold_the_update_gate() {
-        let dir = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble(
-            dir.path(),
-            Arc::new(HarnessRegistry::new()),
-            HarnessId::Mock,
-            None,
-        )
-        .unwrap();
-        core.workspace
-            .create_chat("chat-archived", None, Some(&core.device_id), None, None)
-            .unwrap();
-        core.sessions
-            .set_status("chat-archived", SessionStatus::Working, true);
-        assert!(core.sessions.any_active());
-        assert_eq!(core.sessions.active_turn_count(), 1);
-        core.workspace
-            .set_chat_archived("chat-archived", true)
-            .unwrap();
-        assert!(!core.sessions.any_active());
-        assert_eq!(core.sessions.active_turn_count(), 0);
-        core.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn empty_subagent_events_commit_once_per_window_not_per_tick() {
-        use super::*;
-        FLUSH_TICKS.with(|t| t.set(0));
-        let (feed, rx) = mpsc::unbounded_channel();
-        let registry = HarnessRegistry::new();
-        registry.register(Arc::new(FeedHarness {
-            feed: Mutex::new(Some(rx)),
-        }));
-        let dir = tempfile::tempdir().unwrap();
-        let core =
-            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
-                .unwrap();
-        let chat = "chat-sink-spin";
-        core.sessions
-            .dispatch(chat, HarnessId::Mock, request(), None)
-            .await
-            .unwrap();
-        feed.send(AgentEvent::SessionStarted {
-            harness: HarnessId::Mock,
-            model: "mock-1".into(),
-            tools: vec![],
-            cwd: "/tmp".into(),
-            session_id: "hs-1".into(),
-            assistant_message_id: "a1".into(),
-        })
-        .unwrap();
-        feed.send(AgentEvent::Subagent {
-            parent_tool_use_id: "tool-1".into(),
-            event: Box::new(AgentEvent::ReasoningDelta {
-                text: String::new(),
-            }),
-        })
-        .unwrap();
-        // Well past several commit windows with the stream still open: the
-        // loop must idle between commits, not spin on a past deadline.
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        let ticks = FLUSH_TICKS.with(|t| t.get());
-        assert!(
-            (1..=8).contains(&ticks),
-            "commit branch fired {ticks} times in 1s for one empty subagent event"
-        );
-        assert_eq!(
-            core.sessions.session_status(chat).map(|s| s.status),
-            Some(SessionStatus::Working),
-            "stream still open, turn still running"
-        );
-        feed.send(AgentEvent::Done {
-            status: DoneStatus::Completed,
-            result: None,
-            error: None,
-            session_id: None,
-        })
-        .unwrap();
-        core.sessions.shutdown().await;
-    }
     struct ContinuityFixture {
         id: HarnessId,
         calls: tokio::sync::mpsc::UnboundedSender<(HarnessId, RunRequest)>,
@@ -8268,58 +7521,6 @@ mod tests {
         .unwrap();
         received
     }
-    #[tokio::test]
-    async fn inherited_cursor_keeps_durable_owner_without_fabricating_events() {
-        let root = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(root.path()).unwrap(),
-            Arc::new(HarnessRegistry::new()),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        for chat in ["source", "successor", "unknown"] {
-            core.workspace
-                .create_chat(chat, None, Some(&core.device_id), None, None)
-                .unwrap();
-        }
-        core.workspace
-            .set_chat_owned_harness_session("source", "opaque", "", HarnessId::Codex);
-        core.sessions.inherit_harness_session("source", "successor");
-        lock(&core.sessions.inner.harness_sessions).clear();
-        let inner = &core.sessions.inner;
-        assert_eq!(
-            inner
-                .resume_for_harness("successor", "", HarnessId::Codex)
-                .as_deref(),
-            Some("opaque")
-        );
-        assert!(
-            inner
-                .resume_for_harness("successor", "", HarnessId::ClaudeCode)
-                .is_none()
-        );
-        assert!(
-            inner
-                .journal
-                .events_rev("successor")
-                .unwrap()
-                .next()
-                .is_none()
-        );
-        core.workspace
-            .set_chat_harness_session("source", "untyped", "");
-        lock(&inner.harness_sessions).clear();
-        core.sessions.inherit_harness_session("source", "unknown");
-        assert!(core.workspace.chat_harness_session("unknown").is_none());
-        assert!(
-            inner
-                .resume_for_harness("source", "", HarnessId::Codex)
-                .is_none()
-        );
-        core.shutdown().await;
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn provider_switches_preserve_root_history_and_resume_only_the_owning_provider() {
         let root = tempfile::tempdir().unwrap();
@@ -8559,66 +7760,17 @@ mod slack_tests {
     }
 }
 
-#[cfg(test)]
-mod automation_completion_tests {
-    use super::*;
-    #[test]
-    fn completion_receipt_does_not_capture_a_later_manual_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let sessions = SessionsEngine::new(
-            "host".into(),
-            Arc::new(RunJournal::open(dir.path()).unwrap()),
-            Arc::new(HarnessRegistry::new()),
-        );
-        let append = |event: AgentEvent| {
-            sessions.inner.journal.append("chat", &event).unwrap();
-        };
-        let done = |text: &str, status| AgentEvent::Done {
-            status,
-            result: Some(text.into()),
-            error: None,
-            session_id: None,
-        };
-        append(done("prior", DoneStatus::Errored));
-        let cursor = sessions.journal_cursor("chat").unwrap();
-        append(AgentEvent::DeliveryAcknowledged {
-            message_id: "automation-message:run".into(),
-        });
-        append(done("automation", DoneStatus::Completed));
-        append(AgentEvent::DeliveryAcknowledged {
-            message_id: "manual".into(),
-        });
-        append(done("later manual", DoneStatus::Errored));
-        let (status, _, result) = sessions
-            .completion_after("chat", cursor, "automation-message:run")
-            .unwrap()
-            .unwrap();
-        assert_eq!(status, DoneStatus::Completed);
-        assert_eq!(result.as_deref(), Some("automation"));
-        // An uncertain startup retries the same message. The newest receipt
-        // owns the successful retry, while old runs without receipts still
-        // resolve to the earliest completion following their captured cursor.
-        append(AgentEvent::DeliveryAcknowledged {
-            message_id: "automation-message:run".into(),
-        });
-        append(done("retried", DoneStatus::Completed));
-        assert_eq!(
-            sessions
-                .completion_after("chat", cursor, "automation-message:run")
-                .unwrap()
-                .unwrap()
-                .2
-                .as_deref(),
-            Some("retried")
-        );
-        assert_eq!(
-            sessions
-                .completion_after("chat", cursor, "legacy")
-                .unwrap()
-                .unwrap()
-                .2
-                .as_deref(),
-            Some("automation")
-        );
+/// Why a chat that moved away runs nothing here.
+pub fn moved_away(moved: &zuse_protocol::handoff::LocalMove) -> String {
+    if moved.moving {
+        format!(
+            "This chat is moving to {}. Wait for the handoff to finish.",
+            moved.destination_name
+        )
+    } else {
+        format!(
+            "This chat moved to {}. Move it back to continue here.",
+            moved.destination_name
+        )
     }
 }

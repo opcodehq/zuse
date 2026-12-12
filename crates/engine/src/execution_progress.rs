@@ -1,125 +1,20 @@
-//! Factual turn boundaries; admission and provider text are separate concerns.
+//! Factual turn boundaries and how the host settles a command; admission and
+//! provider text are separate concerns.
 use crate::EngineError;
 use std::sync::Arc;
+use zuse_doc::SessionCommandStatus;
+pub use zuse_protocol::failure_class::FailureClass;
+
+/// Where a command's turn stands. A failed or unknown turn always says why,
+/// as a class: the provider's text never leaves the computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Running,
     WaitingInput,
     Completed,
     Cancelled,
-    Failed,
-    OutcomeUnknown,
-}
-/// Why a turn failed or ended without a known outcome, as a fixed vocabulary.
-/// The provider's error text can carry prompt or transcript content, so it
-/// never leaves the computer; only this class does, for the server to record
-/// and every app to explain plainly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FailureReason {
-    /// The model provider is overloaded or rate limited the request.
-    ModelCapacity,
-    /// The agent's sign-in or API key was refused or has expired.
-    AuthFailed,
-    /// The agent process exited or its stream ended without finishing.
-    HarnessCrash,
-    /// The agent could not reach its provider.
-    Network,
-    /// A request inside the turn timed out.
-    Timeout,
-    /// The turn reported no progress for the liveness window and was ended.
-    Stalled,
-    Unknown,
-}
-impl FailureReason {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ModelCapacity => "model_capacity",
-            Self::AuthFailed => "auth_failed",
-            Self::HarnessCrash => "harness_crash",
-            Self::Network => "network",
-            Self::Timeout => "timeout",
-            Self::Stalled => "stalled",
-            Self::Unknown => "unknown",
-        }
-    }
-    /// Classify a driver's error text. Matching is on lowercase keywords only;
-    /// the text itself is never stored or sent.
-    pub fn classify(message: &str) -> Self {
-        let text = message.to_ascii_lowercase();
-        let any = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
-        if any(&[
-            "at capacity",
-            "capacity",
-            "overloaded",
-            "rate limit",
-            "rate-limit",
-            "ratelimit",
-            "too many requests",
-            "429",
-            "529",
-            "quota",
-            "usage limit",
-            "resource_exhausted",
-            "server is busy",
-        ]) {
-            Self::ModelCapacity
-        } else if any(&[
-            "unauthorized",
-            "401",
-            "403",
-            "forbidden",
-            "authentication",
-            "not authenticated",
-            "invalid api key",
-            "invalid_api_key",
-            "api key",
-            "please log in",
-            "please login",
-            "log in again",
-            "login required",
-            "token expired",
-            "expired token",
-            "credential",
-            "oauth",
-        ]) {
-            Self::AuthFailed
-        } else if any(&["timed out", "timeout", "deadline exceeded"]) {
-            Self::Timeout
-        } else if any(&[
-            "could not resolve",
-            "dns",
-            "connection refused",
-            "connection reset",
-            "network",
-            "unreachable",
-            "econnreset",
-            "econnrefused",
-            "enotfound",
-            "tls",
-            "broken pipe",
-            "error sending request",
-        ]) {
-            Self::Network
-        } else if any(&["stopped responding"]) {
-            Self::Stalled
-        } else if any(&[
-            "exited",
-            "exit code",
-            "exit status",
-            "crashed",
-            "signal",
-            "panicked",
-            "stream ended",
-            "closed unexpectedly",
-            "eof",
-            "failed to spawn",
-            "no such file",
-        ]) {
-            Self::HarnessCrash
-        } else {
-            Self::Unknown
-        }
-    }
+    Failed(FailureClass),
+    OutcomeUnknown(FailureClass),
 }
 #[derive(Clone, Debug)]
 pub struct Fact {
@@ -128,58 +23,169 @@ pub struct Fact {
     pub command_id: Option<String>,
     pub assistant_message_id: Option<String>,
     pub state: State,
-    /// Set only for `Failed` and `OutcomeUnknown`.
-    pub reason: Option<FailureReason>,
     pub at: i64,
 }
 pub type Observer = Arc<dyn Fn(&Fact) -> Result<(), EngineError> + Send + Sync>;
 
-#[cfg(test)]
-mod tests {
-    use super::FailureReason::{self, *};
-    #[test]
-    fn driver_errors_map_to_a_fixed_class() {
-        for (text, class) in [
-            (
-                "Selected model is at capacity. Please try a different model.",
-                ModelCapacity,
-            ),
-            ("unexpected status 429 Too Many Requests", ModelCapacity),
-            (
-                "API Error: 529 {\"type\":\"overloaded_error\"}",
-                ModelCapacity,
-            ),
-            ("401 Unauthorized: invalid x-api-key", AuthFailed),
-            ("Please log in again to continue", AuthFailed),
-            ("request timed out after 60s", Timeout),
-            (
-                "error sending request: dns error: failed to lookup address",
-                Network,
-            ),
-            ("Codex stopped responding, so this turn was ended.", Stalled),
-            ("codex app-server exited with exit status: 1", HarnessCrash),
-            ("something odd", Unknown),
-        ] {
-            assert_eq!(FailureReason::classify(text), class, "{text}");
+/// How the host settled a drained command. The chat's document records its
+/// status and resolution, which other devices and older engines read; the
+/// execution observer gets its turn fact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// It ran: a turn started, or a control or answer applied.
+    Applied,
+    /// A prompt sent before a Stop that has already acted. It stays in the
+    /// transcript, unrun.
+    CancelledByStop,
+    /// A cloud run its bound Stop reached before it started.
+    CancelledByBoundStop,
+    /// Parked in the queue until the running turn ends.
+    HeldUntilTurnEnd,
+    /// Parked in the queue until the agent's update finishes.
+    HeldForAgentUpdate,
+    /// A steer with no live turn to join, run as a new turn.
+    QueuedAsNewTurn,
+    /// An answer whose run died under the question, run as a new turn.
+    AnsweredAsNewTurn,
+    /// Refused or failed; the text says why and is classified for the fact.
+    Rejected(String),
+    /// Taken but never settled before the computer was interrupted. It never
+    /// runs again on its own.
+    Unknown,
+    /// A mailbox admission whose receipt could not be persisted.
+    AdmissionNotPersisted,
+    Expired,
+    Superseded,
+}
+impl Outcome {
+    pub(crate) fn rejected(why: impl Into<String>) -> Self {
+        Self::Rejected(why.into())
+    }
+    pub(crate) fn status(&self) -> SessionCommandStatus {
+        match self {
+            Self::Applied
+            | Self::CancelledByStop
+            | Self::CancelledByBoundStop
+            | Self::HeldUntilTurnEnd
+            | Self::HeldForAgentUpdate
+            | Self::QueuedAsNewTurn
+            | Self::AnsweredAsNewTurn => SessionCommandStatus::Applied,
+            Self::Rejected(_) | Self::Unknown => SessionCommandStatus::Rejected,
+            Self::AdmissionNotPersisted => SessionCommandStatus::Cancelled,
+            Self::Expired => SessionCommandStatus::Expired,
+            Self::Superseded => SessionCommandStatus::Superseded,
         }
     }
+    /// The resolution the document records. Other devices read these
+    /// strings; never reword one.
+    pub(crate) fn resolution(&self) -> Option<&str> {
+        Some(match self {
+            Self::Applied | Self::Expired | Self::Superseded => return None,
+            Self::CancelledByStop => "cancelled by the Stop sent after it",
+            Self::CancelledByBoundStop => "cancelled by the authority-bound Stop",
+            Self::HeldUntilTurnEnd => "held until the turn ends",
+            Self::HeldForAgentUpdate => "held until the agent update finishes",
+            Self::QueuedAsNewTurn => "queued as new turn",
+            Self::AnsweredAsNewTurn => "answered as new turn",
+            Self::Rejected(why) => why,
+            Self::Unknown => {
+                "Outcome unknown after computer interruption. This command will not run again automatically."
+            }
+            Self::AdmissionNotPersisted => "mailbox admission could not be persisted",
+        })
+    }
+    /// The turn fact this outcome reports. `model`: the command carries a
+    /// message for the agent (Run, Steer), whose running turn the sessions
+    /// engine reports itself; any other command completes when it applies.
+    pub(crate) fn fact(&self, model: bool) -> Option<State> {
+        Some(match self {
+            Self::CancelledByStop
+            | Self::CancelledByBoundStop
+            | Self::AdmissionNotPersisted
+            | Self::Expired
+            | Self::Superseded => State::Cancelled,
+            Self::Rejected(why) => State::Failed(FailureClass::classify(why)),
+            Self::Unknown => State::OutcomeUnknown(FailureClass::Unknown),
+            _ if model => return None,
+            _ => State::Completed,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Resolutions other devices and older engines read back: a remote
+    /// quarantine check, the "Outcome unknown" prefix, the automation run's
+    /// failure text.
     #[test]
-    fn classes_are_short_identifiers() {
-        for class in [
-            ModelCapacity,
-            AuthFailed,
-            HarnessCrash,
-            Network,
-            Timeout,
-            Stalled,
-            Unknown,
+    fn resolutions_keep_their_wire_text() {
+        for (outcome, text) in [
+            (
+                Outcome::CancelledByStop,
+                Some("cancelled by the Stop sent after it"),
+            ),
+            (
+                Outcome::CancelledByBoundStop,
+                Some("cancelled by the authority-bound Stop"),
+            ),
+            (Outcome::HeldUntilTurnEnd, Some("held until the turn ends")),
+            (
+                Outcome::HeldForAgentUpdate,
+                Some("held until the agent update finishes"),
+            ),
+            (Outcome::QueuedAsNewTurn, Some("queued as new turn")),
+            (Outcome::AnsweredAsNewTurn, Some("answered as new turn")),
+            (
+                Outcome::Unknown,
+                Some(
+                    "Outcome unknown after computer interruption. This command will not run again automatically.",
+                ),
+            ),
+            (
+                Outcome::AdmissionNotPersisted,
+                Some("mailbox admission could not be persisted"),
+            ),
+            (Outcome::Applied, None),
+            (Outcome::Expired, None),
         ] {
-            assert!(
-                class
-                    .as_str()
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b == b'_')
-            );
+            assert_eq!(outcome.resolution(), text, "{outcome:?}");
+        }
+    }
+
+    /// A Stop's cancellation is a cancelled turn, never a completed or failed
+    /// one, and a refusal names its class rather than its text.
+    #[test]
+    fn outcomes_report_the_turn_fact_their_status_means() {
+        for (outcome, model, fact) in [
+            (Outcome::CancelledByBoundStop, true, Some(State::Cancelled)),
+            (Outcome::CancelledByStop, true, Some(State::Cancelled)),
+            (Outcome::Applied, true, None),
+            (Outcome::HeldUntilTurnEnd, true, None),
+            (Outcome::Applied, false, Some(State::Completed)),
+            (Outcome::AnsweredAsNewTurn, false, Some(State::Completed)),
+            (
+                Outcome::rejected("API Error: 529 overloaded"),
+                true,
+                Some(State::Failed(FailureClass::ModelCapacity)),
+            ),
+            (
+                Outcome::rejected("no running background task to stop"),
+                false,
+                Some(State::Failed(FailureClass::Unknown)),
+            ),
+            (
+                Outcome::Unknown,
+                true,
+                Some(State::OutcomeUnknown(FailureClass::Unknown)),
+            ),
+            (Outcome::Superseded, true, Some(State::Cancelled)),
+        ] {
+            assert_eq!(outcome.fact(model), fact, "{outcome:?} model={model}");
+            if let Some(State::Failed(_) | State::OutcomeUnknown(_)) = fact {
+                assert_eq!(outcome.status(), SessionCommandStatus::Rejected);
+            }
         }
     }
 }

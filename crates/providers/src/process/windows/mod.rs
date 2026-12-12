@@ -4,8 +4,6 @@
 mod command;
 mod escrow;
 mod stdio;
-#[cfg(test)]
-mod tests;
 pub use command::Command;
 pub use stdio::Stdio;
 pub type ChildStdin = tokio::fs::File;

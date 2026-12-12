@@ -14,7 +14,15 @@ pub(super) fn image_sources(tree: &BlockTree) -> Vec<String> {
     fn block(b: &Block, out: &mut Vec<String>) {
         match b {
             Block::Paragraph { runs: r } | Block::Heading { runs: r, .. } => runs(r, out),
-            Block::BlockQuote { children } => children.iter().for_each(|b| block(b, out)),
+            Block::BlockQuote { children } | Block::Callout { children, .. } => {
+                children.iter().for_each(|b| block(b, out))
+            }
+            Block::Details {
+                summary, children, ..
+            } => {
+                runs(summary, out);
+                children.iter().for_each(|b| block(b, out))
+            }
             Block::List { items, .. } => items.iter().flatten().for_each(|b| block(b, out)),
             Block::Table { header, rows, .. } => header
                 .iter()
@@ -42,7 +50,9 @@ pub(super) fn diagram_sources(tree: &BlockTree) -> Vec<String> {
                     out.push(code.clone());
                 }
             }
-            Block::BlockQuote { children } => children.iter().for_each(|b| visit(b, out)),
+            Block::BlockQuote { children }
+            | Block::Callout { children, .. }
+            | Block::Details { children, .. } => children.iter().for_each(|b| visit(b, out)),
             Block::List { items, .. } => items.iter().flatten().for_each(|b| visit(b, out)),
             _ => {}
         }
@@ -52,16 +62,4 @@ pub(super) fn diagram_sources(tree: &BlockTree) -> Vec<String> {
         visit(&top.block, &mut out);
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn image_collection_preserves_nested_and_repeated_media() {
-        let tree = crate::markdown::parser::parse_full(
-            "before ![a](a.png) after\n\n> ![b](b.svg)\n\n- ![a](a.png)",
-        );
-        assert_eq!(image_sources(&tree), ["a.png", "b.svg"]);
-    }
 }

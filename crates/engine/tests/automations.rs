@@ -38,6 +38,8 @@ fn config(project: &str) -> AutomationConfig {
         triggers: vec![AutomationTrigger::Manual {}],
         action: AutomationAction::CodeScan,
         session_id: None,
+        worktree: false,
+        reuse_session: false,
         prompt: "Review the project".into(),
         agent: ChatConfig {
             plan: false,
@@ -245,8 +247,9 @@ async fn revisions_host_ownership_and_disabled_definitions_are_enforced() {
 }
 
 #[tokio::test]
-async fn queued_run_can_be_cancelled_before_a_session_is_created() {
+async fn reused_session_continues_in_the_first_runs_chat() {
     let dir = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
     let core = EngineCore::assemble_with_profile(
         EngineProfile::local(dir.path()).unwrap(),
         registry(),
@@ -255,50 +258,100 @@ async fn queued_run_can_be_cancelled_before_a_session_is_created() {
     )
     .unwrap();
     core.workspace
-        .create_space("p", &core.device_id, "/tmp", None, false)
+        .create_space(
+            "p",
+            &core.device_id,
+            project.path().to_str().unwrap(),
+            None,
+            false,
+        )
         .unwrap();
+    let mut reuse = config("p");
+    reuse.action = AutomationAction::NewSession;
+    reuse.reuse_session = true;
     let a = core
         .automations
         .save(AutomationSave {
             id: None,
             expected_revision: None,
-            config: config("p"),
+            config: reuse.clone(),
         })
         .await
         .unwrap();
-    let accepted = core
-        .automations
-        .dispatch(event(&a.id, "cancel"))
+
+    core.automations
+        .dispatch(event(&a.id, "one"))
         .await
         .unwrap();
+    let first = settled(&core, &a.id).await;
     assert_eq!(
-        core.automations.run_automation(&accepted.id).as_deref(),
-        Some(a.id.as_str())
+        first.status,
+        AutomationRunStatus::Completed,
+        "{:?}",
+        first.error
     );
-    let rpc = core.rpc_service();
-    // Cancellation scoped to another automation is refused, without depending
-    // on how much newer history exists.
-    assert!(
-        rpc.handle(
-            CANCEL,
-            serde_json::json!({"runId":accepted.id,"automationId":"another"}),
-        )
+    core.automations
+        .dispatch(event(&a.id, "two"))
         .await
-        .is_err()
+        .unwrap();
+    let second = settled(&core, &a.id).await;
+    assert_eq!(
+        second.status,
+        AutomationRunStatus::Completed,
+        "{:?}",
+        second.error
     );
-    let RpcReply::Value(cancelled) = rpc
-        .handle(
-            CANCEL,
-            serde_json::json!({"runId":accepted.id,"automationId":a.id}),
-        )
+    assert_ne!(first.id, second.id);
+    assert_eq!(
+        first.chat_id, second.chat_id,
+        "later runs continue in one chat"
+    );
+
+    // An archived chat is replaced, and later runs follow the replacement.
+    core.workspace
+        .set_chat_archived(&first.chat_id, true)
+        .unwrap();
+    core.automations
+        .dispatch(event(&a.id, "three"))
         .await
-        .unwrap()
-    else {
-        panic!("unary cancel reply")
-    };
-    drop(rpc);
-    let cancelled: AutomationRun = serde_json::from_value(cancelled).unwrap();
-    assert_eq!(cancelled.status, AutomationRunStatus::Cancelled);
-    assert!(core.workspace.chat(&accepted.chat_id).unwrap().is_none());
-    core.shutdown().await;
+        .unwrap();
+    let third = settled(&core, &a.id).await;
+    assert_eq!(
+        third.status,
+        AutomationRunStatus::Completed,
+        "{:?}",
+        third.error
+    );
+    assert_ne!(third.chat_id, first.chat_id);
+    core.automations
+        .dispatch(event(&a.id, "four"))
+        .await
+        .unwrap();
+    assert_eq!(settled(&core, &a.id).await.chat_id, third.chat_id);
+
+    // Turning it off starts a new chat for every run again.
+    let mut fresh = reuse;
+    fresh.reuse_session = false;
+    let a = core
+        .automations
+        .save(AutomationSave {
+            id: Some(a.id),
+            expected_revision: Some(a.revision),
+            config: fresh,
+        })
+        .await
+        .unwrap();
+    core.automations
+        .dispatch(event(&a.id, "five"))
+        .await
+        .unwrap();
+    assert_ne!(settled(&core, &a.id).await.chat_id, third.chat_id);
+
+    // Continuing in one chat only applies to new-session runs, one at a time.
+    let mut invalid = config("p");
+    invalid.reuse_session = true;
+    assert!(zuse_automations::validate_config(&invalid).is_err());
+    invalid.action = AutomationAction::NewSession;
+    invalid.queue.max_concurrency = 2;
+    assert!(zuse_automations::validate_config(&invalid).is_err());
 }

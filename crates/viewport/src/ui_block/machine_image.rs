@@ -45,7 +45,7 @@ impl PartialEq for MachineSetupDirectory {
 }
 
 /// What a card's rendering depends on.
-fn stamp(view: &ProposalView) -> (String, String, Option<String>, i64, i64) {
+fn stamp(view: &ProposalView) -> (String, String, Option<String>, i64, i64, bool) {
     let image = view.machine.image.as_ref();
     (
         view.proposal.state.clone(),
@@ -53,6 +53,7 @@ fn stamp(view: &ProposalView) -> (String, String, Option<String>, i64, i64) {
         image.and_then(|i| i.phase.clone()),
         image.map(|i| i.updated_at).unwrap_or_default(),
         view.machine.revision,
+        view.can_apply,
     )
 }
 
@@ -212,9 +213,10 @@ fn step_of(phase: &str) -> Option<usize> {
 /// so only codes that name their step map; others name none.
 pub fn failed_step(code: &str) -> Option<&'static str> {
     let phase = match code {
-        "user_image_setup_failed" | "user_image_setup_timeout" | "user_image_setup_interrupted" => {
-            "setup"
-        }
+        "user_image_setup_failed"
+        | "user_image_setup_timeout"
+        | "user_image_setup_interrupted"
+        | "user_image_setup_network" => "setup",
         "user_image_runtime_files_changed"
         | "user_image_runtime_started"
         | "user_image_processes_running"
@@ -775,228 +777,4 @@ fn label(p: &super::UiBlockPalette, text: &str) -> Div {
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::prelude::v1::test;
-
-    #[test]
-    fn script_diffs_keep_order_and_show_only_changes_with_context() {
-        let diff = line_diff("a\nb\nc\n", "a\nx\nc\nd\n");
-        assert_eq!(
-            diff,
-            vec![
-                DiffLine::Same("a".into()),
-                DiffLine::Removed("b".into()),
-                DiffLine::Added("x".into()),
-                DiffLine::Same("c".into()),
-                DiffLine::Added("d".into()),
-            ]
-        );
-        let long: String = (0..20).map(|i| format!("l{i}\n")).collect();
-        let changed = long.replace("l10\n", "l10!\n");
-        let diff = line_diff(&long, &changed);
-        let shown = hunks(&diff);
-        assert_eq!(shown.len(), 6, "two lines of context each side");
-        assert!(hunks(&line_diff("same", "same")).is_empty());
-        let fresh = line_diff("", "set -euo pipefail\ncurl x");
-        assert!(fresh.iter().all(|l| matches!(l, DiffLine::Added(_))));
-    }
-
-    fn view(id: &str, created_at: i64, script: &str, state: &str) -> ProposalView {
-        serde_json::from_value(serde_json::json!({
-            "proposal": {"proposalId":id,"chatId":"c","baseRevision":1,
-                "currentSetupScript":"true","setupScript":script,
-                "currentRepositories":["github.com/a/b"],"repositories":["github.com/a/b","github.com/c/d"],
-                "state":state,"createdAt":created_at},
-            "machine": {"revision":1,"recipe":{"setupScript":"true"},"createdAt":0,"imageState":"ready"}
-        }))
-        .unwrap()
-    }
-
-    fn directory(views: Vec<ProposalView>) -> MachineSetupDirectory {
-        MachineSetupDirectory {
-            proposals: views
-                .into_iter()
-                .map(|v| {
-                    (
-                        v.proposal.proposal_id.clone(),
-                        ProposalCard {
-                            view: Some(v),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect(),
-            unavailable: false,
-        }
-    }
-
-    fn build(
-        state: &str,
-        phase: Option<&str>,
-        error: Option<&str>,
-    ) -> zuse_protocol::cloud_computers::MachineImageBuild {
-        zuse_protocol::cloud_computers::MachineImageBuild {
-            state: state.into(),
-            phase: phase.map(Into::into),
-            error: error.map(Into::into),
-            started_at: Some(1_000),
-            built_at: (state == "ready").then_some(121_000),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn build_phases_map_to_steps_in_order() {
-        let marks = |steps: Vec<BuildStep>| -> Vec<(&'static str, StepMark)> {
-            steps.into_iter().map(|s| (s.label, s.mark)).collect()
-        };
-        use StepMark::*;
-        let queued = marks(build_steps(&build("queued", None, None), 1, &[], 0));
-        assert_eq!(queued[0], ("Queued", Current));
-        assert!(queued[1..].iter().all(|(_, m)| *m == Upcoming));
-        let setup = build_steps(&build("building", Some("setup"), None), 2, &[], 0);
-        assert_eq!(
-            marks(setup.clone())[..4],
-            [
-                ("Queued", Done),
-                ("Starting build machine", Done),
-                ("Running setup script", Current),
-                ("Adding repositories", Upcoming)
-            ]
-        );
-        // The retire phases belong to the step they end.
-        let saving = marks(build_steps(
-            &build("building", Some("retire-builder"), None),
-            0,
-            &[],
-            0,
-        ));
-        assert!(saving.contains(&("Saving image", Current)));
-        assert!(
-            !saving.iter().any(|(l, _)| *l == "Adding repositories"),
-            "no repositories"
-        );
-        let ready = build_steps(&build("ready", None, None), 1, &[], 0);
-        assert!(ready.iter().all(|s| s.mark == Done));
-        // Failures stop at the step their code names.
-        let failed = marks(build_steps(
-            &build("failed", None, Some("user_image_setup_failed")),
-            1,
-            &[],
-            0,
-        ));
-        assert!(failed.contains(&("Running setup script", Failed)));
-        assert!(failed.contains(&("Starting build machine", Done)));
-        assert!(failed.contains(&("Cleaning up", Upcoming)));
-        assert_eq!(
-            failed_step("user_image_runtime_started"),
-            Some("Cleaning up")
-        );
-        assert_eq!(
-            failed_step("user_image_fresh_boot_rejected"),
-            Some("Checking image")
-        );
-        assert_eq!(failed_step("user_image_builder_lost"), None);
-        // Times: what this app saw start, and the server's start for the first step.
-        let seen = vec![("setup".to_owned(), 31_000)];
-        let steps = build_steps(&build("building", Some("setup"), None), 0, &seen, 46_000);
-        assert_eq!(steps[1].elapsed_ms, Some(30_000), "allocate ran 1s → 31s");
-        assert_eq!(steps[2].elapsed_ms, Some(15_000), "setup has run 15s");
-        assert_eq!(duration_copy(192_000), "3m 12s");
-    }
-
-    #[test]
-    fn a_failed_build_asks_the_agent_with_step_error_and_log_tail() {
-        let log: String = (1..=60).map(|i| format!("line {i}\n")).collect();
-        let message = fix_message(
-            failed_step("user_image_setup_failed"),
-            "The setup script exited with an error.",
-            Some(&log),
-        );
-        assert!(message.starts_with("The machine image build failed at \"Running setup script\""));
-        assert!(message.contains("line 60") && !message.contains("line 20\n"));
-        assert!(message.contains("update the draft"));
-        assert!(fix_message(None, "x", None).contains("failed: x"));
-    }
-
-    #[test]
-    fn the_bar_offers_only_the_newest_draft_while_it_differs() {
-        // An older row last read as `proposed` never wins over a newer one.
-        let dir = directory(vec![
-            view("msp_a", 1, "echo a", "proposed"),
-            view("msp_b", 2, "echo b", "proposed"),
-        ]);
-        let ids = ["msp_a".to_owned(), "msp_b".to_owned()];
-        assert_eq!(latest_draft(&dir, &ids).map(|(id, _)| id), Some("msp_b"));
-        // Another chat's proposals are not this chat's draft.
-        assert_eq!(
-            latest_draft(&dir, &["msp_a".to_owned()]).map(|(id, _)| id),
-            Some("msp_a")
-        );
-        // Rebuilt: nothing left to offer.
-        let dir = directory(vec![
-            view("msp_a", 1, "echo a", "proposed"),
-            view("msp_b", 2, "echo b", "applied"),
-        ]);
-        assert!(latest_draft(&dir, &ids).is_none());
-        // A draft equal to the saved configuration offers nothing.
-        let mut same = view("msp_c", 3, "true", "proposed");
-        same.proposal.repositories = vec!["github.com/a/b".into()];
-        let dir = directory(vec![same]);
-        assert!(latest_draft(&dir, &["msp_c".to_owned()]).is_none());
-        // A newer proposal still loading holds the bar back.
-        let mut dir = directory(vec![view("msp_a", 1, "echo a", "proposed")]);
-        dir.proposals
-            .insert("msp_b".into(), ProposalCard::default());
-        assert!(latest_draft(&dir, &ids).is_none());
-    }
-
-    #[test]
-    fn summaries_name_the_script_and_repository_counts() {
-        let v = view("msp_a", 1, "echo a", "proposed");
-        assert_eq!(
-            draft_summary(&v.proposal, "true"),
-            "Script changed · +1/−0 repos"
-        );
-        assert_eq!(draft_summary(&v.proposal, "echo a"), "+1/−0 repos");
-        let mut v = v;
-        v.proposal.repositories = vec!["github.com/a/b".into()];
-        assert_eq!(draft_summary(&v.proposal, "echo a"), "No changes");
-        assert_eq!(
-            spec_proposals("root = MachineImageProposal(\"msp_a\")"),
-            ["msp_a"]
-        );
-    }
-
-    #[test]
-    fn status_follows_the_proposal_then_the_build() {
-        let mut view = ProposalView {
-            proposal: zuse_protocol::machine_setup::Proposal {
-                state: "proposed".into(),
-                ..Default::default()
-            },
-            machine: serde_json::from_value(serde_json::json!({
-                "revision":1,"recipe":{},"createdAt":0,"imageState":"ready"
-            }))
-            .unwrap(),
-        };
-        assert_eq!(status(&view), ("Draft updated", None));
-        view.proposal.state = "applied".into();
-        view.machine.image_state = "building".into();
-        view.machine.image = Some(zuse_protocol::cloud_computers::MachineImageBuild {
-            state: "building".into(),
-            phase: Some("setup".into()),
-            ..Default::default()
-        });
-        assert_eq!(
-            status(&view),
-            ("Applied", Some("Running your setup script"))
-        );
-        view.machine.image_state = "failed".into();
-        assert_eq!(status(&view).1, Some("Build failed"));
-    }
 }

@@ -1,5 +1,7 @@
+import { Seam } from "./Seam";
+import { zappersEnabled } from "@/core/experiments";
+import { hiddenZapperChat } from "@/core/zappers";
 import { inComputerFrame, multiMode } from "@/features/connection/multi/model";
-import { hostedBrowser } from "@/core/auth";
 // The window frame: sidebar, main pane and optional right panel, matching desktop's layout.
 import { narrowLayout, setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
 import { WebOnboarding } from "@/features/connection/WebOnboarding";
@@ -12,7 +14,7 @@ import { BottomTerminal } from "@/features/workspace/BottomTerminal";
 import { RightPanel, TopBar } from "@/features/workspace";
 import { ToastRegion } from "@/ui/primitives";
 import { dynamic, type JSX } from "@solidjs/web";
-import { Errored, Match, Show, Switch, createEffect, createSignal, lazy, onCleanup } from "solid-js";
+import { Errored, Match, Show, Switch, createEffect, createMemo, createSignal, lazy, onCleanup } from "solid-js";
 // App-wide effects that must run before Settings is ever opened: session chimes, banners, reduced motion.
 // App-wide effects that must run before Settings is ever opened: session chimes, banners, reduced motion.
 import "@/features/settings/alerts";
@@ -29,7 +31,7 @@ const ZapperConfig = lazy(() => import("@/features/zappers/Config").then(m => ({
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const PullRequests = lazy(() => import("@/features/pull-requests/Page").then(m => ({ default: m.PullRequestsPage })));
 const Usage = lazy(() => loadSettings().then((m) => ({ default: m.Usage })));
-const CloudHome = lazy(() => loadPlugins().then(m => ({ default: m.CloudHome })));
+const CloudTask = lazy(() => loadPlugins().then(m => ({ default: m.CloudTask })));
 const Plugins = lazy(() => loadPlugins().then((m) => ({ default: m.Plugins })));
 const NewProject = lazy(() => loadProjects().then((m) => ({ default: m.NewProject })));
 const ProjectArchive = lazy(() => loadProjects().then((m) => ({ default: m.ProjectArchive })));
@@ -94,58 +96,6 @@ function widthMotion() {
   };
 }
 
-/** The column seam's grabber: a 20px target centred on the gutter, with desktop's fading centre line on hover. */
-function Seam(props: {
-  label: string;
-  style: JSX.CSSProperties;
-  value: number;
-  onDrag: (clientX: number) => void;
-  onKey: (delta: number) => void;
-  onReset: () => void;
-  onActive: (active: boolean) => void;
-}) {
-  const [active, setActive] = createSignal(false);
-  const start = (event: PointerEvent) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    const handle = event.currentTarget as HTMLElement;
-    handle.setPointerCapture(event.pointerId);
-    setActive(true);
-    props.onActive(true);
-    const move = (e: PointerEvent) => props.onDrag(e.clientX);
-    const up = () => {
-      setActive(false);
-      props.onActive(false);
-      handle.removeEventListener("pointermove", move);
-      handle.removeEventListener("pointerup", up);
-      handle.removeEventListener("pointercancel", up);
-    };
-    handle.addEventListener("pointermove", move);
-    handle.addEventListener("pointerup", up);
-    handle.addEventListener("pointercancel", up);
-  };
-  return (
-    <div
-      class="app-seam"
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={props.label}
-      aria-valuenow={Math.round(props.value)}
-      tabindex={0}
-      data-active={active() ? "true" : undefined}
-      style={props.style}
-      onPointerDown={start}
-      onDblClick={() => props.onReset()}
-      onKeyDown={(event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        event.preventDefault();
-        const step = event.shiftKey ? 48 : 16;
-        props.onKey(event.key === "ArrowLeft" ? -step : step);
-      }}
-    />
-  );
-}
-
 function Frame() {
   const [dragging, setDragging] = createSignal(false);
   const [windowWidth, setWindowWidth] = createSignal(window.innerWidth);
@@ -153,9 +103,11 @@ function Frame() {
   let snap = false;
   const direct = () => snap || dragging();
 
-  const sidebarShown = () => !inComputerFrame() && !multiMode() && sidebarVisible() && !narrowLayout();
+  // Memos, so the effects below run when the answer changes. The computers list is rewritten on every snapshot
+  // (typing in the composer marks the snapshot dirty), and a plain function would re-run them each time.
+  const sidebarShown = createMemo(() => !inComputerFrame() && !multiMode() && sidebarVisible() && !narrowLayout());
   const sidebarWidth = () => clamp(view.preferences.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX);
-  const rightOpen = () => (view.route.kind === "chat" || view.route.kind === "zappers") && !!view.rightPanel;
+  const rightOpen = createMemo(() => (view.route.kind === "chat" || view.route.kind === "zappers") && !!view.rightPanel);
   // The width app-main shares between its cards once the sidebar settles: the window less the sidebar and three gutters.
   const space = () => windowWidth() - (sidebarShown() ? sidebarWidth() : 0) - 3 * GUTTER;
   const rightMax = () => Math.max(RIGHT_MIN, space() - CHAT_MIN);
@@ -168,29 +120,24 @@ function Frame() {
     snap = false;
   };
 
-  // A column stays mounted while it eases closed. `enter` marks a mount caused by opening, which eases in from zero;
+  // Keep the sidebar mounted when closed to preserve its scroll position.
+  // The right column stays mounted while it closes. `enter` marks a mount caused by opening;
   // anything already open on first paint (a reload, crossing the narrow breakpoint) appears at its width.
-  const [sidebarMounted, setSidebarMounted] = createSignal(sidebarShown());
   const [rightMounted, setRightMounted] = createSignal(rightOpen() && !narrowLayout());
-  const enter = { sidebar: false, right: false };
+  const enter = { right: false };
   const take = (key: keyof typeof enter) => {
     const value = enter[key];
     enter[key] = false;
     return value;
   };
-  createEffect(sidebarShown, (shown) => {
-    if (shown && !sidebarMounted()) {
-      enter.sidebar = true;
-      setSidebarMounted(true);
-    }
-    if (!shown && narrowLayout()) setSidebarMounted(false);
+  createEffect(sidebarShown, () => {
     // Opening or closing a column re-splits the conversation and the panel, like desktop; both ease together.
     if (rightOpen() && !narrowLayout()) resplit();
   }, { defer: true });
   createEffect(rightOpen, (open) => {
     if (narrowLayout()) return;
     if (open) {
-      resplit();
+      if (!view.preferences.rightPanelSized) resplit();
       if (!rightMounted()) {
         enter.right = true;
         setRightMounted(true);
@@ -198,7 +145,6 @@ function Frame() {
     }
   }, { defer: true });
   createEffect(narrowLayout, (narrow) => {
-    setSidebarMounted(sidebarShown());
     setRightMounted(rightOpen() && !narrow);
   }, { defer: true });
   const onResize = () =>
@@ -214,7 +160,9 @@ function Frame() {
   // The drawer takes focus when it opens and gives it back to whatever opened it.
   let drawer: HTMLElement | undefined;
   let opener: HTMLElement | null = null;
-  createEffect(() => !inComputerFrame() && !multiMode() && narrowLayout() && view.drawerOpen, (open) => {
+  // Store updates must not repeat the focus transfer while the drawer stays open.
+  const drawerOpen = createMemo(() => !inComputerFrame() && !multiMode() && narrowLayout() && view.drawerOpen);
+  createEffect(drawerOpen, (open) => {
     if (open) {
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       queueMicrotask(() => drawer?.focus());
@@ -230,7 +178,7 @@ function Frame() {
       <Show
         when={narrowLayout()}
         fallback={
-          <Show when={sidebarMounted()}>
+          <>
             <Column
               tag="aside"
               class="app-sidebar"
@@ -238,8 +186,7 @@ function Frame() {
               open={sidebarShown()}
               width={sidebarWidth()}
               direct={direct}
-              enter={take("sidebar")}
-              onClosed={() => setSidebarMounted(false)}
+              enter={false}
             >
               <div class="app-sidebar-inner" style={{ width: `${sidebarWidth()}px` }}>
                 <Sidebar />
@@ -259,43 +206,46 @@ function Frame() {
                 })()}
               />
             </Show>
-          </Show>
+          </>
         }
       >
         <Show when={sidebarVisible()}>
           <button type="button" class="app-scrim" aria-label="Close sidebar" tabindex={-1} onClick={() => setSidebarVisible(false)} />
-          <aside
-            ref={drawer}
-            class="app-sidebar"
-            aria-label="Sidebar"
-            tabindex={-1}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && !event.defaultPrevented) {
-                event.preventDefault();
-                setSidebarVisible(false);
-              }
-            }}
-          >
-            <div class="app-sidebar-inner">
-              <Sidebar />
-            </div>
-          </aside>
         </Show>
+        <aside
+          ref={drawer}
+          inert={!sidebarVisible()}
+          aria-hidden={sidebarVisible() ? undefined : "true"}
+          style={{ visibility: sidebarVisible() ? undefined : "hidden" }}
+          class="app-sidebar"
+          aria-label="Sidebar"
+          tabindex={-1}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.defaultPrevented) {
+              event.preventDefault();
+              setSidebarVisible(false);
+            }
+          }}
+        >
+          <div class="app-sidebar-inner">
+            <Sidebar />
+          </div>
+        </aside>
       </Show>
       <div class="app-main">
         <main class="app-pane">
           <Errored fallback={(error, reset) => <Fatal error={error()} reset={reset} />}>
             <Switch>
-              <Match when={hostedBrowser() && !location.hash.startsWith("#cloud=") && ["chat", "newProject", "newZapper"].includes(view.route.kind)}><CloudHome /></Match>
-              <Match when={view.route.kind === "zappers"}><Zappers /></Match>
-              <Match when={view.route.kind === "newZapper"}><ZapperConfig /></Match>
+              <Match when={!location.hash.startsWith("#cloud=") && view.route.kind === "cloudTask"}><CloudTask /></Match>
+              <Match when={view.route.kind === "zappers" && zappersEnabled()}><Zappers /></Match>
+              <Match when={view.route.kind === "newZapper" && zappersEnabled()}><ZapperConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>
               <Match when={view.route.kind === "usage"}><Usage /></Match>
               <Match when={view.route.kind === "pullRequests"}><PullRequests /></Match>
               <Match when={view.route.kind === "plugins"}><Plugins /></Match>
               <Match when={view.route.kind === "newProject"}><NewProject /></Match>
               <Match when={view.route.kind === "archive"}><ProjectArchive /></Match>
-              <Match when={view.route.kind === "chat"}>
+              <Match when={view.route.kind === "chat" && !hiddenZapperChat(view.selectedChatId)}>
                 <TopBar />
                 <div class="app-chat">
                   <Transcript showTabs={false} />
@@ -338,10 +288,13 @@ function Frame() {
                 value={rightWidth()}
                 style={{ right: `${GUTTER + rightWidth() + GUTTER / 2 - 10}px`, top: `${TITLEBAR}px` }}
                 onActive={setDragging}
-                onDrag={(x) => setView(draft => { draft["preferences"]!["rightPanelWidth"] = clamp(Math.round(windowWidth() - 1.5 * GUTTER - x), RIGHT_MIN, rightMax()); })}
+                onDrag={(x) => setView(draft => { draft["preferences"]!["rightPanelWidth"] = clamp(Math.round(windowWidth() - 1.5 * GUTTER - x), RIGHT_MIN, rightMax()); draft["preferences"]!["rightPanelSized"] = true; })}
                 // eslint-disable-next-line solid/reactivity -- a key handler
-                onKey={(delta) => snapTo(() => setView(draft => { draft["preferences"]!["rightPanelWidth"] = clamp(rightWidth() - delta, RIGHT_MIN, rightMax()); }))}
-                onReset={resplit}
+                onKey={(delta) => snapTo(() => setView(draft => { draft["preferences"]!["rightPanelWidth"] = clamp(rightWidth() - delta, RIGHT_MIN, rightMax()); draft["preferences"]!["rightPanelSized"] = true; }))}
+                onReset={() => {
+                  setView(draft => { draft["preferences"]!.rightPanelSized = false; });
+                  resplit();
+                }}
               />
             </Show>
           </Show>
@@ -360,22 +313,29 @@ function Column(props: {
   width: number;
   direct: () => boolean;
   enter: boolean;
-  onClosed: () => void;
+  onClosed?: () => void;
   children: JSX.Element;
 }) {
   let el!: HTMLElement;
   const Tag = dynamic(() => props.tag);
   const move = widthMotion();
+  // eslint-disable-next-line solid/reactivity -- seed the initial visibility; the effect owns later changes
+  const [closed, setClosed] = createSignal(!props.open);
   // eslint-disable-next-line solid/reactivity -- read once: whether this mount eases in
   const enter = props.enter;
   let first = true;
   createEffect(() => [props.open, props.width, props.direct()] as const, ([open, width, immediate]) => {
     const direct = (first && !enter) || immediate;
     first = false;
-    move(el, open ? width : 0, { direct, done: open ? undefined : () => props.onClosed() });
+    if (open) setClosed(false);
+    move(el, open ? width : 0, { direct, done: open ? undefined : () => {
+      setClosed(true);
+      props.onClosed?.();
+    } });
   });
   return (
-    <Tag ref={(node: HTMLElement) => { el = node; if (enter) node.style.width = "0px"; }} class={props.class} aria-label={props.label}>
+    <Tag ref={(node: HTMLElement) => { el = node; if (enter) node.style.width = "0px"; }} class={props.class} aria-label={props.label}
+      inert={!props.open} aria-hidden={props.open ? undefined : "true"} style={{ visibility: closed() ? "hidden" : undefined }}>
       {props.children}
     </Tag>
   );

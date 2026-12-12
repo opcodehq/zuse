@@ -5,7 +5,7 @@ import { flush } from "solid-js";
 import { checkSession, unlockFromLink } from "./auth";
 import { M } from "./methods";
 import { RpcClient, type Subscription } from "./rpc";
-import { applySnapshot, setState, state, type ConnectionStatus } from "./store";
+import { applyListUpdate, isResetListFrame, ListDesync, setState, state, type ConnectionStatus, type ListDomain } from "./store";
 import { OwnerTransport, type Transport } from "./transport";
 import type { Zapper } from "./zapper-types";
 import { wireMethod } from "./zapper-legacy";
@@ -74,16 +74,38 @@ export async function start() {
 
 async function loop() {
   for (let attempt = 0; ; attempt++) {
-    if (ownerSession && (await checkSession()) === "signedOut") {
-      setState(draft => { draft["connection"] = { kind: "authRequired", message: "Open the access link printed by zuse serve." }; });
-      await sleep(8000);
-      continue;
+    if (ownerSession) {
+      const session = await checkSession();
+      if (session === "hostedUnavailable") {
+        setState(draft => { draft.connection = { kind: "reconnecting", attempt, message: "The cloud workspace service is unavailable. Please try again shortly." }; });
+        await sleep(5000);
+        continue;
+      }
+      if (session === "signedOut" || session === "noOwnerSessions") {
+        setState(draft => {
+          draft.connection = session === "signedOut"
+            ? { kind: "authRequired", message: "Open the access link printed by zuse serve." }
+            : { kind: "pairingRequired", message: "This page does not host an engine. On your computer, run zuse serve and paste its private connection link below." };
+        });
+        await sleep(8000);
+        continue;
+      }
     }
     try {
       const transport = await factory();
       await transport.open();
       const lost = new Promise<string>((resolve) => (transport.onClose = resolve));
       rpc.attach(transport);
+      try {
+        await Promise.race([
+          rpc.bindWorkspaceProfile(),
+          lost.then(reason => { throw new Error(reason); }),
+        ]);
+      } catch (error) {
+        transport.close();
+        rpc.detach("Could not initialize the engine connection");
+        throw error;
+      }
       attempt = 0;
       (() => {
         setState(draft => { draft["epoch"] = ((epoch) => epoch + 1)(draft["epoch"]); });
@@ -132,14 +154,56 @@ const sleep = (ms: number) =>
     unblock = done;
   });
 
+function watchList(method: string, domain: ListDomain, onApplied?: () => void): Subscription {
+  let ready = false;
+  let sub: Subscription | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let cancelled = false;
+  const restart = () => {
+    if (cancelled) return;
+    sub?.cancel();
+    sub = undefined;
+    ready = false;
+    clearTimeout(retry);
+    retry = setTimeout(() => {
+      if (!cancelled && rpc.connected) open();
+    }, 250);
+  };
+  const open = () => {
+    ready = false;
+    sub = rpc.subscribe(
+      method,
+      { delta: true },
+      (frame) => {
+        const reset = isResetListFrame(frame);
+        if (!ready && !reset) return restart();
+        try {
+          applyListUpdate(domain, frame);
+          ready = true;
+          onApplied?.();
+        } catch (error) {
+          if (error instanceof ListDesync) return restart();
+          throw error;
+        }
+      },
+      (error) => {
+        if (error && rpc.connected) restart();
+      },
+    );
+  };
+  open();
+  return {
+    cancel() {
+      cancelled = true;
+      clearTimeout(retry);
+      sub?.cancel();
+    },
+  };
+}
+
 // Standing workspace watches, matching what desktop keeps open.
-onConnected(() => rpc.subscribe(M.WATCH_CHATS, {}, (rows) => {
-  (() => {
-    applySnapshot("chats", rows);
-    setState(draft => { draft["workspaceSynced"] = true; });
-  })();
-}));
-onConnected(() => rpc.subscribe(M.WATCH_SESSIONS, {}, (rows) => applySnapshot("sessions", rows)));
+onConnected(() => watchList(M.WATCH_CHATS, "chats", () => setState(draft => { draft["workspaceSynced"] = true; })));
+onConnected(() => watchList(M.WATCH_SESSIONS, "sessions"));
 onConnected(() => {
   setState(draft => { draft.zappersReady = false; draft.zappersError = null; });
   return rpc.subscribe<Zapper[]>(wireMethod(M.CONTROL_WATCH_ZAPPERS), {}, rows => {
@@ -161,8 +225,8 @@ onConnected(() => {
     });
   });
 });
-onConnected(() => rpc.subscribe(M.WATCH_SPACES, {}, (rows) => applySnapshot("spaces", rows)));
-onConnected(() => rpc.subscribe(M.WATCH_DEVICES, {}, (rows) => applySnapshot("devices", rows)));
+onConnected(() => watchList(M.WATCH_SPACES, "spaces"));
+onConnected(() => watchList(M.WATCH_DEVICES, "devices"));
 onConnected((epoch) => rpc.subscribe(
   M.CLOUD_ACCOUNT_STATUS,
   {},

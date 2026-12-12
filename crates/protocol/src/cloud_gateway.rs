@@ -9,6 +9,9 @@ pub fn supports_availability(protocol: &str) -> bool {
 }
 pub const RUST_RPC: &str = "zuse-rpc-v1";
 pub const LEGACY_RPC: &str = "zuse-effect-rpc-v1";
+pub const COMPRESSION_QUERY: &str = "compression";
+pub const COMPRESSION_HEADER: &str = "x-zuse-gateway-compression";
+pub const DEFLATE_STREAM_V1: &str = "deflate-stream-v1";
 pub const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
 pub const MAX_FRAME: usize = MAX_PAYLOAD + 521;
 
@@ -103,3 +106,23 @@ mod tests {
         }
     }
 }
+
+/// Inference is carried only on the authenticated runtime connection. No HTTP
+/// header can assert this connection's computer identity.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct InferenceRequest {
+    pub id: String,
+    pub token: String,
+    pub operation: String,
+    pub headers: std::collections::BTreeMap<String, String>,
+    pub body: serde_json::Value,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct InferenceReply {
+    pub id: String,
+    pub status: Option<u16>,
+    pub data: Vec<u8>,
+    pub done: bool,
+}
+pub const INFERENCE_REQUEST: &str = "inference.request";
+pub const INFERENCE_REPLY: &str = "inference.reply";

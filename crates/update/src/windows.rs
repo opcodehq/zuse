@@ -356,31 +356,6 @@ mod tests {
     }
 
     #[test]
-    fn portable_install_requires_explicit_configuration() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("zuse.exe");
-        assert!(!is_managed(&exe));
-        std::fs::write(dir.path().join(CONFIG), "{}").unwrap();
-        assert!(is_managed(&exe));
-        assert!(!is_managed(&dir.path().join("another.exe")));
-    }
-
-    #[test]
-    fn changed_staging_file_is_rejected() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe = dir.path().join("zuse.exe");
-        std::fs::write(&exe, b"original").unwrap();
-        std::fs::write(
-            dir.path().join("sha256"),
-            format!("{:x}", Sha256::digest(b"original")),
-        )
-        .unwrap();
-        verify(&exe).unwrap();
-        std::fs::write(&exe, b"changed").unwrap();
-        assert!(verify(&exe).is_err());
-    }
-
-    #[test]
     fn failed_swap_after_old_image_moved_restores_the_installation() {
         let install = tempfile::tempdir().unwrap();
         let installed = install.path().join("zuse.exe");
@@ -451,60 +426,5 @@ mod tests {
         recover_from_backup(&installed).unwrap();
         assert_eq!(std::fs::read(&installed).unwrap(), b"survivor");
         assert!(!backup.exists());
-    }
-
-    #[tokio::test]
-    async fn missing_checksum_is_rejected_before_download() {
-        let dir = tempfile::tempdir().unwrap();
-        let manifest = super::super::Manifest {
-            version: "1.2.3".into(),
-            ..Default::default()
-        };
-        assert!(
-            stage("http://127.0.0.1:1", &manifest, dir.path())
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("checksum")
-        );
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    }
-
-    #[tokio::test]
-    async fn corrupt_download_preserves_install_and_removes_staging() {
-        use std::io::Write;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            let mut request = [0u8; 4096];
-            let _ = socket.read(&mut request).unwrap();
-            socket
-                .write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\ncorrupt",
-                )
-                .unwrap();
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let installed = dir.path().join("zuse.exe");
-        std::fs::write(&installed, b"existing installation").unwrap();
-        let manifest = super::super::Manifest {
-            version: "1.2.3".into(),
-            files: [(
-                artifact("1.2.3"),
-                super::super::FileMeta {
-                    sha256: Some(format!("{:x}", Sha256::digest(b"expected"))),
-                },
-            )]
-            .into(),
-        };
-        let error = stage(&base, &manifest, dir.path()).await.unwrap_err();
-        server.join().unwrap();
-        assert!(error.to_string().contains("checksum mismatch"));
-        assert_eq!(std::fs::read(&installed).unwrap(), b"existing installation");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

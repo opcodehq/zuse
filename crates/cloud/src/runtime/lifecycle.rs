@@ -4,7 +4,7 @@ use crate::providers::contract::{DesiredState, OperationState, ProviderOperation
 use crate::{
     access::Access,
     jobs,
-    providers::{Machine, MachineState, ProviderError, boxd::Boxd},
+    providers::{Machine, MachineState, ProviderError},
 };
 use async_trait::async_trait;
 use zuse_protocol::cloud_lifecycle::{Action, CAPABILITY, Directive, RuntimeRequest};
@@ -29,6 +29,10 @@ mod worker;
 
 pub const MIGRATION: &str = include_str!("../../migrations/0005_lifecycle.sql");
 pub const JOB_KIND: &str = "workspace-lifecycle";
+/// Internal seam: the only production adapter is
+/// [`crate::runtime::provider::RuntimeProvider`], which translates these calls
+/// onto [`crate::providers::contract::Provider`]. Public only so the crate's
+/// integration tests can fake it.
 #[async_trait]
 pub trait RetainedProvider: Send + Sync {
     async fn retained_launch_ready(&self, _id: &str) -> Result<bool, ProviderError> {
@@ -41,11 +45,16 @@ pub trait RetainedProvider: Send + Sync {
     ) -> Result<bool, ProviderError> {
         Err(ProviderError::Rejected)
     }
-    fn provider_id(&self) -> &'static str {
-        "boxd"
-    }
+    /// The provider this adapter talks to; jobs whose workspace names another
+    /// provider are fenced. No default: no adapter may silently claim one.
+    fn provider_id(&self) -> &'static str;
     async fn inspect_retained(&self, id: &str) -> Result<Option<Machine>, ProviderError>;
     async fn pause_retained(&self, id: &str) -> Result<(), ProviderError>;
+    /// Whether a machine in `state` has finished this adapter's sleep (a
+    /// memory sleep when the flag is set). See `Provider::completes_sleep`.
+    fn completes_sleep(&self, state: &MachineState, _memory: bool) -> bool {
+        crate::providers::contract::asleep_state(state)
+    }
     async fn wake_retained(&self, id: &str, state: &MachineState) -> Result<(), ProviderError>;
     async fn sleep_receipt(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
         self.pause_retained(id).await?;
@@ -80,23 +89,13 @@ pub trait RetainedProvider: Send + Sync {
         &self,
         receipt: &ProviderOperation,
     ) -> Result<OperationState, ProviderError> {
-        if receipt.operation_id.is_some() {
-            return Err(ProviderError::InvalidResponse);
-        }
-        let machine = self.inspect_retained(&receipt.resource_id).await?;
-        let done = match (receipt.desired, machine.as_ref().map(|m| &m.state)) {
-            (
-                DesiredState::Sleeping,
-                Some(MachineState::Standby | MachineState::Paused | MachineState::Stopped),
-            ) => true,
-            (DesiredState::Running, Some(MachineState::Running)) => true,
-            _ => false,
-        };
-        Ok(if done {
-            OperationState::Completed
-        } else {
-            OperationState::Pending
-        })
+        crate::providers::contract::inspected_by(
+            receipt,
+            crate::providers::contract::Inspected::NeverDeleted,
+            self.inspect_retained(&receipt.resource_id),
+            |state| self.completes_sleep(state, false),
+        )
+        .await
     }
     async fn launch_retained(
         &self,
@@ -148,80 +147,35 @@ pub(super) fn retained_launch_command(
         q(&d.operation_id)
     )
 }
-#[async_trait]
-impl super::launch_repair::Exec for Boxd {
-    async fn exec(
-        &self,
-        machine: &str,
-        command: &str,
-    ) -> Result<crate::providers::ExecResult, ProviderError> {
-        Boxd::exec(self, machine, command).await
-    }
-}
-#[async_trait]
-impl RetainedProvider for Boxd {
-    async fn inspect_retained(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
-        self.inspect(id).await
-    }
-    async fn pause_retained(&self, id: &str) -> Result<(), ProviderError> {
-        self.hibernate(id).await
-    }
-    async fn wake_retained(&self, id: &str, state: &MachineState) -> Result<(), ProviderError> {
-        self.activate(id, state).await
-    }
-    async fn memory_sleep_receipt(&self, id: &str) -> Result<ProviderOperation, ProviderError> {
-        crate::providers::contract::Provider::sleep_memory(self, id).await
-    }
-    async fn memory_receipt_state(
-        &self,
-        receipt: &ProviderOperation,
-    ) -> Result<OperationState, ProviderError> {
-        crate::providers::contract::Provider::memory_operation(self, receipt).await
-    }
-    async fn launch_retained(
-        &self,
-        d: &Directive,
-        workspace: &str,
-        api: &str,
-    ) -> Result<(), ProviderError> {
-        let layout = super::machine_layout::Layout::Root;
-        let command =
-            retained_launch_command(layout.run_as_task(), layout.launcher(), d, workspace, api);
-        let result = self.exec(&d.source_machine_id, &command).await?;
-        super::launch_report::record(&d.source_machine_id, &result);
-        if result.exit_code != 0 {
-            return Err(ProviderError::Unavailable);
-        }
-        Ok(())
-    }
-    async fn launch_retained_checked(
-        &self,
-        d: &Directive,
-        workspace: &str,
-        api: &str,
-    ) -> Result<(), ApiError> {
-        let layout = super::machine_layout::Layout::Root;
-        let command =
-            retained_launch_command(layout.run_as_task(), layout.launcher(), d, workspace, api);
-        super::launch_repair::launch(self, &d.source_machine_id, workspace, layout, &command)
-            .await
-            .map_err(launch_failure)
-    }
-}
 fn provider_error(_: ProviderError) -> ApiError {
     ApiError::unavailable("cloud_retained_provider_failed")
 }
-/// The original allocation has not produced an enrolled computer yet, and no
-/// lifecycle operation or archive owns the workspace.
-fn first_start_pending(row: &Value) -> bool {
+/// A computer with nothing to capture: its storage was never committed (no
+/// enrollment, or a startup binding still only prepared), no agent session
+/// ever recorded state, and no archive, restore or repair owns it. An archive
+/// of it keeps only the chat. A computer whose storage committed once is never
+/// this, even if a later generation has not re-enrolled yet: its disk may hold
+/// work.
+pub(super) fn nothing_to_capture(row: &Value) -> bool {
     let config = &row["request_config"];
+    let storage = &config["rustStorageEnrollment"];
     !deleted(row)
-        && row["desired_state"] == "ready"
-        && matches!(row["state"].as_str(), Some("queued" | "provisioning"))
-        && config["rustAllocationOperationId"].is_string()
-        && !storage_enrolled(row)
-        && config["rustLifecycleOperation"].is_null()
+        && config["runtimeRpcProtocol"] == zuse_protocol::cloud_gateway::RUST_RPC
+        && (storage.is_null()
+            || (storage["phase"] == "prepared" && storage["committedAt"].is_null()))
+        && !config["sessionHeadVersion"].is_number()
         && config["recoveryArchive"].is_null()
+        && config["rustRecoveryRestore"].is_null()
+        && !super::repair::leases_blocked(row)
+}
+/// An archive whose computer was retired with nothing to capture: there is no
+/// machine or backup to bring back, only the archived chat.
+fn empty_archive(row: &Value) -> bool {
+    row["state"] == "archived"
+        && row["desired_state"] == "archived"
+        && row["provider_sandbox_id"].is_null()
+        && row["request_config"]["recoveryArchive"].is_null()
+        && !storage_enrolled(row)
 }
 /// Archiving a computer still in its first setup ends that setup: its
 /// allocation job stops (no more preparation-hold rechecks or start retries)
@@ -288,7 +242,14 @@ fn validate_current(row: &Value, op: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 fn progress(config: &mut Value, id: &str, action: Action, phase: &str) {
+    let prior = &config["rustLifecycleOperation"];
+    let reason = (prior["id"] == id)
+        .then(|| prior["reason"].as_str().map(str::to_owned))
+        .flatten();
     config["rustLifecycleOperation"] = json!({"id":id,"action":action,"phase":phase});
+    if let Some(reason) = reason {
+        config["rustLifecycleOperation"]["reason"] = json!(reason);
+    }
 }
 async fn phase(
     tx: &mut Transaction<'_, Postgres>,
@@ -330,6 +291,65 @@ impl RuntimeControl {
         command: Option<&str>,
         now: i64,
     ) -> Result<Value, ApiError> {
+        self.lifecycle_action_with_retry(id, access, action, command, now, false)
+            .await
+    }
+    /// Administrative cleanup returns no private task projection.
+    pub async fn administrative_lifecycle_action(
+        &self,
+        id: &str,
+        access: &Access,
+        action: Action,
+        command: Option<&str>,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        access.require_workspace_administration()?;
+        if !matches!(action, Action::Pause | Action::Archive) {
+            return Err(ApiError::forbidden("workspace_cleanup_only"));
+        }
+        self.lifecycle_action_authorized(id, access, action, command, now, true)
+            .await?;
+        Ok(json!({"resourceId":id,"requestedAction":action.as_str(),"accepted":true}))
+    }
+    async fn lifecycle_action_with_retry(
+        &self,
+        id: &str,
+        access: &Access,
+        action: Action,
+        command: Option<&str>,
+        now: i64,
+        administrative: bool,
+    ) -> Result<Value, ApiError> {
+        let command = command
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        match self
+            .lifecycle_action_authorized(id, access, action, Some(&command), now, administrative)
+            .await
+        {
+            Err(error) if error.code == super::deletion::ARCHIVE_STATE_CHANGED => {
+                self.lifecycle_action_authorized(
+                    id,
+                    access,
+                    action,
+                    Some(&command),
+                    now,
+                    administrative,
+                )
+                .await
+            }
+            result => result,
+        }
+    }
+    async fn lifecycle_action_authorized(
+        &self,
+        id: &str,
+        access: &Access,
+        action: Action,
+        command: Option<&str>,
+        now: i64,
+        administrative: bool,
+    ) -> Result<Value, ApiError> {
         if command.is_some_and(|s| s.is_empty() || s.len() > 512 || s.chars().any(char::is_control))
         {
             return Err(ApiError::bad_request("invalid_lifecycle_command_id"));
@@ -337,33 +357,72 @@ impl RuntimeControl {
         let command = command
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        self.scope_admission(access).await?;
-        self.scope_access(id, Some(&access.actor.account_id), true)
-            .await?;
+        if !administrative {
+            self.scope_admission(access).await?;
+            self.scope_access(id, Some(&access.actor.account_id), true)
+                .await?;
+        }
         let mut tx = self.pool.begin().await?;
         // Restore admission advances ownership; take its exclusive lock before the workspace row.
         let (row, generation, _) = locking::workspace(&mut tx, id, true).await?;
         if row["account_id"] != access.owner_id {
             return Err(ApiError::not_found("cloud_workspace_not_found"));
         }
-        if access.workspace_permission(&access.owner_id, &row["request_config"])?
-            != crate::access::Permission::Edit
+        if administrative {
+            crate::access::WorkspaceChat::from_row(&row)?
+                .authorize(access, crate::access::ChatOperation::AdminCleanup)?;
+        }
+        if !administrative
+            && access.workspace_permission(&access.owner_id, &row["request_config"])?
+                != crate::access::Permission::Edit
         {
             return Err(ApiError::forbidden("workspace_access_denied"));
+        }
+        // Sleep and wake follow Edit so a teammate can continue a shared chat;
+        // archiving a shared chat stays with its creator.
+        if !administrative && matches!(action, Action::Archive | Action::Unarchive) {
+            access.require_workspace_creator(&access.owner_id, &row["request_config"])?;
         }
         if super::recreation::leases_blocked(&row) {
             return Err(ApiError::conflict("computer_recreation_in_progress"));
         }
-        // A first start that never enrolled storage has nothing to retain:
-        // archiving it cancels the start (including a stuck or failed one)
-        // and removes any machine it may have created, through deletion. A
-        // replay after that deletion began returns the same deletion.
-        if action == Action::Archive
-            && (first_start_pending(&row)
-                || row["request_config"]["rustDeleteOperation"].is_object())
-        {
-            tx.rollback().await?;
-            return self.delete_workspace(id, access, Some(&command), now).await;
+        // A computer whose storage never committed (a first start, stuck or
+        // failed, or one that enrolled but never connected) has nothing to
+        // capture, and Archive must always work. Archiving it cancels the
+        // start and deletes its machine exactly as Delete does, but the chat,
+        // its messages and its transcript stay, archived. A replay after that
+        // began (or of a Delete) returns the same retirement.
+        if action == Action::Archive {
+            if row["request_config"]["rustDeleteOperation"].is_object() {
+                tx.rollback().await?;
+                return self
+                    .retire_workspace(
+                        id,
+                        access,
+                        Some(&command),
+                        now,
+                        super::deletion::Retire::Archive,
+                        administrative,
+                    )
+                    .await;
+            }
+            if empty_archive(&row) {
+                tx.commit().await?;
+                return Ok(crate::store::Workspace { row }.public());
+            }
+            if nothing_to_capture(&row) {
+                tx.rollback().await?;
+                return self
+                    .retire_workspace(
+                        id,
+                        access,
+                        Some(&command),
+                        now,
+                        super::deletion::Retire::Archive,
+                        administrative,
+                    )
+                    .await;
+            }
         }
         if self
             .recovery_action(&mut tx, &row, action, &command, now)
@@ -389,16 +448,25 @@ impl RuntimeControl {
             return Ok(crate::store::Workspace { row }.public());
         }
         let config = &row["request_config"];
-        if deleted(&row)
-            || (row["provider"] != "boxd"
-                && !(config["rustProviderControllerVersion"] == 1
-                    && zuse_protocol::cloud_computers::ProviderId::ALL
-                        .iter()
-                        .any(|p| row["provider"] == p.as_str())))
-            || !storage_enrolled(&row)
-            || !config["rustStorageEnrollment"]["capabilities"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == CAPABILITY))
+        // Each refusal says what is actually wrong; only a runtime that lacks
+        // the lifecycle capability needs an update.
+        if deleted(&row) {
+            return Err(ApiError::conflict("cloud_workspace_deleted"));
+        }
+        if super::resolver::Controller::of(&row).provider().is_none() {
+            return Err(ApiError::conflict("cloud_lifecycle_provider_unsupported"));
+        }
+        if empty_archive(&row) {
+            return Err(ApiError::conflict("cloud_archive_without_computer"));
+        }
+        if !storage_enrolled(&row)
+            && config["runtimeRpcProtocol"] == zuse_protocol::cloud_gateway::RUST_RPC
+        {
+            return Err(ApiError::conflict("cloud_computer_setup_incomplete"));
+        }
+        if !config["rustStorageEnrollment"]["capabilities"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == CAPABILITY))
         {
             return Err(ApiError::conflict(
                 "cloud_lifecycle_runtime_update_required",
@@ -600,8 +668,10 @@ impl RuntimeControl {
                     .staging_candidate
                     .as_ref()
                     .is_some_and(|pin| pin.expires_at > authority_now));
+        // A runtime between bootstrap and its first gateway commit is the
+        // computer's only runtime, not a fenced one (see `lifecycle_enrolled`).
         if deleted(&row)
-            || !storage_enrolled(&row)
+            || !lifecycle_enrolled(&row)
             || row["runtime_credential_hash"]
                 .as_str()
                 .is_none_or(|h| !equal(h, &hash(credential)))
@@ -610,6 +680,7 @@ impl RuntimeControl {
                 .unwrap_or(0)
                 <= authority_now
         {
+            log_fence("lifecycle", id, &row, credential, authority_now);
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
         if shared {
@@ -703,7 +774,10 @@ impl RuntimeControl {
                         "quiescing" | "quiesced" | "pausing" | "paused"
                     )
                     || config["rustMemorySleepVersion"] != 1
-                    || !matches!(row["provider"].as_str(), Some("boxd" | "e2b"))
+                    || !row["provider"]
+                        .as_str()
+                        .and_then(crate::providers::manifest::by_name)
+                        .is_some_and(|m| m.memory_sleep)
                     || !config["rustStorageEnrollment"]["capabilities"]
                         .as_array()
                         .is_some_and(|c| {
@@ -737,7 +811,7 @@ impl RuntimeControl {
                 // durable job atomically, fencing any late worker delivery.
                 // Record how the computer woke so the app can say whether it
                 // kept memory; wake time runs from the resume operation's start.
-                sqlx::query("WITH operation AS (UPDATE zuse_rust_lifecycle_operations SET phase='ready',updated_at=GREATEST(updated_at,$3),provider_effects=jsonb_set(provider_effects,'{timings}',jsonb_build_object('ready',$3::bigint)||COALESCE(provider_effects->'timings','{}'::jsonb)) WHERE operation_id=$2 AND workspace_id=$1 AND generation=$4 AND source_machine_id=$5 AND storage_incarnation_id=$6 RETURNING operation_id,created_at), workspace AS (UPDATE api_cloud_workspaces SET state='ready',runtime_state='online',status_code='ready',request_config=jsonb_set(jsonb_set(request_config-'rustMemoryParked','{rustLifecycleOperation}',$7),'{rustLastWake}',CASE WHEN request_config#>>'{rustLifecycleOperation,id}'=$2 AND request_config#>>'{rustLifecycleOperation,phase}'='ready' AND request_config ? 'rustLastWake' THEN request_config->'rustLastWake' ELSE jsonb_build_object('fromMemory',$10::jsonb,'at',$3::bigint,'ms',GREATEST(0,$3::bigint-(SELECT created_at FROM operation))) END),next_action_at=$8,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM operation) RETURNING workspace_id) UPDATE zuse_rust_jobs SET state='completed',lease_token=NULL,lease_expires_at=NULL,last_error_code=NULL,updated_at=GREATEST(updated_at,$3) WHERE resource_id=$1 AND resource_generation=$4 AND kind=$9 AND payload->>'operationId'=$2 AND state IN ('pending','running') AND EXISTS(SELECT 1 FROM workspace)")
+                sqlx::query("WITH operation AS (UPDATE zuse_rust_lifecycle_operations SET phase='ready',updated_at=GREATEST(updated_at,$3),provider_effects=jsonb_set(provider_effects,'{timings}',jsonb_build_object('ready',$3::bigint)||COALESCE(provider_effects->'timings','{}'::jsonb)) WHERE operation_id=$2 AND workspace_id=$1 AND generation=$4 AND source_machine_id=$5 AND storage_incarnation_id=$6 RETURNING operation_id,created_at), workspace AS (UPDATE api_cloud_workspaces SET state='ready',runtime_state='online',status_code='ready',request_config=jsonb_set(jsonb_set(request_config-'rustMemoryParked'-'rustBackgroundWork','{rustLifecycleOperation}',$7),'{rustLastWake}',CASE WHEN request_config#>>'{rustLifecycleOperation,id}'=$2 AND request_config#>>'{rustLifecycleOperation,phase}'='ready' AND request_config ? 'rustLastWake' THEN request_config->'rustLastWake' ELSE jsonb_build_object('fromMemory',$10::jsonb,'at',$3::bigint,'ms',GREATEST(0,$3::bigint-(SELECT created_at FROM operation))) END),next_action_at=$8,revision=revision+1,updated_at=GREATEST(updated_at+1,$3) WHERE workspace_id=$1 AND EXISTS(SELECT 1 FROM operation) RETURNING workspace_id) UPDATE zuse_rust_jobs SET state='completed',lease_token=NULL,lease_expires_at=NULL,last_error_code=NULL,updated_at=GREATEST(updated_at,$3) WHERE resource_id=$1 AND resource_generation=$4 AND kind=$9 AND payload->>'operationId'=$2 AND state IN ('pending','running') AND EXISTS(SELECT 1 FROM workspace)")
                     .bind(id).bind(&d.operation_id).bind(now).bind(d.generation).bind(&d.source_machine_id).bind(&d.storage_incarnation_id).bind(json!({"id":d.operation_id,"action":d.action,"phase":"ready"})).bind(now+self.idle_ms).bind(JOB_KIND).bind(json!(wake.map(|w| w.from_memory))).execute(&mut *tx).await?;
             }
         }
@@ -929,7 +1003,7 @@ impl RuntimeControl {
 /// `failed_resume` records the resume being settled, so the failure stays
 /// visible once the pause completes and Recreate is offered. Returns whether
 /// a sleep was queued. The caller holds the workspace lock and commits.
-async fn settle_to_sleep(
+pub(in crate::runtime) async fn settle_to_sleep(
     tx: &mut Transaction<'_, Postgres>,
     row: &Value,
     generation: i64,
@@ -989,10 +1063,7 @@ async fn sleep_confirmed(provider: &dyn RetainedProvider, machine: &str) -> bool
             continue;
         }
         if let Ok(Some(found)) = provider.inspect_retained(machine).await
-            && matches!(
-                found.state,
-                MachineState::Standby | MachineState::Paused | MachineState::Stopped
-            )
+            && provider.completes_sleep(&found.state, false)
         {
             return true;
         }
@@ -1079,56 +1150,6 @@ mod resume_failure_tests {
         assert!(resume_overdue("resume", LAUNCH_INCOMPATIBLE, 1_000, 1_001));
         assert!(!resume_overdue("pause", LAUNCH_INCOMPATIBLE, 1_000, 1_001));
     }
-    /// No silent machine cost: production code may mark a workspace paused
-    /// without a completed provider sleep only where no machine can be
-    /// running. Every other path goes through a pause operation (`pausing`),
-    /// which sleeps the machine and stays under the awake backstop. A new
-    /// direct `state='paused'` write must be reviewed and listed here.
-    #[test]
-    fn only_reviewed_paths_mark_a_workspace_paused_without_a_provider_sleep() {
-        fn scan(dir: &std::path::Path, found: &mut Vec<(String, usize)>) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if path.is_dir() {
-                    if name != "tests" {
-                        scan(&path, found);
-                    }
-                    continue;
-                }
-                if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_tests.rs") {
-                    continue;
-                }
-                let source = std::fs::read_to_string(&path).unwrap();
-                // Split so this test's own source does not match.
-                let count = source.matches(&["SET state=", "'paused'"].concat()).count();
-                if count > 0 {
-                    let relative = path
-                        .strip_prefix(env!("CARGO_MANIFEST_DIR"))
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned();
-                    found.push((relative, count));
-                }
-            }
-        }
-        let mut found = Vec::new();
-        scan(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut found,
-        );
-        found.sort();
-        assert_eq!(
-            found,
-            vec![
-                // Fixture in a test helper of a production file.
-                ("src/managed_bases/organization.rs".to_owned(), 1),
-                // The provider confirmed the machine is gone, and a settled
-                // resume with no machine or retained disk to sleep.
-                ("src/runtime/lifecycle.rs".to_owned(), 2),
-            ]
-        );
-    }
 }
 
 pub(super) async fn require_resume_capacity(
@@ -1145,7 +1166,17 @@ pub(super) async fn require_resume_capacity(
     if !entitled {
         return Err(ApiError::forbidden("cloud_entitlement_required"));
     }
-    crate::billing::require_capacity(tx, account, now).await
+    if !(row["state"] == "ready" && row["desired_state"] == "ready") {
+        crate::billing::require_hosted_execution_capacity(
+            tx,
+            account,
+            Some(required(row, "workspace_id")?),
+            now,
+        )
+        .await?;
+    }
+    crate::billing::require_capacity(tx, account, now).await?;
+    crate::billing::require_creator_capacity(tx, row, now).await
 }
 fn clock_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()

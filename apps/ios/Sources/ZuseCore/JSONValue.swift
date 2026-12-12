@@ -24,6 +24,33 @@ public enum JSONValue: Codable, Sendable, Equatable {
       self = .object(try c.decode([String: JSONValue].self))
     }
   }
+  /// Reads JSON bytes. Much faster than `JSONDecoder` for this type, which tries one Swift type
+  /// after another for every value; replies and chat lists go through here.
+  public init(json data: Data) throws {
+    #if canImport(Darwin)
+      self.init(
+        foundation: try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed))
+    #else
+      self = try JSONDecoder().decode(JSONValue.self, from: data)
+    #endif
+  }
+  #if canImport(Darwin)
+    private init(foundation value: Any) {
+      switch value {
+      case var text as String:
+        text.makeContiguousUTF8()
+        self = .string(text)
+      case let number as NSNumber:
+        self =
+          CFGetTypeID(number) == CFBooleanGetTypeID()
+          ? .bool(number.boolValue) : .number(number.doubleValue)
+      case let fields as [String: Any]:
+        self = .object(fields.mapValues(JSONValue.init(foundation:)))
+      case let items as [Any]: self = .array(items.map(JSONValue.init(foundation:)))
+      default: self = .null
+      }
+    }
+  #endif
   public func encode(to encoder: Encoder) throws {
     var c = encoder.singleValueContainer()
     switch self {

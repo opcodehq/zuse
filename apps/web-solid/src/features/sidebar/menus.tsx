@@ -20,7 +20,7 @@ import { copyText, now } from "./util";
 export type Entry =
   | { kind: "item"; label: string; icon?: string; danger?: boolean; disabled?: boolean; checked?: boolean; keepOpen?: boolean; onSelect: () => void }
   | { kind: "sub"; label: string; icon?: string; entries: () => Entry[] }
-  | { kind: "custom"; label: string; icon?: string; meta?: string; content: () => JSX.Element }
+  | { kind: "custom"; label: string; icon?: string; meta?: string; visible?: boolean; content: () => JSX.Element }
   | { kind: "separator" }
   | { kind: "heading"; label: string };
 
@@ -82,7 +82,7 @@ export function MenuEntries(props: { entries: Entry[] }) {
               </DropdownMenu.Sub>
             )}
           </Match>
-          <Match when={entry.kind === "custom" && entry}>
+          <Match when={entry.kind === "custom" && entry.visible !== false && entry}>
             {(custom) => (
               <DropdownMenu.Sub overlap gutter={4}>
                 <DropdownMenu.SubTrigger class="menu-item">
@@ -243,7 +243,7 @@ export function sectionEntries(sectionId: string): Entry[] {
 
 export function viewEntries(): Entry[] {
   // Getters keep rows mounted while toggles that leave the menu open change.
-  const toggle = (label: string, icon: string, key: "showBranch" | "showHarness" | "showProjectIcon" | "showLocation" | "showProjectFilter"): Entry => ({
+  const toggle = (label: string, icon: string, key: "showWorking" | "showBranch" | "showHarness" | "showProjectIcon" | "showLocation" | "showProjectFilter"): Entry => ({
     kind: "item",
     label,
     icon,
@@ -259,7 +259,7 @@ export function viewEntries(): Entry[] {
     { kind: "item", label: "Standard", icon: "folder-tree", get checked() { return sidebarLayout() === "standard"; }, onSelect: () => setSidebarLayout("standard") },
     { kind: "item", label: "Activity", icon: "checklist", get checked() { return sidebarLayout() === "activity"; }, onSelect: () => setSidebarLayout("activity") },
   ];
-  if (sidebarLayout() === "activity") return layout;
+  if (sidebarLayout() === "activity") return [...layout, { kind: "separator" }, toggle("Working section", "terminal", "showWorking")];
   return [...layout,
     { kind: "separator" },
     { kind: "heading", label: "View" },

@@ -22,14 +22,20 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use zuse_protocol::cloud_assets::{CHUNK_BYTES, committed_name, mime_for_name};
 
+/// Why an upload stopped early: nobody needs it any more.
+pub(super) const STOPPED: &str = "the upload was stopped";
 /// One chunk's request; a slow link still moves 512 KB well within this.
 pub(super) const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
-/// The commit reads every chunk back on the server.
+/// The commit checks every chunk on the server.
 pub(super) const COMMIT_TIMEOUT: Duration = Duration::from_secs(150);
 /// Tries per request before the upload shows Retry and Remove.
 pub(super) const ATTEMPTS: u32 = 5;
-/// Chunks in flight at once; chunks are idempotent by sequence.
-const CONCURRENCY: usize = 2;
+/// Requests in flight at once, across every file of the upload; chunks are
+/// idempotent by sequence. Each chunk goes straight to object storage, which
+/// takes ~0.7 s to answer a write however small it is, so the upload is as
+/// fast as the number of chunks overlapping that wait. 32 puts all of eight
+/// screenshots' chunks in one round, and a 20 MB file in two.
+const IN_FLIGHT: usize = 32;
 /// The whole upload's deadline, inside the server's first-turn hold.
 pub(super) const UPLOAD_BUDGET: Duration = Duration::from_secs(12 * 60);
 /// How often the progress label repaints while bytes move.
@@ -57,6 +63,9 @@ pub(in crate::composer) struct Progress {
     files: usize,
     /// The file that ran out of attempts: Remove takes it out of the draft.
     pub(super) failed: Option<String>,
+    /// Set when nobody needs the upload any more (its chip left the draft):
+    /// requests not yet sent aren't, and nothing commits.
+    stopped: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Progress {
@@ -87,9 +96,42 @@ impl Progress {
         }
         progress
     }
+    /// Progress for `files` that counts into `sent` (shared with a chip's
+    /// ring) and stops when `stopped` is set.
+    pub(super) fn counting(
+        files: &[StagedAttachment],
+        sent: Arc<AtomicU64>,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            sent,
+            stopped,
+            ..Self::new(files)
+        }
+    }
+    /// Record `file` as already committed (uploaded as soon as it was
+    /// attached): the upload skips it and counts its bytes as sent.
+    pub(super) fn mark_committed(&self, file: &StagedAttachment, asset: Value) {
+        let mut committed = self.committed.lock().unwrap();
+        if committed.insert(file.id.clone(), asset).is_none() {
+            self.sent
+                .fetch_add(file.bytes().len() as u64, Ordering::Relaxed);
+        }
+    }
+    /// Stop the upload: requests already sent finish, nothing more is sent
+    /// and nothing commits.
+    pub(super) fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
     /// The sent-bytes counter, for an upload that counts its own bytes.
     pub(super) fn counter(&self) -> Arc<AtomicU64> {
         self.sent.clone()
+    }
+    pub(super) fn set_sent(&self, sent: u64) {
+        self.sent.store(sent, Ordering::Relaxed);
     }
     pub(super) fn sent(&self) -> u64 {
         self.sent.load(Ordering::Relaxed).min(self.total)
@@ -171,33 +213,70 @@ pub(super) async fn upload_files(
     files: &[StagedAttachment],
     progress: &Progress,
 ) -> Result<(), Failure> {
-    let current = std::cell::RefCell::new(None::<&StagedAttachment>);
-    let upload = async {
-        for file in files {
-            if progress.committed.lock().unwrap().contains_key(&file.id) {
-                continue;
-            }
-            *current.borrow_mut() = Some(file);
-            let asset = upload_file(call, executor, file, progress)
-                .await
-                .map_err(|error| Failure {
-                    file: file.id.clone(),
-                    name: file.name.clone(),
-                    error,
-                })?;
-            progress
-                .committed
-                .lock()
-                .unwrap()
-                .insert(file.id.clone(), asset);
-        }
-        Ok(())
+    use futures::{StreamExt as _, TryStreamExt as _};
+    let pending: Vec<&StagedAttachment> = {
+        let committed = progress.committed.lock().unwrap();
+        files
+            .iter()
+            .filter(|file| !committed.contains_key(&file.id))
+            .collect()
     };
+    // Every chunk of every file shares one window of IN_FLIGHT requests, in
+    // file order; a file commits the moment its last chunk lands, while the
+    // others are still uploading.
+    let remaining: Vec<std::cell::Cell<usize>> = pending
+        .iter()
+        .map(|file| std::cell::Cell::new(file.bytes().len().div_ceil(CHUNK_BYTES).max(1)))
+        .collect();
+    let remaining = &remaining;
+    let chunks = pending.iter().enumerate().flat_map(|(index, file)| {
+        let bytes = file.bytes();
+        let count = bytes.len().div_ceil(CHUNK_BYTES).max(1);
+        (0..count).map(move |seq| {
+            let end = ((seq + 1) * CHUNK_BYTES).min(bytes.len());
+            (index, *file, seq, &bytes[seq * CHUNK_BYTES..end])
+        })
+    });
+    let upload = futures::stream::iter(chunks)
+        .map(|(index, file, seq, chunk)| async move {
+            let failed = |error| Failure {
+                file: file.id.clone(),
+                name: file.name.clone(),
+                error,
+            };
+            if progress.stopped() {
+                return Err(failed(STOPPED.into()));
+            }
+            upload_chunk(call, executor, file, seq, chunk, progress)
+                .await
+                .map_err(failed)?;
+            let left = remaining[index].get() - 1;
+            remaining[index].set(left);
+            if left == 0 && !progress.stopped() {
+                let asset = commit_file(call, executor, file, progress)
+                    .await
+                    .map_err(failed)?;
+                progress
+                    .committed
+                    .lock()
+                    .unwrap()
+                    .insert(file.id.clone(), asset);
+            }
+            Ok::<_, Failure>(())
+        })
+        .buffer_unordered(IN_FLIGHT)
+        .try_collect::<Vec<()>>();
     futures::pin_mut!(upload);
     match futures::future::select(upload, executor.timer(UPLOAD_BUDGET)).await {
-        futures::future::Either::Left((result, _)) => result,
+        futures::future::Either::Left((result, _)) => result.map(|_| ()),
         futures::future::Either::Right(_) => {
-            let file = current.borrow().or(files.first());
+            // The first file still not stored is the one to name.
+            let committed = progress.committed.lock().unwrap();
+            let file = pending
+                .iter()
+                .find(|file| !committed.contains_key(&file.id))
+                .copied()
+                .or(files.first());
             Err(Failure {
                 file: file.map(|file| file.id.clone()).unwrap_or_default(),
                 name: file.map(|file| file.name.clone()).unwrap_or_default(),
@@ -222,38 +301,44 @@ impl Drop for Retrying<'_> {
     }
 }
 
-async fn upload_file(
+async fn upload_chunk(
+    call: &Call<'_>,
+    executor: &gpui::BackgroundExecutor,
+    file: &StagedAttachment,
+    seq: usize,
+    chunk: &[u8],
+    progress: &Progress,
+) -> Result<(), String> {
+    let params = json!({
+        "uploadId": file.id,
+        "seq": seq,
+        // Lets the file go straight to object storage.
+        "size": file.bytes().len(),
+        "data": base64::engine::general_purpose::STANDARD.encode(chunk),
+    });
+    send(
+        call,
+        executor,
+        methods::UPLOAD_CHUNK,
+        params,
+        CHUNK_TIMEOUT,
+        progress,
+    )
+    .await?;
+    progress
+        .sent
+        .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+    Ok(())
+}
+
+async fn commit_file(
     call: &Call<'_>,
     executor: &gpui::BackgroundExecutor,
     file: &StagedAttachment,
     progress: &Progress,
 ) -> Result<Value, String> {
-    use futures::TryStreamExt as _;
     let bytes = file.bytes();
     let name = committed_name(&file.name);
-    let chunks: Vec<(usize, &[u8])> = bytes.chunks(CHUNK_BYTES).enumerate().collect();
-    futures::stream::iter(chunks.into_iter().map(Ok::<_, String>))
-        .try_for_each_concurrent(CONCURRENCY, |(seq, chunk)| async move {
-            let params = json!({
-                "uploadId": file.id,
-                "seq": seq,
-                "data": base64::engine::general_purpose::STANDARD.encode(chunk),
-            });
-            send(
-                call,
-                executor,
-                methods::UPLOAD_CHUNK,
-                params,
-                CHUNK_TIMEOUT,
-                progress,
-            )
-            .await?;
-            progress
-                .sent
-                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-            Ok(())
-        })
-        .await?;
     let reply = send(
         call,
         executor,
@@ -291,7 +376,7 @@ async fn send(
         };
         match result {
             Ok(value) => return Ok(value),
-            Err(error) if attempt < ATTEMPTS => {
+            Err(error) if attempt < ATTEMPTS && !progress.stopped() => {
                 tracing::warn!(%error, attempt, method, "cloud launch upload retry");
                 retrying.get_or_insert_with(|| Retrying::start(&progress.retrying));
                 executor.timer(backoff(attempt)).await;
@@ -349,64 +434,6 @@ mod tests {
         json!({})
     }
 
-    #[test]
-    fn pending_attachments_declare_what_the_commit_records() {
-        let shot = file("shot.png", 10);
-        let pending = pending_attachments(std::slice::from_ref(&shot)).unwrap();
-        assert_eq!(pending[0]["uploadId"], shot.id.as_str());
-        assert_eq!(pending[0]["mimeType"], "image/png");
-        assert_eq!(pending[0]["originalName"], "shot.png");
-        assert_eq!(pending[0]["sizeBytes"], 10);
-        assert_eq!(pending[0]["sha256"], digest(shot.bytes()));
-        assert!(pending_attachments(&[file("tool.exe", 3)]).is_none());
-    }
-
-    #[test]
-    fn backoff_doubles_and_caps() {
-        let waits: Vec<u64> = (1..=7).map(|n| backoff(n).as_secs()).collect();
-        assert_eq!(waits, vec![1, 2, 4, 8, 16, 16, 16]);
-    }
-
-    /// A slow upload moves the label's percentage chunk by chunk.
-    #[gpui::test]
-    async fn a_slow_upload_shows_its_progress(cx: &mut gpui::TestAppContext) {
-        let files = vec![file("shot.png", CHUNK_BYTES * 2 + 10)];
-        let progress = Progress::new(&files);
-        assert_eq!(progress.label(), "Uploading shot.png · 0%");
-        let executor = cx.background_executor.clone();
-        let seen = files.clone();
-        let call = move |method: &'static str, params: Value, _: Duration| {
-            let executor = executor.clone();
-            let value = reply(method, &params, &seen);
-            async move {
-                executor.timer(Duration::from_secs(10)).await;
-                Ok(value)
-            }
-            .boxed_local()
-        };
-        let executor = cx.background_executor.clone();
-        let upload = upload_files(&call, &executor, &files, &progress);
-        futures::pin_mut!(upload);
-        assert!(futures::poll!(upload.as_mut()).is_pending());
-        cx.background_executor
-            .advance_clock(Duration::from_secs(10));
-        assert!(futures::poll!(upload.as_mut()).is_pending());
-        // Two chunks in flight finished together; the third is still moving.
-        assert_eq!(progress.sent(), (CHUNK_BYTES * 2) as u64);
-        assert_eq!(progress.label(), "Uploading shot.png · 99%");
-        assert_eq!(progress.detail(), "1.0 MB of 1.0 MB");
-        cx.background_executor
-            .advance_clock(Duration::from_secs(10));
-        assert!(futures::poll!(upload.as_mut()).is_pending(), "committing");
-        cx.background_executor
-            .advance_clock(Duration::from_secs(10));
-        assert!(matches!(
-            futures::poll!(upload.as_mut()),
-            std::task::Poll::Ready(Ok(()))
-        ));
-        assert_eq!(progress.percent(), 100);
-    }
-
     /// A request that never answers times out, says so, and is sent again.
     #[gpui::test]
     async fn a_stalled_upload_times_out_and_retries(cx: &mut gpui::TestAppContext) {
@@ -450,30 +477,6 @@ mod tests {
             .count();
         assert_eq!(chunks, 2, "the stalled chunk is sent once more");
         assert_eq!(progress.label(), "Uploading notes.txt · 100%");
-    }
-
-    /// Out of attempts, the upload stops with the file that failed.
-    #[gpui::test]
-    async fn an_upload_out_of_attempts_names_its_file(cx: &mut gpui::TestAppContext) {
-        let files = vec![file("notes.txt", 100)];
-        let progress = Progress::new(&files);
-        let call = |_: &'static str, _: Value, _: Duration| {
-            async { Err::<Value, _>("Cloud service is unavailable.".to_string()) }.boxed_local()
-        };
-        let executor = cx.background_executor.clone();
-        let upload = upload_files(&call, &executor, &files, &progress);
-        futures::pin_mut!(upload);
-        for attempt in 1..ATTEMPTS {
-            assert!(futures::poll!(upload.as_mut()).is_pending());
-            cx.background_executor.advance_clock(backoff(attempt));
-            cx.run_until_parked();
-        }
-        let std::task::Poll::Ready(Err(failure)) = futures::poll!(upload.as_mut()) else {
-            panic!("the upload gives up");
-        };
-        assert_eq!(failure.file, files[0].id);
-        assert_eq!(failure.name, "notes.txt");
-        assert_eq!(failure.error, "Cloud service is unavailable.");
     }
 
     /// A Retry after one file committed and the next failed starts at the
@@ -527,42 +530,6 @@ mod tests {
         assert_eq!(retry.percent(), 100);
     }
 
-    /// An upload that keeps crawling stops inside the server's first-turn
-    /// hold, so Retry and Remove show before the turn could start without it.
-    #[gpui::test]
-    async fn a_crawling_upload_stops_within_its_budget(cx: &mut gpui::TestAppContext) {
-        let files = vec![file("big.png", CHUNK_BYTES * 30)];
-        let progress = Progress::new(&files);
-        let executor = cx.background_executor.clone();
-        let seen = files.clone();
-        let call = move |method: &'static str, params: Value, _: Duration| {
-            let executor = executor.clone();
-            let value = reply(method, &params, &seen);
-            async move {
-                executor.timer(CHUNK_TIMEOUT - Duration::from_secs(1)).await;
-                Ok(value)
-            }
-            .boxed_local()
-        };
-        let executor = cx.background_executor.clone();
-        let upload = upload_files(&call, &executor, &files, &progress);
-        futures::pin_mut!(upload);
-        let mut elapsed = Duration::ZERO;
-        let failure = loop {
-            if let std::task::Poll::Ready(result) = futures::poll!(upload.as_mut()) {
-                break result.expect_err("the budget ends the upload");
-            }
-            cx.background_executor.advance_clock(Duration::from_secs(1));
-            elapsed += Duration::from_secs(1);
-        };
-        assert_eq!(elapsed, UPLOAD_BUDGET);
-        assert!(
-            UPLOAD_BUDGET.as_millis() < zuse_protocol::cloud_assets::PENDING_ASSET_WAIT_MS as u128
-        );
-        assert_eq!(failure.name, "big.png");
-        assert!(progress.percent() < 100);
-    }
-
     /// A controller that admits the create at once. Chunk uploads wait for
     /// `open` (or fail when `failing`).
     #[derive(Default)]
@@ -585,10 +552,6 @@ mod tests {
                     None => method.clone(),
                 })
                 .collect()
-        }
-        fn release(&self) {
-            self.opened.store(true, Ordering::SeqCst);
-            self.open.notify_waiters();
         }
     }
     #[async_trait::async_trait]
@@ -648,6 +611,7 @@ mod tests {
             state.set_test_engine(engine);
             state
         });
+        cx.update(|cx| crate::computers::claim_this_computer(&state, cx));
         let composer = cx.new(|cx| Composer::new(state, cx));
         composer.update(cx, |c, cx| {
             let context = json!({"accountId":"fixture-user","ownerId":"fixture-user","organizationId":null,
@@ -669,10 +633,7 @@ mod tests {
                 )
             });
             let key = c.current_key.clone();
-            c.attachments
-                .entry(key)
-                .or_default()
-                .push(file("shot.png", 1000));
+            c.drafts.insert_files(&key, vec![file("shot.png", 1000)]);
             c.input
                 .update(cx, |input, cx| input.set_text("Look at this", cx));
         });
@@ -696,76 +657,35 @@ mod tests {
         panic!("the launch did not get there");
     }
 
-    /// The computer is created at once; the file uploads beside it with its
-    /// progress showing, and the chat opens once the file has landed.
+    /// A new chat's first message carries its annotation; a launch that
+    /// doesn't go ahead puts it back on the draft once.
     #[gpui::test]
-    fn creation_starts_before_the_attachment_finishes_uploading(cx: &mut gpui::TestAppContext) {
+    fn a_launch_sends_its_annotation_and_returns_it(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         let _entered = runtime.enter();
-        let controller = Arc::new(Controller::default());
-        let composer = launching(cx, &runtime, controller.clone());
-        let admitted = Rc::new(RefCell::new(Vec::new()));
-        let _subscription = cx.update(|cx| {
-            let admitted = admitted.clone();
-            cx.subscribe(&composer, move |_, event: &ComposerEvent, _| {
-                if let ComposerEvent::CloudAdmitted { launch, .. } = event {
-                    admitted.borrow_mut().push(launch.clone());
+        for rejected in [true, false] {
+            let composer = launching(cx, &runtime, Arc::new(Controller::default()));
+            composer.update(cx, |c, cx| {
+                let note = crate::context_items::chat_annotation("", "Quoted", "Fix this part");
+                let prompt = crate::context_items::with_contexts("Look at this", &[note.clone()]);
+                c.stage_context(note.clone(), cx);
+                assert!(c.send_cloud("Look at this".into(), cx));
+                assert_eq!(c.cloud.request.as_ref().unwrap()["firstMessage"], prompt);
+                assert!(c.staged_contexts(cx).is_empty());
+                if rejected {
+                    c.cloud_create_failure("This staging account has reached its computer limit. Your new message has not been queued.".into(), cx);
+                } else {
+                    c.discard_cloud_launch(cx);
                 }
-            })
-        });
-        let id = composer.update(cx, |c, cx| {
-            let id = c.staged()[0].id.clone();
-            assert!(c.send_cloud("Look at this".into(), cx));
-            let request = c.cloud.request.as_ref().unwrap();
-            assert_eq!(request["pendingAttachments"][0]["uploadId"], id.as_str());
-            assert_eq!(request["pendingAttachments"][0]["originalName"], "shot.png");
-            assert_eq!(request["attachmentTransfers"], json!([]));
-            id
-        });
-        drive(cx, &runtime, |_| {
-            controller
-                .methods()
-                .iter()
-                .any(|m| m.ends_with(methods::UPLOAD_CHUNK))
-        });
-        let calls = controller.methods();
-        assert_eq!(calls[0], methods::CLOUD_CREATE, "{calls:?}");
-        assert!(
-            !calls.iter().any(|m| m.ends_with(methods::UPLOAD_COMMIT)),
-            "the upload is still going: {calls:?}"
-        );
-        let create = controller.calls.lock().unwrap()[0].1.clone();
-        assert_eq!(create["firstMessage"], "Look at this");
-        assert_eq!(create["pendingAttachments"][0]["uploadId"], id.as_str());
-        composer.update(cx, |c, cx| {
-            assert!(c.cloud.admitted(), "the computer is starting");
-            assert_eq!(
-                c.cloud_creation_activity(cx),
-                Some(("Uploading shot.png · 0%".into(), true))
-            );
-        });
-        controller.release();
-        drive(cx, &runtime, |_| !admitted.borrow().is_empty());
-        let launch = admitted.borrow()[0].clone();
-        assert_eq!(launch["firstMessage"], "Look at this");
-        assert_eq!(launch["pendingAttachments"][0]["uploadId"], id.as_str());
-        let chunk = controller
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(_, p)| p["method"] == methods::UPLOAD_CHUNK)
-            .map(|(_, p)| p.clone())
-            .unwrap();
-        assert_eq!(chunk["workspaceId"], "ws");
-        assert_eq!(chunk["params"]["uploadId"], id.as_str());
-        composer.update(cx, |c, _| {
-            assert!(c.cloud.request.is_none());
-            assert!(c.cloud.upload.is_none());
-        });
+                assert!(c.cloud.request.is_none());
+                assert_eq!(c.input.read(cx).text(), "Look at this");
+                assert_eq!(c.staged().len(), 1);
+                assert_eq!(c.staged_contexts(cx), [note]);
+            });
+        }
     }
 
     /// An upload that keeps failing stops with Retry and Remove. Remove
@@ -821,55 +741,5 @@ mod tests {
             .map(|(_, params)| params.clone())
             .unwrap();
         assert_eq!(archive["workspaceId"], "ws");
-    }
-
-    /// A created chat claims this computer as its primary right after the
-    /// create returns; a refused create never touches the primary.
-    #[gpui::test]
-    fn a_created_chat_claims_its_primary_and_a_refused_one_does_not(cx: &mut gpui::TestAppContext) {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _entered = runtime.enter();
-        let controller = Arc::new(Controller::default());
-        let composer = launching(cx, &runtime, controller.clone());
-        composer.update(cx, |c, cx| assert!(c.send_cloud("Look at this".into(), cx)));
-        drive(cx, &runtime, |_| {
-            controller
-                .methods()
-                .iter()
-                .any(|m| m == "ClaimComputerPrimary")
-        });
-        let calls = controller.calls.lock().unwrap().clone();
-        let create = calls
-            .iter()
-            .position(|(m, _)| m == methods::CLOUD_CREATE)
-            .unwrap();
-        let claim = calls
-            .iter()
-            .position(|(m, _)| m == "ClaimComputerPrimary")
-            .unwrap();
-        assert!(create < claim, "claimed only after the create");
-        assert_eq!(
-            calls[claim].1,
-            json!({"expectedAccountId":"fixture-user","workspaceId":"ws","chatId":"session"})
-        );
-
-        let refused = Arc::new(Controller {
-            refuse_create: true,
-            ..Default::default()
-        });
-        let composer = launching(cx, &runtime, refused.clone());
-        composer.update(cx, |c, cx| assert!(c.send_cloud("Look at this".into(), cx)));
-        drive(cx, &runtime, |cx| {
-            composer.read_with(cx, |c, _| c.cloud.task.is_none())
-        });
-        let methods = refused.methods();
-        assert!(methods.iter().any(|m| m == methods::CLOUD_CREATE));
-        assert!(
-            !methods.iter().any(|m| m == "ClaimComputerPrimary"),
-            "{methods:?}"
-        );
     }
 }

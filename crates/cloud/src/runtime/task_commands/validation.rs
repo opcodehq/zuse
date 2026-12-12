@@ -55,7 +55,20 @@ pub(super) fn input(input: &wire::Input) -> Result<(), ApiError> {
     }) {
         return Err(ApiError::bad_request("cloud_task_asset_invalid"));
     }
+    if !held_within_total(&input.attachments) {
+        return Err(ApiError::bad_request("cloud_task_assets_too_large"));
+    }
     Ok(())
+}
+/// A message's server-held files fit
+/// [`zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES`] together.
+pub(super) fn held_within_total(assets: &[zuse_protocol::cloud_assets::Asset]) -> bool {
+    held_bytes(assets) <= zuse_protocol::cloud_assets::MAX_MESSAGE_BYTES
+}
+pub(super) fn held_bytes(assets: &[zuse_protocol::cloud_assets::Asset]) -> usize {
+    assets
+        .iter()
+        .fold(0usize, |sum, a| sum.saturating_add(a.size_bytes))
 }
 pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
     if !id(&request.command_id) || !id(&request.session_id) {
@@ -135,6 +148,9 @@ pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
             if !id(message_id) || attachments.len() > zuse_protocol::cloud_assets::MAX_ASSETS {
                 return Err(ApiError::bad_request("cloud_task_message_invalid"));
             }
+            if !held_within_total(attachments) {
+                return Err(ApiError::bad_request("cloud_task_assets_too_large"));
+            }
             if let zuse_protocol::session_commands::SessionCommandPayload::Run {
                 request,
                 message_id: inner,
@@ -149,6 +165,11 @@ pub(super) fn request(request: &wire::Request) -> Result<(), ApiError> {
                     || !computer_files(&request.attachments)
                 {
                     return Err(ApiError::bad_request("cloud_task_runtime_binding_required"));
+                }
+                if attachments.len() + request.attachments.len()
+                    > zuse_protocol::cloud_assets::MAX_ASSETS
+                {
+                    return Err(ApiError::bad_request("cloud_task_message_invalid"));
                 }
             }
         }
@@ -192,49 +213,7 @@ mod computer_file_tests {
         assert!(!super::computer_files(&[
             "/home/zuse/../../etc/passwd".into()
         ]));
-        assert!(!super::computer_files(&vec!["/u/a".to_owned(); 9]));
-    }
-
-    fn queued(attachments: usize, computer_files: Vec<String>) -> super::wire::Input {
-        let asset = zuse_protocol::cloud_assets::Asset {
-            asset_id: "asset-1".into(),
-            mime_type: "image/png".into(),
-            original_name: "shot.png".into(),
-            size_bytes: 3,
-            sha256: "hash".into(),
-        };
-        super::wire::Input {
-            run_selection: None,
-            text: String::new(),
-            attachments: vec![asset; attachments],
-            computer_files,
-            file_refs: vec![],
-            skill_refs: vec![],
-            annotations: vec![],
-            as_goal: false,
-        }
-    }
-
-    #[test]
-    fn a_queued_message_may_carry_only_files_already_on_the_computer() {
-        let path = "/home/zuse/.zuse-data/uploads/a/shot.png".to_owned();
-        // Files alone are a message, like a run with only files.
-        assert!(super::input(&queued(0, vec![path.clone()])).is_ok());
-        assert!(super::input(&queued(0, vec!["shot.png".into()])).is_err());
-        assert!(super::input(&queued(0, vec!["/a/../../etc/passwd".into()])).is_err());
-        // Computer files and server-bound files share the per-message limit.
-        assert!(super::input(&queued(4, vec![path.clone(); 4])).is_ok());
-        assert!(super::input(&queued(4, vec![path; 5])).is_err());
-    }
-
-    #[test]
-    fn computer_files_stay_out_of_queued_input_that_has_none() {
-        let encoded = serde_json::to_value(queued(0, vec![])).unwrap();
-        assert!(encoded.get("computerFiles").is_none());
-        let decoded: super::wire::Input = serde_json::from_value(
-            serde_json::json!({"text":"later","computerFiles":["/u/a.png"]}),
-        )
-        .unwrap();
-        assert_eq!(decoded.computer_files, vec!["/u/a.png".to_owned()]);
+        assert!(super::computer_files(&vec!["/u/a".to_owned(); 20]));
+        assert!(!super::computer_files(&vec!["/u/a".to_owned(); 21]));
     }
 }

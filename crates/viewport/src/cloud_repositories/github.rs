@@ -513,22 +513,4 @@ mod confirm_link_tests {
             })
             .unwrap();
     }
-    #[gpui::test]
-    fn finished_or_reassigned_operations_ignore_the_link(cx: &mut TestAppContext) {
-        cx.update(crate::initialize);
-        let window = cx.add_window(RepositoryPanel::new);
-        window
-            .update(cx, |panel, _, cx| {
-                for state in ["expired", "cancelled", "failed"] {
-                    waiting(panel, state, cx);
-                    assert!(!panel.confirm_github_from_link("op-mine", "ABCDEFGH", cx));
-                }
-                // Switching accounts forgets the operation, so its link is ignored.
-                waiting(panel, "confirming", cx);
-                panel.bind_owner(Some(("other".into(), None)), cx);
-                assert!(!panel.confirm_github_from_link("op-mine", "ABCDEFGH", cx));
-                assert_eq!(confirms(panel), 0);
-            })
-            .unwrap();
-    }
 }

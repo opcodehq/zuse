@@ -14,7 +14,6 @@ import ZuseCore
   /// Offline sample data (`--panes-preview` without a computer).
   let preview: Bool
   let push: (ZapperRoute) -> Void
-  let openChat: (SessionRow) -> Void
   let closeZapper: () -> Void
 
   var chatID: String { session.id }
@@ -24,7 +23,13 @@ import ZuseCore
   func open(_ kind: ChatPaneKind, target: String? = nil, title: String) {
     withAnimation(.snappy(duration: 0.35)) {
       store.open(chatID, kind, target: target, title: title)
-      store.setOverview(chatID, false)
+    }
+    guard store.isOverview(chatID) else { return }
+    // The card takes its place before it zooms in: scrolling to a page while every page changes
+    // size stops between two of them.
+    Task {
+      try? await Task.sleep(for: .milliseconds(400))
+      withAnimation(.spring(duration: 0.42, bounce: 0.12)) { store.setOverview(chatID, false) }
     }
   }
 
@@ -32,17 +37,29 @@ import ZuseCore
     withAnimation(.snappy(duration: 0.3)) { store.close(chatID, pane) }
   }
 
-  /// Starts a new thread off this chat and opens it, the way desktop's "+ New tab" does.
-  func newThread() {
-    guard !preview else { return }
+  /// Whether this chat can have more sessions. A Zapper's conversation is its only one.
+  var addsSessions: Bool {
+    preview ? zapper == nil : connected && !workspace.zappers.keepsChat(chatID)
+  }
+
+  /// Adds a session to this chat and brings its pane to the front.
+  func newSession() {
+    guard addsSessions, store.addingSession.insert(chatID).inserted else { return }
     Task {
+      defer { store.addingSession.remove(chatID) }
       do {
-        let session = try await workspace.createSideThread(parent: chatID)
-        openChat(session)
+        let added = try await workspace.createSession(in: session)
+        open(.session, target: added.id, title: added.title)
       } catch {
         workspace.error = error.localizedDescription
       }
     }
+  }
+
+  /// Sessions without a pane.
+  var closedSessions: [SessionRow] {
+    let deck = store.deck(chatID)
+    return workspace.addedSessions(to: session).filter { deck.pane(session: $0.id) == nil }
   }
 }
 
@@ -81,6 +98,7 @@ struct ChatPaneSources: Equatable {
 extension ChatPaneKind {
   var defaultTitle: String {
     switch self {
+    case .session: return "Session"
     case .threads: return "Threads"
     case .pullRequests: return "Pull requests"
     case .issues: return "Issues"
@@ -98,6 +116,7 @@ extension ChatPaneKind {
 
   var symbol: String {
     switch self {
+    case .session: return "bubble.left"
     case .threads: return "bubble.left.and.bubble.right"
     case .pullRequests, .pullRequest: return AppIcon.pullRequest
     case .issues: return "circle.dashed"
@@ -173,6 +192,23 @@ struct PaneSelectionView: View {
 
   private var rows: some View {
     VStack(spacing: 10) {
+      if context.addsSessions {
+        let adding = context.store.addingSession.contains(context.chatID)
+        PaneTile(symbol: "plus", title: "New session", accent: true, busy: adding) {
+          context.newSession()
+        }
+        .disabled(adding)
+        .accessibilityIdentifier("pane-new-session")
+      }
+      ForEach(context.closedSessions, id: \.id) { session in
+        PaneTile(
+          symbol: ChatPaneKind.session.symbol,
+          title: session.title.isEmpty ? "New chat" : session.title
+        ) {
+          context.open(.session, target: session.id, title: session.title)
+        }
+        .accessibilityIdentifier("pane-session-\(session.id)")
+      }
       ForEach(tiles) { tile in
         Button {
           open(tile)
@@ -181,11 +217,6 @@ struct PaneSelectionView: View {
         }
         .buttonStyle(PaneTileButtonStyle())
         .accessibilityIdentifier("pane-tile-\(tile.kind.rawValue)")
-      }
-      // Like desktop's "+ New tab": start a fresh thread off this chat.
-      if context.connected || context.preview {
-        PaneTile(symbol: "plus", title: "New thread", accent: true) { context.newThread() }
-          .accessibilityIdentifier("pane-new-thread")
       }
       if tiles.isEmpty && !(context.connected || context.preview) {
         Text("Connect to your computer to open terminals and files beside this chat.")
@@ -214,13 +245,14 @@ struct PaneSelectionView: View {
 }
 
 /// One full-width picker row: an accent-tinted icon, the name, and an optional count.
-/// With `action`, the row is its own button (the "+ New thread" action); otherwise the
+/// With `action`, the row is its own button (the "New session" action); otherwise the
 /// grid wraps it in one.
 struct PaneTile: View {
   let symbol: String
   let title: String
   var count: Int?
   var accent = false
+  var busy = false
   var action: (() -> Void)?
   var body: some View {
     if let action {
@@ -232,6 +264,8 @@ struct PaneTile: View {
   private var content: some View {
     HStack(spacing: 14) {
       AppIcon(name: symbol, size: 18, weight: .semibold).foregroundStyle(AppTheme.accent)
+        .opacity(busy ? 0 : 1)
+        .overlay { if busy { ProgressView().controlSize(.small) } }
         .frame(width: 40, height: 40)
         .background(
           AppTheme.accent.opacity(0.14),
@@ -335,6 +369,9 @@ struct ChatPaneContent: View {
   @ViewBuilder private var content: some View {
     let workspace = context.workspace
     switch pane.kind {
+    case .session:
+      // The chat page draws its conversations itself.
+      EmptyView()
     case .threads:
       if let zapper = context.zapper { ZapperThreadsPane(context: context, zapper: zapper) }
     case .pullRequests:
@@ -678,10 +715,12 @@ struct ZapperDocsPane: View {
 
 // MARK: - Host
 
-/// A chat page with its panes: the chat itself first, opened panes after it, the picker last.
-struct ChatPaneHost<Main: View>: View {
+/// A chat page with its panes: the chat itself first, then its other sessions, opened panes after
+/// them, and the picker last.
+struct ChatPaneHost<Conversation: View>: View {
   let context: ChatPaneContext
-  @ViewBuilder let main: () -> Main
+  /// The chat's own conversation, or the one in a session's pane.
+  @ViewBuilder let conversation: (ChatPane?) -> Conversation
   @State private var sources = ChatPaneSources()
 
   var body: some View {
@@ -689,7 +728,8 @@ struct ChatPaneHost<Main: View>: View {
     let deck = store.deck(context.chatID)
     ChatPanePager(store: store, chatID: context.chatID, label: label) { page in
       switch page {
-      case .main: main()
+      case .main: conversation(nil)
+      case .pane(let pane) where pane.kind == .session: conversation(pane)
       case .pane(let pane): ChatPaneContent(pane: pane, context: context, sources: sources)
       case .selection: PaneSelectionView(context: context, sources: sources)
       }
@@ -718,7 +758,8 @@ struct ChatPaneHost<Main: View>: View {
     switch page {
     case .main:
       return (context.zapper?.config.name ?? context.session.title, "bubble.left")
-    case .pane(let pane): return (pane.title, pane.kind.symbol)
+    case .pane(let pane):
+      return (pane.title.isEmpty ? pane.kind.defaultTitle : pane.title, pane.kind.symbol)
     case .selection: return nil
     }
   }

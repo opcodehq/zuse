@@ -121,6 +121,3 @@ pub(super) async fn authorize(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

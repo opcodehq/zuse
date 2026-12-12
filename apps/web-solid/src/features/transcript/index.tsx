@@ -7,18 +7,20 @@ import { openChat, view } from "@/core/view";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { DitherRing } from "@/ui/loaders";
-import { createVirtualizer } from "@/ui/virtualizer";
+import { createVirtualizer, defaultRangeExtractor } from "@/ui/virtualizer";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, snapshot as snapshotStore, untrack } from "solid-js";
 import { conversationTabs } from "./actions";
 import { Entry, type EntryContext } from "./Entry";
 import { FindBar, type FindHost } from "./Find";
-import { InputDock } from "./Input";
+import { InputDock, pendingInput } from "./Input";
 import { TurnStatus, WorkingTrailer } from "./parts";
 import { Rail, RAIL_MIN_WIDTH, railTicks } from "./Rail";
 import { ActivityGroup } from "./Activity";
 import { activityEvents, slotEvents } from "./events";
 import { chatReferences, ownerZapper, WaitingBar } from "./ReferenceMarkdown";
 import { ConversationTabs } from "./Tabs";
+import { Annotations } from "./Annotations";
+import { entryForNode, selectionWindow } from "./selection";
 import "./transcript.css";
 
 /** Re-engage the bottom pin within this distance of the end (desktop STICK_THRESHOLD_PX). */
@@ -81,7 +83,13 @@ function estimate(entry: SessionMessageEntry | undefined) {
 function ChatTranscript(props: { chatId: string }) {
   let scroller!: HTMLDivElement;
   let inner!: HTMLDivElement;
-  const messages = () => state.transcript?.messages ?? [];
+  // Hold the displayed document while selecting; engine frames keep arriving in the store.
+  // Replacing a streamed part or folding a completed turn must not remove selected nodes.
+  const [selectionSnapshot, setSelectionSnapshot] = createSignal<readonly SessionMessageEntry[] | null>(null);
+  const messages = () => selectionSnapshot() ?? state.transcript?.messages ?? [];
+  const freezeSelection = () => {
+    if (!selectionSnapshot()) setSelectionSnapshot(snapshotStore(messages()));
+  };
   // Keyed by chat above, so the chat never changes under this component.
   const saved = untrack(() => viewports.get(props.chatId));
   const [pinned, setPinned] = createSignal(saved?.pinned ?? true);
@@ -90,6 +98,35 @@ function ChatTranscript(props: { chatId: string }) {
   const [height, setHeight] = createSignal(0);
   const [topIndex, setTopIndex] = createSignal(0);
   let intentAt = 0;
+  let dragging = false;
+  const [annotating, setAnnotating] = createSignal(false);
+  const [heldSelection, setHeldSelection] = createSignal<number[] | null>(null);
+  const holdSelection = (indices: number[] | null) => {
+    if (indices) {
+      freezeSelection();
+      setHeldSelection(indices);
+    } else if (!dragging) {
+      setHeldSelection(null);
+      setSelectionSnapshot(null);
+    }
+  };
+  onSettled(() => {
+    const release = () => {
+      dragging = false;
+      if (!annotating() && window.getSelection()?.isCollapsed) {
+        setHeldSelection(null);
+        setSelectionSnapshot(null);
+      }
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("blur", release);
+    };
+  });
   // Estimates only seed unmeasured rows; computing one per entry once keeps a new message O(1) here.
   const estimates = new Map<string, number>();
   let restored = !saved || saved.pinned;
@@ -110,9 +147,13 @@ function ChatTranscript(props: { chatId: string }) {
       return size;
     },
     getItemKey: (index) => rows[index]?.id ?? index,
+    get rangeExtractor() {
+      const staticHeld = heldSelection();
+      return (range: Parameters<typeof defaultRangeExtractor>[0]) => selectionWindow(defaultRangeExtractor(range), staticHeld, range.count);
+    },
     overscan: 4,
-    paddingStart: PAD_TOP,
-    paddingEnd: PAD_BOTTOM,
+    paddingStart: view.route.kind === "zappers" ? 60 : PAD_TOP,
+    paddingEnd: view.route.kind === "zappers" ? 12 : PAD_BOTTOM,
   });
 
   const distance = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
@@ -142,7 +183,7 @@ function ChatTranscript(props: { chatId: string }) {
 
   // Growth while pinned follows the end in the same frame it lays out.
   const stick = () => {
-    if (pinned() && restored) toBottom();
+    if (pinned() && restored && !heldSelection() && !dragging) toBottom();
     readPosition();
   };
 
@@ -158,6 +199,24 @@ function ChatTranscript(props: { chatId: string }) {
     resize.observe(scroller);
     resize.observe(inner);
     cleanups.push(() => resize.disconnect());
+
+    // Editing text elsewhere can resize the composer for a moment inside one task. Android does this when the first
+    // character replaces the line break at the end of a textarea. The scroller grows and clamps scrollTop, then shrinks
+    // back. The observer sees the same size at the next frame, so nothing moves the view back to the end.
+    let pinnedBeforeEdit = false;
+    const edit = (event: Event) => event.target instanceof Element && !scroller.contains(event.target);
+    const beforeEdit = (event: Event) => { if (edit(event)) pinnedBeforeEdit = pinned(); };
+    const afterEdit = (event: Event) => {
+      if (!edit(event) || !pinnedBeforeEdit) return;
+      pinnedBeforeEdit = false;
+      stick();
+    };
+    document.addEventListener("beforeinput", beforeEdit, true);
+    document.addEventListener("input", afterEdit, true);
+    cleanups.push(() => {
+      document.removeEventListener("beforeinput", beforeEdit, true);
+      document.removeEventListener("input", afterEdit, true);
+    });
 
     return () => cleanups.forEach(cleanup => cleanup());
   });
@@ -213,7 +272,7 @@ function ChatTranscript(props: { chatId: string }) {
   };
   // A glide aims at the end measured when it began; rows measured on the way can leave it short.
   const onScrollEnd = () => {
-    if (pinned() && distance() > AT_BOTTOM_PX) toBottom();
+    if (pinned() && !heldSelection() && !dragging && distance() > AT_BOTTOM_PX) toBottom();
   };
   const scrollToEntry = (index: number) => {
     // Picked from the rail's list, which closes and takes focus with it: continue reading from the conversation.
@@ -266,6 +325,8 @@ function ChatTranscript(props: { chatId: string }) {
     return railTicks(snapshotStore(list));
   });
   const empty = () => state.transcript?.ready && messages().length === 0;
+  const zapper = () => view.route.kind === "zappers";
+  const awaiting = createMemo(() => zapper() && pendingInput());
   const width_ = () => {
     const pref = Number(view.preferences.transcriptWidth);
     return Number.isFinite(pref) && pref >= 560 && pref <= 1200 ? pref : 736;
@@ -284,13 +345,21 @@ function ChatTranscript(props: { chatId: string }) {
           style={{ "--t-column": `${width_()}px` }}
           data-narrow={width() > 0 && width() < RAIL_MIN_WIDTH ? "true" : undefined}
           onScroll={onScroll}
-        onScrollEnd={onScrollEnd}
+          onScrollEnd={onScrollEnd}
           onWheel={noteIntent}
           onTouchMove={noteIntent}
-          onPointerDown={noteIntent}
+          onPointerDown={(event) => {
+            noteIntent();
+            const row = entryForNode(event.target as Node);
+            if (event.button === 0 && row && !(event.target as Element).closest("button, a, input, textarea")) {
+              dragging = true;
+              freezeSelection();
+              setHeldSelection([Number(row.dataset.index)]);
+            }
+          }}
           onKeyDown={onKey}
         >
-          <div ref={inner} class="t-list" style={{ height: `${virtualizer.getTotalSize()}px` }}>
+          <div ref={inner} class="t-list" style={{ "padding-top": `${virtualizer.getTotalSize()}px` }}>
             <div class="t-window" style={{ transform: `translateY(${offsetTop()}px)` }}>
               <For each={keys()}>
                 {(key) => {
@@ -306,7 +375,7 @@ function ChatTranscript(props: { chatId: string }) {
                         <Show when={entry() && activity().get(entry()!.id)}>{(events) => <ActivityGroup events={events()} chatId={props.chatId} references={references()} />}</Show>
                         <Show when={index() === messages().length - 1}>
                           <WorkingTrailer chatId={props.chatId} />
-                          <Show when={entry()?.role === "assistant" && entry()?.status !== "streaming" && state.sessions[props.chatId]?.status !== "working"}>
+                          <Show when={!zapper() && entry()?.role === "assistant" && entry()?.status !== "streaming" && state.sessions[props.chatId]?.status !== "working"}>
                             <WaitingBar chatId={props.chatId} references={references()} />
                           </Show>
                         </Show>
@@ -316,6 +385,16 @@ function ChatTranscript(props: { chatId: string }) {
                 }}
               </For>
             </div>
+            <Show when={zapper()}>
+              <div class="t-row zp-requests">
+                <div class="t-column">
+                  <InputDock chatId={props.chatId} />
+                  <Show when={!awaiting() && state.transcript?.ready && state.sessions[props.chatId]?.status !== "working" && messages().at(-1)?.status !== "streaming"}>
+                    <WaitingBar chatId={props.chatId} references={references()} />
+                  </Show>
+                </div>
+              </div>
+            </Show>
           </div>
           <Show when={empty()}>
             <div class="t-empty">
@@ -345,7 +424,8 @@ function ChatTranscript(props: { chatId: string }) {
           </div>
         </Show>
       </div>
-      <InputDock chatId={props.chatId} />
+      <Annotations mounted={keys} chatId={props.chatId} scroller={() => scroller} onSelection={holdSelection} onEditing={setAnnotating} />
+      <Show when={!zapper()}><InputDock chatId={props.chatId} /></Show>
     </div>
   );
 }

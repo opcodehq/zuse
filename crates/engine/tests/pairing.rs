@@ -19,7 +19,7 @@ fn core(profile: EngineProfile) -> EngineCore {
 async fn pairing_rpc_keeps_capabilities_private_and_profile_scoped_across_restarts() {
     let root = tempfile::tempdir().unwrap();
     let local = EngineProfile::local(root.path()).unwrap();
-    let account = EngineProfile::development(root.path(), "account-org", "account-user");
+    let account = EngineProfile::legacy_personal(root.path(), "account-user");
     let host = core(local.clone());
     host.browser_access
         .control()

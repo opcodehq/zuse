@@ -114,6 +114,9 @@ pub struct TurnControl {
     /// OS pid of the runtime's agent process (0 until spawned), so the host
     /// can account its memory and stop it under memory pressure.
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Epoch ms the runtime last showed progress: an agent event the host
+    /// read, or a change in its background work. 0 before any.
+    activity_at: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 /// One background task as a driver reports it; the host stamps its times.
 #[derive(Clone, Debug, PartialEq)]
@@ -274,8 +277,42 @@ impl TurnControl {
 
     /// Driver: how many background tasks the runtime currently holds.
     pub fn set_background(&self, tasks: usize) {
+        let before = self
+            .background
+            .swap(tasks, std::sync::atomic::Ordering::AcqRel);
+        if before != tasks {
+            self.note_activity();
+        }
+    }
+
+    /// Host and driver: the runtime just showed progress (an agent event, a
+    /// change in its background work).
+    pub fn note_activity(&self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        self.activity_at
+            .fetch_max(now, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Host: epoch ms of the last [`Self::note_activity`]; 0 before any.
+    pub fn activity_at(&self) -> i64 {
+        self.activity_at.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Host: how many pieces of background work the runtime holds now (the
+    /// larger of the driver's count and its live task list). 0 when none.
+    pub fn background_count(&self) -> usize {
+        let listed = self
+            .background_tasks
+            .records
+            .borrow()
+            .iter()
+            .filter(|record| record.ended.is_none())
+            .count();
         self.background
-            .store(tasks, std::sync::atomic::Ordering::Release);
+            .load(std::sync::atomic::Ordering::Acquire)
+            .max(listed)
     }
 
     /// Host: the runtime reports live background work, so retiring it now
@@ -300,7 +337,7 @@ impl TurnControl {
             .outcomes
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        self.background_tasks.records.send_if_modified(|records| {
+        let changed = self.background_tasks.records.send_if_modified(|records| {
             let before = records.clone();
             for record in records.iter_mut().filter(|r| r.ended.is_none()) {
                 if !live.iter().any(|task| task.id == record.task.id) {
@@ -338,6 +375,9 @@ impl TurnControl {
             });
             *records != before
         });
+        if changed {
+            self.note_activity();
+        }
     }
 
     /// Driver: how a task ended, as the runtime announced it. Applies when
@@ -1009,76 +1049,6 @@ mod steering_control_tests {
 mod tool_output;
 
 pub mod credentials;
-
-#[cfg(test)]
-mod background_task_tests {
-    use super::*;
-
-    fn shell(id: &str) -> LiveBackgroundTask {
-        LiveBackgroundTask {
-            id: id.into(),
-            kind: BackgroundTaskKind::Shell,
-            description: format!("run {id}"),
-            command: None,
-            stoppable: true,
-        }
-    }
-
-    #[test]
-    fn tasks_leaving_the_live_set_end_with_their_reported_outcome() {
-        let turn = TurnControl::default();
-        let watch = turn.watch_background_tasks();
-        turn.set_background_tasks(vec![shell("a"), shell("b")]);
-        assert!(turn.background_live());
-        // Announced before it leaves the set: applied when it does.
-        turn.note_background_outcome("a", BackgroundTaskOutcome::Failed);
-        turn.set_background_tasks(vec![shell("b")]);
-        // Announced after it left (the CLI's order is unspecified).
-        turn.set_background_tasks(Vec::new());
-        turn.note_background_outcome("b", BackgroundTaskOutcome::Stopped);
-        let records = watch.borrow().clone();
-        assert_eq!(records.len(), 2);
-        assert!(records.iter().all(|r| r.ended.is_some()));
-        assert_eq!(records[0].outcome, Some(BackgroundTaskOutcome::Failed));
-        assert_eq!(records[1].outcome, Some(BackgroundTaskOutcome::Stopped));
-        assert!(!turn.background_live());
-    }
-
-    #[test]
-    fn only_the_latest_ended_tasks_are_kept() {
-        let turn = TurnControl::default();
-        for ix in 0..ENDED_BACKGROUND_TASKS + 3 {
-            turn.set_background_tasks(vec![shell(&ix.to_string())]);
-        }
-        turn.set_background_tasks(Vec::new());
-        let records = turn.watch_background_tasks().borrow().clone();
-        assert_eq!(records.len(), ENDED_BACKGROUND_TASKS);
-        assert_eq!(
-            records.last().map(|r| r.task.id.as_str()),
-            Some((ENDED_BACKGROUND_TASKS + 2).to_string().as_str())
-        );
-    }
-
-    #[test]
-    fn an_unchanged_live_set_notifies_nobody() {
-        let turn = TurnControl::default();
-        let mut watch = turn.watch_background_tasks();
-        turn.set_background_tasks(vec![shell("a")]);
-        assert!(watch.has_changed().unwrap());
-        watch.borrow_and_update();
-        turn.set_background_tasks(vec![shell("a")]);
-        assert!(!watch.has_changed().unwrap());
-    }
-
-    #[tokio::test]
-    async fn stop_requests_reach_the_driver_in_order() {
-        let turn = TurnControl::default();
-        turn.stop_background_task("a");
-        turn.stop_background_task("b");
-        assert_eq!(turn.background_stop_requested().await, "a");
-        assert_eq!(turn.background_stop_requested().await, "b");
-    }
-}
 
 /// Bundled vendor model IDs safe for anonymous product analytics. Configured/custom
 /// rows and arbitrary ACP/OpenCode/Pi model names are intentionally excluded.

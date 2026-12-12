@@ -13,6 +13,180 @@ pub(super) const SIDEBAR_ACTIONS_MENU_WIDTH: f32 = 176.0;
 const SIDEBAR_ACTIONS_MENU_OFFSET: f32 = 4.0;
 
 impl Shell {
+    pub(super) fn render_sidebar_row_actions(
+        &self,
+        on: &RowComputer,
+        id: &str,
+        archived: bool,
+        menu_target: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = id.to_owned();
+        let row_id = format!("chat-{id}");
+        let cloud = RowId::parse(&id).is_cloud();
+        let archive_allowed =
+            !cloud || (!archived && on.source.read(cx).cloud_organization_id().is_none());
+        let activity_target =
+            (self.sidebar_activity() && !archived && on.source.read(cx).attention_supported())
+                .then(|| self.attention_target_for_row(on, &id, cx))
+                .flatten();
+        let quiet = activity_target.as_ref().is_some_and(|target| {
+            on.source
+                .read(cx)
+                .attention_policy(target)
+                .is_some_and(|policy| policy.quiet(Utc::now()))
+        });
+        let action = |suffix: &str, glyph: &'static str, label: &'static str| {
+            let selector = format!("chat-{suffix}-{id}");
+            div()
+                .id(SharedString::from(format!("{row_id}-{suffix}")))
+                .debug_selector(move || selector.clone())
+                .role(gpui::Role::Button)
+                .aria_label(label)
+                .tip_above(label)
+                .cursor_pointer()
+                .size(px(SIDEBAR_ROW_ACTION_SIZE))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .hover(|style| style.bg(crate::theme::wash(0.10)))
+                .child(icon(glyph).size(px(13.)).text_color(theme.text_muted))
+        };
+        let archive_button = (activity_target.is_none() && archive_allowed).then(|| {
+            let id = id.clone();
+            let computer = on.key.clone();
+            action(
+                "archive",
+                if archived {
+                    icons::ARCHIVE_UP_MINIMALISTIC
+                } else {
+                    icons::ARCHIVE_MINIMALISTIC
+                },
+                if archived { "Unarchive" } else { "Archive" },
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.chat_hover_resync = true;
+                let id = id.clone();
+                this.on_row_computer(&computer, cx, |this, on, cx| {
+                    this.set_chat_archived(on, id, !archived, cx)
+                });
+            }))
+        });
+        let more_button = {
+            let press_id = id.clone();
+            let id = id.clone();
+            let computer = on.key.clone();
+            let anchor = self.sidebar_more_anchor.clone();
+            action("more", icons::MORE_HORIZONTAL, "More actions")
+                .relative()
+                // Where the button is, so the menu opens under it.
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| anchor.set(Some(bounds)),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .aria_expanded(menu_target && self.chat_menu.is_open())
+                .when(menu_target, |el| el.bg(crate::theme::wash(0.10)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        window.prevent_default();
+                        this.chat_menu.note_trigger_press_matching(|menu| {
+                            menu.sidebar_actions && menu.chat_id == press_id
+                        });
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if this.chat_menu.take_press_was_open() {
+                        this.close_chat_menu(cx);
+                        return;
+                    }
+                    let position = this.sidebar_actions_menu_position(event.position());
+                    this.open_row_menu(
+                        &computer,
+                        id.clone(),
+                        position,
+                        ChatMenuPage::Root,
+                        true,
+                        cx,
+                    );
+                }))
+        };
+        let attention_buttons = activity_target.map(|target| {
+            let snooze_id = id.clone();
+            let snooze_computer = on.key.clone();
+            let attention_computer = on.key.clone();
+            div()
+                .flex()
+                .gap(px(SIDEBAR_ROW_ACTION_GAP))
+                .when(!quiet, |el| {
+                    el.child(
+                        action("snooze", icons::CLOCK_CIRCLE, "Snooze")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                let position = this.sidebar_actions_menu_position(event.position());
+                                this.open_row_menu(
+                                    &snooze_computer,
+                                    snooze_id.clone(),
+                                    position,
+                                    ChatMenuPage::Snooze,
+                                    true,
+                                    cx,
+                                );
+                            })),
+                    )
+                })
+                .child(
+                    action(
+                        if quiet { "wake" } else { "settle" },
+                        if quiet {
+                            icons::ARROW_UP_RIGHT
+                        } else {
+                            icons::CHECK_CIRCLE
+                        },
+                        if quiet { "Wake" } else { "Settle" },
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let target = target.clone();
+                        this.on_row_computer(&attention_computer, cx, |this, on, cx| {
+                            this.change_attention(
+                                on,
+                                target,
+                                if quiet {
+                                    zuse_protocol::AttentionRequest::Active
+                                } else {
+                                    zuse_protocol::AttentionRequest::Settled
+                                },
+                                cx,
+                            )
+                        });
+                    })),
+                )
+        });
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(SIDEBAR_ROW_ACTION_GAP))
+            .children(attention_buttons)
+            .children(archive_button)
+            .child(more_button)
+            .into_any_element()
+    }
+
     /// Opens the actions menu under the "…" button, right edges aligned;
     /// falls back to the pointer before the button has been drawn.
     pub(super) fn sidebar_actions_menu_position(&self, pointer: Point<Pixels>) -> Point<Pixels> {
@@ -31,11 +205,14 @@ impl Shell {
 
     pub(super) fn render_sidebar_thread_actions(
         &self,
+        on: &RowComputer,
         id: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let pinned = self.active_sidebar_pins(on, cx).iter().any(|pin| pin == id);
         let actions = [
+            ("pin", if pinned { "Unpin" } else { "Pin" }, icons::PIN),
             ("share", "Share", icons::BROWSER_LINK),
             ("new-tab", "Open in new tab", icons::ARROW_UP_RIGHT),
             ("rename", "Rename", icons::PEN),
@@ -44,8 +221,8 @@ impl Shell {
         ];
         let mut rows = Vec::with_capacity(actions.len() + 6);
         let id_for_attention = id.to_owned();
-        let archive_available = !id.starts_with(CLOUD_ROW_PREFIX)
-            || self.state.read(cx).cloud_organization_id().is_none();
+        let archive_available =
+            !RowId::parse(id).is_cloud() || on.source.read(cx).cloud_organization_id().is_none();
         for (action, label, glyph) in actions {
             if action == "archive" && !archive_available {
                 continue;
@@ -55,6 +232,7 @@ impl Shell {
                 rows.push(popover::menu_separator().into_any_element());
             }
             let id = id.to_owned();
+            let computer = on.key.clone();
             let key = SharedString::from(format!("chat-menu-{action}"));
             rows.push(
                 popover::menu_row(theme, false, key.clone())
@@ -75,19 +253,30 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close_chat_menu(cx);
+                        let Some(on) = &this.row_computer(&computer, cx) else {
+                            return;
+                        };
                         match action {
-                            "share" => this.copy_zuse_conversation_link(&id, cx),
-                            "new-tab" => this.open_sidebar_thread_tab(id.clone(), cx),
-                            "rename" => {
-                                if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
-                                    this.open_cloud_thread_rename(workspace, window, cx);
-                                } else {
-                                    this.open_rename_chat(id.clone(), cx);
+                            "pin" => this.set_chat_pinned(on, id.clone(), !pinned, cx),
+                            "share" => {
+                                this.copy_zuse_conversation_link(on, &id, cx);
+                            }
+                            "new-tab" => {
+                                let id = id.clone();
+                                if this.front_computer(&on.key, cx) {
+                                    this.open_sidebar_thread_tab(id, cx);
                                 }
                             }
-                            "archive" => this.set_chat_archived(id.clone(), true, cx),
+                            "rename" => {
+                                if let Some(workspace) = RowId::parse(&id).workspace() {
+                                    this.open_cloud_thread_rename(workspace, window, cx);
+                                } else {
+                                    this.open_rename_chat(on, id.clone(), cx);
+                                }
+                            }
+                            "archive" => this.set_chat_archived(on, id.clone(), true, cx),
                             "delete" => {
-                                this.delete_confirm = Some(id.clone());
+                                this.delete_confirm = Some((on.key.clone(), id.clone()));
                                 cx.notify();
                             }
                             _ => unreachable!(),
@@ -97,32 +286,33 @@ impl Shell {
             );
             // Attention controls sit just above the destructive group.
             if action == "archive" || (action == "rename" && !archive_available) {
-                rows.extend(self.render_attention_menu_rows(&id_for_attention, theme, cx));
+                rows.extend(self.render_attention_menu_rows(on, &id_for_attention, theme, cx));
             }
         }
         rows
     }
+}
 
+impl ChatSurface {
     pub(super) fn current_sidebar_thread(&self, cx: &App) -> Option<String> {
-        if let Some(view) = &self.cloud_conversation {
-            return Some(format!(
-                "{CLOUD_ROW_PREFIX}{}",
-                view.read(cx).target.workspace
-            ));
+        if let Some(view) = self.chat.front.cloud() {
+            return Some(RowId::cloud_key(&view.read(cx).target.workspace));
         }
-        self.state
+        self.source()
             .read(cx)
             .selected_chat_row()
             .map(|chat| chat.thread_id().to_owned())
     }
+}
 
+impl Shell {
     fn select_sidebar_thread(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
+        if let Some(workspace) = RowId::parse(&id).workspace() {
             // Preserve an already open conversation when returning to a tab.
             if self.current_sidebar_thread(cx).as_deref() == Some(id.as_str()) {
                 self.activate_main_tab(None, cx);
             } else {
-                self.open_cloud_sidebar_row(&format!("{CLOUD_ROW_PREFIX}{workspace}"), cx);
+                self.open_cloud_workspace(workspace, cx);
             }
         } else {
             self.open_chat(id, cx);
@@ -148,8 +338,8 @@ impl Shell {
         cx: &'a App,
     ) -> Option<(&'a str, &'static str)> {
         let state = self.state.read(cx);
-        if let Some(workspace) = id.strip_prefix(CLOUD_ROW_PREFIX) {
-            let row = state.cloud_sidebar_workspace(workspace)?;
+        if let Some(workspace) = RowId::parse(id).workspace() {
+            let row = state.cloud_sidebar_workspace(workspace, cx)?;
             Some((
                 row["title"].as_str().unwrap_or("Cloud chat"),
                 icons::DITHER_CLOUD,
@@ -214,7 +404,11 @@ impl Shell {
                 let close = id.clone();
                 Some(
                     tabs::conversation_tab_chip(key.clone(), title.to_owned().into(), false, theme)
-                        .debug_selector(move || key.to_string())
+                        .group(key.clone())
+                        .debug_selector({
+                            let key = key.clone();
+                            move || key.to_string()
+                        })
                         .child(
                             icon(glyph)
                                 .size(px(14.))
@@ -223,21 +417,21 @@ impl Shell {
                         )
                         .child(div().flex_1().min_w_0().truncate().child(title.to_owned()))
                         .child(
-                            div()
-                                .id("close-sidebar-thread-tab")
-                                .role(gpui::Role::Button)
-                                .aria_label("Close tab")
-                                .cursor_pointer()
-                                .child(
-                                    icon(icons::CLOSE)
-                                        .size(px(12.))
-                                        .text_color(theme.text_muted),
-                                )
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            tabs::tab_close_button(
+                                "close-sidebar-thread-tab".into(),
+                                "Close tab",
+                                false,
+                                key,
+                                theme,
+                            )
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.close_sidebar_thread_tab(&close, cx);
-                                })),
+                                },
+                            )),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_sidebar_thread(open.clone(), cx)
@@ -253,9 +447,8 @@ impl Shell {
         workspace: &str,
         cx: &App,
     ) -> Option<(crate::state::CloudTarget, serde_json::Value)> {
-        let state = self.state.read(cx);
-        let row = state.cloud_sidebar_workspace(workspace)?.clone();
-        Some((self.cloud_row_target(&row, cx)?, row))
+        let row = self.cloud_sidebar_row(workspace, cx)?;
+        Some((self.cloud_row_target(&row, cx)?, row.raw))
     }
 
     fn open_cloud_thread_rename(
@@ -391,7 +584,7 @@ impl Shell {
         let Some((target, _)) = self.sidebar_cloud_thread(workspace, cx) else {
             return;
         };
-        let id = format!("{CLOUD_ROW_PREFIX}{workspace}");
+        let id = RowId::cloud_key(workspace);
         let command = self
             .cloud_delete_commands
             .entry(id.clone())
@@ -408,19 +601,23 @@ impl Shell {
                     Ok(_) => {
                         shell.cloud_delete_commands.remove(&id);
                         shell.sidebar_thread_tabs.retain(|tab| tab != &id);
-                        if shell.delete_confirm.as_deref() == Some(id.as_str()) {
+                        if shell.delete_confirm.as_ref().map(|(_, chat)| chat) == Some(&id) {
                             shell.delete_confirm = None;
                         }
                         shell.state.update(cx, |state, cx| {
                             if state.cloud_user_id() == Some(target.subject.as_str())
                                 && state.cloud_organization_id() == target.organization.as_deref()
                             {
-                                state.begin_cloud_sidebar_archive(&target.workspace);
-                                state.acknowledge_cloud_sidebar_archive(&target.workspace, cx);
+                                if let Some(archive) =
+                                    state.begin_cloud_sidebar_archive(&target.workspace, cx)
+                                {
+                                    archive.settle(true, cx);
+                                }
+                                state.retry_cloud_sidebar(cx);
                                 cx.notify();
                             }
                         });
-                        if shell.cloud_conversation.as_ref().is_some_and(|view| {
+                        if shell.chat(cx).front.cloud().is_some_and(|view| {
                             let view = view.read(cx);
                             view.target.workspace == target.workspace
                                 && view.target.subject == target.subject
@@ -441,5 +638,12 @@ impl Shell {
         })
         .detach();
         cx.notify();
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn current_sidebar_thread(&self, cx: &App) -> Option<String> {
+        self.chat_surface.read(cx).current_sidebar_thread(cx)
     }
 }

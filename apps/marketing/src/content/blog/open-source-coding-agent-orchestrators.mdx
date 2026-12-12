@@ -1,0 +1,249 @@
+---
+title: "Open-source AI coding agent orchestrators: 17 tools for running agents in parallel, compared"
+seoTitle: "Open Source AI Coding Agent Orchestrators (2026)"
+description: "Every maintained open-source tool for running Claude Code, Codex and other agents in parallel: desktop apps, terminal tools, boards and OpenHands, with license, isolation and last release. Updated 10 Dec 2026."
+date: "2026-12-10"
+category: "Guide"
+related: ["run-multiple-claude-code-agents-in-parallel", "claude-squad-alternative", "conductor-alternative"]
+timeToRead: "17 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "Comparison", hex: "#c9f34e" }]
+faq:
+  - q: "What is an AI coding agent orchestrator?"
+    a: "A tool that starts several coding agents, such as Claude Code and Codex, at once, gives each one its own isolated copy of the repo (usually a Git worktree, sometimes a container or VM), and shows you which ones are working, waiting or done so you can review and merge their branches."
+  - q: "What is the best open-source tool to run multiple AI coding agents in parallel?"
+    a: "For a free desktop app on macOS, Windows and Linux, T3 Code or Orca (both MIT). Zuse (AGPL-3.0) if you also want hosted cloud computers at a published price. herdr (Apache-2.0) if you want to stay in the terminal. Nimbalyst if you want a board."
+  - q: "Which open-source agent orchestrators run natively on Windows?"
+    a: "Zuse, T3 Code, Orca, Emdash Classic, Paseo, Nimbalyst, Synara and Orchestrator.inc ship Windows desktop builds, and herdr has a native Windows installer. Claude Squad and Agent Deck need WSL, Paradev has no Windows build, and Parallel Code only builds from source on Windows."
+  - q: "Do agent orchestrators prevent merge conflicts?"
+    a: "No. Worktrees stop agents from overwriting each other while they work, but two branches that touch the same file still conflict when you merge them. A few tools help afterwards: Orchestrator.inc sends merge conflicts back to the agent that owns the branch, and workmux and agent-worktree have merge commands that clean up the worktree."
+  - q: "Do any of these tools lock files so two agents can't edit the same one?"
+    a: "None of the tools in this list uses file locks. They give each agent its own checkout instead, which avoids the problem while the agents run. If you put several agents in one checkout, for example Claude Code agent teams, Anthropic's docs warn that two teammates editing the same file leads to overwrites."
+  - q: "Should I isolate agents with worktrees, containers or VMs?"
+    a: "Worktrees are enough for most code changes and are what every tool here uses by default. Use a container (Parallel Code, Agent Deck, OpenHands) or a separate machine (Zuse Cloud, Orca's cloud VM option, Paradev cloud workspaces) when agents need their own ports, databases or services, or when you want them sandboxed away from your files."
+  - q: "Is Conductor open source?"
+    a: "No. Conductor is a closed-source Mac app, owned by Meta since November 2026. Capy and the Claude and ChatGPT desktop apps are also closed source, so they are not in this list."
+  - q: "Which tools keep agents running when my laptop is closed?"
+    a: "Hosted options: Zuse Cloud ($1 first week, then $20/month), Paradev Team and Ultra plans, Orchestrator.inc's cloud workspaces and, in early access, cmux Pro. Self-hosted options: run the Paseo daemon, zuse serve, an Orca server or OpenHands on a machine that stays on."
+  - q: "Is Vibe Kanban still maintained?"
+    a: "Yes, by the community. Bloop, the company behind it, shut down in April 2026, but releases continued, most recently 0.1.48 on 5 December 2026. Its kanban board now needs a server you host yourself."
+  - q: "Is OpenHands a parallel agent orchestrator?"
+    a: "Partly. Its current repository ships Agent Canvas, a self-hosted control center that runs the OpenHands agent or Claude Code, Codex, Gemini CLI and other ACP agents locally, in Docker or on VMs, with schedules and webhooks. It suits unattended automation more than steering five branches by hand."
+  - q: "Do I need an orchestrator at all?"
+    a: "Not always. For two or three Claude Code sessions, claude --worktree in separate terminals works, and a worktree CLI such as Worktrunk makes the Git side easy for any agent. A tool starts to pay off when you mix agents, lose track of which one is waiting, or want diff review and setup scripts per task."
+---
+
+**Short answer:** For a free desktop app on macOS, Windows and Linux, start with **T3 Code** or **Orca** (both MIT). Each runs Claude Code, Codex and other agent CLIs in a separate Git worktree per task, and Orca can also run a worktree on an SSH host or a cloud VM from your own provider. Pick [Zuse](/) (AGPL-3.0) if you also want hosted cloud computers at a published price, **Parallel Code** (MIT, macOS and Linux) for per-task ports and Docker sandboxes, and **Orchestrator.inc** (Apache-2.0) if you want a lead agent to split the work and send CI failures back to the right worker. In the terminal, **herdr** (Apache-2.0) is the strongest option, **workmux** suits people who already live in tmux, and **Claude Squad** is still the simplest. For a task board, use **Nimbalyst** or the community-run **Vibe Kanban**. **OpenHands** is a different kind of tool: a self-hosted platform for agents that run in Docker or on VMs on a schedule. None of these solve merge conflicts or review load. They keep agents out of each other's checkouts, and that is all they do.
+
+We build Zuse, so read this as a vendor's guide and check the links. Every license below was read from the project's LICENSE file, and every release date comes from its GitHub releases page, checked on 10 December 2026. Closed-source tools are left out on purpose: Conductor, Capy and the Claude and ChatGPT desktop apps all run agents in parallel, but you can't read or build their source. Updated 10 December 2026.
+
+## What made the list
+
+The [awesome-agent-orchestrators](https://github.com/andyrewlee/awesome-agent-orchestrators) list now has well over 200 entries, and most are weekend projects. To get into this post, a tool had to:
+
+- have an OSI-approved license in its LICENSE file (we note the one partial exception, cmux),
+- run several coding agents at once with some form of isolation,
+- have a release in the last two months, or steady commits and an explanation if not,
+- drive the agent CLIs people already use rather than only its own agent.
+
+That leaves four kinds of tool. **Desktop apps** wrap agent CLIs in a GUI with diffs, terminals and a worktree per task. **Terminal tools** do the same inside tmux or their own multiplexer. **Boards** organize work as cards that start agents. **Autonomous platforms** run agents unattended in sandboxes, triggered by schedules or webhooks.
+
+## Comparison table
+
+Checked 10 December 2026. "Last release" is the latest stable (non-prerelease) GitHub release. "Windows" means a native build, not WSL.
+
+| Tool | Type | License | Platforms | Isolation | Remote or cloud | Last release |
+| --- | --- | --- | --- | --- | --- | --- |
+| T3 Code | Desktop, web, mobile | MIT | macOS, Windows, Linux, iOS, Android | Worktree per thread | LAN, Tailscale, T3 Connect | v0.1.15, 8 Dec 2026 |
+| Orca | Desktop, mobile | MIT | macOS, Windows, Linux, iOS, Android | Worktree; optional cloud VM per worktree | SSH, Orca server, your own cloud provider | v1.4.304, 10 Dec 2026 |
+| Zuse | Desktop | AGPL-3.0 | macOS, Windows x64, Linux x64/ARM64 | Worktree per chat; fresh cloud computer per cloud chat | `zuse serve`, Zuse Cloud from $1 | v0.27.19, 9 Dec 2026 |
+| Emdash Classic | Desktop | Apache-2.0 | macOS, Windows, Linux x64/ARM64 | Worktree per task | SSH | v1.2.18, 9 Dec 2026 |
+| Paseo | Daemon + desktop, web, mobile | Apache-2.0 | macOS, Windows, Linux, iOS, Android | Worktree per agent (optional) | Self-hosted daemon, encrypted relay | v0.20.3, 9 Dec 2026 |
+| Paradev | Desktop, mobile | MIT | macOS, Linux (experimental) | Worktree per task; cloud machine on paid plans | Paid remote and cloud | v2.0.16, 8 Dec 2026 |
+| Parallel Code | Desktop | MIT | macOS, Linux | Worktree; optional Docker per project; port block per task | Phone over Wi-Fi or Tailscale | v6.0.1, 7 Dec 2026 |
+| Orchestrator.inc | Desktop, mobile | Apache-2.0 | macOS, Windows, Linux, iPhone, Android | Worktree per worker | Linux VM host (experimental), hosted cloud | v0.15.10, 6 Dec 2026 |
+| Synara | Desktop | MIT | macOS, Windows x64, Linux x64 | Managed worktree or local checkout | Paid remote access | v1.8.1, 7 Dec 2026 |
+| Nimbalyst | Desktop + board | MIT | macOS, Windows, Linux, iOS | Optional worktree per session | Mobile companion | v0.85.2, 7 Dec 2026 |
+| Vibe Kanban | Board (web UI via npx) | Apache-2.0 | macOS, Windows, Linux | Worktree per workspace | Self-hosted server only | 0.1.48, 5 Dec 2026 |
+| herdr | Terminal multiplexer | Apache-2.0 | macOS, Linux, Windows | Worktree via `herdr worktree create` | SSH machines | v0.9.5, 14 Oct 2026 (preview 5 Dec) |
+| workmux | Terminal (tmux, Zellij, kitty, WezTerm) | MIT | macOS, Linux | Worktree + window per task | No | v0.1.286, 1 Dec 2026 |
+| Agent Deck | Terminal (tmux) | MIT | macOS, Linux, WSL | Worktree or Docker sandbox | Remote machines, web UI | v1.16.44, 6 Dec 2026 |
+| Claude Squad | Terminal (tmux) | AGPL-3.0 | macOS, Linux, WSL | Worktree per session | No | v1.0.20, 20 Aug 2026 |
+| cmux | macOS terminal app | GPL-3.0-or-later (server BUSL-1.1) | macOS | None built in | SSH; cloud VMs in early access on cmux Pro | v0.65.2.2, 27 Oct 2026 (nightlies since) |
+| OpenHands | Autonomous platform | MIT | macOS, Linux, Windows (browser UI) | None, Docker, or VM backends | Self-hosted servers, OpenHands Cloud | v1.51.0, 8 Dec 2026 |
+
+## Desktop apps
+
+These suit most people: you click between agents, read diffs in a real viewer and get told when something is waiting. All of them start the agent CLIs you already have installed, signed in with your own plan.
+
+### T3 Code
+
+[T3 Code](https://github.com/pingdotgg/t3code) (MIT) has desktop apps for macOS, Windows and Linux, a web client, and iOS and Android apps. It drives Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code and any ACP agent. Each thread can work in its own worktree, with diff review and one-button commit, push and pull request. Remote access works over your local network, Tailscale or T3 Connect. The latest stable release is v0.1.15 (8 December), with nightly builds most days.
+
+- **Who it's for:** anyone who wants a free multi-agent app on any OS, with real phone apps.
+- **Weak spot:** it is still 0.1.x and changes fast, and there are no hosted machines, so your computer has to stay on. Our [T3 Code alternative guide](/blog/t3-code-alternative) goes deeper.
+
+### Orca
+
+[Orca](https://github.com/stablyai/orca) (MIT) runs on macOS, Windows and Linux, with iOS and Android apps that ping you when an agent needs you. It runs "any CLI agent," and its README lists more than 20, from Claude Code and Codex to Amp, Goose and Devin. You can switch a conversation between a chat UI and the agent's raw terminal, which helps when a command only works in the TUI. Its [ways to run](https://orca.dev/docs/ways-to-run) page lists four places a worktree can live: your desktop, an SSH host, a remote Orca server, or a cloud VM booted from a recipe in your repo. That last option is under Settings → Experimental, and Orca is explicit that it "does not sell managed VPS hosting": you bring Vercel Sandbox, Fly, Modal, an SSH box or local Docker and pay that provider.
+
+- **Who it's for:** people who want the GUI and the real terminal in one place, and teams that already have cloud accounts to point it at.
+- **Weak spot:** it ships several releases a day and has grown a lot of surface (bots, design mode, automations, computer use). If you want a small, stable tool, that pace cuts both ways.
+
+### Zuse
+
+[Zuse](/) is our app: [AGPL-3.0](https://github.com/opcodehq/zuse), for macOS (Apple silicon and Intel), Windows x64 and Linux x64 and ARM64 ([install](https://docs.zuse.sh/start/install)). It runs twelve built-in agents, including Claude Code, Codex, Cursor, OpenCode, Grok, Devin, Kiro and Antigravity, plus its own Zuse agent and any ACP agent ([providers](https://docs.zuse.sh/providers)). Pick **Worktree** before the first message and the chat gets its own checkout under `~/.zuse/worktrees/` on a `zuse/...` branch, and a project action can run automatically on worktree creation to copy `.env`, install dependencies and set ports ([worktrees](https://docs.zuse.sh/projects/worktrees), [project actions](https://docs.zuse.sh/projects/scripts)). Agents can split a plan into several chats themselves through Zuse's MCP tools such as `create_chats` and `wait_for_turn` ([orchestration](https://docs.zuse.sh/composer/orchestration)).
+
+For remote work there are two routes. `zuse serve` runs the engine and browser client on a home server or VM you own ([zuse serve](https://docs.zuse.sh/serve)). Zuse Cloud runs a chat on a fresh cloud computer that Zuse hosts, so each cloud chat gets its own machine, ports and database: $1 for the first week, then $20/month, or $50/month for Cloud Max, and Zuse never charges for model tokens ([pricing](/pricing), [cloud setup](https://docs.zuse.sh/how-to/cloud-start-chat)). Local use is free during the beta.
+
+- **Who it's for:** people who run more than one vendor's agent on the same repo and want the option of hosted machines at a price they can read.
+- **Weak spot:** no task board, no local container sandbox, and Zuse doesn't pick ports for you (your setup action does). It is not a terminal UI, so you see Zuse's timeline rather than each agent's own TUI. The iPhone and Android clients exist in the source but are not in the desktop releases yet ([mobile docs](https://docs.zuse.sh/mobile)). The community is smaller than T3 Code's or Orca's.
+
+### Emdash Classic
+
+[Emdash Classic](https://github.com/generalaction/emdash) (Apache-2.0) runs on macOS, Windows and Linux on x64 and ARM64. It detects Claude Code, Codex, Cursor, OpenCode, Amp, Devin, Qwen Code, Droid and GitHub Copilot, runs each in its own worktree locally or on your own machines over SSH, and lets you review diffs, check CI and merge in the app. It can send issues from Linear, GitHub, Jira, GitLab, Asana and several other trackers straight to an agent. State stays in local SQLite and telemetry can be turned off.
+
+- **Who it's for:** teams that plan in Linear or Jira, and people who need Amp, Droid or Qwen Code.
+- **Weak spot:** the name says it. [emdash.com](https://emdash.com) says "new development has moved to Emdash 2.0," a team platform it does not describe as open source. Classic still gets fixes, but don't expect big new features.
+
+### Paseo
+
+[Paseo](https://github.com/getpaseo/paseo) is Apache-2.0. GitHub shows "NOASSERTION" only because the LICENSE file starts with a note that third-party components keep their own licenses. A daemon runs the agents (Claude Code, Codex, Copilot, OpenCode, Pi, Antigravity, Muse Code, plus Cursor, Gemini CLI and others), and the desktop app, web app, CLI and native iOS and Android apps connect to it. Each agent can get its own worktree, and agents can create worktrees and start other agents across providers. The daemon also runs headless on a server or in Docker, reachable through an optional end-to-end encrypted relay or your own Tailscale or VPN. No telemetry or forced login.
+
+- **Who it's for:** people with a home server or VPS who want one agent host and many clients.
+- **Weak spot:** no hosted machines. "Always on" means you keep a machine on.
+
+### Paradev (formerly Superset)
+
+[Paradev](https://github.com/ParadevAI/Paradev) (MIT) gives every task its own worktree, branch and terminal, runs a dozen CLI agents, and has a CLI, SDK and MCP server so other agents can drive it. Its README is unusually honest about limits: "Changes can still conflict when merged, and worktrees do not sandbox processes." Cloud workspaces give each workspace its own machine on the Team ($60 per user per month) and Ultra plans ([pricing](https://paradev.com/pricing)).
+
+- **Who it's for:** Mac teams that want a paid plan with cloud workspaces from the same vendor as their open-source app.
+- **Weak spot:** macOS plus an experimental Linux AppImage only. Windows is "not yet available."
+
+### Parallel Code
+
+[Parallel Code](https://github.com/johannesjo/parallel-code) (MIT) runs Claude Code, Codex, OpenCode, Copilot CLI, Antigravity or any terminal agent, each task in a branch and worktree with `node_modules` and other ignored folders linked in. A board sorts tasks into Needs you, Stopped, Working and In pull request. Two features answer problems other tools leave to you, per its [feature docs](https://github.com/johannesjo/parallel-code/blob/main/docs/features.md): every task gets its own block of 10 ports starting at 20000, exposed as `PARALLEL_CODE_PORT`, and a `.parallel-code/Dockerfile` makes tasks run in a container. It also has inline review comments, an optional second-model review, a `KANBAN.md` project plan and a phone UI over Wi-Fi or Tailscale. No account, no paid tier.
+
+- **Who it's for:** people on macOS or Linux who keep hitting port collisions and want a Docker sandbox without building one.
+- **Weak spot:** installers for macOS and Linux only; on Windows you build from source through Git Bash. Its README says it is "not for agents that keep working in the cloud while your laptop is off."
+
+### Orchestrator.inc
+
+[Orchestrator.inc](https://github.com/OrchestratorInc/agent-orchestrator) (Apache-2.0, the `agent-orchestrator` repo) is the most automated desktop app here. You tell a project's main agent what to build, it plans the work and starts a worker per piece in its own worktree, and failed checks, review comments and merge conflicts go back to the worker that owns the branch until the PR is approved. It runs on macOS, Windows and Linux with iPhone and Android apps, lists more than 40 agents, and has experimental self-hosted Linux VM hosts plus hosted cloud workspaces (the README doesn't give a price).
+
+- **Who it's for:** people who want agents to chase CI and review feedback themselves, and have the tests to trust that.
+- **Weak spot:** worker, chat and reviewer support differ by agent, so check its matrix for yours. Usage telemetry, which includes your GitHub username, is on until you turn it off in Settings → General → Privacy.
+
+### Synara
+
+[Synara](https://github.com/Emanuele-web04/synara) (MIT) builds for Windows x64, macOS (Intel and Apple silicon) and Linux x64. It runs Codex, Claude Code, Cursor, Antigravity, Grok Build, Droid, OpenCode, Pi and Devin, in a local checkout or a managed worktree, and can hand a task to another provider without losing project context. Remote access is the paid part (Alto, $9.99/month, per its [pricing page](https://www.trysynara.com/pricing)). The README calls it "early-stage software," so expect interface changes. See our [Synara alternative](/blog/synara-alternative) post.
+
+## Boards
+
+### Nimbalyst
+
+[Nimbalyst](https://github.com/nimbalyst/nimbalyst) (MIT, formerly Crystal) is free on macOS, Windows and Linux, with a mobile companion. It runs Claude Code and Codex, with OpenCode and Copilot in alpha. Sessions sit on a kanban board, any session can opt into its own worktree, and task trackers for plans and bugs live as markdown in your repo, where agents can read and update them. It also has visual editors for markdown, mockups and diagrams.
+
+- **Who it's for:** people who plan in documents and want a board that agents also use.
+- **Weak spot:** the shortest agent list of the desktop apps.
+
+### Vibe Kanban (community)
+
+[Vibe Kanban](https://github.com/BloopAI/vibe-kanban) (Apache-2.0) still runs with `npx vibe-kanban` on any desktop OS, with 10+ agents and the ACP registry, and a worktree per workspace. Bloop, the company that built it, [shut down](https://www.vibekanban.com/blog/shutdown) in April 2026. Community releases resumed in September, and 0.1.48 (5 December) is mostly security fixes. Since 0.1.47 the board, issues and remote access need a [server you host yourself](https://www.vibekanban.com/docs/self-hosting/overview).
+
+- **Who it's for:** existing users with local workspaces.
+- **Weak spot:** volunteer-paced, and the board is no longer zero-setup. Our [Vibe Kanban alternatives](/blog/vibe-kanban-alternative) post covers forks and migration.
+
+## Terminal tools
+
+If you work over SSH and never leave the keyboard, one of these is probably still the right answer. We compare them in more depth in [Claude Squad alternatives](/blog/claude-squad-alternative).
+
+### herdr
+
+[herdr](https://github.com/herdrdev/herdr) (Apache-2.0) is a single Rust binary that keeps agent terminals running in a background server when you close the client or lose SSH. Every pane is marked working, blocked or idle, saved SSH machines show up in one agent list, and agents can drive herdr through its CLI and socket API to spawn panes and wait on each other. `herdr worktree create` makes a worktree and opens it as a workspace. It installs on macOS, Linux and native Windows.
+
+- **Who it's for:** terminal users who run agents on more than one machine.
+- **Weak spot:** the last stable release was v0.9.5 on 14 October, with preview builds since (latest 5 December). It owns terminals, not review: diffs and merges are up to you and Git.
+
+### workmux
+
+[workmux](https://github.com/raine/workmux) (MIT) creates a worktree and a matching tmux window in one command, can copy config files, symlink dependencies and run installs at creation, and `workmux merge` merges the branch and removes the worktree, window and local branch. It also supports Zellij, kitty and WezTerm, and has a dashboard of all agents. v0.1.286 shipped on 1 December.
+
+- **Who it's for:** people with a tmux setup they like who want the worktree chores done.
+- **Weak spot:** it calls itself "giga opinionated," and Windows isn't documented.
+
+### Agent Deck
+
+[Agent Deck](https://github.com/asheshgoplani/agent-deck) (MIT) is one terminal screen for Claude Code, Codex, Gemini CLI, Antigravity CLI, OpenCode and more, showing which are working, waiting or done. It adds worktrees, a Docker sandbox option, a cost dashboard, remote machines and a web UI. v1.16.44 shipped on 6 December.
+
+- **Who it's for:** Claude Squad users who want more agents, containers and a cost view.
+- **Weak spot:** built on tmux, and on Windows it runs inside WSL only.
+
+### Claude Squad
+
+[Claude Squad](https://github.com/smtg-ai/claude-squad) (AGPL-3.0) runs Claude Code, Codex, Gemini, Aider, OpenCode and Amp in separate tmux sessions, each in its own worktree. Press `n` for a session, `Enter` to attach, `Tab` to see its diff. It is the lightest tool here.
+
+- **Who it's for:** macOS and Linux users who want the smallest possible tool.
+- **Weak spot:** slow releases (v1.0.20 on 20 August; last commit 13 November) and native Windows sessions fail to start, so use WSL.
+
+### cmux
+
+[cmux](https://github.com/manaflow-ai/cmux) is a native macOS terminal built on libghostty. Panes get a blue ring when an agent needs you, the sidebar shows each workspace's branch, PR, listening ports and latest notification, and `cmux ssh` opens a workspace on a remote machine. The app is GPL-3.0-or-later, but its server code (`web/` and the relay workers) is under the Business Source License 1.1, which needs a commercial license for production use or self-hosting. The paid cmux Pro plan includes early access to cloud VMs.
+
+- **Who it's for:** Mac users who want a fast terminal that tells them which agent is waiting.
+- **Weak spot:** macOS only, and it calls itself "a primitive, not a solution": its README doesn't describe creating worktrees, so pair it with `claude --worktree` or Worktrunk. The last stable release is v0.65.2.2 (27 October), with nightly builds since.
+
+## Autonomous platforms
+
+### OpenHands
+
+[OpenHands](https://github.com/OpenHands/OpenHands) (MIT) is a different category from everything above. Its repository now ships Agent Canvas, a self-hosted control center that runs the OpenHands agent or Claude Code, Codex, Gemini CLI, Pi, OpenCode and other ACP agents, locally, in Docker, on VMs or on OpenHands Cloud. Automations run on a schedule or on webhook events and connect to Slack, GitHub, Linear and other services. v1.51.0 shipped on 8 December.
+
+- **Who it's for:** teams that want agents doing recurring work unattended (dependency bumps, issue triage, reports) on a server that stays up.
+- **Weak spot:** more setup than a desktop app, and the README warns that the quick no-sandbox install gives the agent "full access to your filesystem." Use the Docker option. For steering a few branches by hand, the desktop apps are a better fit. We compare it with Zuse in [OpenHands vs Zuse](/blog/openhands-vs-zuse).
+
+## Also checked
+
+- **[Worktrunk](https://github.com/max-sixty/worktrunk)** (MIT or Apache-2.0, v0.84.0 on 8 December) and **[agent-worktree](https://github.com/nekocode/agent-worktree)** (MIT, npm 0.14.1 on 3 December) are worktree CLIs, not orchestrators. `wt switch -c -x claude feat` in Worktrunk creates a worktree and starts Claude in it; agent-worktree's `wt run -i -- claude` cleans up or offers a merge when the agent exits. Good if you want no app at all.
+- **[dmux](https://github.com/standardagents/dmux)** (MIT) pairs tmux panes with worktrees, but its last release and last push were both 16 August 2026.
+- **[Container Use](https://github.com/dagger/container-use)** (Apache-2.0) gives each agent a container, but its last release is v0.4.2 from August 2025.
+- **[CCManager](https://github.com/kbwo/ccmanager)** (MIT, v4.4.11 on 27 October) is a session manager for several agent CLIs.
+- **Crystal** is deprecated and replaced by Nimbalyst.
+
+We could not read one of the commonly cited roundups (codeagentswarm.com) because it blocked automated access.
+
+## How to choose
+
+1. **Decide where agents run.** Laptop only: any desktop app or terminal tool. A machine you own that stays on: Paseo, `zuse serve`, an Orca server, herdr over SSH or OpenHands. Hosted machines you pay for: Zuse Cloud, Paradev Team, Orchestrator.inc's cloud, or Orca's cloud VM on your own provider account.
+2. **Check your OS.** On native Windows, rule out Claude Squad, Agent Deck, Paradev, Parallel Code and cmux.
+3. **Check your agents.** For Amp, Droid, Qwen Code or Aider, Orchestrator.inc and Orca name most of them, Emdash Classic covers the first three, and Orca, Parallel Code and the terminal tools run any CLI agent in a terminal. Apps that render their own chat view (Zuse, T3 Code, Synara) only support the agents they integrate.
+4. **Decide how much isolation you need.** Worktrees isolate files only. If your app needs its own ports, database or services per task, prefer Parallel Code (port blocks, Docker), Agent Deck (Docker) or a tool with a machine per task.
+5. **Decide how much you want automated.** Steer every branch yourself: T3 Code, Orca, Zuse, Emdash Classic. Let a lead agent split work and chase CI: Orchestrator.inc, or Zuse's and Paseo's agent-created chats. Fully unattended: OpenHands.
+6. **Check maintenance.** A release in the last month is normal in this category. Claude Squad, herdr (stable builds) and cmux (stable builds) are slower; Vibe Kanban and Emdash Classic are in maintenance mode.
+7. **Try one real task with your setup script, hooks and tests** before you move everything. That is where these tools differ most.
+
+## What orchestrators don't solve
+
+Every tool above keeps agents from editing the same checkout. The hard parts of parallel work happen around that, and the [Hugging Face forum thread](https://discuss.huggingface.co/t/what-s-the-best-tool-for-running-multiple-coding-agents-in-parallel/180694) asking which tool to use for 3 to 5 agents is mostly about them: shared state outside the worktree, agents reporting success on code that doesn't compile, and goals drifting in long runs. Our playbook, [how to run multiple Claude Code agents in parallel](/blog/run-multiple-claude-code-agents-in-parallel), covers fixes in detail. The short version:
+
+- **Merge conflicts.** Worktrees delay conflicts until merge time. Two agents that touch `routes.ts` or the lockfile will conflict, and two independently correct changes to a shared API can pass their own tests and break together. Merge one branch at a time, rebase the next, rerun the full suite. Orchestrator.inc's routing of conflicts back to the owning worker helps, but it doesn't replace that last run.
+- **No file locking.** None of these tools locks files. Isolation by checkout is the substitute, so don't put two editing agents in one worktree. Claude Code's agent teams share a checkout, and Anthropic's docs warn that "two teammates editing the same file leads to overwrites."
+- **Ports, databases and services.** Three checkouts of one app all want port 3000 and the same Postgres database. Paradev's README says it plainly: "worktrees do not sandbox processes." Use a port and database name per task in your setup script, or a tool with containers or a machine per task.
+- **Missing `.env` and dependencies.** A new worktree has tracked files only. Every desktop app here has some form of setup script; use it.
+- **Review.** Agents produce diffs faster than you can read them. Two or three agents you actually review usually ship more than six you skim. Ask each agent for a short report: files changed, commands run, test output, open questions.
+- **Usage limits.** Every agent draws from the same Claude or ChatGPT plan. Ten agents spend quota roughly ten times as fast as one.
+
+## Bottom line
+
+- **Free desktop app on any OS:** T3 Code or Orca.
+- **Several vendors' agents plus optional hosted machines at a published price:** Zuse.
+- **Port collisions and Docker sandboxes, on macOS or Linux:** Parallel Code.
+- **A lead agent that splits work and chases CI:** Orchestrator.inc.
+- **One host, many clients, on hardware you own:** Paseo.
+- **Planning in Linear or Jira, or using Amp or Droid:** Emdash Classic.
+- **A board:** Nimbalyst, or Vibe Kanban if you already use it.
+- **Terminal:** herdr, workmux if you live in tmux, Claude Squad for the smallest tool.
+- **Unattended agents on a server:** OpenHands.
+- **Two Claude Code sessions and nothing else:** `claude --worktree` in two terminals. You may not need any of this.

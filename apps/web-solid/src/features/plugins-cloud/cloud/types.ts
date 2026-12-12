@@ -107,6 +107,20 @@ export interface PrepaidBalance {
   debitCents: number;
   currency: string;
 }
+/** Hosted phones for agents (crates/protocol/src/cloud_phones.rs `PhoneSettings`). */
+export interface PhoneSettings {
+  enabled: boolean;
+  canManage: boolean;
+  available: boolean;
+  /** Why phones cannot start, as an error code, when `available` is false. */
+  reason: string | null;
+  billing: "credits" | "own-key";
+  /** Last characters of the connected Revyl key, never the key. */
+  ownKeyHint: string | null;
+  rateMicrosPerMinute: number;
+  maxPhones: number;
+  running: number;
+}
 
 export interface ProjectBuildStatus {
   buildId: string;
@@ -209,6 +223,9 @@ export interface ArchiveStatus {
   errorCode?: string | null;
 }
 export interface Workspace {
+  createdAt?: number;
+  updatedAt?: number;
+  agent?: string;
   workspaceId: string;
   chatId: string;
   initialSessionId: string;
@@ -222,6 +239,8 @@ export interface Workspace {
   localMirrorCleanup?: { state: string; removed: number; preserved: number; error?: string | null } | null;
   archiveStatus?: ArchiveStatus | null;
   projectId?: string;
+  /** True for a setup chat, whose agent configures the machine image. */
+  machineSetup?: boolean;
 }
 
 export interface HeadChat {

@@ -1,7 +1,7 @@
 import {
 	installPublicSiteTracking,
 	publicSiteAnalyticsConfig,
-} from "@zuse/analytics/public-site";
+} from "@/analytics/public-site";
 
 const key = process.env.NEXT_PUBLIC_POSTHOG_KEY?.trim();
 const privacySignal =

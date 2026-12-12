@@ -33,6 +33,7 @@ permissions:
 
 jobs:
   portable:
+    # Needs the Swift toolchain in GitHub's Ubuntu image.
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
@@ -67,9 +68,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: native-client-apple
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'

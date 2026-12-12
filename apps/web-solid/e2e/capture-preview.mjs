@@ -35,10 +35,10 @@ try {
  writeFileSync(`${out}/reasoning-card.png`,Buffer.from(cardImage.result.data,'base64'));
  await page.click('.cmp-model');
  await page.waitFor("!document.querySelector('.cmp-models')");
- await page.eval('parity.zapper()');
+ await page.eval(`(async () => { const {setZappersEnabled} = await import('/src/core/experiments.ts'); setZappersEnabled(true); parity.zapper(); })()`);
  await page.waitFor("document.querySelectorAll('.zp-issue-row').length === 2 && !document.querySelector('.app-right')");
  await page.click('.zp-tabs [aria-label="Overview"]');
- await page.waitFor("!!document.querySelector('.zp-overview-issues') && !document.querySelector('.zp-needs-you')");
+ await page.waitFor("!!document.querySelector('.zp-ov-section[data-section=\"Open issues\"]')");
  await page.screenshot(`${out}/zapper-overview.png`);
  await page.click('.zp-tabs [aria-label="Issues"]');
  await page.waitFor("!!document.querySelector('[aria-label=\"Search Zapper issues\"]')");

@@ -1,0 +1,107 @@
+---
+title: "任务做到一半，从 Claude Code 切换到 Codex 而不丢失上下文"
+description: "改到一半撞上用量上限怎么办？如何把未完成的任务从 Claude Code 交给 Codex、Cursor 或其他智能体，而不用从头再解释一遍：哪些内容会保留、哪些不会，以及哪些工具能帮上忙。"
+date: "2026-12-03"
+category: "Guide"
+related: ["t3-code-alternative", "conductor-alternative", "devin-alternatives"]
+timeToRead: "约 9 分钟"
+authorName: "Zuse 团队"
+authorRole: "产品与工程"
+authorAvatar: "/app-icon.png"
+labels: [{ name: "工作流", hex: "#38BDF8" }]
+faq:
+  - q: "任务进行到一半，可以从 Claude Code 切换到 Codex 吗？"
+    a: "可以。文件和分支都是普通的 Git，任何智能体都能接着做。默认会丢失的是对话：新智能体不知道之前尝试过什么、做过哪些决定、还有什么没完成。你可以自己交接（一份简短的交接说明，加上 diff 和测试输出），也可以用能携带会话记录的工具，例如 Zuse、casr、continues 或 showagent。"
+  - q: "在 Zuse 里切换智能体时，会带上哪些上下文？"
+    a: "在 Zuse 中，检出（checkout）归会话所有，所以下一个智能体在同一个 worktree、同一批未提交改动和同一份 diff 上继续工作。把一个对话切换到另一个智能体时，新智能体会拿到之前的对话作为上下文，并被要求不要重做已经完成的工作。对话很长时，它会先拿到最重要的部分，如果智能体能使用对话历史工具，你可以让它去阅读其余内容；否则请重申要点。上一个模型的隐藏推理过程和内部状态不会被带过去。"
+  - q: "Claude Code 在任务中途达到用量上限时该怎么办？"
+    a: "先确认已经发生了什么：查看 diff 和最近一次测试输出，因为即使这一轮失败了，文件或提交也可能已经写入。然后可以换用同一服务商的另一个账号，或者在同一分支上交给另一个智能体，并给出一条了解当前状态的指令，例如：阅读当前的 diff 和测试输出，总结已完成的部分，然后从第一个失败的检查继续。"
+  - q: "有没有在不同智能体之间转换会话的开源工具？"
+    a: "有，几个社区项目可以做到。cross_agent_session_resumer（casr）通过一种通用格式在 Codex、Claude、Gemini 等会话格式之间转换；continues（MIT）可以在另一个工具中恢复来自 Claude Code、Copilot、Gemini、Codex 或 Cursor 的会话；showagent（MIT）在一个终端选择器里列出多个智能体的本地会话。它们都还是年轻的项目，建议先拿一个无关紧要的会话试一试。"
+---
+
+**简短回答：** 任务做到一半时，你可以从 Claude Code 切换到 Codex（或 Cursor、Grok、OpenCode 等），不必从头开始，前提是有三样东西在切换后保留下来：**工作区**（同一分支或 worktree，包括未提交的改动）、**证据**（diff 和最近的测试输出），以及**对话**（提出了什么需求、尝试过什么、还剩什么没完成）。前两样由 Git 保留。第三样可以靠一份简短的交接说明、一个社区的会话转换工具（如 casr、continues 或 showagent），或者一个在不同智能体之间共用同一份会话记录的工作区。[Zuse](/zh-Hans) 采用的是最后一种：同一会话中的下一个智能体会拿到之前的对话和同一个检出。
+
+Zuse 是我们做的，所以本文会详细介绍我们的做法。文中也介绍了纯 Git 的方法和其他工具，它们不依赖 Zuse 也能用。
+
+## 为什么切换智能体会丢失上下文
+
+每个智能体 CLI 都维护自己的会话：Claude Code 的会话记录是 Claude Code 的格式，Codex 的是 Codex 的格式。打开第二个智能体时，它能看到磁盘上的文件，却看不到：
+
+- 最初的需求，以及你后来补充的约束；
+- 已经失败过的方案；
+- 哪些步骤已经完成、哪些只做了一半；
+- 影响上一个决定的工具输出，例如测试失败信息。
+
+结果你只好重新解释一遍代码库。更糟的是，新智能体可能会重做，甚至撤销上一个智能体已经完成的工作。
+
+## 适用于任何工具的方法
+
+1. **交接前先停下来看一看。** 因用量上限而失败的那一轮，可能已经写入了文件或完成了提交。运行 `git status` 和 `git diff`，再看看最近一次的测试结果。
+2. **保持同一个检出。** 在同一个文件夹或 worktree 中启动下一个智能体。不要 stash，也不要 reset；未提交的改动本身就是上下文的一部分。如果多个智能体并行工作，给每个任务一个独立的 worktree，这样一次交接只涉及一个分支（[为什么要用 worktree](/blog/git-worktrees-for-every-chat)，英文）。
+3. **写一份十行左右的交接说明**，放在仓库里或写进第一条消息：
+   - 目标和验收标准（例如“`auth/` 下的测试全部通过”）。
+   - 已完成的部分，附上文件名。
+   - 失败的部分以及原因。
+   - 下一步。
+4. **给出一条了解当前状态的第一条指令：**“阅读当前的 diff 和测试输出，总结已经完成的部分，然后从第一个失败的检查继续。”这是我们在[文档](https://docs.zuse.sh/how-to/local-recover-task)中推荐的恢复提示词。
+5. **把共同规则写进 `AGENTS.md`**，这样每个智能体都会读到同样的约定，你不必一遍遍重复。
+6. **合并前先审查。** 两个智能体都改过这个分支，所以要通读完整的 diff，并重新运行检查。参见 [review the evidence](/blog/review-the-evidence)（英文）。
+
+## 能替你携带对话的工具
+
+### 会话转换工具（开源，命令行）
+
+这类工具读取一个智能体的本地会话文件，再为另一个智能体重建会话。它们是社区项目，建议先用一个无关紧要的会话试一试。
+
+- **[cross_agent_session_resumer](https://github.com/Dicklesworthstone/cross_agent_session_resumer)**（casr）：通过一种规范的中间表示，在 Codex、Claude、Gemini 等会话格式之间转换，让你从上次中断的地方继续。
+- **[continues](https://github.com/yigitkonur/cli-continues)**（MIT）：在另一个工具中恢复任意 AI 编程会话，支持 Claude Code、Copilot、Gemini、Codex、Cursor。
+- **[showagent](https://github.com/aytzey/showagent)**（MIT）：任务中途切换编程智能体并保留对话，在一个终端选择器中列出本地的 Claude Code、Codex、Gemini CLI、OpenCode、Antigravity 和 Pi 会话。
+
+它们只解决对话的问题；分支、diff 和测试仍要你自己管理。
+
+### 智能体工作区
+
+能驱动多个智能体的桌面工作区，可以在切换时把任务留在同一个地方。例如 [Synara](https://www.trysynara.com) 宣传的服务商交接功能，下一个智能体会“在同一环境中，带着 Synara 传递过来的上下文继续工作”。下面介绍 Zuse 的做法。
+
+## 在 Zuse 中如何交接
+
+Zuse 是一个 [AGPL-3.0](https://github.com/opcodehq/zuse) 许可的工作区，使用你自己的登录账号运行 Claude Code、Codex、Cursor、Grok、OpenCode、Kiro、Pi、Devin、Antigravity 等智能体（[服务商](https://docs.zuse.sh/providers)）。Beta 期间本地使用免费。
+
+**检出归会话所有。** 一个 Zuse 会话（chat）就是一个工作单元，对应一个检出：一个新的 **Worktree**、你的 **Local** 文件夹，或一台 **Cloud** 计算机。该会话中的每个对话标签页都作用于同一批文件（[项目、会话与 session](https://docs.zuse.sh/concepts/project-chat-session)）。切换智能体永远不会把你带到另一个分支。
+
+**换智能体，留对话。** 你可以在模型选择器中更改一个对话的智能体或模型。当新智能体启动一个新的服务商会话时，Zuse 会把之前的对话作为上下文交给它。若想让原对话保持不变，可在某条回复上选择 **Fork in new tab**，再在新标签页的模型选择器中选另一个智能体。交接时不要用对话标签页旁边的 **+**：它会在同一个检出里开启一个空白对话，之前的对话记录不会带过去。
+
+- 新智能体会拿到之前的对话，并被要求不要重做已经完成的工作。
+- 对话很长时，它会先拿到最重要的部分，如果智能体能使用对话历史工具，你可以让它阅读其余内容，包括之前的工具输出；否则请重申要点。
+- 推理过程和内部状态不会包含在内。下一个智能体看到的是说过什么、做过什么，而不是上一个模型在想什么。
+
+**遇到用量上限时。** 会话中会显示 **Usage limit reached**。如果你在该服务商有另一个账号，选择 **Switch account**；或者把这个对话切换到另一个智能体继续（[恢复任务](https://docs.zuse.sh/how-to/local-recover-task)）。如果服务商自身的线程无法恢复，文档建议保留同一个会话，并根据时间线和当前 diff 给出简明的交接说明。
+
+**在一个地方审查。** 会话的 **Changes** 视图可以显示工作区、整个分支，或只显示最近一轮的改动，不论是哪个智能体做的（[审查改动](https://docs.zuse.sh/how-to/local-review-changes)）。终端输出也留在会话里。
+
+**合并后清理。** 分支合并后，归档这个会话。如果 worktree 是 Zuse 创建的，且没有其他会话在用，归档时会删除该检出，同时保留对话和分支（[worktrees](https://docs.zuse.sh/projects/worktrees)）。
+
+**导入已有会话。** 在新会话中，**Import chat** 会列出你电脑上受支持的智能体应用中的最近对话，并用同一个智能体把其中一个作为 Zuse 会话继续（[第一个会话](https://docs.zuse.sh/start/first-chat)）。
+
+Zuse 不做的事：它不会把一个 CLI 的原生会话文件转换成另一个 CLI 的格式。下一个智能体拿到的是作为上下文的会话记录，而不是原生恢复，所以对话很长时，你可能需要让它阅读之前的对话（前提是它能使用对话历史工具），或在消息里重申要点。云端会话支持 Codex、Claude 和 Grok，并且需要 GitHub（[云端设置](https://docs.zuse.sh/how-to/cloud-start-chat)）。
+
+## “Claude Code 达到上限”时的处理流程
+
+1. 不要盲目点 Retry。先看 diff 和最近的测试输出。
+2. 记下已完成的部分和下一步（两三行即可）。
+3. 在同一个会话或文件夹中，把对话切换到 Codex（或其他智能体）。
+4. 第一条消息：“阅读当前的 diff 和测试输出，总结已经完成的部分，然后从第一个失败的检查继续。”
+5. 改动完成后，等原来的智能体额度重置，在第二个标签页里让它审查整个分支的 diff。
+6. 合并，然后归档会话，或运行 `git worktree remove` 清理检出。
+
+## 哪种方案适合你
+
+| 你想要 | 推荐 |
+| --- | --- |
+| 不引入新工具 | 纯 Git，加交接说明和 `AGENTS.md` |
+| 在另一个 CLI 中原生恢复会话 | casr、continues 或 showagent |
+| 在多个智能体之间统一管理会话记录、diff、终端和 worktree | Zuse、Synara 或类似的工作区 |
+| 合上笔记本后任务仍继续运行 | 云端智能体；参见[最佳云端编程智能体](/blog/best-cloud-coding-agents)（英文） |
+
+想了解如何同时运行多个智能体，可阅读 [run six agents side by side](/blog/run-six-agents-side-by-side) 和 [parallel agents without collisions](/blog/parallel-agents-without-collisions)（英文）。

@@ -1,20 +1,28 @@
 //! Hosted control plane. Runtime history stays with the execution engine.
-#[cfg(test)]
-mod aaa_sql_census;
 /// Tests that need the literal `zuse_staging` schema (the code checks for
 /// it) take turns: one holds this while it recreates and uses the schema.
 #[cfg(test)]
 pub(crate) static STAGING_SCHEMA_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+#[cfg(test)]
+pub(crate) async fn reset_staging_test_schema(admin: &sqlx::PgPool) {
+    sqlx::raw_sql(
+        r#"DROP SCHEMA IF EXISTS zuse_staging CASCADE;
+           DO $cleanup$ BEGIN
+             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'zuse_cloud_staging') THEN
+               DROP OWNED BY zuse_cloud_staging;
+               DROP ROLE zuse_cloud_staging;
+             END IF;
+           END $cleanup$;
+           CREATE SCHEMA zuse_staging;"#,
+    )
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
 pub mod access;
 pub mod access_policy;
-#[cfg(test)]
-mod zzz_sql_census {
-    #[test]
-    #[ignore = "manual SQL census; run with --ignored --test-threads=1"]
-    fn report() {
-        crate::aaa_sql_census::report();
-    }
-}
+pub mod account_deletion;
 pub mod archive;
 pub mod auth;
 pub mod computers;
@@ -24,11 +32,14 @@ pub mod crypto;
 pub mod db;
 pub mod device_proof;
 pub mod devices;
+pub mod drive;
 pub mod error;
 pub mod events;
 pub mod harness_bundles;
 pub mod host_link;
 pub mod jobs;
+#[cfg(feature = "local-acceptance")]
+pub mod local_acceptance;
 pub mod managed_bases;
 pub mod model_catalog;
 pub mod project_caches;
@@ -50,13 +61,17 @@ pub mod certification;
 pub mod objects;
 pub mod transcript;
 
+pub mod phones;
 pub mod projects;
+pub mod provider_connections;
 
 pub mod github;
 
 pub mod images;
+pub mod inference;
 
 #[cfg(feature = "hosted-browser")]
 pub mod hosted_browser;
+pub mod personal_migration;
 pub mod plugins;
 pub mod slack;

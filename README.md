@@ -1,272 +1,151 @@
-# Zuse Native
+<p align="center">
+  <a href="https://www.zuse.sh">
+    <img src="./.github/readme/icon.png" width="80" height="80" alt="Zuse logo" />
+  </a>
+</p>
 
-Rust desktop and browser control plane for coding agents. The native application uses GPUI; the browser target uses GPUI Web compiled to WebAssembly. The engine owns local processes, workspaces, durable conversations and agent execution.
+<h1 align="center">Zuse</h1>
+
+<p align="center">The open-source workspace for running coding agents in parallel.</p>
+
+<p align="center">
+  <a href="https://www.zuse.sh/download"><strong>Download</strong></a> ·
+  <a href="https://docs.zuse.sh/start">Docs</a> ·
+  <a href="https://www.zuse.sh/pricing">Pricing</a> ·
+  <a href="https://www.zuse.sh/blog">Blog</a> ·
+  <a href="https://discord.gg/wzTGEwnDX2">Discord</a> ·
+  <a href="https://x.com/zuse_sh">X</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/opcodehq/zuse/releases/latest"><img src="https://img.shields.io/github/v/release/opcodehq/zuse?label=release&color=555" alt="Latest release" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-555" alt="License: AGPL-3.0" /></a>
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-555" alt="Platforms: macOS, Windows and Linux" />
+  <a href="https://github.com/opcodehq/zuse/stargazers"><img src="https://img.shields.io/github/stars/opcodehq/zuse?style=flat&color=555" alt="GitHub stars" /></a>
+</p>
+
+<p align="center">
+  <a href="https://www.zuse.sh">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/hero-dark.webp" />
+      <img src="./.github/readme/hero-light.webp" width="100%" alt="The Zuse desktop app with projects and parallel agent chats in the sidebar, next to the Zuse phone app reviewing a branch" />
+    </picture>
+  </a>
+</p>
+
+Zuse runs the coding agents you already use, such as Claude Code, Codex, Cursor and OpenCode, side by side on one repository. Each task can run in its own Git worktree and branch, so agents don't overwrite each other, and you review every diff before you push or open a pull request. Run it on your own computer, or send a task to a hosted cloud computer and follow it from your phone.
+
+## What you get
+
+- **Parallel agents without collisions.** Every chat can get its own worktree and branch. A setup action prepares each new checkout, and archiving a merged chat cleans it up.
+- **Your agents, your subscriptions.** Zuse drives the agent CLIs you have installed and signed in to. It never resells or marks up tokens.
+- **Switch agents mid-task.** Hit a usage limit? Continue in another agent with the plan, transcript and changed files.
+- **Review before it ships.** See every changed file and diff, leave line comments for the agent, choose what to commit, push and open the pull request.
+- **Local or cloud.** Work on your machine, or run a chat on a fresh cloud computer that keeps going with your laptop closed.
+- **Open source.** AGPL-3.0, built in Rust. Read it, run it yourself, send a patch.
 
 ## Install
 
-Download **[v0.27.15](https://github.com/opcodehq/zuse/releases/tag/v0.27.15)**:
+[Download Zuse](https://www.zuse.sh/download) for your computer, or pick a file from the [latest release](https://github.com/opcodehq/zuse/releases/latest):
 
-| Platform | Downloads |
+| Platform | Download |
 | --- | --- |
-| macOS Apple silicon | [DMG](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-macos-aarch64.dmg) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-macos-aarch64.tar.gz) |
-| macOS Intel | [DMG](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-macos-x86_64.dmg) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-macos-x86_64.tar.gz) |
-| Windows x64 | [Setup EXE](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-windows-x86_64-setup.exe) · [Portable ZIP](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-windows-x86_64.zip) |
-| Linux x64 | [DEB](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-linux-x86_64.deb) · [RPM](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-linux-x86_64.rpm) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-linux-x86_64.tar.gz) |
-| Linux ARM64 | [DEB](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-linux-aarch64.deb) · [RPM](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-linux-aarch64.rpm) · [tar.gz](https://github.com/opcodehq/zuse/releases/download/v0.27.15/zuse-0.27.15-linux-aarch64.tar.gz) |
+| macOS (Apple silicon and Intel) | Signed and notarized DMG. Drag **Zuse** into **Applications**. |
+| Windows x64 | Setup EXE (per-user, no admin rights) or portable ZIP. Builds aren't code-signed yet, so SmartScreen asks once. |
+| Linux x64 and ARM64 | DEB or RPM, or the terminal installer below. |
 
-- **macOS:** open the signed, notarized DMG and drag **Zuse** into **Applications**.
-- **Windows:** run Setup for a per-user installation, or extract the portable ZIP. Windows downloads are unsigned.
-- **Linux:** install the DEB/RPM with apt/dnf, or use the terminal installer below.
-
-Verify downloads against [SHA256SUMS](https://github.com/opcodehq/zuse/releases/download/v0.27.15/SHA256SUMS).
-
-Install Stable 0.27.15 from a Linux terminal:
+Install on Linux for the current user, without `sudo`:
 
 ```sh
 (
   set -e
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
-  curl -fsSL https://github.com/opcodehq/zuse/releases/download/v0.27.15/install.sh -o "$installer"
-  sh "$installer" --version 0.27.15
+  curl -fsSL https://github.com/opcodehq/zuse/releases/latest/download/install.sh -o "$installer"
+  sh "$installer"
 )
 ```
 
-The terminal installer requires Python 3.11+, verifies download checksums and
-installs for the current user into `~/.local/share/zuse`, with launchers in
-`~/.local/bin`. After installation, open Zuse from your app launcher or run
-`zuse`. From 0.27.0, a bare `zuse` in a terminal prints help
-instead; run `zuse app` to open the window. Linux uses Ubuntu 24.04/glibc
-2.39 as its build baseline. See [installation and runtime requirements](internal-docs/packaging.md)
-for system dependencies, alternative formats and uninstall commands.
+The installer needs Python 3.11+ and verifies checksums. Open Zuse from your app launcher, or run `zuse app`. Every release includes a `SHA256SUMS` file. [Installation](https://docs.zuse.sh/start/install) covers requirements, headless servers and uninstalling.
 
-This repository is under active implementation. See [the implementation plan](internal-docs/implementation-plan.md) and [acceptance status](internal-docs/acceptance.md) for the distinction between adapted source, compiled features and verified behavior.
+### Connect an agent
 
-Chat access controls and their current provider-specific limits are described in [permissions](internal-docs/permissions.md).
-The [native Rust harness](internal-docs/harness-native-capabilities.md) provides durable orchestration, bounded parallel reads, local skills and lazy external tools.
-Optional [Opcode computer use](internal-docs/computer-use.md) connects a separately
-installed CU runtime through the native harness's trusted MCP configuration.
+Zuse needs at least one agent installed and signed in on the computer. For example, install [Claude Code](https://code.claude.com) and run `claude auth login`, or install the [Codex CLI](https://learn.chatgpt.com/docs/codex/cli) and run `codex login`. First-run setup finds the agents you have, and **Settings → Providers & accounts** can install the rest.
 
-The Rust hosted-cloud rewrite and its acceptance checklist are tracked in
-[cloud implementation](internal-docs/cloud-implementation.md). Its current API supports
-authenticated catalog/archive reads and explicitly gated runtime enrollment, renewal
-and gateway transport, plus encrypted text-message mailbox admission and recovery.
-The guest executable passes local process acceptance; live
-provider execution, the full archive lifecycle and cutover remain in progress.
+## Features
 
-The [cloud performance architecture](internal-docs/cloud-performance-architecture.md)
-records startup/cache decisions, the no-warm-pool constraint and remaining work;
-[live provider measurements](internal-docs/cloud-provider-measurements.md) distinguish
-machine readiness from application startup.
-The latest [Boxd/Boat verification](internal-docs/cloud-provider-verification.md)
-records passing provider checks and the remaining end-to-end deployment blockers.
-The [delivery checklist](internal-docs/cloud-computers-delivery.md) tracks implemented,
-deployed and live-verified cloud behavior.
-For a small deployment, [single-host setup](infra/cloud/single-host/README.md) runs
-isolated staging and production API/gateway/worker processes on one Hetzner machine,
-with external Supabase and Cloudflare DNS. [Live deployment status](internal-docs/hetzner-deployment.md)
-distinguishes verified hosting from the remaining real-agent launch work.
+### Run agents in parallel
 
-## Repository
+<a href="https://docs.zuse.sh/how-to/local-parallel-worktrees">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/parallel-dark.webp" />
+    <img src="./.github/readme/parallel-light.webp" width="100%" alt="Four chats in the Zuse sidebar, each working on its own branch with a different agent, while Codex migrates billing code in one of them" />
+  </picture>
+</a>
 
-- `apps/desktop`: native entrypoint and service commands.
-- `apps/cloud`, `crates/cloud`: hosted API, authorization and lifecycle coordination.
-- `apps/cloud-runtime`, `crates/cloud-runtime`: enrolled guest and persisted storage identity.
-- `crates/ui`: native shell, transcript, composer, settings, files, terminal, voice and visuals.
-- `crates/engine`: local sessions, persistence, workspaces and execution.
-- `crates/providers`: provider wire protocols and narrowly scoped SDK adapters.
-- `crates/protocol`, `crates/rpc`, `crates/client`: shared types, transports and client logic.
-- Focused crates own documents, synchronization, themes, Markdown, audio and previews.
+Choose **Worktree** before the first message and the chat gets a fresh checkout from the remote default branch, on its own `zuse/…` branch. Start another chat for the next task. Conversation tabs inside a chat share its checkout, which suits a second agent's review. Agents can also split a plan into several chats themselves. [Parallel worktrees](https://docs.zuse.sh/how-to/local-parallel-worktrees) · [Run multiple Claude Code agents in parallel](https://www.zuse.sh/blog/run-multiple-claude-code-agents-in-parallel)
 
-Rust dependencies and versions are managed in the root Cargo workspace. JavaScript is used for provider SDK bridges, the public npm client, generated browser bindings, and the native browser’s element-selection helper.
+### Hand off between agents
 
-Persistent coordinators and the application control surface are documented in
-[Zappers and application control](internal-docs/zappers.md). The standalone
-`zuse-control` client and [`@zuse/sdk`](packages/sdk/README.md) share the engine's
-versioned operations across local and paired cloud environments.
+<a href="https://docs.zuse.sh/how-to/resume-with-another-provider">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/handoff-dark.webp" />
+    <img src="./.github/readme/handoff-light.webp" width="100%" alt="Claude Code reaches its usage limit in Zuse, and the task continues in Codex with the plan and transcript attached" />
+  </picture>
+</a>
 
-## Native browser panel
+When one agent reaches its usage limit, or you want a second opinion, continue the same task in another agent on the same checkout. [Resume with another provider](https://docs.zuse.sh/how-to/resume-with-another-provider)
 
-The desktop browser panel can open local previews and HTTP(S) websites. Enter a
-website address or a search term in its address bar; search terms open
-DuckDuckGo. Recent pages appear on the browser home page. Use the toolbar to
-navigate, reload, or open the current page in your default browser.
+### Review before it ships
 
-On Linux, the browser requires WebKitGTK 2.40 or later using the 4.1 API.
+<a href="https://docs.zuse.sh/workspace/changes-pull-requests">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/review-dark.webp" />
+    <img src="./.github/readme/review-light.webp" width="100%" alt="The Zuse changes view with a branch diff, files selected for the commit, and a pull request with passing checks" />
+  </picture>
+</a>
 
-On macOS, Linux and Windows, **Take screenshot** in the options menu freezes the page in
-an editor: drag to select a region, then mark it up with a pen, boxes, or
-arrows in one of three colours. Press Esc to cancel, Enter to save, and
-⌘Z (Ctrl+Z on Linux and Windows) to undo. Saved screenshots go to
-`~/Downloads/Zuse Screenshots`, and the notice that follows can copy the image
-or its path.
+Each chat has its own **Diff** view. Comment on a line to send feedback to the agent, choose which files go into the commit, push, and open the pull request from the same place. [Changes and pull requests](https://docs.zuse.sh/workspace/changes-pull-requests)
 
-On macOS, Linux and Windows, the browser toolbar also supports selecting a page
-element for an annotation and opening the platform’s developer tools. The options menu can copy the
-URL, capture a screenshot, choose the page appearance, and clear browser cookies
-or cached data. Screenshots are saved to `~/Downloads/Zuse Screenshots`.
-Appearance **System** follows Zuse’s current theme; individual websites must
-support the chosen appearance. macOS uses the docked WebKit inspector; Linux
-opens the WebKitGTK inspector in a separate window, and Windows opens WebView2
-DevTools. Cookies and cache are cleared for the current browser profile.
+### Local, cloud or your phone
 
-Choose **Annotate page** and use **Select**, **Region**, or **Draw** to mark the
-page. Select picks elements; Region drags a rectangle; Draw adds freehand marks.
-**Erase** removes targets, **Undo** restores the last change, and **Clear** removes
-all current targets. Each mark has a numbered pin and its own comment box below
-it. **Add to composer** stages that note; other comment drafts remain available.
-Click a pin to return to its comment. **Done** exits annotation mode. Browser and code notes share the
-**Annotations** tray above the composer, where you can review, edit or remove
-each note. Press the composer’s Send button to send the collected notes together.
-Sent images and files appear as compact attachment chips above the message
-bubble. Draft attachments keep their regular thumbnails and inline references.
+<a href="https://www.zuse.sh/product/cloud">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/readme/cloud-dark.webp" />
+    <img src="./.github/readme/cloud-light.webp" width="100%" alt="A Codex chat running in Zuse Cloud on an Ubuntu computer, next to a phone notification from Slack" />
+  </picture>
+</a>
 
-## Development
+Move a chat to a fresh cloud computer when it should keep running after you close your laptop. Pair your phone with a computer over Wi-Fi, Tailscale or your account to follow chats, answer approvals and review changes. [Cloud](https://docs.zuse.sh/how-to/cloud-start-chat) · [Remote access](https://docs.zuse.sh/remote)
 
-For native app bundles and user-level Linux installation, see
-[local packaging](internal-docs/packaging.md).
+### And more
 
-Install the stable Rust toolchain with rustfmt and Clippy. Linux native builds require the platform development libraries listed in `internal-docs/development.md`.
+- **Built-in terminal and browser** for each chat, with page annotations you can send to the agent.
+- **Project actions** for setup, dev servers and tests, shared through a committed `zuse.json`.
+- **Plan mode, permissions and approvals** that work the same across agents.
+- **`zuse serve`** to run the workspace on a server and use it from a browser.
+- **Automations** that start agents on a schedule, a webhook, a Slack message or a GitHub event.
 
-```sh
-python3 scripts/cargo_dev.py check -p zuse-engine
-python3 scripts/cargo_dev.py run -p zuse
-```
+## Supported agents
 
-The Cargo launcher shares build output across Git worktrees and avoids rebuilding
-unchanged icon assets. Native and browser dev launchers use it automatically.
-See [build speed and disk usage](internal-docs/development.md#build-speed-and-disk-usage)
-for cache locations and debugging options.
+Claude Code, Codex, Cursor, Devin, Grok, Hermes, Kiro, Muse Code, OpenCode, Pi, Oh My Pi and Antigravity are built in, alongside Zuse's own agent. Any [ACP](https://agentclientprotocol.com) agent, such as Gemini CLI, GitHub Copilot or goose, works too. Each runs from your own installation and login. [Providers](https://docs.zuse.sh/providers)
 
-For the browser target, install nightly Rust with `rust-src` and the `wasm32-unknown-unknown` target, plus Trunk 0.21.14. Then build and serve the same local engine:
+## Pricing
 
-```sh
-bash scripts/dev-web.sh
-```
+The desktop app is free during the beta. Zuse never charges for model tokens: agents use your own Claude, ChatGPT, Grok or other plans. Optional [Zuse Cloud](https://www.zuse.sh/pricing) computers cost $1 for the first week, then $20/month, or $50/month for Cloud Max.
 
-The command builds the browser and matching engine from the same checkout, then starts a persistent local workspace in `.context/local-profile`. Pass server options such as `--listen 127.0.0.1:3000` or `--data-dir /path/to/profile` to override the defaults. Run `bash scripts/dev-web.sh --help` for usage.
+## Documentation
 
-Open the printed private link in a WebGPU-capable browser. Local development does not require a hosted Zuse account; the selected agent still needs its provider credentials.
+- [Get started](https://docs.zuse.sh/start)
+- [Projects and worktrees](https://docs.zuse.sh/projects)
+- [Providers](https://docs.zuse.sh/providers)
+- [Remote access and mobile](https://docs.zuse.sh/remote)
+- [Serve from a server](https://docs.zuse.sh/serve)
 
-A thread can contain multiple conversations. Use the **+** beside its conversation tabs to start another chat in the same checkout, with its own history and agent session. Archiving or restoring the thread includes its conversations.
+## Contributing
 
-Browser drafts are saved per engine and tab, including committed attachment references. Reopening a chat restores its unsent draft; interrupted sends and queue edits appear as recovery copies for review. Fresh sessions can recover saved copies from other tabs. Attachment copies retain their execution host, and storage failures show a retry control while preserving the live text.
-
-The browser’s **Settings → Providers** page includes installed versions, update actions and usage. Expand a provider to choose Notify, Auto when idle or Off, inspect progress, or copy a manual update command. The refresh control checks versions on the connected computer. Enable provider update notifications in General to show update notices above the composer.
-
-For LAN access, supply a certificate trusted by the connecting device and a matching private key. Replace the example hostname with your certificate's LAN hostname or IP:
-
-```sh
-cargo run -p zuse-cli -- serve --listen 0.0.0.0:27656 --ipc-port 0 \
-  --tls-cert certs/lan-cert.pem --tls-key certs/lan-key.pem \
-  --public-origin https://zuse.local:27656 --data-dir .context/lan-profile
-```
-
-Direct HTTPS uses Secure browser cookies and WSS for agent RPC. See [development setup](internal-docs/development.md) for reverse-proxy configuration and platform requirements. Packaging and full cross-device runtime acceptance remain in progress.
-
-## Languages
-
-Choose **Settings → General → Language** to follow the system language or select
-English, French, German, Simplified Chinese, Traditional Chinese, Japanese, or
-Korean. Desktop and browser choices are saved locally. CLI output uses
-`zuse --language zh-Hans` or `ZUSE_LANGUAGE=zh-Hans`; command and protocol
-spellings stay the same. Non-English translations are previews pending screen
-review. See [localization](internal-docs/localization.md) for contribution and
-review instructions.
-
-## Voice
-
-Hold the microphone beside the composer model selector to dictate. Words appear in the draft phrase by phrase; release to finish. Cancelling keeps your existing draft.
-
-Enable dictation and choose a microphone in **Settings → Voice**. Dictation uses your existing Codex ChatGPT sign-in; no local speech-model download or realtime session is required.
-
-## Import from Electron
-
-The native GPUI app offers an import when it first finds an Electron profile on a fresh workspace. You can also open **Settings → General → Import from Electron** at any time. Review the detected profile, choose whether to bring over supported settings, and select **Import**. **Start fresh** skips migration.
-
-The import preserves projects, active and archived chats, conversation tabs, message history, available attachments, and compatible preferences. It creates local backups before writing GPUI data and supports resuming an interrupted import without duplicating chats. The original Electron profile stays in place. Existing GPUI conversations and later edits to already imported chats are preserved.
-
-Sign in with the same Zuse account to access your hosted plugins. Electron-only preferences and local plugin definitions are retained in the private backup; command-based Electron plugins are not yet supported in GPUI. The review and completion screens report unavailable attachments and settings that could not be applied.
-
-## Projects
-
-Choose **New project** to open a folder, clone a repository, or create an Empty,
-Next.js, or Turborepo project. Projects go on this computer; when another paired
-computer is online, the dialog offers it as well. Recent projects and folder search
-are available without waiting for GitHub.
-
-GitHub repository browsing and optional private repository creation use `gh auth login`
-on the execution host. Next.js and Turborepo starters require Bun there. Cloning and
-scaffolding run in the background: you can compose a prompt while progress appears
-above the composer, then send once the files are ready. Failed operations offer retry;
-a publishing failure preserves the local project.
-
-## Paired access
-
-In the browser workspace, open **Settings → Devices**, name the device and create an invitation. Share its private link with that device. Opening it imports paired access and clears the secret from the address bar. The tab retains access across reloads; revoke it from the host's pairing list to disconnect it. Paired chat, settings and file uploads use encrypted RPC.
-
-For the desktop app, save the copied invitation in a private text file and open:
-
-```sh
-zuse --paired-link-file ~/.zuse/paired-engine-link.txt
-```
-
-An explicit paired connection never falls back to another local engine. Remote destinations require trusted HTTPS; localhost HTTP is supported for development. Native Settings → Devices includes pairing controls. Outbound relay hosting is available through the server commands below; physical desktop acceptance and complete remote connection management remain in progress. See [paired access](internal-docs/remote.md) for the current transport and acceptance scope.
-
-### Use another machine from your browser
-
-Install Zuse on the machine that should run your agents, then start it:
-
-```sh
-zuse serve              # this computer: open the printed private browser link
-zuse serve --lan        # same network: prints a private link and QR code
-zuse serve --account    # anywhere: sign in with a code, then open the printed link
-```
-
-If the desktop app or service already owns this profile, plain `zuse serve`
-enables or reuses that engine's browser access and prints a private pairing
-link. Otherwise it starts a server, choosing an available agent RPC port when
-the default is occupied. An explicit `--ipc-port` (or `ZUSE_IPC_PORT`) is
-honored exactly. Use `--data-dir` for an independent workspace; two engines
-cannot open the same profile. Remote access flags apply when starting a new
-server; configure a running engine's remote access in Settings.
-
-On a local network the browser warns about the computer's private certificate the first time, because the web app needs HTTPS. Continue only on a network you trust, or add `--tailscale-serve` for a certificate browsers already accept. Run `zuse pair` for another link, `zuse link` to make a running server available through your account, or `zuse status` to see what is reachable.
-
-The desktop app includes the `zuse` command. For a server without a display, download the `zuse-cli` archive for your platform from the release instead: it holds only `bin/zuse` and the web app it serves, with no desktop libraries. To keep the server running, install it as a service with `zuse daemon install --serve --lan` (systemd on Linux, launchd on macOS). `zuse-server` still works as the old name for `zuse serve`.
-
-On Linux or macOS, run `sh install.sh --cli` using the installer from the same
-release, or `python3 install.py` inside the extracted CLI archive. This installs
-the command and browser app under `~/.zuse/cli`, with launchers in `~/.local/bin`.
-Add that directory to PATH if needed. `zuse update` upgrades both together;
-restart a running server afterward. Python 3.11+ is required for installation
-and updates. See [CLI installation](internal-docs/packaging.md#command-line-only).
+Bug reports and pull requests are welcome. [DEVELOPMENT.md](DEVELOPMENT.md) covers the repository layout, building from source and the architecture notes.
 
 ## License
 
-AGPL-3.0-only. Adapted third-party source retains its applicable attribution and license in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-The pinned Zkit dependency is public and can be fetched without GitHub credentials.
-
-
-### Outbound paired relay
-
-The relay serves the browser bundle and forwards encrypted records. Pairing keys stay on the execution host. Generate an independent routing credential and copy it privately to the host:
-
-```sh
-umask 077
-openssl rand -hex 32 > relay-host-token
-cargo run -p zuse-relay -- --host-token-file relay-host-token --assets dist/web
-```
-
-Then start the execution host with outbound relay access:
-
-```sh
-cargo run -p zuse-cli -- serve --relay-origin http://127.0.0.1:27657 --relay-host-token-file relay-host-token
-```
-
-Create an invitation from the execution host's Settings → Devices. Its link points to the relay. The host opens outbound sockets; agent RPC, file uploads and subscriptions still authenticate and decrypt on the execution host. Remote relay origins require trusted HTTPS. For LAN/public serving, use `--tls-cert`/`--tls-key`, or explicitly configure `--public-origin https://…` behind a trusted HTTPS reverse proxy. The routing credential authorizes host registration only; it cannot authenticate paired RPC.
-
-This is an operator-managed relay. Embedded-desktop relay configuration, account-scoped broker provisioning, encrypted end-to-end heartbeat acceptance and production deployment remain pending. See [remote access](internal-docs/remote.md).
-
-Control icons use the bundled Hugeicons free set. Builds with `HUGEICONS_LICENSE_KEY` prepare licensed solid rounded icons for both clients; [icon build configuration](internal-docs/icons.md) covers the optional version pin and CI setup.
+[AGPL-3.0-only](LICENSE). Adapted third-party source keeps its attribution and license in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

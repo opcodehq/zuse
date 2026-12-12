@@ -1,0 +1,81 @@
+---
+import PostCard from "@/components/blog/PostCard.astro";
+import Base from "@/layouts/Base.astro";
+import { getPosts } from "@/lib/blog";
+import { getSEO } from "@/lib/seo";
+
+const seo = getSEO({
+	title: "Open Source Cloud Agents: Guides and Journal",
+	description:
+		"Guides to open source cloud agents, Zuse release notes, and engineering journals on cloud workspaces, parallel coding, and reliable task recovery.",
+	path: "/blog",
+});
+
+const posts = await getPosts();
+const [featured, ...rest] = posts;
+const counts = {
+	All: posts.length,
+	Guide: posts.filter((p) => p.data.category === "Guide").length,
+	Note: posts.filter((p) => p.data.category === "Note").length,
+	News: posts.filter((p) => p.data.category === "News").length,
+};
+const filters = [
+	{ key: "All", label: "All posts" },
+	{ key: "Note", label: "Engineering notes" },
+	{ key: "Guide", label: "Guides" },
+	{ key: "News", label: "News" },
+] as const;
+---
+
+<Base seo={seo}>
+	<main class="container-page pt-16 pb-28 md:pt-24">
+		<div class="grid gap-6 md:grid-cols-[1fr_auto] md:items-end">
+			<div>
+				<h1 class="text-5xl md:text-[72px]">Blog</h1>
+				<p class="text-ink-2 mt-4 max-w-[52ch] text-lg">
+					How we build Zuse, what we measure, and how to get more out of your coding agents.
+				</p>
+			</div>
+		</div>
+
+		<div class="mt-14">
+			<PostCard post={featured} size="lg" />
+		</div>
+
+		<div class="mt-24 flex flex-wrap items-end justify-between gap-4">
+			<h2 class="text-2xl md:text-3xl">All posts</h2>
+			<div role="tablist" aria-label="Filter posts" class="flex flex-wrap gap-6" data-filters>
+				{
+					filters.map((f, i) => (
+						<button
+							type="button"
+							role="tab"
+							aria-selected={i === 0 ? "true" : "false"}
+							data-filter={f.key}
+							class="text-muted hover:text-ink aria-selected:text-ink aria-selected:border-ink -mb-px border-b border-transparent pb-1 text-[15px] transition-colors"
+						>
+							{f.label}
+							<span class="ml-1 text-xs tabular-nums opacity-60">{counts[f.key]}</span>
+						</button>
+					))
+				}
+			</div>
+		</div>
+
+		<div class="mt-10 grid gap-x-8 gap-y-14 sm:grid-cols-2 lg:grid-cols-3" data-posts>
+			{rest.map((post) => <PostCard post={post} />)}
+		</div>
+	</main>
+</Base>
+
+<script>
+	const buttons = document.querySelectorAll<HTMLButtonElement>("[data-filter]");
+	const rows = document.querySelectorAll<HTMLElement>("[data-posts] .post-card");
+	for (const button of buttons) {
+		button.addEventListener("click", () => {
+			const key = button.dataset.filter;
+			for (const b of buttons) b.setAttribute("aria-selected", String(b === button));
+			for (const row of rows) row.hidden = key !== "All" && row.dataset.category !== key;
+		});
+	}
+</script>

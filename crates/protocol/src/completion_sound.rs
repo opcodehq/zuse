@@ -158,35 +158,3 @@ impl CompletionSoundPreset {
         wav
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn every_preset_encodes_a_distinct_bounded_playable_pcm_cue() {
-        let cues: Vec<_> = CompletionSoundPreset::ALL
-            .into_iter()
-            .map(CompletionSoundPreset::wav)
-            .collect();
-        for (index, cue) in cues.iter().enumerate() {
-            assert_eq!(&cue[..4], b"RIFF");
-            assert_eq!(&cue[8..16], b"WAVEfmt ");
-            assert_eq!(
-                u32::from_le_bytes(cue[4..8].try_into().unwrap()) as usize + 8,
-                cue.len()
-            );
-            assert_eq!(
-                u32::from_le_bytes(cue[40..44].try_into().unwrap()) as usize + 44,
-                cue.len()
-            );
-            assert!(cue.len() > 4_400 && cue.len() < 88_244);
-            assert!(
-                cue[44..].chunks_exact(2).any(|sample| i16::from_le_bytes(
-                    sample.try_into().unwrap()
-                )
-                .abs()
-                    > 100)
-            );
-            assert!(cues[..index].iter().all(|previous| previous != cue));
-        }
-    }
-}

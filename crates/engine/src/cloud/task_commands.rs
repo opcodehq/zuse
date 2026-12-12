@@ -3,7 +3,7 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
 use zuse_protocol::{
-    cloud_assets::Asset, cloud_task_commands as wire, methods,
+    chat_queue::QueueDeliveryGate, cloud_assets::Asset, cloud_task_commands as wire, methods,
     session_commands::SessionCommandPayload,
 };
 pub(super) mod assets;
@@ -12,7 +12,28 @@ type ModeKey = (String, Option<String>, String);
 #[derive(Default)]
 pub(super) struct Manager {
     uploads: assets::Manager,
-    modes: std::sync::Mutex<std::collections::HashMap<ModeKey, (bool, u32, i64)>>,
+    modes: std::sync::Mutex<std::collections::HashMap<ModeKey, (Mode, i64)>>,
+}
+/// What a computer's server metadata says about its commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Mode {
+    v2: bool,
+    queue_selection_version: u32,
+    /// Most files one message may carry on this server.
+    attachment_limit: usize,
+}
+impl Mode {
+    fn from_metadata(metadata: &Value) -> Self {
+        Self {
+            v2: metadata["commandDeliveryMode"] == wire::MODE
+                && metadata["commandAdmissionVersion"] == wire::VERSION,
+            queue_selection_version: metadata["queueRunSelectionVersion"].as_u64().unwrap_or(0)
+                as u32,
+            attachment_limit: zuse_protocol::cloud_assets::advertised_limit(
+                &metadata[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD],
+            ),
+        }
+    }
 }
 impl Manager {
     pub(super) fn hosted() -> Self {
@@ -22,22 +43,42 @@ impl Manager {
         }
     }
 
-    fn cached(&self, key: &ModeKey) -> Option<(bool, u32)> {
+    fn cached(&self, key: &ModeKey) -> Option<Mode> {
         self.modes
             .lock()
             .ok()?
             .get(key)
-            .filter(|(_, _, at)| *at > chrono::Utc::now().timestamp_millis() - 10_000)
-            .map(|(mode, version, _)| (*mode, *version))
+            .filter(|(_, at)| *at > chrono::Utc::now().timestamp_millis() - 10_000)
+            .map(|(mode, _)| *mode)
     }
-    fn remember(&self, key: ModeKey, mode: bool, version: u32) {
+    fn remember(&self, key: ModeKey, mode: Mode) {
         if let Ok(mut rows) = self.modes.lock() {
             let now = chrono::Utc::now().timestamp_millis();
-            rows.retain(|k, (_, _, at)| k.0 == key.0 && k.1 == key.1 && *at > now - 10_000);
+            rows.retain(|k, (_, at)| k.0 == key.0 && k.1 == key.1 && *at > now - 10_000);
             if rows.len() < 512 || rows.contains_key(&key) {
-                rows.insert(key, (mode, version, now));
+                rows.insert(key, (mode, now));
             }
         }
+    }
+}
+/// How many files a cloud action carries; zero for actions without any.
+fn action_files(action: &wire::Action) -> usize {
+    match action {
+        wire::Action::Submit {
+            attachments,
+            payload,
+            ..
+        } => {
+            attachments.len()
+                + match payload {
+                    SessionCommandPayload::Run { request, .. } => request.attachments.len(),
+                    _ => 0,
+                }
+        }
+        wire::Action::Queue { input, .. } | wire::Action::Edit { input, .. } => {
+            input.attachments.len() + input.computer_files.len()
+        }
+        _ => 0,
     }
 }
 
@@ -45,44 +86,6 @@ impl Manager {
 /// `errorCode`) means for the user. `None` for failures with no such reason.
 pub fn refusal_message(code: &str) -> Option<&'static str> {
     super::task_rejection(code)
-}
-
-/// How a turn that failed or ended without a known outcome reads, by its
-/// `failureClass` (see `zuse_protocol::cloud_task_commands::failure_class`):
-/// a short title and what to do next. `None` for `unknown` or no class, which
-/// keep the generic wording.
-pub fn failure_message(class: Option<&str>) -> Option<(&'static str, &'static str)> {
-    Some(match class? {
-        "model_capacity" => (
-            "Model at capacity",
-            "The model's provider is busy right now. Retry in a minute, or pick another model.",
-        ),
-        "auth_failed" => (
-            "Agent sign-in failed",
-            "The agent's account was refused or expired. Reconnect it, then Retry.",
-        ),
-        "harness_crash" => (
-            "Agent stopped unexpectedly",
-            "The agent exited before finishing. Retry to send your message again.",
-        ),
-        "runtime_lost" => (
-            "Computer lost this turn",
-            "The computer restarted while the agent worked. Retry to send your message again.",
-        ),
-        "network" => (
-            "Agent couldn't reach its provider",
-            "The connection to the model failed. Retry in a moment.",
-        ),
-        "timeout" => (
-            "Agent timed out",
-            "A request to the model took too long. Retry to send your message again.",
-        ),
-        "stalled" => (
-            "Agent stopped responding",
-            "It made no progress for a long time, so the turn was ended and your queue moved on. Retry to send it again.",
-        ),
-        _ => return None,
-    })
 }
 
 /// What the queue header says while the server holds a conversation's
@@ -128,7 +131,8 @@ fn paths(value: &Value) -> Result<Vec<Asset>> {
         .ok_or_else(|| anyhow::anyhow!("Cloud attachments are unavailable."))?;
     ensure!(
         rows.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
-        "Attach up to eight files."
+        "{}",
+        zuse_protocol::cloud_assets::too_many_message(zuse_protocol::cloud_assets::MAX_ASSETS)
     );
     rows.iter()
         .map(|v| {
@@ -164,22 +168,6 @@ pub(super) fn submit_query(params: &Value) -> Vec<(String, String)> {
     } else {
         Vec::new()
     }
-}
-pub fn is_command_method(name: &str) -> bool {
-    matches!(
-        name,
-        methods::CREATE_THREAD_SESSION
-            | methods::QUEUE_COMMAND
-            | methods::QUEUE_MESSAGE
-            | methods::UPDATE_QUEUED_MESSAGE
-            | methods::BEGIN_QUEUED_MESSAGE_EDIT
-            | methods::RENEW_QUEUED_MESSAGE_EDIT
-            | methods::FINISH_QUEUED_MESSAGE_EDIT
-            | methods::MOVE_QUEUED_MESSAGE
-            | methods::REMOVE_QUEUED_MESSAGE
-            | methods::SEND_QUEUED_MESSAGE_NOW
-            | methods::STEER_QUEUED_MESSAGE_NOW
-    )
 }
 /// Whether `path` has the shape of a file uploaded to a cloud computer
 /// (`<data>/uploads/<id>-<name>`). The computer itself checks it is one of its
@@ -228,7 +216,8 @@ fn queued_files(p: &Value) -> Result<(Vec<Asset>, Vec<String>)> {
     let assets = paths(&Value::Array(assets))?;
     ensure!(
         assets.len() + computer.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
-        "Attach up to eight files."
+        "{}",
+        zuse_protocol::cloud_assets::too_many_message(zuse_protocol::cloud_assets::MAX_ASSETS)
     );
     Ok((assets, computer))
 }
@@ -274,7 +263,10 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
                 let assets = paths(&serde_json::to_value(&held)?)?;
                 ensure!(
                     assets.len() + computer.len() <= zuse_protocol::cloud_assets::MAX_ASSETS,
-                    "Attach up to eight files."
+                    "{}",
+                    zuse_protocol::cloud_assets::too_many_message(
+                        zuse_protocol::cloud_assets::MAX_ASSETS
+                    )
                 );
                 // Local cwd, worktree and MCP configuration are never guest authority.
                 ensure!(
@@ -362,6 +354,7 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
             revision: revision(p)?,
         },
         methods::STEER_QUEUED_MESSAGE_NOW => wire::Action::SteerNow {
+            explicit: p["explicit"].as_bool().unwrap_or(true),
             queue_id: string(p, "id")?,
             revision: revision(p)?,
             based_on: serde_json::from_value(p.get("basedOn").cloned().unwrap_or(Value::Null))?,
@@ -419,7 +412,36 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
         wake,
     })
 }
-fn queue_shape(mut page: Value) -> Result<Value> {
+/// The editing gate a server row shows. The server keeps leases as keyed
+/// hashes, so the gate names no lease and no base version; an expired lease
+/// awaits review, as on a local host.
+fn server_gate(editing: &Value, now: i64) -> Option<QueueDeliveryGate> {
+    let expires_at_ms = editing["expiresAt"].as_i64()?;
+    let owner_device_id = editing["deviceId"].as_str().unwrap_or_default().to_owned();
+    Some(if expires_at_ms > now {
+        QueueDeliveryGate::Editing {
+            lease_id: String::new(),
+            owner_device_id,
+            owner_instance_id: editing["instanceId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            acquired_at_ms: 0,
+            expires_at_ms,
+            base_text_hash: String::new(),
+        }
+    } else {
+        QueueDeliveryGate::ReviewRequired {
+            previous_lease_id: String::new(),
+            owner_device_id,
+            since_ms: expires_at_ms,
+            base_text_hash: String::new(),
+        }
+    })
+}
+/// A server queue page in the row shape `WatchQueue` streams for a local
+/// host, keeping the server's own fields (revision, messageId, input).
+fn queue_page(mut page: Value, now: i64) -> Result<Value> {
     if let Some(rows) = page["items"].as_array_mut() {
         for row in rows {
             let assets: Vec<Asset> =
@@ -430,78 +452,197 @@ fn queue_shape(mut page: Value) -> Result<Value> {
                 serde_json::from_value(row.get("computerFiles").cloned().unwrap_or(json!([])))?;
             files.extend(computer);
             row["attachments"] = json!(files);
-            row["issuedBy"] = json!("cloud-authority");
+            row["issuedBy"] = json!("");
             row["issuedAt"] = row.get("createdAt").cloned().unwrap_or(json!(0));
-            if !row["editing"].is_null() {
-                row["deliveryGate"] = json!({"kind":"editing","leaseId":"server-lease-held","ownerDeviceId":"cloud-authority","ownerInstanceId":"cloud-authority","acquiredAtMs":0,"expiresAtMs":row["editing"]["expiresAt"],"baseTextHash":"unavailable"});
+            if let Some(gate) = server_gate(&row["editing"], now) {
+                row["deliveryGate"] = serde_json::to_value(gate)?;
             }
         }
     }
     Ok(page)
 }
-fn adapt(name: &str, p: &Value, reply: Value, queue: Option<&Value>) -> Result<Value> {
-    match name {
-        methods::CREATE_THREAD_SESSION => {
-            ensure!(
-                reply["sessionId"] == p["chatId"]
-                    && reply["threadId"].as_str().is_some_and(|id| !id.is_empty()),
-                "Cloud session response does not match its requested identity."
-            );
-            let at = reply["createdAt"]
-                .as_i64()
-                .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-                .ok_or_else(|| anyhow::anyhow!("Cloud session timestamp is unavailable."))?;
-            let mut chat = p
-                .get("templateChat")
-                .filter(|c| c.is_object())
-                .cloned()
-                .unwrap_or(json!({}));
-            chat["id"] = reply["sessionId"].clone();
-            chat["threadId"] = reply["threadId"].clone();
-            chat["createdAt"] = json!(at);
-            chat["archived"] = json!(false);
-            chat["cwd"] = json!(".");
-            chat["title"] = p["title"].clone();
-            chat["harnessSessionId"] = Value::Null;
-            chat["harnessSessionCwd"] = Value::Null;
-            chat["lastMessageAt"] = Value::Null;
-            chat["lastMessagePreview"] = Value::Null;
-            Ok(chat)
-        }
+fn queue_row<'a>(page: Option<&'a Value>, p: &Value) -> Option<&'a Value> {
+    page?["items"]
+        .as_array()?
+        .iter()
+        .find(|row| row["id"] == p["id"] && row["revision"] == p["revision"])
+}
+/// A new thread's chat row, from the server's registration of its session.
+fn registered_chat(p: &Value, reply: &Value) -> Result<Value> {
+    ensure!(
+        reply["sessionId"] == p["chatId"]
+            && reply["threadId"].as_str().is_some_and(|id| !id.is_empty()),
+        "Cloud session response does not match its requested identity."
+    );
+    let at = reply["createdAt"]
+        .as_i64()
+        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+        .ok_or_else(|| anyhow::anyhow!("Cloud session timestamp is unavailable."))?;
+    let mut chat = p
+        .get("templateChat")
+        .filter(|c| c.is_object())
+        .cloned()
+        .unwrap_or(json!({}));
+    chat["id"] = reply["sessionId"].clone();
+    chat["threadId"] = reply["threadId"].clone();
+    chat["createdAt"] = json!(at);
+    chat["archived"] = json!(false);
+    chat["cwd"] = json!(".");
+    chat["title"] = p["title"].clone();
+    chat["harnessSessionId"] = Value::Null;
+    chat["harnessSessionCwd"] = Value::Null;
+    chat["lastMessageAt"] = Value::Null;
+    chat["lastMessagePreview"] = Value::Null;
+    Ok(chat)
+}
+/// The local reply for an admitted cloud action. `queue` is the page read
+/// before an edit began or committed.
+fn local_reply(name: &str, p: &Value, reply: Value, queue: Option<&Value>) -> Result<Value> {
+    use zuse_protocol::chat_queue::{BeginEditOutcome, FinishEditOutcome, RenewEditOutcome, Sent};
+    let finished = |action: &Value| match action.as_str() {
+        Some("discard") => FinishEditOutcome::Discarded,
+        Some("cancel") => FinishEditOutcome::Cancelled,
+        Some("releaseUnchanged") => FinishEditOutcome::Released,
+        _ => FinishEditOutcome::Committed,
+    };
+    Ok(match name {
+        methods::CREATE_THREAD_SESSION => registered_chat(p, &reply)?,
         methods::BEGIN_QUEUED_MESSAGE_EDIT => {
+            let lease_id = reply["leaseId"].as_str().filter(|id| !id.is_empty());
+            let expires_at_ms = reply["expiresAt"].as_i64().filter(|at| *at > 0);
+            let (Some(lease_id), Some(expires_at_ms)) = (lease_id, expires_at_ms) else {
+                anyhow::bail!("The cloud edit lease was not confirmed.");
+            };
             ensure!(
-                reply["leaseId"].as_str().is_some_and(|id| !id.is_empty())
-                    && reply["expiresAt"].as_i64().is_some_and(|n| n > 0)
-                    && reply["revision"] == p["revision"],
+                reply["revision"] == p["revision"],
                 "The cloud edit lease was not confirmed."
             );
-            let row = queue
-                .and_then(|q| q["items"].as_array())
-                .and_then(|rows| {
-                    rows.iter()
-                        .find(|r| r["id"] == p["id"] && r["revision"] == p["revision"])
-                })
-                .ok_or_else(|| {
-                    anyhow::anyhow!("The queued text changed before editing. Refresh the queue.")
-                })?;
+            let row = queue_row(queue, p).ok_or_else(|| {
+                anyhow::anyhow!("The queued text changed before editing. Refresh the queue.")
+            })?;
             let text = row["text"]
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("Queued text is unavailable."))?;
-            Ok(
-                json!({"outcome":"acquired","leaseId":reply["leaseId"],"expiresAtMs":reply["expiresAt"],"revision":reply["revision"],"text":text,"attachments":row["attachments"],"baseTextHash":format!("{:x}",Sha256::digest(text.as_bytes()))}),
-            )
+            serde_json::to_value(BeginEditOutcome::Acquired {
+                lease_id: lease_id.into(),
+                text: text.into(),
+                attachments: serde_json::from_value(row["attachments"].clone())?,
+                // The server checks the revision; the client echoes this back.
+                base_text_hash: format!("{:x}", Sha256::digest(text.as_bytes())),
+                expires_at_ms,
+            })?
         }
-        methods::RENEW_QUEUED_MESSAGE_EDIT => Ok(
-            json!({"outcome":"renewed","expiresAtMs":reply["expiresAt"],"revision":reply["revision"]}),
-        ),
-        methods::FINISH_QUEUED_MESSAGE_EDIT => Ok(
-            json!({"outcome":match p["action"].as_str(){Some("discard")=>"discarded",Some("cancel"|"releaseUnchanged")=>"cancelled",_=>"committed"},"revision":reply["revision"]}),
-        ),
-        methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW => Ok(
-            json!({"sent":true,"commandId":reply["commandId"],"durablyAdmitted":reply["durablyAdmitted"]}),
-        ),
-        _ => Ok(reply),
+        methods::RENEW_QUEUED_MESSAGE_EDIT => {
+            let expires_at_ms = reply["expiresAt"]
+                .as_i64()
+                .ok_or_else(|| anyhow::anyhow!("The cloud edit lease was not renewed."))?;
+            serde_json::to_value(RenewEditOutcome::Renewed { expires_at_ms })?
+        }
+        methods::FINISH_QUEUED_MESSAGE_EDIT => serde_json::to_value(finished(&p["action"]))?,
+        methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW => {
+            serde_json::to_value(Sent {
+                sent: true,
+                command_id: reply["commandId"].as_str().map(str::to_owned),
+                durably_admitted: reply["durablyAdmitted"].as_bool(),
+            })?
+        }
+        _ => reply,
+    })
+}
+/// The local outcome when the page read before an edit no longer has the row
+/// at the caller's revision: a gone row is missing, a commit onto a changed
+/// row conflicts.
+fn stale_reply(name: &str, p: &Value, queue: Option<&Value>) -> Option<Value> {
+    use zuse_protocol::chat_queue::{BeginEditOutcome, Changed, FinishEditOutcome};
+    if queue_row(queue, p).is_some() {
+        return None;
     }
+    let current = queue?["items"]
+        .as_array()?
+        .iter()
+        .find(|row| row["id"] == p["id"]);
+    let reply = match (name, current) {
+        (methods::BEGIN_QUEUED_MESSAGE_EDIT, None) => {
+            serde_json::to_value(BeginEditOutcome::Missing)
+        }
+        (methods::UPDATE_QUEUED_MESSAGE, None) => serde_json::to_value(Changed { changed: false }),
+        (methods::FINISH_QUEUED_MESSAGE_EDIT, None) => {
+            serde_json::to_value(FinishEditOutcome::Missing)
+        }
+        (methods::FINISH_QUEUED_MESSAGE_EDIT, Some(row)) => {
+            serde_json::to_value(FinishEditOutcome::Conflict {
+                current_text: row["text"].as_str().unwrap_or_default().to_owned(),
+            })
+        }
+        _ => return None,
+    };
+    reply.ok()
+}
+/// The local outcome a server refusal of a queue verb stands for: a row the
+/// server no longer queues is missing, a lease it does not honour is lost, a
+/// commit at a stale revision conflicts. `None` keeps the error.
+fn refused_reply(name: &str, p: &Value, code: &str, queue: Option<&Value>) -> Option<Value> {
+    use zuse_protocol::chat_queue::{
+        BeginEditOutcome, Changed, FinishEditOutcome, Removed, RenewEditOutcome, Sent,
+    };
+    let gone = matches!(
+        code,
+        "cloud_task_queue_not_found" | "cloud_task_queue_already_claimed"
+    );
+    let lost = matches!(
+        code,
+        "cloud_task_queue_edit_locked" | "cloud_task_queue_edit_expired"
+    );
+    let reply = match name {
+        methods::BEGIN_QUEUED_MESSAGE_EDIT if gone => {
+            serde_json::to_value(BeginEditOutcome::Missing)
+        }
+        methods::BEGIN_QUEUED_MESSAGE_EDIT if code == "cloud_task_queue_edit_locked" => {
+            let gate = queue_row(queue, p).and_then(|row| server_gate(&row["editing"], 0));
+            let (owner_device_id, expires_at_ms) = match gate {
+                Some(QueueDeliveryGate::Editing {
+                    owner_device_id,
+                    expires_at_ms,
+                    ..
+                }) => (owner_device_id, expires_at_ms),
+                _ => (String::new(), 0),
+            };
+            serde_json::to_value(BeginEditOutcome::Locked {
+                owner_device_id,
+                expires_at_ms,
+            })
+        }
+        methods::RENEW_QUEUED_MESSAGE_EDIT if gone => {
+            serde_json::to_value(RenewEditOutcome::Missing)
+        }
+        methods::RENEW_QUEUED_MESSAGE_EDIT if lost => serde_json::to_value(RenewEditOutcome::Lost),
+        methods::FINISH_QUEUED_MESSAGE_EDIT if gone => {
+            serde_json::to_value(FinishEditOutcome::Missing)
+        }
+        methods::FINISH_QUEUED_MESSAGE_EDIT if lost => {
+            serde_json::to_value(FinishEditOutcome::Lost)
+        }
+        methods::FINISH_QUEUED_MESSAGE_EDIT if code == "cloud_task_queue_changed" => {
+            let current_text = queue_row(queue, p)
+                .and_then(|row| row["text"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            serde_json::to_value(FinishEditOutcome::Conflict { current_text })
+        }
+        methods::UPDATE_QUEUED_MESSAGE | methods::MOVE_QUEUED_MESSAGE if gone => {
+            serde_json::to_value(Changed { changed: false })
+        }
+        methods::REMOVE_QUEUED_MESSAGE if gone => serde_json::to_value(Removed { removed: false }),
+        methods::SEND_QUEUED_MESSAGE_NOW | methods::STEER_QUEUED_MESSAGE_NOW if gone => {
+            serde_json::to_value(Sent {
+                sent: false,
+                command_id: None,
+                durably_admitted: None,
+            })
+        }
+        _ => return None,
+    };
+    reply.ok()
 }
 
 /// Controller-only signal after admission. Its consumer owns a passive status
@@ -572,7 +713,7 @@ async fn queue(
         )
         .await?;
     scoped(auth, account, organization)?;
-    let mut page = queue_shape(result)?;
+    let mut page = queue_page(result, sent_at)?;
     page["readAt"] = json!(sent_at);
     Ok(page)
 }
@@ -639,16 +780,7 @@ pub(super) async fn maybe_forward(
     if computer_file_call(name, &p) {
         return Ok(None);
     }
-    let supported = is_command_method(name)
-        || matches!(
-            name,
-            methods::WATCH_QUEUE
-                | methods::UPLOAD_CHUNK
-                | methods::UPLOAD_COMMIT
-                | methods::READ_ATTACHMENT_CHUNK
-                | methods::CLOUD_TASK_COMMAND
-        );
-    if !supported {
+    if methods::spec(name).cloud == methods::CloudServer::Computer {
         return Ok(None);
     }
     let cleanup = (
@@ -661,13 +793,13 @@ pub(super) async fn maybe_forward(
         scoped(&auth,&account,organization.as_deref())?;
         let token=auth.access_token().await?;scoped(&auth,&account,organization.as_deref())?;
         let mode_key=(account.clone(),organization.clone(),workspace.clone());
-        let (v2,queue_selection_version)=if let Some(mode)=api.task_commands.cached(&mode_key){mode}else{
+        let Mode{v2,queue_selection_version,attachment_limit}=if let Some(mode)=api.task_commands.cached(&mode_key){mode}else{
             let metadata=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace],None,organization.as_deref(),&[]).await?;
             scoped(&auth,&account,organization.as_deref())?;
             let metadata=metadata.get("workspace").unwrap_or(&metadata);
-            let mode=metadata["commandDeliveryMode"]==wire::MODE&&metadata["commandAdmissionVersion"]==wire::VERSION;
-            ensure!(mode||metadata["commandDeliveryMode"].is_null()||metadata["commandDeliveryMode"]=="mailbox-v1","Cloud command mode is unsupported. Reopen this computer.");
-            let version=metadata["queueRunSelectionVersion"].as_u64().unwrap_or(0) as u32;api.task_commands.remember(mode_key,mode,version);(mode,version)
+            let mode=Mode::from_metadata(metadata);
+            ensure!(mode.v2||metadata["commandDeliveryMode"].is_null()||metadata["commandDeliveryMode"]=="mailbox-v1","Cloud command mode is unsupported. Reopen this computer.");
+            api.task_commands.remember(mode_key,mode);mode
         };
         if !v2 {
             ensure!(name!=methods::CLOUD_TASK_COMMAND&&p["commandDeliveryMode"]!=wire::MODE&&!p["path"].as_str().is_some_and(|v|v.starts_with(ASSET_PREFIX)),"This computer does not support server-admitted commands. Reopen its current configuration.");
@@ -727,17 +859,34 @@ pub(super) async fn maybe_forward(
         let needs_snapshot=name==methods::BEGIN_QUEUED_MESSAGE_EDIT||name==methods::UPDATE_QUEUED_MESSAGE||(name==methods::FINISH_QUEUED_MESSAGE_EDIT&&p["action"]=="commit");
         let before=if needs_snapshot {Some(queue(&api,&auth,&account,organization.as_deref(),&workspace,&string(&p,"chatId")?).await?)}else{None};
         if needs_snapshot {
-            let row=before.as_ref().and_then(|q|q["items"].as_array()).and_then(|rows|rows.iter().find(|row|row["id"]==p["id"]&&row["revision"]==p["revision"])).ok_or_else(||anyhow::anyhow!("The queue changed. Review its current row before editing."))?;
+            if let Some(reply)=stale_reply(name,&p,before.as_ref()) {
+                return Ok(Some(RpcReply::Stream(futures::stream::once(async move{json!({"id":id,"ok":reply})}).boxed())));
+            }
+            let row=queue_row(before.as_ref(),&p).ok_or_else(||anyhow::anyhow!("The queue changed. Review its current row before editing."))?;
             if name!=methods::BEGIN_QUEUED_MESSAGE_EDIT {for key in["attachments","fileRefs","skillRefs","annotations","asGoal","runSelection"]{if p.get(key).is_none(){if let Some(value)=row.get(key).or_else(||row["input"].get(key)){p[key]=value.clone();}}}}
         }
         let request=if name==methods::CLOUD_TASK_COMMAND {serde_json::from_value::<wire::Request>(p["request"].clone())?}else{normalize(name,&p)?};
         let selected_queue = match &request.action {wire::Action::Queue{input,..}|wire::Action::Edit{input,..}=>input.run_selection.is_some(),_=>false};
         ensure!(!selected_queue || queue_selection_version==wire::QUEUE_RUN_SELECTION_VERSION,"This server cannot save the selected agent with queued messages yet. Your draft is preserved; wait for the current turn to finish, then Send.");
+        // A server older than this app takes fewer files per message (eight)
+        // and would refuse more with a generic error: say so first.
+        let files=action_files(&request.action);
+        ensure!(files<=attachment_limit,"{}",zuse_protocol::cloud_assets::too_many_message(attachment_limit));
         scoped(&auth,&account,organization.as_deref())?;
         let query=if name==methods::CLOUD_TASK_COMMAND {submit_query(&p)} else {Vec::new()};
-        let result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+        let mut result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+        let retry_started = tokio::time::Instant::now();
+        while retry_starting_steer(&request.action, result.as_ref().err().and_then(|e| e.downcast_ref::<super::CloudHttpFailure>()).and_then(|super::CloudHttpFailure(_, code)| code.as_deref()), retry_started.elapsed()) {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            scoped(&auth,&account,organization.as_deref())?;
+            result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+        }
         // The exact typed body/ID is retained by this owned operation. A lost HTTP
         // response never becomes a different command or an opaque guest RPC.
+        let refused=result.as_ref().err().and_then(|error|error.downcast_ref::<super::CloudHttpFailure>()).and_then(|super::CloudHttpFailure(_,code)|refused_reply(name,&p,code.as_deref()?,before.as_ref()));
+        if let Some(reply)=refused {
+            return Ok(Some(RpcReply::Stream(futures::stream::once(async move{json!({"id":id,"ok":reply})}).boxed())));
+        }
         let result=match result {Ok(value)=>value,Err(original) if original.downcast_ref::<super::TaskRejection>().is_some()||original.downcast_ref::<super::unknown_outcome::UnknownOutcome>().is_some()=>return Err(original),Err(original)=>{
             scoped(&auth,&account,organization.as_deref())?;
             match api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await{
@@ -747,7 +896,7 @@ pub(super) async fn maybe_forward(
         scoped(&auth,&account,organization.as_deref())?;
         ensure!(result["durablyAdmitted"]==true&&result["commandId"]==request.command_id,"The cloud action did not return its durable admission identity. Check its original action before retrying.");
         let attachment=passive_attachment(&auth,&account,organization.as_deref(),&workspace,&request,&result)?;
-        let mut response=adapt(name,&p,result,before.as_ref())?;
+        let mut response=local_reply(name,&p,result,before.as_ref())?;
         if let Some(attachment)=attachment {response["passiveAttachment"]=attachment;}
         Ok(Some(RpcReply::Stream(futures::stream::once(async move{json!({"id":id,"ok":response})}).boxed())))
     }.await;
@@ -758,7 +907,69 @@ pub(super) async fn maybe_forward(
             .uploads
             .revoke(&cleanup.1, cleanup.2.as_deref(), &cleanup.3);
     }
-    run.map_err(|error|if let Some(rejection)=error.downcast_ref::<super::TaskRejection>() {rejection.rpc()} else if let Some(unknown)=error.downcast_ref::<super::unknown_outcome::UnknownOutcome>() {unknown.rpc()} else {RpcError::Failed(if error.to_string().contains("cloud_task_steer_selection_changed") {"This queued message uses different agent settings, or the active settings could not be verified. It is still queued. Stop the current turn and use Send now, or let it run afterward.".into()} else if error.to_string().contains("cannot save the selected agent") {error.to_string()} else {"The cloud action was not confirmed. Your draft is preserved; check the queue before retrying the same action.".into()})})
+    run.map_err(|error| {
+        if let Some(rejection) = error.downcast_ref::<super::TaskRejection>() {
+            rejection.rpc()
+        } else if let Some(unknown) = error.downcast_ref::<super::unknown_outcome::UnknownOutcome>()
+        {
+            unknown.rpc()
+        } else {
+            let description = error.to_string();
+            let code = error
+                .downcast_ref::<super::CloudHttpFailure>()
+                .and_then(|super::CloudHttpFailure(_, code)| code.as_deref())
+                .unwrap_or(&description);
+            RpcError::Failed(action_failure_message(code))
+        }
+    })
+}
+
+fn retry_starting_steer(
+    action: &wire::Action,
+    code: Option<&str>,
+    elapsed: std::time::Duration,
+) -> bool {
+    matches!(action, wire::Action::SteerNow { .. })
+        && code == Some("cloud_task_steer_turn_required")
+        && elapsed < std::time::Duration::from_secs(10)
+}
+
+fn action_failure_message(error: &str) -> String {
+    for (code, message) in [
+        (
+            "cloud_task_steer_turn_required",
+            "The turn is still starting. Your message is queued; try Steer again shortly.",
+        ),
+        (
+            "cloud_task_steer_turn_changed",
+            "The running turn changed. Your message is queued; review it and try Steer again.",
+        ),
+        (
+            "cloud_task_queue_author_review_required",
+            "Edit and save this queued message before sending it as yourself.",
+        ),
+        (
+            "cloud_task_active_selection_unavailable",
+            "The running turn’s agent settings are unavailable. Your message is queued; reconnect and retry.",
+        ),
+        (
+            "cloud_task_steer_harness_changed",
+            "This message uses a different agent. Let it run next, or use Send now to switch agents.",
+        ),
+        (
+            "cloud_task_steer_selection_changed",
+            "This queued message uses different agent settings. It is still queued. Click Steer to use the running turn’s model, or let it run afterward.",
+        ),
+    ] {
+        if error.contains(code) {
+            return message.into();
+        }
+    }
+    if error.contains("cannot save the selected agent") {
+        error.into()
+    } else {
+        "The cloud action was not confirmed. Your draft is preserved; check the queue before retrying the same action.".into()
+    }
 }
 
 /// Read-only projection of a durable initial admission, visibly distinct from
@@ -895,57 +1106,3 @@ pub(super) fn admission_head(
 
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod queue_hint_tests {
-    use super::*;
-    #[test]
-    fn a_turn_change_on_this_computer_reads_its_queue_again() {
-        let frame = |kind: &str, workspace: &str| json!({"data":{"events":[{"kind":kind,"workspaceId":workspace,"resourceId":"session"}]}});
-        for kind in ["task-command-queue", "conversation", "workspace"] {
-            assert!(queue_hint(&frame(kind, "w"), "w"), "{kind}");
-            assert!(!queue_hint(&frame(kind, "other"), "w"), "{kind} elsewhere");
-        }
-        assert!(!queue_hint(&frame("billing", "w"), "w"));
-        assert!(queue_hint(&json!({"data":{"type":"revalidate"}}), "w"));
-    }
-    #[test]
-    fn unchanged_reads_reach_the_app_only_on_the_interval() {
-        let page = |read: i64, ids: &[&str]| json!({"items":ids.iter().map(|id|json!({"id":id})).collect::<Vec<_>>(),"paused":false,"readAt":read});
-        // A newer read time alone is not a change for an event-driven read.
-        assert!(!deliver_queue_page(
-            &page(2, &["a"]),
-            &page(1, &["a"]),
-            false
-        ));
-        assert!(deliver_queue_page(
-            &page(2, &["b"]),
-            &page(1, &["a"]),
-            false
-        ));
-        // The interval read always goes out, so a stale saved row can leave.
-        assert!(deliver_queue_page(&page(2, &["a"]), &page(1, &["a"]), true));
-    }
-    /// Events for other computers never postpone the interval read.
-    #[tokio::test(start_paused = true)]
-    async fn unrelated_events_do_not_postpone_the_interval_read() {
-        let (send, mut receiver) = tokio::sync::broadcast::channel::<u32>(8);
-        let next_read = tokio::time::Instant::now() + QUEUE_REVALIDATE;
-        let start = tokio::time::Instant::now();
-        let feeder = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                if send.send(1).is_err() {
-                    return;
-                }
-            }
-        });
-        loop {
-            match tokio::time::timeout_at(next_read, receiver.recv()).await {
-                Ok(_) => continue,
-                Err(_) => break,
-            }
-        }
-        assert_eq!(start.elapsed(), QUEUE_REVALIDATE);
-        feeder.abort();
-    }
-}

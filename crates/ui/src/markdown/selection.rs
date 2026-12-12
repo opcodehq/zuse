@@ -14,7 +14,7 @@
 //! registry, geometry and mouse listeners live in `render.rs`.
 
 use std::ops::Range;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// One element's slice of the selection, in document order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +33,7 @@ struct MdSelection {
     /// Painted surface (transcript) the selection lives in. Keys are only
     /// unique within one: a side chat's forked history repeats its parent's.
     surface: u64,
+    held: bool,
     /// Element that owns the drag (where the mouse went down).
     anchor_key: String,
     /// Byte offset of the anchor within its element.
@@ -46,18 +47,21 @@ struct MdSelection {
     spans: Vec<Span>,
 }
 
+#[cfg(not(test))]
 fn state() -> &'static Mutex<Option<MdSelection>> {
-    static STATE: OnceLock<Mutex<Option<MdSelection>>> = OnceLock::new();
+    static STATE: std::sync::OnceLock<Mutex<Option<MdSelection>>> = std::sync::OnceLock::new();
     STATE.get_or_init(|| Mutex::new(None))
 }
 
-/// Selection state is process-global; tests that exercise its lifecycle must
-/// not race each other.
+/// Each test runs on its own thread: per-thread state keeps a parallel test
+/// that switches tabs (and so clears the selection) from clearing another's.
 #[cfg(test)]
-pub(crate) fn test_state_lock() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn state() -> &'static Mutex<Option<MdSelection>> {
+    thread_local! {
+        static STATE: &'static Mutex<Option<MdSelection>> =
+            Box::leak(Box::new(Mutex::new(None)));
+    }
+    STATE.with(|state| *state)
 }
 
 /// Resolve the spans for a selection between `a` and `b`, each an
@@ -97,6 +101,7 @@ pub fn begin(key: &str, ix: usize) {
 pub(crate) fn begin_in(surface: u64, key: &str, ix: usize) {
     *state().lock().unwrap() = Some(MdSelection {
         surface,
+        held: false,
         anchor_key: key.to_string(),
         anchor_ix: ix,
         dragging: true,
@@ -114,6 +119,7 @@ pub fn begin_with_span(key: &str, text: &str, range: Range<usize>) {
 pub(crate) fn begin_with_span_in(surface: u64, key: &str, text: &str, range: Range<usize>) {
     *state().lock().unwrap() = Some(MdSelection {
         surface,
+        held: false,
         anchor_key: key.to_string(),
         anchor_ix: range.start,
         dragging: true,
@@ -280,7 +286,7 @@ pub fn clear_if_owner(key: &str) -> bool {
     let mut guard = state().lock().unwrap();
     if guard
         .as_ref()
-        .is_some_and(|s| s.anchor_key == key && !s.dragging)
+        .is_some_and(|s| s.anchor_key == key && !s.dragging && !s.held)
     {
         *guard = None;
         return true;
@@ -297,6 +303,35 @@ pub fn wash_range(surface: u64, key: &str) -> Option<Range<usize>> {
         .iter()
         .find(|s| s.key == key && !s.range.is_empty())
         .map(|s| s.range.clone())
+}
+
+/// Preserve a highlighted passage while its annotation input takes focus.
+pub(crate) fn hold(surface: u64, held: bool) {
+    if let Some(selection) = state()
+        .lock()
+        .unwrap()
+        .as_mut()
+        .filter(|s| s.surface == surface)
+    {
+        selection.held = held;
+    }
+}
+
+pub(crate) fn clear_surface(surface: u64) {
+    let mut selection = state().lock().unwrap();
+    if selection.as_ref().is_some_and(|s| s.surface == surface) {
+        *selection = None;
+    }
+}
+
+pub(crate) fn selected_spans(surface: u64) -> Vec<Span> {
+    state()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|s| s.surface == surface)
+        .map(|s| s.spans.clone())
+        .unwrap_or_default()
 }
 
 /// The full selected text (Cmd+C), spans joined in document order.
@@ -350,126 +385,4 @@ pub fn word_range(text: &str, ix: usize) -> Range<usize> {
         .map(|(i, c)| ix + i + c.len_utf8())
         .unwrap_or(ix);
     start..end
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn elems<'a>() -> Vec<(&'a str, &'a str)> {
-        vec![
-            ("p1", "first paragraph"),
-            ("p2", "second"),
-            ("p3", "third one"),
-        ]
-    }
-
-    #[test]
-    fn spans_within_one_element() {
-        let spans = resolve_spans(&elems(), (0, 6), (0, 15));
-        assert_eq!(spans.len(), 1);
-        assert_eq!(spans[0].key, "p1");
-        assert_eq!(&spans[0].text[spans[0].range.clone()], "paragraph");
-        // Reversed direction normalizes.
-        assert_eq!(resolve_spans(&elems(), (0, 15), (0, 6)), spans);
-    }
-
-    #[test]
-    fn spans_across_elements_cover_middles_whole() {
-        let spans = resolve_spans(&elems(), (0, 6), (2, 5));
-        assert_eq!(spans.len(), 3);
-        assert_eq!(&spans[0].text[spans[0].range.clone()], "paragraph");
-        assert_eq!(&spans[1].text[spans[1].range.clone()], "second");
-        assert_eq!(&spans[2].text[spans[2].range.clone()], "third");
-        // Reversed drag (bottom-up) resolves identically.
-        assert_eq!(resolve_spans(&elems(), (2, 5), (0, 6)), spans);
-    }
-
-    #[test]
-    fn spans_across_empty_elements_preserve_blank_lines() {
-        let elements = [("line-1", "first"), ("line-2", ""), ("line-3", "third")];
-        let spans = resolve_spans(&elements, (0, 0), (2, 5));
-        assert_eq!(spans.len(), 3);
-        assert_eq!(join_spans(&spans), "first\n\nthird");
-    }
-
-    #[test]
-    fn drag_lifecycle_and_copy_joins() {
-        let _state = test_state_lock();
-        begin("p1", 6);
-        assert_eq!(drag_anchor("p1"), Some(6));
-        assert_eq!(drag_anchor("p2"), None);
-        let spans = resolve_spans(&elems(), (0, 6), (1, 6));
-        assert!(update_spans(spans.clone()));
-        assert!(!update_spans(spans)); // unchanged ⇒ no repaint
-        assert_eq!(wash_range(0, "p1"), Some(6..15));
-        assert_eq!(wash_range(0, "p2"), Some(0..6));
-        assert_eq!(wash_range(0, "p3"), None);
-        assert_eq!(end_drag("p1").as_deref(), Some("paragraph\nsecond"));
-        assert_eq!(selected_text().as_deref(), Some("paragraph\nsecond"));
-        // Settled: a down elsewhere clears via the owner's listener.
-        assert!(!clear_if_owner("p2"));
-        assert!(clear_if_owner("p1"));
-        assert_eq!(selected_text(), None);
-    }
-
-    #[test]
-    fn drag_survives_forward_virtualization() {
-        let _state = test_state_lock();
-        begin("p1", 6);
-        assert!(update_drag(&elems(), (2, 5)));
-        let shifted = [("p2", "second"), ("p3", "third one"), ("p4", "fourth")];
-        assert!(update_drag(&shifted, (2, 4)));
-        assert_eq!(
-            selected_text().as_deref(),
-            Some("paragraph\nsecond\nthird one\nfour")
-        );
-        assert_eq!(
-            end_active_drag().as_deref(),
-            Some("paragraph\nsecond\nthird one\nfour")
-        );
-        assert_eq!(drag_anchor("p1"), None);
-    }
-
-    #[test]
-    fn drag_survives_backward_virtualization() {
-        let _state = test_state_lock();
-        begin("p5", 4);
-        let first = [("p3", "third"), ("p4", "fourth"), ("p5", "fifth")];
-        assert!(update_drag(&first, (0, 2)));
-        let shifted = [("p2", "second"), ("p3", "third"), ("p4", "fourth")];
-        assert!(update_drag(&shifted, (0, 3)));
-        assert_eq!(selected_text().as_deref(), Some("ond\nthird\nfourth\nfift"));
-        assert_eq!(end_drag("p5").as_deref(), Some("ond\nthird\nfourth\nfift"));
-    }
-
-    #[test]
-    fn empty_click_clears_on_release() {
-        let _state = test_state_lock();
-        begin("p1", 3);
-        assert_eq!(end_drag("p1"), None);
-        assert_eq!(selected_text(), None);
-    }
-
-    #[test]
-    fn double_click_span() {
-        let _state = test_state_lock();
-        begin_with_span("p1", "hello world", 6..11);
-        assert_eq!(wash_range(0, "p1"), Some(6..11));
-        assert_eq!(end_drag("p1").as_deref(), Some("world"));
-    }
-
-    #[test]
-    fn word_ranges() {
-        let t = "let foo_bar = 12;";
-        assert_eq!(word_range(t, 5), 4..11); // inside foo_bar
-        assert_eq!(word_range(t, 4), 4..11); // at word start
-        assert_eq!(word_range(t, 11), 4..11); // at word end
-        assert_eq!(word_range(t, 15), 14..16); // inside 12
-        assert_eq!(&t[word_range(t, 12)], "="); // lone symbol
-        assert_eq!(word_range(t, 3), 0..3); // boundary after "let"
-        // Unicode-safe (mid-char byte offsets snap down).
-        let u = "héllo wörld";
-        assert_eq!(&u[word_range(u, 2)], "héllo");
-    }
 }

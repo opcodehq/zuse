@@ -13,6 +13,53 @@ use zuse_protocol::cloud_computers::ProviderId;
 /// The installed runtime runs: the restored disk serves the files a boot needs.
 pub(crate) const RUNTIME_ANSWERS: &str = "/usr/local/bin/zuse-cloud-runtime --version";
 
+/// Runs before the fresh boot loader: Boat swaps its lazily restored task
+/// directories for the local disk shortly after create or a cold resume. The
+/// settle step waits that out and replaces a supervisor whose lock was taken
+/// before the swap; it prints nothing when settled, so the helper's receipt
+/// stays the only output.
+pub const SETTLE: &str = include_str!("../../../../infra/cloud/boat-machine-settle.py");
+/// How long one provider command waits inside the computer for the swap
+/// before answering `machine_disk_settling`.
+pub const SETTLE_WAIT_SECONDS: u32 = 15;
+
+/// The worker's positive-create receipt names exactly this Boat sandbox, its
+/// saved snapshot and its allocation name. Only then may a fresh start accept
+/// a sandbox whose original create labels are missing.
+pub(crate) fn receipt_names_source(
+    receipt: &VerifiedCreateSource,
+    machine: &str,
+    artifact: &str,
+    name: &str,
+) -> bool {
+    let request = receipt.request();
+    request.valid()
+        && request.provider == ProviderId::Boat
+        && request.source_machine_id == machine
+        && receipt.artifact() == artifact
+        && receipt.name() == name
+}
+
+pub const MANIFEST: super::manifest::ProviderManifest = super::manifest::ProviderManifest {
+    config: &[super::manifest::ConfigField::api_key("BOAT_API_KEY")],
+    id: zuse_protocol::cloud_computers::ProviderId::Boat,
+    layout: super::manifest::MachineLayout::Root,
+    memory_sleep: false,
+    first_start: super::manifest::FirstStart::GuestStart,
+    initial_bootstrap: Some("post-hydration-first-start-v1"),
+    bootstrap_prelude: Some(super::manifest::BootstrapPrelude {
+        script: SETTLE,
+        wait_seconds: SETTLE_WAIT_SECONDS,
+    }),
+    artifact_binding: super::manifest::ArtifactBinding::Forbidden,
+    project_preparation: None,
+    images: super::manifest::ImageStrategy::Snapshot,
+    running_limit: false,
+    applies_size: false,
+    legacy_controller: false,
+    archive_recovery: true,
+};
+
 pub struct Boat {
     pub(super) rest: Rest,
 }
@@ -44,6 +91,10 @@ impl Boat {
         Ok(Self {
             rest: Rest::new("https://boat.dev/api/v1", api_key, "Authorization", true)?,
         })
+    }
+
+    pub fn from_config(config: &super::plugin::ProviderConfig) -> Result<Self, ProviderError> {
+        Self::new(config.api_key_for(MANIFEST.id)?)
     }
     fn machine(value: &Value) -> Result<Machine, ProviderError> {
         let state = text(value, "state")?;
@@ -236,15 +287,6 @@ impl Provider for Boat {
         id: &str,
         artifact: &str,
         name: &str,
-    ) -> Result<(), ProviderError> {
-        self.verify_initial_source_with_receipt(id, artifact, name, None)
-            .await
-    }
-    async fn verify_initial_source_with_receipt(
-        &self,
-        id: &str,
-        artifact: &str,
-        name: &str,
         receipt: Option<&VerifiedCreateSource>,
     ) -> Result<(), ProviderError> {
         let snapshot = self
@@ -268,7 +310,7 @@ impl Provider for Boat {
         let labels = sandbox["labels"]
             .as_object()
             .ok_or(ProviderError::Rejected)?;
-        let authoritative = receipt.is_some_and(|r| r.matches_boat_source(id, artifact, name));
+        let authoritative = receipt.is_some_and(|r| receipt_names_source(r, id, artifact, name));
         if let (Some(receipt), Some(value)) = (receipt, labels.get("zuse-allocation-operation")) {
             if !receipt.matches_operation_label(value) {
                 return Err(ProviderError::Rejected);
@@ -548,5 +590,32 @@ impl Provider for Boat {
             }
         }
         Err(ProviderError::Unavailable)
+    }
+}
+
+pub struct Plugin;
+pub static PLUGIN: Plugin = Plugin;
+impl super::plugin::ProviderPlugin for Plugin {
+    fn manifest(&self) -> &'static super::manifest::ProviderManifest {
+        &MANIFEST
+    }
+    fn connect(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<std::sync::Arc<dyn super::contract::Provider>, ProviderError> {
+        Ok(std::sync::Arc::new(Boat::from_config(config)?))
+    }
+    fn user_images(
+        &self,
+        config: &super::plugin::ProviderConfig,
+    ) -> Result<
+        Option<std::sync::Arc<dyn crate::project_caches::user_images::UserImageBackend>>,
+        ProviderError,
+    > {
+        Ok(Some(std::sync::Arc::new(
+            crate::project_caches::user_images::boat::BoatUserImages::on(Boat::from_config(
+                config,
+            )?),
+        )))
     }
 }

@@ -129,6 +129,49 @@ pub(super) async fn progress(
     }
     Ok(Json(response))
 }
+
+pub(super) async fn background_work(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(report): Json<zuse_protocol::cloud_task_commands::BackgroundWork>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(
+        runtime(&state)?
+            .background_work_report(
+                &id,
+                runtime_bearer(&headers)?,
+                &report,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ResumeUsage {
+    session_id: String,
+    message_id: String,
+}
+
+pub(super) async fn resume_usage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(source): Json<ResumeUsage>,
+) -> Result<Json<Value>, ApiError> {
+    runtime(&state)?
+        .authorize_usage_resume(
+            &id,
+            runtime_bearer(&headers)?,
+            &source.session_id,
+            &source.message_id,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await?;
+    Ok(Json(json!({"authorized":true})))
+}
 pub(super) async fn asset_chunk(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -155,6 +198,63 @@ pub(super) async fn asset_commit(
             .await?,
     ))
 }
+/// Signed links for uploading one file's parts straight to object storage.
+pub(super) async fn asset_upload_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(start): Json<zuse_protocol::cloud_assets::DirectStart>,
+) -> Result<Json<zuse_protocol::cloud_assets::DirectUpload>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .workspace_asset_direct_start(
+                &id,
+                &access,
+                start,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
+/// Record a file whose parts were uploaded straight to object storage.
+pub(super) async fn asset_upload_commit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(commit): Json<zuse_protocol::cloud_assets::Commit>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .workspace_asset_direct_commit(
+                &id,
+                &access,
+                commit,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
+/// Drop an upload no message took (its chip left the draft before Send).
+pub(super) async fn asset_upload_discard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(discard): Json<zuse_protocol::cloud_assets::DirectDiscard>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    Ok(Json(
+        runtime(&state)?
+            .workspace_asset_direct_discard(
+                &id,
+                &access,
+                discard,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await?,
+    ))
+}
 pub(super) async fn asset_read(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -167,4 +267,17 @@ pub(super) async fn asset_read(
             .workspace_asset_read(&id, &access, &asset, query.offset.unwrap_or(0))
             .await?,
     ))
+}
+
+pub(super) async fn catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    let value = runtime(&state)?
+        .task_model_catalog(&id, &access, chrono::Utc::now().timestamp_millis())
+        .await?;
+    state.gateway.nudge_runtime_update(&id);
+    Ok(Json(value))
 }

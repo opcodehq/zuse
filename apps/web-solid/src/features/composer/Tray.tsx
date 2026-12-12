@@ -10,8 +10,8 @@ import { Dialog } from "@kobalte/core/dialog";
 import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { deviceOnline, draftSpace, resolve, selectedChat } from "./catalog";
-import { attachmentsFor, clearFailure, composer, focusComposer, removeAttachment, setComposer } from "./drafts";
-import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin } from "./login";
+import { attachmentsFor, clearFailure, composer, draftFor, focusComposer, removeDraftAnnotation, removeAttachment, setComposer } from "./drafts";
+import { cancelLogin, login, providerName, reopenLoginPage, signsIn, startLogin, submitLoginCode } from "./login";
 import { beginQueueEdit, cancelQueueEdit, commitQueueEdit, queueEdit, queueTitle, type QueuedMessage } from "./queueEdit";
 import { useUsageResume } from "./usageResume";
 import { draftKey, hasContent, lastPrompt, queueAction, retry, runLive } from "./send";
@@ -30,16 +30,20 @@ export function TrayPill(props: {
   children?: JSX.Element;
 }) {
   const [expanded, setExpanded] = createSignal(false);
+  // The icon sits in the body so the subtitle can wrap back under it, to the left edge.
+  const icon = () => (
+    <span class="cmp-pill-icon">
+      <Show when={props.iconElement} fallback={<Icon name={props.icon ?? "info-circle"} size={14} />}>{props.iconElement}</Show>
+    </span>
+  );
   return (
     <div role={props.role ?? "status"}>
       <div class="cmp-pill" data-tone={props.tone ?? "default"}>
-        <span class="cmp-pill-icon">
-          <Show when={props.iconElement} fallback={<Icon name={props.icon ?? "info-circle"} size={14} />}>{props.iconElement}</Show>
-        </span>
         <Show
           when={props.details}
           fallback={
             <span class="cmp-pill-body">
+              {icon()}
               <span class="cmp-pill-title">{props.title}</span>
               <Show when={props.subtitle && props.subtitle !== props.title}><span class="cmp-pill-sub">{props.subtitle}</span></Show>
             </span>
@@ -52,6 +56,7 @@ export function TrayPill(props: {
             aria-label={`${expanded() ? "Collapse" : "Expand"} ${props.title}`}
             onClick={() => setExpanded((v) => !v)}
           >
+            {icon()}
             <span class="cmp-pill-title">{props.title}</span>
             <Show when={props.subtitle && props.subtitle !== props.title}><span class="cmp-pill-sub">{props.subtitle}</span></Show>
           </button>
@@ -181,6 +186,8 @@ function SendFailure() {
 }
 
 function ProviderRows() {
+  const [code, setCode] = createSignal("");
+  const [signedInErrors, setSignedInErrors] = createSignal<Set<string>>(new Set());
   const chatId = () => view.selectedChatId;
   const harness = () => resolve().harness;
   const recovery = useUsageResume(chatId);
@@ -201,12 +208,24 @@ function ProviderRows() {
     return at ? new Date(at).toLocaleString([], { hour: "numeric", minute: "2-digit", month: "short", day: "numeric" }) : null;
   };
   const activeLogin = () => (login()?.chatId === chatId() ? login() : null);
-  const showSignIn = () => signsIn(harness()) && (activeLogin() || kind() === "signIn");
+  const needsSignIn = () => kind() === "signIn" && !signedInErrors().has(error()!.id);
+  const showSignIn = () => signsIn(harness()) && (activeLogin() || needsSignIn());
   const signIn = () => {
     const id = chatId();
     const h = harness();
     if (!id || !h) return;
-    void startLogin(id, h, kind() === "signIn" ? error()?.id : activeLogin()?.errorId, (resolved) => resolved && dismiss(resolved));
+    setCode("");
+    void startLogin(id, h, kind() === "signIn" ? error()?.id : activeLogin()?.errorId, (resolved) => {
+      setCode("");
+      if (!resolved) return;
+      setSignedInErrors((previous) => new Set([...previous, resolved]));
+      if (chatId() !== id || latestError()?.id !== resolved || runLive(id) || hasContent()) return;
+      const prompt = lastPrompt();
+      if (prompt) {
+        dismiss(resolved);
+        void retry(prompt);
+      }
+    });
   };
   return (
     <>
@@ -216,7 +235,7 @@ function ProviderRows() {
             <TrayPill
               iconElement={<Spinner label="Signing in" cell={2.5} />}
               title={`Signed out of ${providerName(harness())}`}
-              subtitle={activeLogin()!.step === "starting" ? `Starting ${providerName(harness())} sign-in…` : activeLogin()!.message || "Waiting for browser sign-in…"}
+              subtitle={activeLogin()!.step === "starting" ? `Starting ${providerName(harness())} sign-in…` : activeLogin()!.step === "submitting" ? "Verifying sign-in…" : activeLogin()!.message || (activeLogin()!.step === "paste" ? "Finish in your browser, then paste the sign-in code below." : "Waiting for browser sign-in…")}
             >
               <Show when={activeLogin()!.url}>
                 <button type="button" class="cmp-text-action" onClick={reopenLoginPage}>
@@ -226,6 +245,13 @@ function ProviderRows() {
               </Show>
               <button type="button" class="cmp-text-action" onClick={cancelLogin}>Cancel</button>
             </TrayPill>
+            <Show when={activeLogin()?.step === "paste" || activeLogin()?.step === "submitting"}>
+              <form class="cmp-login-code" onSubmit={(event) => { event.preventDefault(); void submitLoginCode(code()); }}>
+                <input aria-label="Sign-in code" placeholder="Paste the authorization code" autocomplete="off" spellcheck="false"
+                  value={code()} onInput={(event) => setCode(event.currentTarget.value)} disabled={activeLogin()?.step === "submitting"} />
+                <button type="submit" class="cmp-text-action" disabled={!code().trim() || activeLogin()?.step === "submitting"}>Finish sign-in</button>
+              </form>
+            </Show>
           </Match>
           <Match when={true}>
             <TrayPill icon="logout-2" title={`Signed out of ${providerName(harness())}`} subtitle={activeLogin()?.message ?? "Sign in to continue this chat."}>
@@ -236,7 +262,7 @@ function ProviderRows() {
           </Match>
         </Switch>
       </Show>
-      <Show when={!(kind() === "signIn" && signsIn(harness())) ? error() : null}>
+      <Show when={!(needsSignIn() && signsIn(harness())) ? error() : null}>
         {(current) => {
           const e = current;
           const k = () => kind()!;
@@ -533,6 +559,20 @@ function QueuePanel() {
   );
 }
 
+/** Staged chat context shares the tray with attachments and queued messages. */
+function AnnotationRow() {
+  const key = () => draftKey();
+  return <Show when={draftFor(key()).annotations?.length}>
+    <div class="cmp-annotations" aria-label="Annotations to send">
+      <For each={draftFor(key()).annotations}>{annotation => <div class="cmp-annotation" title={`${annotation.quote}\n\n${annotation.note}`}>
+        <Icon name="pen" size={12} />
+        <span>Annotation</span>
+        <button type="button" aria-label="Remove annotation" onClick={() => removeDraftAnnotation(key(), annotation.id)}><Icon name="close" size={10} /></button>
+      </div>}</For>
+    </div>
+  </Show>;
+}
+
 /** Every tray row for the current composer, in desktop's order. */
 export function TrayRows() {
   const spaceId = () => selectedChat()?.spaceId ?? draftSpace()?.id;
@@ -542,6 +582,7 @@ export function TrayRows() {
       <TranscriptNotice />
       <ProjectCreationNotice spaceId={spaceId()} />
       <AttachmentsRow />
+      <AnnotationRow />
       <SendFailure />
       <ProviderRows />
       <QueuePanel />

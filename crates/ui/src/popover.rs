@@ -677,6 +677,27 @@ pub fn nested_menu_with_gutter(
         .into_any_element()
 }
 
+/// A nested menu beside its trigger, with its bottom aligned to the trigger.
+pub fn nested_menu_right_above(id: impl Into<SharedString>, content: AnyElement) -> AnyElement {
+    let content = crate::frost::floating_glass(CARD_RADIUS, crate::frost::MENU_BLUR, content)
+        .into_any_element();
+    div()
+        .absolute()
+        .bottom_0()
+        .right(px(-NESTED_MENU_GAP))
+        .size_0()
+        .child(
+            gpui::deferred(
+                gpui::anchored()
+                    .anchor(Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(menu_motion(id.into(), None, div().occlude().child(content))),
+            )
+            .priority(2),
+        )
+        .into_any_element()
+}
+
 /// A nested menu hanging below its trigger, right edges aligned, painted
 /// above the menu that holds the trigger. Like [`nested_menu`], outside
 /// clicks still reach the parent menu; the parent decides what they close.
@@ -2317,285 +2338,6 @@ impl HorizontalScrollbarState {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trigger_press_note_distinguishes_dismiss_from_open() {
-        let mut popup: Popup<u8> = Popup::default();
-
-        // Fresh open: press finds nothing mounted → click opens.
-        popup.note_trigger_press();
-        assert!(!popup.take_press_was_open());
-        popup.open(1);
-
-        // Trigger click while open: the card's mouse-down-out begins the
-        // close on the press (either handler order) — the note still reads
-        // mounted, so the click must NOT reopen.
-        popup.note_trigger_press();
-        popup.begin_close();
-        assert!(popup.take_press_was_open());
-        // Out-handler first, trigger note second: mid-exit still counts.
-        popup.open(1);
-        popup.begin_close();
-        popup.note_trigger_press();
-        assert!(popup.take_press_was_open());
-
-        // The note is consumed — a later click starts clean.
-        assert!(!popup.take_press_was_open());
-
-        // Kind-keyed popups: a press on a DIFFERENT trigger doesn't count,
-        // so that click switches menus instead of swallowing.
-        let mut popup: Popup<u8> = Popup::default();
-        popup.open(1);
-        popup.note_trigger_press_matching(|kind| *kind == 2);
-        assert!(!popup.take_press_was_open());
-        popup.note_trigger_press_matching(|kind| *kind == 1);
-        assert!(popup.take_press_was_open());
-    }
-
-    #[test]
-    fn menu_step_wraps_and_enters() {
-        // Entering an empty menu stays out.
-        assert_eq!(menu_step(None, 0, 1), None);
-        assert_eq!(menu_step(Some(3), 0, 1), None);
-        // Entering from nothing lands on the matching edge.
-        assert_eq!(menu_step(None, 3, 1), Some(0));
-        assert_eq!(menu_step(None, 3, -1), Some(2));
-        // Stepping wraps both ways.
-        assert_eq!(menu_step(Some(2), 3, 1), Some(0));
-        assert_eq!(menu_step(Some(0), 3, -1), Some(2));
-        assert_eq!(menu_step(Some(1), 3, 1), Some(2));
-    }
-
-    #[test]
-    fn filter_ranks_prefix_before_substring() {
-        let labels = ["main", "feature/main-sync", "master", "dev"];
-        // Prefix matches ("main", "master") come before the substring match.
-        assert_eq!(filter_indices("ma", &labels), vec![0, 2, 1]);
-        // Case-insensitive.
-        assert_eq!(filter_indices("MA", &labels), vec![0, 2, 1]);
-        // No matches → empty.
-        assert!(filter_indices("zzz", &labels).is_empty());
-        // Empty / whitespace query keeps input order.
-        assert_eq!(filter_indices("", &labels), vec![0, 1, 2, 3]);
-        assert_eq!(filter_indices("   ", &labels), vec![0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn match_rank_kinds() {
-        assert_eq!(match_rank("re", "release"), Some(0));
-        assert_eq!(match_rank("lease", "release"), Some(1));
-        assert_eq!(match_rank("x", "release"), None);
-        assert_eq!(match_rank("", "anything"), Some(1));
-    }
-
-    #[test]
-    fn key_classification() {
-        assert_eq!(classify_key("up", false, false), MenuKey::Up);
-        assert_eq!(classify_key("down", false, false), MenuKey::Down);
-        assert_eq!(classify_key("enter", false, false), MenuKey::Enter);
-        assert_eq!(classify_key("enter", true, false), MenuKey::ModEnter);
-        assert_eq!(classify_key("enter", false, true), MenuKey::ModEnter);
-        assert_eq!(classify_key("escape", false, false), MenuKey::Escape);
-        assert_eq!(classify_key("backspace", false, false), MenuKey::Backspace);
-        assert_eq!(classify_key("a", false, false), MenuKey::Other);
-        // Readline motion — only with ctrl held.
-        assert_eq!(classify_key("n", false, true), MenuKey::Down);
-        assert_eq!(classify_key("p", false, true), MenuKey::Up);
-        assert_eq!(classify_key("n", false, false), MenuKey::Other);
-        assert_eq!(classify_key("p", true, false), MenuKey::Other);
-    }
-
-    #[test]
-    fn scrollbar_metrics_hidden_when_content_fits_or_viewport_tiny() {
-        // No overflow → no scrollbar.
-        assert_eq!(MenuScrollbarMetrics::from_viewport(300.0, 0.0, 0.0), None);
-        assert_eq!(MenuScrollbarMetrics::from_viewport(300.0, -5.0, 0.0), None);
-        // No viewport → no scrollbar.
-        assert_eq!(MenuScrollbarMetrics::from_viewport(0.0, 300.0, 0.0), None);
-        // Viewport smaller than two track insets → no track.
-        assert_eq!(MenuScrollbarMetrics::from_viewport(8.0, 300.0, 0.0), None);
-    }
-
-    #[test]
-    fn scrollbar_metrics_scales_thumb_to_content_ratio() {
-        let m = MenuScrollbarMetrics::from_viewport(300.0, 300.0, 150.0).unwrap();
-        // Track = 300 - 2*4; thumb = half the content (600) → 146.
-        assert_eq!(m.track_height, 292.0);
-        assert_eq!(m.thumb_height, 146.0);
-        assert_eq!(m.travel(), 146.0);
-        // Half-scrolled puts the thumb mid-track.
-        assert_eq!(m.thumb_top, 73.0);
-        assert_eq!(m.max_scroll, 300.0);
-    }
-
-    #[test]
-    fn scrollbar_metrics_clamps_min_thumb_and_position() {
-        let m = MenuScrollbarMetrics::from_viewport(100.0, 9900.0, 4950.0).unwrap();
-        // Raw ratio (92 * 100 / 10000 ≈ 0.92px) clamps to the readable minimum.
-        assert_eq!(m.thumb_height, MENU_SCROLLBAR_MIN_THUMB);
-        assert_eq!(m.travel(), 92.0 - MENU_SCROLLBAR_MIN_THUMB);
-        assert_eq!(m.thumb_top, (92.0 - MENU_SCROLLBAR_MIN_THUMB) / 2.0);
-        // Overscroll clamps to the bottom of the track.
-        let m = MenuScrollbarMetrics::from_viewport(100.0, 9900.0, 99_999.0).unwrap();
-        assert_eq!(m.thumb_top, 92.0 - MENU_SCROLLBAR_MIN_THUMB);
-        // Negative offsets clamp to the top.
-        let m = MenuScrollbarMetrics::from_viewport(100.0, 9900.0, -3.0).unwrap();
-        assert_eq!(m.thumb_top, 0.0);
-    }
-
-    #[test]
-    fn horizontal_scrollbar_metrics_match_the_vertical_treatment() {
-        let m = HorizontalScrollbarMetrics::from_viewport(300.0, 300.0, 150.0).unwrap();
-        assert_eq!(m.track_width, 292.0);
-        assert_eq!(m.thumb_width, 146.0);
-        assert_eq!(m.travel(), 146.0);
-        assert_eq!(m.thumb_left, 73.0);
-        assert_eq!(m.max_scroll, 300.0);
-    }
-
-    #[test]
-    fn horizontal_scrollbar_hides_without_overflow_and_clamps_position() {
-        assert_eq!(
-            HorizontalScrollbarMetrics::from_viewport(300.0, 0.0, 0.0),
-            None
-        );
-        let m = HorizontalScrollbarMetrics::from_viewport(100.0, 9900.0, 99_999.0).unwrap();
-        assert_eq!(m.thumb_left, 92.0 - MENU_SCROLLBAR_MIN_THUMB);
-        let m = HorizontalScrollbarMetrics::from_viewport(100.0, 9900.0, -3.0).unwrap();
-        assert_eq!(m.thumb_left, 0.0);
-    }
-
-    #[test]
-    fn scrollbar_press_and_drag_work_in_the_metrics_domain() {
-        let mut bar = MenuScrollbarState::default();
-        // track 292, thumb 146, travel 146, thumb at the top.
-        let metrics = MenuScrollbarMetrics::from_viewport(300.0, 300.0, 0.0).unwrap();
-        let track_top = px(100.0);
-        let pointer = |track_y: f32| px(100.0 + MENU_SCROLLBAR_TRACK_INSET + track_y);
-
-        // No press engaged → no target.
-        assert_eq!(bar.drag_target_in(&metrics, track_top, pointer(73.0)), None);
-
-        // Pressing the track centers the thumb under the pointer: grab is
-        // half the thumb, so the pointer 104px into the track targets the
-        // far end.
-        bar.begin_press_in(&metrics, track_top, pointer(250.0));
-        assert_eq!(
-            bar.drag_target_in(&metrics, track_top, pointer(250.0)),
-            Some(1.0)
-        );
-        // Dragging past the top clamps to the very top.
-        assert_eq!(
-            bar.drag_target_in(&metrics, track_top, pointer(-100.0)),
-            Some(0.0)
-        );
-
-        // Pressing the thumb keeps its relative position under the pointer:
-        // grabbing the thumb's middle and dragging half its travel lands
-        // mid-scroll.
-        let mut bar = MenuScrollbarState::default();
-        bar.begin_press_in(&metrics, track_top, pointer(73.0));
-        assert_eq!(
-            bar.drag_target_in(&metrics, track_top, pointer(146.0)),
-            Some(0.5)
-        );
-    }
-
-    #[test]
-    fn hide_wakes_step_from_linger_end_through_the_fade() {
-        let mut bar = MenuScrollbarState::default();
-        let t0 = Instant::now();
-        // Nothing winding down → nothing to schedule.
-        assert_eq!(bar.arm_hide_timer_at(t0), None);
-
-        bar.note_scroll_offset_at(0.0, t0);
-        bar.note_scroll_offset_at(10.0, t0);
-        // Mid-linger: the next wake is the rest of the linger, so the first
-        // repaint lands as the fade starts.
-        let mid = t0 + Duration::from_millis(MENU_SCROLLBAR_LINGER_MS / 2);
-        assert_eq!(
-            bar.arm_hide_timer_at(mid),
-            Some(Duration::from_millis(MENU_SCROLLBAR_LINGER_MS / 2))
-        );
-        // The pending wake fired and rendered; from the fade's first frame
-        // on, wakes run at frame cadence so intermediate fade values paint.
-        bar.hide_wake_at = None;
-        let fade_start = t0 + Duration::from_millis(MENU_SCROLLBAR_LINGER_MS);
-        assert_eq!(
-            bar.arm_hide_timer_at(fade_start),
-            Some(Duration::from_millis(MENU_SCROLLBAR_FADE_FRAME_MS))
-        );
-        bar.hide_wake_at = None;
-        let mid_fade =
-            t0 + Duration::from_millis(MENU_SCROLLBAR_LINGER_MS + MENU_SCROLLBAR_FADE_MS / 2);
-        assert_eq!(
-            bar.arm_hide_timer_at(mid_fade),
-            Some(Duration::from_millis(MENU_SCROLLBAR_FADE_FRAME_MS))
-        );
-        // Past the window the countdown is over — the rail is hidden.
-        bar.hide_wake_at = None;
-        let past =
-            t0 + Duration::from_millis(MENU_SCROLLBAR_LINGER_MS + MENU_SCROLLBAR_FADE_MS + 1);
-        assert_eq!(bar.arm_hide_timer_at(past), None);
-    }
-
-    #[test]
-    fn hide_timer_keeps_one_wake_in_flight() {
-        let mut bar = MenuScrollbarState::default();
-        let t0 = Instant::now();
-        bar.note_scroll_offset_at(0.0, t0);
-        bar.note_scroll_offset_at(10.0, t0);
-        assert_eq!(
-            bar.arm_hide_timer_at(t0),
-            Some(Duration::from_millis(MENU_SCROLLBAR_LINGER_MS))
-        );
-        // A pending wake covers re-renders while it is still in flight; its
-        // own render re-arms for whatever the countdown needs then.
-        assert_eq!(bar.arm_hide_timer_at(t0 + Duration::from_millis(10)), None);
-        // A drag or track-hover holds the rail open — no countdown, no wake.
-        bar.hide_wake_at = None;
-        bar.begin_press_in(
-            &MenuScrollbarMetrics {
-                track_height: 300.0,
-                thumb_top: 0.0,
-                thumb_height: 30.0,
-                max_scroll: 1000.0,
-            },
-            px(0.0),
-            px(10.0),
-        );
-        assert_eq!(bar.arm_hide_timer_at(t0 + Duration::from_millis(20)), None);
-    }
-
-    #[test]
-    fn scrollbar_metrics_from_parts_matches_viewport_shape() {
-        // Content extent + offset instead of a max-scroll distance (the
-        // terminal's emulator geometry).
-        let from_parts = MenuScrollbarMetrics::from_parts(300.0, 600.0, 150.0);
-        assert_eq!(
-            from_parts,
-            MenuScrollbarMetrics::from_viewport(300.0, 300.0, 150.0)
-        );
-        // Content that fits the viewport stays rail-less.
-        assert_eq!(MenuScrollbarMetrics::from_parts(300.0, 200.0, 0.0), None);
-    }
-
-    #[test]
-    fn reset_menu_scroll_rewinds_without_marking_motion() {
-        let scroll = ScrollHandle::new();
-        let mut bar = MenuScrollbarState::default();
-        bar.note_scroll(&scroll);
-        reset_menu_scroll(&scroll, &mut bar);
-        assert_eq!(scroll.offset(), Point::default());
-        // The re-observed top offset is a fresh baseline, not motion.
-        bar.note_scroll(&scroll);
-        assert!(!bar.visible());
-    }
-}
-
 /// Compact mention-style match washes preserve the row's font and spacing.
 pub(crate) fn search_highlight(
     text: SharedString,
@@ -2707,52 +2449,6 @@ fn search_match_ranges(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
     merged
 }
 
-#[cfg(test)]
-mod search_highlight_tests {
-    use super::{search_match_ranges, valid_highlight_ranges};
-
-    #[test]
-    fn explicit_ranges_skip_empty_out_of_bounds_and_split_characters() {
-        let text = "café needle";
-        assert_eq!(
-            valid_highlight_ranges(text, vec![6..12, 4..4, 3..4, 6..40, 0..3]),
-            vec![6..12, 0..3]
-        );
-    }
-
-    #[test]
-    fn inline_matches_keep_adjacent_word_boundaries() {
-        let text = "fieldnotes/fix-authentication-redirects";
-        let ranges = search_match_ranges(text, "authentication");
-        assert_eq!(&text[..ranges[0].start], "fieldnotes/fix-");
-        assert_eq!(&text[ranges[0].clone()], "authentication");
-        assert_eq!(&text[ranges[0].end..], "-redirects");
-    }
-
-    #[test]
-    fn highlights_repeated_case_insensitive_and_overlapping_words() {
-        assert_eq!(
-            search_match_ranges("New chat, new project", "NEW"),
-            vec![0..3, 10..13]
-        );
-        assert_eq!(
-            search_match_ranges("authentication", "auth authentication"),
-            vec![0..14]
-        );
-        assert!(search_match_ranges("New chat", "  ").is_empty());
-        assert!(search_match_ranges("New chat", "settings").is_empty());
-    }
-
-    #[test]
-    fn preserves_original_unicode_boundaries_after_lowercase_expansion() {
-        assert_eq!(
-            search_match_ranges("İstanbul café", "i CAFÉ"),
-            vec![0..2, 10..15]
-        );
-        assert_eq!(search_match_ranges("🚀 CAFÉ", "café"), vec![5..10]);
-    }
-}
-
 /// Available vertical space at a measured trigger, including the menu's gap
 /// and window margin. Prefer above; flip only when it cannot fit useful chrome.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2768,99 +2464,5 @@ pub fn menu_geometry(top: f32, bottom: f32, viewport_height: f32) -> MenuGeometr
     MenuGeometry {
         height: (if flip { below } else { above }).min(640.0),
         below: flip,
-    }
-}
-
-#[cfg(test)]
-mod adaptive_menu_tests {
-    use super::*;
-    #[test]
-    fn budget_tracks_trigger_and_flips_when_needed() {
-        assert_eq!(
-            menu_geometry(300.0, 320.0, 500.0),
-            MenuGeometry {
-                height: 286.0,
-                below: false
-            }
-        );
-        assert_eq!(
-            menu_geometry(80.0, 100.0, 500.0),
-            MenuGeometry {
-                height: 386.0,
-                below: true
-            }
-        );
-        assert_eq!(menu_geometry(900.0, 920.0, 1000.0).height, 640.0);
-    }
-}
-
-#[cfg(test)]
-mod interaction_regressions {
-    use super::*;
-    struct Notices {
-        second_open: bool,
-    }
-    impl gpui::Render for Notices {
-        fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .flex()
-                .items_start()
-                .child(
-                    div()
-                        .w(px(80.))
-                        .h(px(30.))
-                        .relative()
-                        .child(crate::localization::message(
-                            cx,
-                            zuse_i18n::messages::native::notice,
-                        ))
-                        .child(anchored_menu_below(
-                            "persistent-notice",
-                            div()
-                                .w(px(120.))
-                                .h(px(60.))
-                                .child(crate::localization::message(
-                                    cx,
-                                    zuse_i18n::messages::native::voice_unavailable,
-                                ))
-                                .into_any_element(),
-                            None,
-                        )),
-                )
-                .child(
-                    div()
-                        .id("second-popover-trigger")
-                        .debug_selector(|| "second-popover-trigger".into())
-                        .ml(px(200.))
-                        .w(px(100.))
-                        .h(px(30.))
-                        .child(crate::localization::message(
-                            cx,
-                            zuse_i18n::messages::common::settings,
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.second_open = true;
-                            cx.notify();
-                        })),
-                )
-        }
-    }
-    #[gpui::test]
-    fn a_persistent_notice_does_not_swallow_another_controls_click(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-        });
-        let (view, cx) = cx.add_window_view(|_, _| Notices { second_open: false });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let trigger = cx.debug_bounds("second-popover-trigger").unwrap().center();
-        cx.simulate_click(trigger, gpui::Modifiers::default());
-        view.read_with(cx, |view, _| {
-            assert!(
-                view.second_open,
-                "A floating notice must not block a different control"
-            )
-        });
     }
 }

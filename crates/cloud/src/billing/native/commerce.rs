@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use zuse_protocol::cloud_billing::PrepaidBalance;
 
 impl BillingControl {
-    async fn native_payment(
+    pub(super) async fn native_payment(
         &self,
         owner: &str,
         key: &str,
@@ -16,12 +16,33 @@ impl BillingControl {
             .await?
             .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
         let mut tx = self.owned_transaction(owner).await?;
+        if matches!(method, "subscriptions.checkout" | "prepaid.checkout") {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68149))")
+                .bind(owner)
+                .execute(&mut *tx)
+                .await?;
+            let admitted:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_brokeboy_checkout_requests WHERE account_id=$1 AND idempotency_key=$2)").bind(owner).bind(key).fetch_one(&mut *tx).await?;
+            if !admitted && super::closing::closing(&mut tx, owner).await? {
+                return Err(ApiError::forbidden("workspace_closing"));
+            }
+        }
         sqlx::query("INSERT INTO zuse_brokeboy_checkout_requests(account_id,idempotency_key,method,payload,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING").bind(owner).bind(key).bind(method).bind(&input).bind(chrono::Utc::now().timestamp_millis()).execute(&mut *tx).await?;
         let (saved_method,saved): (String,Value) = sqlx::query_as("SELECT method,payload FROM zuse_brokeboy_checkout_requests WHERE account_id=$1 AND idempotency_key=$2").bind(owner).bind(key).fetch_one(&mut *tx).await?;
         if saved_method != method
-            || ["planId", "feature", "amountCents", "provider"]
-                .iter()
-                .any(|k| saved[*k] != input[*k])
+            || [
+                "planId",
+                "feature",
+                "amountCents",
+                "provider",
+                "subscriptionId",
+                "quantity",
+                "phases",
+                "immediately",
+                "workspaceSeats",
+                "effective",
+            ]
+            .iter()
+            .any(|k| saved[*k] != input[*k])
         {
             return Err(ApiError::conflict("billing_idempotency_conflict"));
         }
@@ -32,7 +53,7 @@ impl BillingControl {
         Ok(result)
     }
     /// Explicit enrollment is resumable. Existing Stripe identities require adoption.
-    /// Invoice credit stays at Stripe; it is never copied into the shared wallet.
+    /// Invoice credit stays at Stripe; it is never copied into the prepaid balance.
     pub async fn enroll_native(
         &self,
         owner: &str,
@@ -66,7 +87,7 @@ impl BillingControl {
         let spent:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM api_cloud_billing_usage u JOIN api_cloud_billing_periods p ON p.period_id=u.period_id WHERE p.account_id=$1 AND p.period_start<=$2 AND p.period_end>$2) OR EXISTS(SELECT 1 FROM api_cloud_billing_reservations WHERE account_id=$1 AND expires_at>$2) OR EXISTS(SELECT 1 FROM api_cloud_billing_outbox WHERE account_id=$1 AND acknowledged_at IS NULL)").bind(owner).bind(now).fetch_one(&mut *tx).await?;
         if spent {
             return Err(ApiError::conflict(
-                "billing_shared_cutover_reconciliation_required",
+                "billing_cutover_reconciliation_required",
             ));
         }
         if (customer.is_some() || existing) && !adopt_existing {
@@ -146,15 +167,29 @@ impl BillingControl {
         let Some(native) = self.native_for(owner).await? else {
             return Ok(None);
         };
-        if !cloud_plan(&json!(offer)) {
-            return Err(ApiError::bad_request("invalid_machine_offer"));
+        let terms = self.workspace_agreement(owner, now).await?;
+        if let Some(terms) = &terms {
+            agreements::require_regular_terms(terms)?;
+        }
+        self.require_workspace_capability(owner, "checkout", now)
+            .await?;
+        // An agreement sells only its own plan; otherwise only the public plans.
+        let allowed = match &terms {
+            Some(terms) => offer == terms.plan_id,
+            None => cloud_plan(&json!(offer)),
+        };
+        if !allowed {
+            return Err(ApiError::forbidden("workspace_agreement_offer_denied"));
         }
         let plan = native
             .engine
             .call("catalog.get", json!({"id":offer}))
             .await
             .map_err(failure)?;
-        native.validate_compute_plan(&plan)?;
+        match &terms {
+            Some(terms) => agreements::validate_plan(terms, &plan)?,
+            None => native.validate_compute_plan(&plan)?,
+        }
         let signer = native
             .signer
             .as_ref()
@@ -176,7 +211,11 @@ impl BillingControl {
             percent_encoding::utf8_percent_encode(&receipt, percent_encoding::NON_ALPHANUMERIC)
         );
         let provider = account_provider(&self.pool, owner).await?;
-        let operation = self.native_payment(owner,&key,"subscriptions.checkout", json!({"customerId":owner,"planId":offer,"provider":provider,"successUrl":success,"automaticTax":native.automatic_tax,"idempotencyKey":key})).await?;
+        let seats = match &terms {
+            Some(terms) => self.workspace_seat_payload(owner, terms, None).await?,
+            None => Value::Null,
+        };
+        let operation = self.native_payment(owner,&key,"subscriptions.checkout", json!({"customerId":owner,"planId":offer,"provider":provider,"successUrl":success,"automaticTax":native.automatic_tax,"workspaceSeats":seats,"idempotencyKey":key})).await?;
         self.sync_native_customer(owner).await?;
         Ok(Some(operation_url(&operation)?))
     }
@@ -187,9 +226,24 @@ impl BillingControl {
         let Some(native) = self.native_for(owner).await? else {
             return Ok(None);
         };
+        let custom = self
+            .workspace_agreement(owner, chrono::Utc::now().timestamp_millis())
+            .await?
+            .is_some();
+        if custom && native.portal_configuration.is_none() {
+            return Err(ApiError::forbidden(
+                "workspace_agreement_managed_by_operator",
+            ));
+        }
         let provider = account_provider(&self.pool, owner).await?;
+        if custom && provider != "stripe" {
+            return Err(ApiError::forbidden(
+                "workspace_agreement_managed_by_operator",
+            ));
+        }
+
         let tx = self.owned_transaction(owner).await?;
-        let operation = native.engine.call("subscriptions.portal", json!({"customerId":owner,"provider":provider,"returnUrl":native.return_origin,"idempotencyKey":uuid::Uuid::new_v4().to_string()})).await.map_err(failure)?;
+        let operation = native.engine.call("subscriptions.portal", json!({"customerId":owner,"provider":provider,"returnUrl":native.return_origin,"restrictedPortal":custom,"idempotencyKey":uuid::Uuid::new_v4().to_string()})).await.map_err(failure)?;
         tx.commit().await?;
         Ok(Some(operation_url(&operation)?))
     }
@@ -200,7 +254,7 @@ impl BillingControl {
         let Some(native) = self.native_for(owner).await? else {
             return Ok(None);
         };
-        let micros = i128::from(self.shared_available_micros(owner).await?);
+        let micros = i128::from(self.wallet_available_micros(owner).await?);
         let mut invoice_credit_cents = None;
         let mut debit_cents = 0;
         if let Some(adapter) = self
@@ -216,7 +270,8 @@ impl BillingControl {
             .await?
             .flatten();
             if let Some(customer) = customer {
-                let legacy = adapter.prepaid_balance(owner, Some(&customer)).await?;
+                let financial = self.financial_customer_owner(owner).await?;
+                let legacy = adapter.prepaid_balance(&financial, Some(&customer)).await?;
                 invoice_credit_cents = Some(legacy.credit_cents);
                 debit_cents = legacy.debit_cents;
             }
@@ -228,7 +283,6 @@ impl BillingControl {
                 .map_err(|_| ApiError::unavailable("invalid_billing_result"))?,
             debit_cents,
             currency: "usd".into(),
-            funding: "shared-credits".into(),
             invoice_credit_cents,
         }))
     }
@@ -250,7 +304,7 @@ impl BillingControl {
             return Err(ApiError::unavailable("billing_approval_pending"));
         }
         let key = checkout_key(request_key)?;
-        let operation = self.native_payment(owner,&key,"prepaid.checkout", json!({"customerId":owner,"provider":"stripe","feature":CREDIT_WALLET,"amountCents":cents,"successUrl":format!("{}/v1/billing/prepaid/complete?funding=shared-credits",native.return_origin),"idempotencyKey":key})).await?;
+        let operation = self.native_payment(owner,&key,"prepaid.checkout", json!({"customerId":owner,"provider":"stripe","feature":CREDIT_WALLET,"amountCents":cents,"successUrl":format!("{}/v1/billing/prepaid/complete",native.return_origin),"idempotencyKey":key})).await?;
         self.sync_native_customer(owner).await?;
         Ok(Some(operation_url(&operation)?))
     }
@@ -278,8 +332,13 @@ impl BillingControl {
             .call("subscriptions.list", json!({"customerId":owner}))
             .await
             .ok()?;
+        let terms = self
+            .workspace_agreement(owner, chrono::Utc::now().timestamp_millis())
+            .await
+            .ok()?;
         let paid = subscriptions.as_array()?.iter().any(|s| {
-            cloud_plan(&s["plan"]["id"])
+            (cloud_plan(&s["plan"]["id"])
+                || terms.as_ref().is_some_and(|t| s["plan"]["id"] == t.plan_id))
                 && s["paidThrough"].as_i64().unwrap_or(0) > chrono::Utc::now().timestamp_millis()
                 && matches!(s["status"].as_str(), Some("active" | "trialing"))
         });
@@ -291,6 +350,29 @@ impl BillingControl {
             created_at_ms: work["createdAt"].as_i64()?,
             status: if paid { "active" } else { "pending" }.into(),
         })
+    }
+    /// Prepaid balance available for Zuse-billed models.
+    pub(in crate::billing) async fn wallet_available_micros(
+        &self,
+        owner: &str,
+    ) -> Result<i64, ApiError> {
+        let native = self
+            .native_for(owner)
+            .await?
+            .ok_or_else(|| ApiError::unavailable("embedded_billing_disabled"))?;
+        let value = native
+            .engine
+            .call(
+                "credits.balance",
+                json!({"customerId":owner,"feature":CREDIT_WALLET}),
+            )
+            .await
+            .map_err(failure)?;
+        let available = text(&value, "available")?
+            .parse::<brokeboy::core::decimal::Decimal>()
+            .map_err(failure)?
+            .scaled();
+        i64::try_from(available.max(0)).map_err(|_| ApiError::unavailable("invalid_billing_result"))
     }
 }
 async fn account_provider(pool: &PgPool, owner: &str) -> Result<String, ApiError> {

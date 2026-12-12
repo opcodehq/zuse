@@ -1,0 +1,9 @@
+{
+	"meta_title": "Zuse : agents cloud open source pour coder",
+	"schema_tools": "Examen des différences, du terminal, du navigateur et des demandes d'extraction intégrés",
+	"meta_description": "Zuse est un espace de travail open source pour vos agents de code, en local ou dans le cloud. Utilisez vos abonnements aux modèles, isolez chaque tâche et relisez chaque modification.",
+	"schema_worktrees": "Arbres de travail Git isolés pour les exécutions d'agents parallèles",
+	"schema_environments": "Environnements d'exécution locaux et cloud",
+	"schema_subscriptions": "Utilisez vos abonnements existants aux modèles",
+	"schema_parallel": "Exécutez plusieurs agents de codage à partir d’un seul espace de travail"
+}

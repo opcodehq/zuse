@@ -1,0 +1,16 @@
+---
+import FeaturePage from "@/components/pages/FeaturePage.astro";
+import { TRANSLATED_LOCALES } from "@/lib/localized-pages";
+import { USE_CASE_PAGES } from "@/lib/pages";
+
+/** /<locale>/use-cases/<slug> for every translated locale; the copy comes from lib/copy/marketing-copy.ts. */
+export function getStaticPaths() {
+	return TRANSLATED_LOCALES.flatMap((locale) =>
+		USE_CASE_PAGES.map((page) => ({ params: { locale, slug: page.slug }, props: { locale, page } })),
+	);
+}
+
+const { locale, page } = Astro.props;
+---
+
+<FeaturePage section="use-cases" page={page} locale={locale} />

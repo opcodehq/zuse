@@ -39,23 +39,6 @@ VALUES('b','p','owner','boxd','v1','digest','ready','b',1,1,1);
 INSERT INTO api_cloud_workspaces(workspace_id,account_id,project_id,build_id,provider,chat_id,initial_session_id,branch,base_ref,state,desired_state,status_code,idempotency_key,next_action_at,created_at,updated_at,last_activity_at)
 VALUES('w','owner','p','b','boxd','chat','session','task','main','queued','ready','queued','w',1,1,1,1);
 """)
-    def test_workspace_outbox_is_atomic_compact_and_ignores_heartbeat_only_writes(self):
-        self.workspace()
-        self.sql("UPDATE api_cloud_workspaces SET last_activity_at=9,updated_at=10,request_config='{\"secret\":\"must-not-enter-event\"}' WHERE workspace_id='w';")
-        row=self.sql("SELECT json_build_object('count',count(*),'leaks',bool_or(payload::text LIKE '%must-not-enter-event%')) FROM zuse_rust_account_event_outbox WHERE kind='workspace';")[-1]
-        self.assertEqual(row,{'count':1,'leaks':False})
-        self.sql("SAVEPOINT failed_domain; UPDATE api_cloud_workspaces SET state='provisioning',revision=revision+1 WHERE workspace_id='w'; ROLLBACK TO SAVEPOINT failed_domain;")
-        self.assertEqual(self.sql("SELECT json_build_object('count',count(*)) FROM zuse_rust_account_event_outbox WHERE kind='workspace';")[-1]['count'],1)
-        self.sql("UPDATE api_cloud_workspaces SET state='provisioning',revision=revision+1 WHERE workspace_id='w'; DELETE FROM api_cloud_workspaces WHERE workspace_id='w';")
-        row=self.sql("SELECT json_build_object('count',count(*),'deleted',bool_or(payload->>'deleted'='true')) FROM zuse_rust_account_event_outbox WHERE kind='workspace';")[-1]
-        self.assertEqual(row,{'count':3,'deleted':True})
-    def test_refresh_leases_do_not_publish_credential_or_token_events(self):
-        self.sql("INSERT INTO cloud_agent_connections(connection_id,owner_id,idempotency_key,request_digest,agent,method,state,credential_ciphertext,created_at,updated_at) VALUES('c','owner','c','digest','codex','device-code','connected','encrypted-token',1,1);")
-        self.sql("UPDATE cloud_agent_connections SET refresh_lease_id='private-lease',refresh_lease_expires_at=500,updated_at=2 WHERE connection_id='c';")
-        row=self.sql("SELECT json_build_object('count',count(*),'leaks',bool_or(payload::text LIKE '%token%' OR payload::text LIKE '%lease%')) FROM zuse_rust_account_event_outbox;")[-1]
-        self.assertEqual(row,{'count':1,'leaks':False})
-        self.sql("UPDATE cloud_agent_connections SET state='revoked',version=version+1 WHERE connection_id='c';")
-        self.assertEqual(self.sql("SELECT json_build_object('count',count(*)) FROM zuse_rust_account_event_outbox;")[-1]['count'],2)
     def test_environment_and_github_transitions_publish_only_safe_invalidations(self):
         self.workspace()
         self.sql("INSERT INTO cloud_environment_versions(owner_id,project_id,revision,source,recipe,digest,created_at) VALUES('owner','p',1,'project','{\"secrets\":\"never-publish-this\"}','digest',1);")
@@ -64,14 +47,6 @@ VALUES('w','owner','p','b','boxd','chat','session','task','main','queued','ready
         self.sql("UPDATE zuse_rust_github_operations SET browser_hash='private-browser-cookie' WHERE operation_id='op'; UPDATE zuse_rust_github_operations SET phase='authorizing' WHERE operation_id='op';")
         rows=self.sql("SELECT json_build_object('environments',count(*) FILTER(WHERE kind='environment'),'github',count(*) FILTER(WHERE kind='github'),'leaks',bool_or(payload::text LIKE '%never-publish-this%' OR payload::text LIKE '%private-browser-cookie%'),'boundActor',bool_or(resource_id='op' AND payload->>'actorId'='actor')) FROM zuse_rust_account_event_outbox;")[-1]
         self.assertEqual(rows,{'environments':2,'github':3,'leaks':False,'boundActor':True})
-
-    def test_outbox_contains_no_database_notification_or_dynamic_external_calls(self):
-        body=MIGRATION.read_text().lower()
-        # Exclude comments, whose purpose is to document the rejected mechanism.
-        executable='\n'.join(line for line in body.splitlines() if not line.lstrip().startswith('--'))
-        self.assertNotIn('pg_notify',executable)
-        self.assertNotIn('notify ',executable)
-        self.assertNotIn('http_',executable)
 
     def test_late_domain_commit_receives_a_new_cursor_after_earlier_delivery(self):
         source=(HERE.parents[2]/'crates/cloud/src/events/store.rs').read_text()

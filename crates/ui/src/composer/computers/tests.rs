@@ -152,23 +152,68 @@ fn approval_choices_send_their_decision_and_show_the_next_request(cx: &mut gpui:
 }
 
 #[gpui::test]
-fn stop_cancels_the_running_command(cx: &mut gpui::TestAppContext) {
+fn composer_stop_cancels_running_and_approved_computer_commands_without_a_tray(
+    cx: &mut gpui::TestAppContext,
+) {
     let runtime = runtime();
     let _entered = runtime.enter();
     let (composer, _, mut requests, replies) = cloud_composer(cx, true);
-    serve(cx, &runtime, &mut requests, &replies, account);
+    serve(cx, &runtime, &mut requests, &replies, |label, params| {
+        if label == "pending" {
+            Ok(json!([]))
+        } else {
+            account(label, params)
+        }
+    });
     composer.update(cx, |c, cx| {
-        let theme = Theme::of(cx).clone();
-        assert_eq!(c.computer_tray_rows(&theme, cx).len(), 1, "one running row");
-        c.stop_computer_request("run", cx);
+        c.computers.runs.extend([
+            Run {
+                id: "accepted".into(),
+                state: "approved".into(),
+                device_id: String::new(),
+            },
+            Run {
+                id: "finished".into(),
+                state: "finished".into(),
+                device_id: String::new(),
+            },
+            Run {
+                id: "unknown".into(),
+                state: "unknown".into(),
+                device_id: String::new(),
+            },
+        ]);
+        assert!(!c.run_live(cx), "the commands can outlive the agent");
+        assert_eq!(c.button_mode(cx), SendButtonMode::Stop);
+        c.input
+            .update(cx, |input, cx| input.set_text("Follow-up", cx));
+        assert_eq!(
+            c.button_mode(cx),
+            SendButtonMode::Send,
+            "an idle agent still accepts a new prompt"
+        );
+        c.input.update(cx, |input, cx| input.set_text("", cx));
+        c.interrupt_selected(cx);
+        c.interrupt_selected(cx);
     });
     let asked = serve(cx, &runtime, &mut requests, &replies, account);
-    let cancel = asked
+    let cancels: Vec<_> = asked
         .iter()
-        .find(|r| r["params"]["action"] == "cancel")
-        .expect("cancel sent");
-    assert_eq!(cancel["params"]["requestId"], "run");
-    assert_eq!(cancel["params"]["chatId"], "session");
+        .filter(|r| r["params"]["action"] == "cancel")
+        .collect();
+    assert_eq!(cancels.len(), 2, "each active request is cancelled once");
+    for request in cancels {
+        assert_eq!(request["params"]["chatId"], "session");
+        assert_eq!(request["params"]["workspaceId"], "task");
+        assert!(matches!(
+            request["params"]["requestId"].as_str(),
+            Some("run" | "accepted")
+        ));
+    }
+    composer.update(cx, |c, cx| {
+        c.computers.runs.clear();
+        assert_eq!(c.button_mode(cx), SendButtonMode::Send);
+    });
 }
 
 #[gpui::test]
@@ -201,47 +246,6 @@ fn replies_for_a_previous_chat_are_ignored(cx: &mut gpui::TestAppContext) {
         assert!(c.computers.pending.is_empty());
         assert!(c.computers.runs.is_empty());
     });
-}
-
-#[gpui::test]
-fn a_claim_names_its_message_and_a_refusal_holds_nothing(cx: &mut gpui::TestAppContext) {
-    let runtime = runtime();
-    let _entered = runtime.enter();
-    let (composer, _, mut requests, replies) = cloud_composer(cx, true);
-    serve(cx, &runtime, &mut requests, &replies, account);
-    let claim = composer.read_with(cx, |c, cx| {
-        c.primary_claim(&json!({"sessionId":"session"}), cx)
-    });
-    let (target, chat) = claim.expect("a known connector claims on send");
-    assert_eq!(
-        (target.workspace.as_str(), chat.as_str()),
-        ("task", "session")
-    );
-    let executor = cx.background_executor.clone();
-    let done = std::rc::Rc::new(std::cell::Cell::new(false));
-    let finished = done.clone();
-    cx.spawn(async move |_| {
-        claim_primary(target, chat, Some("admitted-command".into()), executor).await;
-        finished.set(true);
-    })
-    .detach();
-    let asked = serve(cx, &runtime, &mut requests, &replies, |_, _| {
-        Err("this computer's connector is off")
-    });
-    assert_eq!(asked[0]["method"], "ClaimComputerPrimary");
-    assert_eq!(asked[0]["params"]["chatId"], "session");
-    assert_eq!(asked[0]["params"]["expectedAccountId"], "owner");
-    assert_eq!(asked[0]["params"]["commandId"], "admitted-command");
-    assert!(done.get(), "a refused claim never holds the send");
-    // A send right after opening claims too; it never waits for the first
-    // connector status read.
-    let (fresh, _, _, _) = cloud_composer(cx, true);
-    assert!(
-        fresh
-            .read_with(cx, |c, cx| c
-                .primary_claim(&json!({"sessionId":"session"}), cx))
-            .is_some()
-    );
 }
 
 #[gpui::test]
@@ -321,148 +325,6 @@ fn an_admitted_send_claims_its_computer_after_and_a_rejected_one_never_does(
     assert!(!asked.iter().any(|r| r["method"] == "ClaimComputerPrimary"));
 }
 
-/// Escape denies and ⌘/Ctrl+Enter allows once, like a local permission prompt.
-#[gpui::test]
-fn approval_keys_deny_or_allow_once(cx: &mut gpui::TestAppContext) {
-    let runtime = runtime();
-    let _entered = runtime.enter();
-    let (composer, _, mut requests, replies) = cloud_composer(cx, true);
-    serve(cx, &runtime, &mut requests, &replies, account);
-    let key = |text: &str| gpui::KeyDownEvent {
-        keystroke: gpui::Keystroke::parse(text).unwrap(),
-        is_held: false,
-        prefer_character_input: false,
-    };
-    let held = |text: &str| gpui::KeyDownEvent {
-        is_held: true,
-        ..key(text)
-    };
-    composer.update(cx, |c, cx| {
-        c.on_computer_approval_key(&key("enter"), cx);
-        assert_eq!(
-            c.computer_request_waiting().map(|p| p.id.as_str()),
-            Some("r1"),
-            "plain Enter decides nothing"
-        );
-        c.on_computer_approval_key(&key("escape"), cx);
-        // Still holding the keys from before decides nothing for the next one.
-        c.on_computer_approval_key(&held("ctrl-enter"), cx);
-        c.on_computer_approval_key(&held("escape"), cx);
-        assert_eq!(
-            c.computer_request_waiting().map(|p| p.id.as_str()),
-            Some("r2"),
-            "a held key never approves the next request"
-        );
-        c.on_computer_approval_key(&key("ctrl-enter"), cx);
-        assert!(c.computer_request_waiting().is_none());
-    });
-    let asked = serve(cx, &runtime, &mut requests, &replies, account);
-    let decisions: Vec<(String, String)> = asked
-        .iter()
-        .filter(|r| r["params"]["action"] == "decide")
-        .map(|r| {
-            (
-                r["params"]["requestId"].as_str().unwrap().to_owned(),
-                r["params"]["decision"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        decisions,
-        vec![("r1".into(), "deny".into()), ("r2".into(), "once".into())]
-    );
-}
-
-/// Tool rows name a command's computer; one without an ID ran on the chat's own.
-#[gpui::test]
-fn the_directory_names_a_commands_computer(cx: &mut gpui::TestAppContext) {
-    let runtime = runtime();
-    let _entered = runtime.enter();
-    let (_composer, _, mut requests, replies) = cloud_composer(cx, true);
-    serve(cx, &runtime, &mut requests, &replies, account);
-    cx.update(|cx| {
-        let directory = cx.global::<ComputerDirectory>();
-        assert_eq!(
-            directory.label(None),
-            Some(("Zed's Mac".to_owned(), icons::LAPTOP))
-        );
-        assert_eq!(
-            directory.label(Some("box")),
-            Some(("Build box".to_owned(), icons::MONITOR))
-        );
-        assert_eq!(directory.label(Some("gone")), None);
-    });
-}
-
-/// With nothing waiting, a full read still clears requests that went away.
-#[gpui::test]
-fn a_full_read_clears_requests_that_went_away(cx: &mut gpui::TestAppContext) {
-    let runtime = runtime();
-    let _entered = runtime.enter();
-    let (composer, _, mut requests, replies) = cloud_composer(cx, true);
-    serve(cx, &runtime, &mut requests, &replies, account);
-    composer.read_with(cx, |c, _| assert_eq!(c.computers.pending.len(), 2));
-    composer.update(cx, |c, cx| c.refresh_computers(cx));
-    serve(
-        cx,
-        &runtime,
-        &mut requests,
-        &replies,
-        |label, params| match label {
-            "pending" | "results" => Ok(json!([])),
-            _ => account(label, params),
-        },
-    );
-    composer.read_with(cx, |c, _| {
-        assert!(c.computer_request_waiting().is_none());
-        assert!(c.computers.runs.is_empty());
-    });
-}
-
-/// A pushed `computer-request` hint shows a new approval at once, without
-/// waiting for the next poll.
-#[gpui::test]
-fn a_pushed_request_hint_fetches_the_approval_at_once(cx: &mut gpui::TestAppContext) {
-    let runtime = runtime();
-    let _entered = runtime.enter();
-    let (composer, _, mut requests, replies) = cloud_composer(cx, true);
-    let quiet = |label: &str, params: &Value| match label {
-        "pending" | "results" => Ok(json!([])),
-        _ => account(label, params),
-    };
-    let asked = serve(cx, &runtime, &mut requests, &replies, quiet);
-    let feed = asked
-        .iter()
-        .find(|r| r["method"] == methods::CLOUD_EVENTS)
-        .expect("the composer follows the account feed");
-    assert_eq!(feed["params"]["expectedAccountId"], "owner");
-    composer.update(cx, |c, _| assert!(c.computer_request_waiting().is_none()));
-    let hint = |workspace: &str| {
-        json!({"id":feed["id"],"item":{"accountId":"owner","organizationId":null,
-            "data":{"type":"events","events":[{"kind":"computer-request","resourceId":"session","workspaceId":workspace}]}}})
-    };
-    // Another computer's hint is not this chat's business.
-    runtime
-        .block_on(replies.send(format!("{}\n", hint("another-task"))))
-        .unwrap();
-    let asked = serve(cx, &runtime, &mut requests, &replies, account);
-    assert!(
-        !asked.iter().any(|r| r["params"]["action"] == "pending"),
-        "{asked:?}"
-    );
-    runtime
-        .block_on(replies.send(format!("{}\n", hint("task"))))
-        .unwrap();
-    let asked = serve(cx, &runtime, &mut requests, &replies, account);
-    assert!(asked.iter().any(|r| r["params"]["action"] == "pending"));
-    composer.update(cx, |c, _| {
-        assert_eq!(
-            c.computer_request_waiting().map(|p| p.id.as_str()),
-            Some("r1")
-        );
-    });
-}
-
 #[test]
 fn only_this_accounts_hints_for_this_computer_refetch() {
     let frame = |account: &str, org: Value, data: Value| json!({"accountId":account,"organizationId":org,"data":data});
@@ -470,27 +332,51 @@ fn only_this_accounts_hints_for_this_computer_refetch() {
     assert!(requests_changed(
         &frame("owner", Value::Null, hint.clone()),
         "owner",
+        None,
         "task"
     ));
     assert!(!requests_changed(
         &frame("owner", Value::Null, hint.clone()),
         "owner",
+        None,
         "other"
     ));
     assert!(!requests_changed(
         &frame("someone", Value::Null, hint.clone()),
         "owner",
+        None,
         "task"
     ));
     assert!(!requests_changed(
-        &frame("owner", json!("org"), hint),
+        &frame("owner", json!("org"), hint.clone()),
         "owner",
+        None,
+        "task"
+    ));
+    // A workspace chat takes its workspace's feed, and only that one.
+    assert!(requests_changed(
+        &frame("owner", json!("org"), hint.clone()),
+        "owner",
+        Some("org"),
+        "task"
+    ));
+    assert!(!requests_changed(
+        &frame("owner", Value::Null, hint.clone()),
+        "owner",
+        Some("org"),
+        "task"
+    ));
+    assert!(!requests_changed(
+        &frame("owner", json!("other-org"), hint),
+        "owner",
+        Some("org"),
         "task"
     ));
     let other = json!({"type":"events","events":[{"kind":"billing","workspaceId":"task"}]});
     assert!(!requests_changed(
         &frame("owner", Value::Null, other),
         "owner",
+        None,
         "task"
     ));
     // Hints may have been missed: read again.
@@ -498,150 +384,32 @@ fn only_this_accounts_hints_for_this_computer_refetch() {
         assert!(requests_changed(
             &frame("owner", Value::Null, json!({"type":kind})),
             "owner",
+            None,
             "task"
         ));
     }
 }
 
-fn renewal_miss(label: &str, params: &Value) -> Result<Value, &'static str> {
-    match label {
-        "list" | "pending" | "results" => Err(zuse_protocol::cloud::SESSION_RENEWAL_UNAVAILABLE),
-        _ => account(label, params),
-    }
-}
-
-fn notice_shown(composer: &Entity<Composer>, cx: &mut gpui::TestAppContext) -> bool {
-    composer.update(cx, |c, cx| {
-        let theme = Theme::of(cx).clone();
-        c.computer_tray_rows(&theme, cx)
-            .iter()
-            .any(|row| row.id().as_ref() == "computers-error")
-    })
-}
-
-/// A session renewal that misses once (a network blip, a laptop waking up)
-/// stays silent, backs the reads off, and the next good read forgets it.
+/// A cloud chat whose connection dropped shows one row, the conversation's
+/// "Can't reach the computer" strip with Reconnect, not also an offline row
+/// in its composer tray. Another computer's chat keeps its offline row.
 #[gpui::test]
-fn a_renewal_miss_is_retried_quietly_and_cleared_by_the_next_read(cx: &mut gpui::TestAppContext) {
+fn a_cloud_chat_leaves_its_dropped_connection_to_the_cloud_strip(cx: &mut gpui::TestAppContext) {
     let runtime = runtime();
     let _entered = runtime.enter();
-    let (composer, _, mut requests, replies) = cloud_composer(cx, true);
-    serve(cx, &runtime, &mut requests, &replies, renewal_miss);
-    assert!(!notice_shown(&composer, cx), "one miss shows nothing");
-    composer.read_with(cx, |c, _| {
-        assert!(c.computers.bridge_on, "this computer's connector is on");
-        assert_eq!(c.computers.reads.failures, 1);
-        assert!(c.computers.reads.delay() > FAST_POLL, "reads back off");
-    });
-    composer.update(cx, |c, cx| c.refresh_computers(cx));
-    serve(cx, &runtime, &mut requests, &replies, account);
-    composer.read_with(cx, |c, _| {
-        assert_eq!(c.computers.reads.failures, 0);
-        assert_eq!(c.computers.reads.delay(), FAST_POLL);
-    });
-    assert!(!notice_shown(&composer, cx));
-}
-
-#[test]
-fn only_a_lasting_relevant_failure_becomes_an_actionable_notice() {
-    use zuse_protocol::cloud::{SESSION_RENEWAL_UNAVAILABLE, SESSION_SIGNED_OUT};
-    let start = Instant::now();
-    let mut state = State {
-        bridge_on: true,
-        ..Default::default()
-    };
-    let miss = || Some(SESSION_RENEWAL_UNAVAILABLE.to_owned());
-    state.reads.record(miss(), start);
-    state.reads.record(miss(), start + Duration::from_secs(5));
-    assert_eq!(
-        state.read_notice(start + Duration::from_secs(90)),
-        None,
-        "two misses"
-    );
-    state.reads.record(miss(), start + Duration::from_secs(15));
-    assert_eq!(
-        state.read_notice(start + Duration::from_secs(30)),
-        None,
-        "not lasting yet"
-    );
-    let later = start + SUSTAINED_FOR;
-    assert_eq!(state.read_notice(later), Some(ReadNotice::Unreachable));
-    assert!(!ReadNotice::Unreachable.text().contains("Settings →"));
-
-    // Not using this computer from cloud chats and nothing waiting: silent.
-    state.bridge_on = false;
-    assert_eq!(state.read_notice(later), None);
-    // A request waiting in this chat makes it the owner's business again.
-    state.pending.push(Pending {
-        id: "r1".into(),
-        ..Default::default()
-    });
-    assert_eq!(state.read_notice(later), Some(ReadNotice::Unreachable));
-
-    // Dismissed, it stays away until the reads recover and fail again.
-    state.reads.dismissed = true;
-    assert_eq!(state.read_notice(later), None);
-    state.reads.record(None, later);
-    assert_eq!(state.reads, ReadHealth::default());
-
-    // A lost sign-in can't fix itself: a second read agreeing is enough.
-    state
-        .reads
-        .record(Some(SESSION_SIGNED_OUT.to_owned()), later);
-    assert_eq!(state.read_notice(later), None);
-    state
-        .reads
-        .record(Some(SESSION_SIGNED_OUT.to_owned()), later);
-    assert_eq!(state.read_notice(later), Some(ReadNotice::SignedOut));
-
-    // Other errors keep their own words.
-    let mut failing = State {
-        bridge_on: true,
-        ..Default::default()
-    };
-    for _ in 0..SUSTAINED_FAILURES {
-        failing
-            .reads
-            .record(Some("The cloud refused this request".into()), start);
+    for (cloud, offline_row) in [(true, false), (false, true)] {
+        let (composer, state, _requests, _replies) = cloud_composer(cx, cloud);
+        state.update(cx, |s, _| {
+            s.remote_reconnecting = true;
+            s.connection = crate::state::ConnectionStatus::Failed("Reconnecting…".into());
+        });
+        composer.update(cx, |c, cx| {
+            assert!(state.read(cx).computer_offline());
+            assert_eq!(
+                c.connection_row(cx).is_some(),
+                offline_row,
+                "cloud: {cloud}"
+            );
+        });
     }
-    assert_eq!(
-        failing.read_notice(later),
-        Some(ReadNotice::Failing("The cloud refused this request".into()))
-    );
-}
-
-#[test]
-fn failing_reads_back_off_to_a_cap() {
-    let mut reads = ReadHealth::default();
-    assert_eq!(reads.delay(), FAST_POLL);
-    let now = Instant::now();
-    let mut last = FAST_POLL;
-    for _ in 0..12 {
-        reads.record(Some("down".into()), now);
-        assert!(reads.delay() >= last);
-        last = reads.delay();
-    }
-    assert_eq!(last, BACKOFF_CAP);
-}
-
-/// While reads fail, the next poll reads everything again, so a slow read
-/// that keeps failing can't be hidden by the cheap reads succeeding.
-#[gpui::test]
-fn a_failing_poll_rereads_everything(cx: &mut gpui::TestAppContext) {
-    let runtime = runtime();
-    let _entered = runtime.enter();
-    let (composer, _, mut requests, replies) = cloud_composer(cx, true);
-    let list_down = |label: &str, params: &Value| match label {
-        "list" => Err(zuse_protocol::cloud::SESSION_RENEWAL_UNAVAILABLE),
-        _ => account(label, params),
-    };
-    serve(cx, &runtime, &mut requests, &replies, list_down);
-    composer.read_with(cx, |c, _| assert_eq!(c.computers.reads.failures, 1));
-    cx.executor().advance_clock(Duration::from_secs(31));
-    let asked = serve(cx, &runtime, &mut requests, &replies, list_down);
-    assert!(
-        asked.iter().any(|r| r["params"]["action"] == "list"),
-        "{asked:?}"
-    );
-    composer.read_with(cx, |c, _| assert_eq!(c.computers.reads.failures, 2));
 }

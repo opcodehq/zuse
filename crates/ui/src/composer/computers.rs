@@ -2,7 +2,11 @@
 //! owner types on is used automatically, and their other enrolled online
 //! computers are available without attaching anything. Every command asks
 //! first: its approval replaces the composer the way a local permission
-//! prompt does, and running commands sit in the tray with Stop.
+//! prompt does. Running commands appear in the transcript.
+//!
+//! In a shared workspace chat each member's messages run on their own
+//! computers: this computer sees and approves only its person's requests,
+//! and the transcript names a teammate's computer ("Bruno's MacBook").
 use super::*;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use crate::{icons, popover};
@@ -17,7 +21,6 @@ const FAST_POLL: Duration = Duration::from_millis(2500);
 const IDLE_EVERY: u32 = 4;
 /// The account's computers and the chat's primary, about every 15 s.
 const SLOW_EVERY: u32 = 6;
-const OUTPUT_LINES: usize = 4;
 /// Background reads that keep failing back off up to this long between tries.
 const BACKOFF_CAP: Duration = Duration::from_secs(30);
 /// A read failure is only worth a notice once it has lasted this long and
@@ -60,39 +63,80 @@ pub(crate) struct Pending {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-#[serde(default)]
-pub(crate) struct RunResult {
-    pub status: String,
-    pub output: String,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct Run {
     pub id: String,
     pub device_id: String,
-    pub computer: String,
-    pub command: String,
     pub state: String,
-    pub result: RunResult,
+}
+
+/// A teammate's command in a shared chat: the computer it ran on and whose
+/// it is, as the server names them (never an email).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct TeammateRun {
+    pub id: String,
+    pub device_id: String,
+    pub computer: String,
+    pub platform: String,
+    pub owner_name: String,
 }
 
 /// The account's computers by enrollment ID, and the computer the chat in
 /// front runs on by default. Transcript rows name a command's computer
-/// from here.
+/// from here. In a shared chat, `teammates` are the other members'
+/// commands, and `mine` the commands this person's computers ran.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ComputerDirectory {
     pub computers: Vec<Computer>,
     pub primary: Option<String>,
+    pub shared: bool,
+    pub teammates: Vec<TeammateRun>,
+    pub mine: Vec<(String, String)>,
 }
 impl gpui::Global for ComputerDirectory {}
 impl ComputerDirectory {
-    /// The name and icon for a command's computer; no ID means the
-    /// chat's own (the one the owner types on).
+    /// Resolve either tool selector: an enrollment ID or a computer name.
+    /// No selector means the computer the owner types on.
     pub(crate) fn label(&self, device: Option<&str>) -> Option<(String, &'static str)> {
-        let id = device.or(self.primary.as_deref())?;
-        let computer = self.computers.iter().find(|c| c.device_id == id)?;
+        let id = device.or(self.primary.as_deref())?.trim();
+        let computer = self
+            .computers
+            .iter()
+            .find(|c| c.device_id == id)
+            .or_else(|| {
+                let mut named = self
+                    .computers
+                    .iter()
+                    .filter(|c| c.name.trim().eq_ignore_ascii_case(id));
+                let computer = named.next()?;
+                named.next().is_none().then_some(computer)
+            })?;
         Some((computer.name.clone(), platform_icon(&computer.platform)))
+    }
+
+    /// Use the server's request receipt to identify a command's computer.
+    pub(crate) fn label_for(
+        &self,
+        device: Option<&str>,
+        request: Option<&str>,
+    ) -> Option<(String, &'static str)> {
+        if let Some(id) = request {
+            if let Some(run) = self.teammates.iter().find(|run| run.id == id) {
+                return Some((
+                    format!("{}'s {}", run.owner_name, run.computer),
+                    platform_icon(&run.platform),
+                ));
+            }
+            let (_, enrollment) = self.mine.iter().find(|(request, _)| request == id)?;
+            return self.label(Some(enrollment));
+        }
+        // Before a workspace request returns, its computer may belong to
+        // any sender. A personal chat can still preview its default.
+        if !self.shared {
+            return self.label(device);
+        }
+        None
     }
 }
 
@@ -104,25 +148,28 @@ pub(crate) fn platform_icon(platform: &str) -> &'static str {
     }
 }
 
-/// The cloud chat these requests belong to.
+/// The cloud chat these requests belong to, and its workspace (none for
+/// a personal chat).
 #[derive(Clone)]
 struct Scope {
     controller: crate::state::EngineHandle,
     subject: String,
+    organization: Option<String>,
     workspace: String,
     chat: String,
 }
 impl Scope {
-    fn key(&self) -> (String, String, String) {
+    fn key(&self) -> (String, Option<String>, String, String) {
         (
             self.subject.clone(),
+            self.organization.clone(),
             self.workspace.clone(),
             self.chat.clone(),
         )
     }
     fn params(&self, action: &str) -> Value {
-        json!({"expectedAccountId":self.subject,"workspaceId":self.workspace,
-            "chatId":self.chat,"action":action})
+        json!({"expectedAccountId":self.subject,"expectedOrganizationId":self.organization,
+            "workspaceId":self.workspace,"chatId":self.chat,"action":action})
     }
 }
 
@@ -137,9 +184,10 @@ pub(in crate::composer) struct State {
     pub(crate) primary: Option<String>,
     pub(crate) pending: Vec<Pending>,
     pub(crate) runs: Vec<Run>,
+    /// Teammates' commands in a shared chat.
+    pub(crate) teammates: Vec<TeammateRun>,
     /// Decided here and waiting for the server to agree.
     decided: HashSet<String>,
-    /// Stop requested here.
     stopping: HashSet<String>,
     /// Unknown outcomes the owner has dismissed on this computer.
     dismissed: HashSet<String>,
@@ -275,6 +323,7 @@ struct Fetched {
     primary: Option<Option<String>>,
     pending: Option<Vec<Pending>>,
     runs: Option<Vec<Run>>,
+    teammates: Option<Vec<TeammateRun>>,
     bridge_on: Option<bool>,
     /// Why a read failed; `None` when every read made succeeded.
     error: Option<String>,
@@ -305,6 +354,12 @@ async fn fetch(scope: Scope, slow: bool, requests: bool) -> Fetched {
             let state = serde_json::from_value::<BridgeStatus>(status).unwrap_or_default();
             out.bridge_on = Some(!matches!(state.state.as_str(), "" | "off"));
         }
+        // Only a shared chat has teammates' commands to name.
+        if scope.organization.is_some()
+            && let Ok(rows) = call("owners").await
+        {
+            out.teammates = serde_json::from_value(rows).ok();
+        }
     }
     if slow || requests {
         match call("pending").await {
@@ -319,12 +374,19 @@ async fn fetch(scope: Scope, slow: bool, requests: bool) -> Fetched {
     out
 }
 
-/// Whether an account feed frame for `account` may have changed the
-/// computer requests of chats on cloud computer `workspace`: a
-/// `computer-request` hint for it, or a reconnect or reset after which hints
-/// may have been missed.
-pub(super) fn requests_changed(frame: &Value, account: &str, workspace: &str) -> bool {
-    if frame["accountId"].as_str() != Some(account) || !frame["organizationId"].is_null() {
+/// Whether an account feed frame for `account` in `organization` (none:
+/// personal) may have changed the computer requests of chats on cloud
+/// computer `workspace`: a `computer-request` hint for it, or a reconnect or
+/// reset after which hints may have been missed.
+pub(super) fn requests_changed(
+    frame: &Value,
+    account: &str,
+    organization: Option<&str>,
+    workspace: &str,
+) -> bool {
+    if frame["accountId"].as_str() != Some(account)
+        || frame["organizationId"].as_str() != organization
+    {
         return false;
     }
     let data = &frame["data"];
@@ -350,6 +412,7 @@ impl Composer {
         Some(Scope {
             controller: target.controller.clone(),
             subject: target.subject.clone(),
+            organization: target.organization.clone(),
             workspace: target.workspace.clone(),
             chat,
         })
@@ -398,7 +461,7 @@ impl Composer {
                         .client()
                         .subscribe_scoped(
                             methods::CLOUD_EVENTS,
-                            json!({"expectedAccountId":scope.subject,"expectedOrganizationId":null}),
+                            json!({"expectedAccountId":scope.subject,"expectedOrganizationId":scope.organization}),
                         )
                         .await
                         .ok();
@@ -436,7 +499,7 @@ impl Composer {
                     tokio::select! {
                         _ = timer.as_mut() => break,
                         frame = feed.recv() => match frame {
-                            Some(frame) if requests_changed(&frame, &scope.subject, &scope.workspace) => {
+                            Some(frame) if requests_changed(&frame, &scope.subject, scope.organization.as_deref(), &scope.workspace) => {
                                 changed = true;
                                 break;
                             }
@@ -477,13 +540,29 @@ impl Composer {
         let state = &mut self.computers;
         if let Some(runs) = fetched.runs {
             state.stopping.retain(|id| {
-                runs.iter()
-                    .any(|run| &run.id == id && run.state == "running")
+                runs.iter().any(|run| {
+                    &run.id == id && matches!(run.state.as_str(), "approved" | "running")
+                })
             });
+            // Transcript labels only depend on which commands ran here.
+            if !state
+                .runs
+                .iter()
+                .map(|r| (&r.id, &r.device_id))
+                .eq(runs.iter().map(|r| (&r.id, &r.device_id)))
+            {
+                directory = Some(());
+            }
             state.runs = runs;
         }
         if let Some(bridge_on) = fetched.bridge_on {
             state.bridge_on = bridge_on;
+        }
+        if let Some(teammates) = fetched.teammates {
+            if state.teammates != teammates {
+                directory = Some(());
+            }
+            state.teammates = teammates;
         }
         // A read failure stays quiet until it lasts; the next good read
         // clears it. Errors from the owner's own actions are not reads.
@@ -492,6 +571,16 @@ impl Composer {
             let next = ComputerDirectory {
                 computers: state.computers.clone(),
                 primary: state.primary.clone(),
+                shared: state
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.organization.is_some()),
+                teammates: state.teammates.clone(),
+                mine: state
+                    .runs
+                    .iter()
+                    .map(|run| (run.id.clone(), run.device_id.clone()))
+                    .collect(),
             };
             cx.set_global(next);
         }
@@ -570,21 +659,41 @@ impl Composer {
         self.focus_pending = self.computers.waiting().is_empty();
     }
 
-    pub(crate) fn stop_computer_request(&mut self, request: &str, cx: &mut Context<Self>) {
+    pub(super) fn computers_running(&self) -> bool {
+        self.computers
+            .runs
+            .iter()
+            .any(|run| matches!(run.state.as_str(), "approved" | "running"))
+    }
+
+    /// The composer's existing Stop control also cancels approved commands
+    /// on attached computers, including commands left after the agent ended.
+    pub(super) fn stop_computer_requests(&mut self, cx: &mut Context<Self>) {
         let Some(scope) = self.computers.scope.clone() else {
             return;
         };
-        self.computers.stopping.insert(request.to_owned());
-        let mut params = scope.params("cancel");
-        params["requestId"] = json!(request);
-        let id = request.to_owned();
-        self.computer_action(
-            params,
-            move |state| {
-                state.stopping.remove(&id);
-            },
-            cx,
-        );
+        let requests: Vec<_> = self
+            .computers
+            .runs
+            .iter()
+            .filter(|run| {
+                matches!(run.state.as_str(), "approved" | "running")
+                    && !self.computers.stopping.contains(&run.id)
+            })
+            .map(|run| run.id.clone())
+            .collect();
+        for id in requests {
+            self.computers.stopping.insert(id.clone());
+            let mut params = scope.params("cancel");
+            params["requestId"] = json!(id);
+            self.computer_action(
+                params,
+                move |state| {
+                    state.stopping.remove(&id);
+                },
+                cx,
+            );
+        }
     }
 
     /// The first request still waiting, which the approval shows.
@@ -665,8 +774,16 @@ impl Composer {
         let deny = ghost("Deny", "computer-deny", "deny").tip("Escape".to_owned());
         let chat = ghost("Allow for this chat", "computer-allow-chat", "session")
             .tip("Later commands from this chat on this computer run without asking.");
-        let always = ghost("Allow always", "computer-allow-always", "always")
-            .tip("Commands from any of your chats on this computer run without asking.");
+        let shared = self
+            .computers
+            .scope
+            .as_ref()
+            .is_some_and(|scope| scope.organization.is_some());
+        let always = ghost("Allow always", "computer-allow-always", "always").tip(if shared {
+            "Commands from your messages in this workspace's chats run on this computer without asking."
+        } else {
+            "Commands from any of your chats on this computer run without asking."
+        });
         let once_id = request.id.clone();
         let card = div()
             .id("computer-approval-card")
@@ -843,7 +960,7 @@ impl Composer {
         )
     }
 
-    /// Tray rows: running commands with Stop, unknown outcomes, and errors.
+    /// Only actionable errors and unknown outcomes belong above the input.
     pub(super) fn computer_tray_rows(
         &self,
         theme: &Theme,
@@ -868,69 +985,6 @@ impl Composer {
             );
         } else if let Some(notice) = self.computers.read_notice(Instant::now()) {
             rows.push(self.read_notice_row(notice, theme, cx));
-        }
-        for (index, run) in self
-            .computers
-            .runs
-            .iter()
-            .filter(|run| run.state == "running")
-            .take(3)
-            .enumerate()
-        {
-            let stopping = self.computers.stopping.contains(&run.id);
-            let id = run.id.clone();
-            let lines: Vec<&str> = run
-                .result
-                .output
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            let tail = lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n");
-            let output = (!tail.is_empty()).then(|| {
-                div()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .font_family(theme.font_mono.clone())
-                    .text_size(px(11.))
-                    .line_height(px(15.))
-                    .text_color(theme.text_muted)
-                    .child(tail)
-                    .into_any_element()
-            });
-            let pill = TrayPill::new(
-                SharedString::from(format!("computer-run-{index}")),
-                format!("Running on {}", run.computer),
-            )
-            .subtitle(run.command.clone())
-            .icon_element(crate::loaders::mini_mono_spinner(
-                SharedString::from(format!("computer-run-spinner-{index}")),
-                2.,
-                theme.text_muted,
-                cx.entity_id(),
-                cx,
-            ))
-            .expanded(output);
-            rows.push(if stopping {
-                pill.action(
-                    div()
-                        .px(px(8.))
-                        .text_color(theme.text_muted)
-                        .child("Stopping…"),
-                )
-            } else {
-                pill.action(
-                    tray_text_action(
-                        SharedString::from(format!("computer-stop-{index}")),
-                        "Stop",
-                        None,
-                        theme,
-                    )
-                    .debug_selector(move || format!("computer-stop-{index}"))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.stop_computer_request(&id, cx)),
-                    ),
-                )
-            });
         }
         for (index, run) in self
             .computers

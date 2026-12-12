@@ -249,6 +249,10 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
           }
         }
         .tag(ShellSection.pullRequests)
+        .task(id: workspace.pullRequests.connectionID) {
+          await workspace.pullRequests.prepare()
+          await workspace.pullRequests.refreshOpenCount(cached: true)
+        }
         ShellRow(title: "Issues", symbol: "circle.dashed") {
           if issuesNeedingYou > 0 { ZapperNeedsYouBadge(count: issuesNeedingYou) }
         }
@@ -462,6 +466,7 @@ struct RegularShell<Chat: View, ChatsDetail: View>: View {
       case .account: AccountSettingsView(workspace: workspace)
       case .appearance: AppearanceSettingsView()
       case .archived: ArchivedChatsView(workspace: workspace, open: actions.openChat)
+      case .privacy: PrivacySettingsView()
       case .help: HelpSettingsView { section = .computers }
       case .issues: IssuesListView(workspace: workspace) { issuePath = [$0] }
       case .computers: ComputersView(workspace: workspace)

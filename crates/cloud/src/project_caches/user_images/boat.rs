@@ -32,9 +32,10 @@ const BUILDER_MARGIN_SECONDS: u32 = 1800;
 const JOURNAL: &str = "/opt/zuse/user-image";
 
 /// The Boat calls the builder needs, so the phase logic is testable without a
-/// provider account.
+/// provider account. An internal seam: production always builds on [`Boat`]
+/// (see [`BoatUserImages::on`]).
 #[async_trait::async_trait]
-pub trait BoatImageHost: Send + Sync {
+pub(super) trait BoatImageHost: Send + Sync {
     async fn sandbox(&self, id: &str) -> Result<Option<Sandbox>, ProviderError>;
     async fn find_sandbox(&self, name: &str) -> Result<Option<Sandbox>, ProviderError>;
     async fn create_from_snapshot(
@@ -88,7 +89,7 @@ impl BoatImageHost for Boat {
     }
 }
 
-pub struct BoatUserImages {
+pub(crate) struct BoatUserImages {
     host: Arc<dyn BoatImageHost>,
 }
 
@@ -104,7 +105,11 @@ fn uncertain_here() -> impl FnOnce(ProviderError) -> ApiError {
 }
 
 impl BoatUserImages {
-    pub fn new(host: Arc<dyn BoatImageHost>) -> Self {
+    /// The builder on a Boat connection.
+    pub(crate) fn on(provider: Boat) -> Self {
+        Self::new(Arc::new(provider))
+    }
+    pub(super) fn new(host: Arc<dyn BoatImageHost>) -> Self {
         Self { host }
     }
     /// Write a file as root in exec-sized chunks; decoding runs in the guest's
@@ -330,10 +335,11 @@ impl UserImageBackend for BoatUserImages {
                         let log = status["log"].as_str().map(str::to_owned);
                         return match status["exitCode"].as_i64() {
                             Some(0) => advance("sanitize", resources),
-                            Some(124 | 137) => {
-                                Self::failed("user_image_setup_timeout", log, resources)
-                            }
-                            _ => Self::failed("user_image_setup_failed", log, resources),
+                            code => Self::failed(
+                                super::setup_failure(code, log.as_deref()),
+                                log,
+                                resources,
+                            ),
                         };
                     }
                     Some("running") => return Ok(Step::Pending(resources)),

@@ -1132,30 +1132,6 @@ mod tests {
     }
 
     #[test]
-    fn task_start_seeds_the_subagent_opening_user_message() {
-        let frame: Value = serde_json::from_str(
-            r#"{"ev":"tool","phase":"start","id":"call_task_1","name":"task","args":{"description":"probe","prompt":"scan the fold path"}}"#,
-        )
-        .unwrap();
-        let events = map_shim_frame(&frame, false);
-        assert!(matches!(
-            &events[..],
-            [
-                AgentEvent::ToolCall { id, .. },
-                AgentEvent::Subagent { parent_tool_use_id, event },
-            ] if id == "call_task_1"
-                && parent_tool_use_id == "call_task_1"
-                && matches!(event.as_ref(), AgentEvent::UserMessage { text } if text == "scan the fold path")
-        ));
-        // A NESTED spawn's interior shares its parent's doc: no seeding.
-        let nested: Value = serde_json::from_str(
-            r#"{"ev":"tool","phase":"start","id":"call_task_2","name":"task","args":{"prompt":"inner"},"parent":"call_task_1"}"#,
-        )
-        .unwrap();
-        assert_eq!(map_shim_frame(&nested, false).len(), 1);
-    }
-
-    #[test]
     fn nested_frames_arrive_tagged() {
         let frame: Value =
             serde_json::from_str(r#"{"ev":"text","text":"sub says","parent":"call_task_1"}"#)

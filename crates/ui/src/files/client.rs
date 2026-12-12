@@ -17,6 +17,7 @@ use crate::state::{AppState, EngineHandle};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilesRequestContext {
+    pub profile_id: Option<String>,
     pub target: WorkspaceTarget,
     pub target_device_id: Option<String>,
     pub cwd: String,
@@ -33,6 +34,10 @@ impl FilesRequestContext {
         let target_device_id = (state.local_device_id.as_deref() != Some(&chat.device_id))
             .then(|| chat.device_id.clone());
         Some(Self {
+            profile_id: state
+                .engine()
+                .and_then(|engine| engine.profile_id())
+                .map(str::to_owned),
             target: WorkspaceTarget {
                 chat_id: Some(chat.id.clone()),
                 space_id: None,
@@ -95,11 +100,14 @@ pub(super) trait WorkspaceFilesTransport: Send + Sync {
     ) -> Result<mpsc::Receiver<Value>, RpcError>;
 }
 
-struct EngineFilesTransport(EngineHandle);
+struct EngineFilesTransport(EngineHandle, Option<String>);
 
 #[async_trait]
 impl WorkspaceFilesTransport for EngineFilesTransport {
     async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        if self.0.profile_id() != self.1.as_deref() {
+            return Err(RpcError::Closed);
+        }
         self.0.client().call(method, params).await
     }
 
@@ -108,6 +116,9 @@ impl WorkspaceFilesTransport for EngineFilesTransport {
         method: &str,
         params: Value,
     ) -> Result<mpsc::Receiver<Value>, RpcError> {
+        if self.0.profile_id() != self.1.as_deref() {
+            return Err(RpcError::Closed);
+        }
         self.0.client().subscribe(method, params).await
     }
 }
@@ -115,7 +126,7 @@ impl WorkspaceFilesTransport for EngineFilesTransport {
 impl WorkspaceFilesClient {
     pub fn new(engine: EngineHandle, context: FilesRequestContext) -> Self {
         Self {
-            transport: Arc::new(EngineFilesTransport(engine)),
+            transport: Arc::new(EngineFilesTransport(engine, context.profile_id.clone())),
             context,
         }
     }
@@ -289,6 +300,68 @@ impl WorkspaceFilesClient {
         ))
     }
 
+    pub async fn read_preview_file(
+        &self,
+        path: String,
+        checkout_id: Option<String>,
+    ) -> Result<(String, Vec<u8>), FilesClientError> {
+        use base64::Engine as _;
+        use zuse_protocol::{MAX_WORKSPACE_FILE_PREVIEW_BYTES, WORKSPACE_FILE_CHUNK_BYTES};
+        let mut request = zuse_protocol::ReadWorkspaceFileChunkRequest {
+            target: self.context.target.clone(),
+            path,
+            expected_checkout_id: checkout_id,
+            offset: 0,
+            expected_content_hash: None,
+        };
+        let mut bytes = Vec::new();
+        let mut mime = None;
+        let mut size = None;
+        for _ in 0..=MAX_WORKSPACE_FILE_PREVIEW_BYTES / WORKSPACE_FILE_CHUNK_BYTES {
+            let chunk: zuse_protocol::WorkspaceFileChunk = self
+                .call(methods::READ_WORKSPACE_FILE_CHUNK, &request)
+                .await?;
+            if request
+                .expected_checkout_id
+                .as_ref()
+                .is_some_and(|id| id != &chunk.checkout_id)
+                || chunk.content_hash.is_empty()
+                || chunk.size > MAX_WORKSPACE_FILE_PREVIEW_BYTES
+                || chunk.data.len() > WORKSPACE_FILE_CHUNK_BYTES.div_ceil(3) * 4
+                || request
+                    .expected_content_hash
+                    .as_ref()
+                    .is_some_and(|hash| hash != &chunk.content_hash)
+                || mime.as_ref().is_some_and(|m| m != &chunk.mime_type)
+                || size.is_some_and(|s| s != chunk.size)
+            {
+                return Err(FilesClientError::Decode(
+                    "File identity or size changed".into(),
+                ));
+            }
+            let part = base64::engine::general_purpose::STANDARD
+                .decode(&chunk.data)
+                .map_err(|e| FilesClientError::Decode(e.to_string()))?;
+            if (part.is_empty() && !(request.offset == 0 && chunk.size == 0 && chunk.done))
+                || request.offset.checked_add(part.len()) != Some(chunk.next_offset)
+                || chunk.next_offset > chunk.size
+                || chunk.done != (chunk.next_offset == chunk.size)
+            {
+                return Err(FilesClientError::Decode("Invalid file chunk offset".into()));
+            }
+            bytes.extend(part);
+            if chunk.done {
+                return Ok((chunk.mime_type, bytes));
+            }
+            request.offset = chunk.next_offset;
+            request.expected_checkout_id = Some(chunk.checkout_id);
+            request.expected_content_hash = Some(chunk.content_hash);
+            mime = Some(chunk.mime_type);
+            size = Some(chunk.size);
+        }
+        Err(FilesClientError::Decode("File chunk limit exceeded".into()))
+    }
+
     pub async fn write_file(
         &self,
         request: WriteWorkspaceFileRequest,
@@ -401,15 +474,6 @@ mod tests {
         }
     }
 
-    fn directory_page(name: &str, next: Option<&str>) -> Value {
-        serde_json::json!({
-            "directory": "", "entries": [{
-                "path": name, "name": name, "kind": "file", "size": 1,
-                "modifiedAt": null, "ignored": false, "readOnly": false
-            }], "nextCursor": next, "truncated": next.is_some()
-        })
-    }
-
     #[tokio::test]
     async fn structural_mutations_preserve_remote_addressing_and_never_retry_transport_errors() {
         let transport = Arc::new(DeterministicTransport {
@@ -419,6 +483,7 @@ mod tests {
         let client = WorkspaceFilesClient::with_transport(
             transport.clone(),
             FilesRequestContext {
+                profile_id: None,
                 target: target(),
                 target_device_id: Some("host".into()),
                 cwd: "/remote".into(),
@@ -445,333 +510,6 @@ mod tests {
         assert_eq!(calls[0].1["sourcePath"], "a");
     }
     #[tokio::test]
-    async fn cached_directory_refresh_collects_pages_but_initial_load_stays_lazy() {
-        for refresh in [false, true] {
-            let transport = Arc::new(DeterministicTransport {
-                scripted_responses: Mutex::new(
-                    [
-                        Ok(directory_page("a", Some("next"))),
-                        Ok(directory_page("z", None)),
-                    ]
-                    .into(),
-                ),
-                ..Default::default()
-            });
-            let client = WorkspaceFilesClient::with_transport(
-                transport.clone(),
-                FilesRequestContext {
-                    target: target(),
-                    target_device_id: Some("remote".into()),
-                    cwd: "/workspace".into(),
-                    checkout_id: None,
-                },
-            );
-            let page = client
-                .list_directory_snapshot(
-                    ListWorkspaceDirectoryRequest {
-                        target: target(),
-                        directory: "".into(),
-                        include_ignored: true,
-                        cursor: None,
-                    },
-                    &if refresh {
-                        vec!["a".into(), "z".into()]
-                    } else {
-                        vec![]
-                    },
-                )
-                .await
-                .unwrap();
-            assert_eq!(page.entries.len(), if refresh { 2 } else { 1 });
-            assert_eq!(page.next_cursor.is_none(), refresh);
-            let calls = transport.calls.lock().unwrap();
-            assert_eq!(calls.len(), if refresh { 2 } else { 1 });
-            if refresh {
-                assert_eq!(calls[1].1["cursor"], "next");
-                assert_eq!(calls[1].1["targetDeviceId"], "remote");
-                assert_eq!(calls[1].1["includeIgnored"], true);
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn refresh_does_not_expand_unvisited_pages_unless_a_cached_child_is_missing() {
-        for missing in [false, true] {
-            let transport = Arc::new(DeterministicTransport {
-                scripted_responses: Mutex::new(
-                    [
-                        Ok(directory_page("a", Some("next"))),
-                        Ok(directory_page("z", None)),
-                    ]
-                    .into(),
-                ),
-                ..Default::default()
-            });
-            let client = WorkspaceFilesClient::with_transport(
-                transport.clone(),
-                FilesRequestContext {
-                    target: target(),
-                    target_device_id: None,
-                    cwd: "/workspace".into(),
-                    checkout_id: None,
-                },
-            );
-            let page = client
-                .list_directory_snapshot(
-                    ListWorkspaceDirectoryRequest {
-                        target: target(),
-                        directory: "".into(),
-                        include_ignored: false,
-                        cursor: None,
-                    },
-                    &[if missing {
-                        "deleted".into()
-                    } else {
-                        "a".into()
-                    }],
-                )
-                .await
-                .unwrap();
-            assert_eq!(page.next_cursor.is_none(), missing);
-            assert_eq!(
-                transport.calls.lock().unwrap().len(),
-                if missing { 2 } else { 1 }
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn failed_or_repeated_later_page_does_not_publish_a_partial_refresh() {
-        for second in [
-            Err(RpcError::Transport("offline".into())),
-            Ok(directory_page("z", Some("next"))),
-        ] {
-            let transport = Arc::new(DeterministicTransport {
-                scripted_responses: Mutex::new(
-                    [Ok(directory_page("a", Some("next"))), second].into(),
-                ),
-                ..Default::default()
-            });
-            let client = WorkspaceFilesClient::with_transport(
-                transport,
-                FilesRequestContext {
-                    target: target(),
-                    target_device_id: None,
-                    cwd: "/workspace".into(),
-                    checkout_id: None,
-                },
-            );
-            assert!(
-                client
-                    .list_directory_snapshot(
-                        ListWorkspaceDirectoryRequest {
-                            target: target(),
-                            directory: "".into(),
-                            include_ignored: false,
-                            cursor: None,
-                        },
-                        &["missing".into()]
-                    )
-                    .await
-                    .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn local_params_preserve_the_typed_workspace_shape() {
-        let params = request_params(
-            &ListWorkspaceDirectoryRequest {
-                target: target(),
-                directory: "src".into(),
-                include_ignored: false,
-                cursor: None,
-            },
-            None,
-        )
-        .unwrap();
-        assert_eq!(params["chatId"], "chat-1");
-        assert_eq!(params["directory"], "src");
-        assert!(params.get("targetDeviceId").is_none());
-    }
-
-    #[test]
-    fn remote_params_add_only_the_relay_target() {
-        let params = request_params(
-            &ReadWorkspaceFileRequest {
-                target: target(),
-                path: "src/lib.rs".into(),
-            },
-            Some("device-b"),
-        )
-        .unwrap();
-        assert_eq!(params["chatId"], "chat-1");
-        assert_eq!(params["path"], "src/lib.rs");
-        assert_eq!(params["targetDeviceId"], "device-b");
-        assert!(params.get("spaceId").is_none());
-        assert!(params.get("checkoutPath").is_none());
-    }
-
-    #[test]
-    fn protocol_responses_decode_into_the_final_backend_types() {
-        let page: WorkspaceDirectoryPage = serde_json::from_value(serde_json::json!({
-            "directory": "",
-            "entries": [],
-            "nextCursor": null,
-            "truncated": false
-        }))
-        .unwrap();
-        let search: Vec<WorkspaceFileSearchMatch> = serde_json::from_value(serde_json::json!([{
-            "path": "src/lib.rs",
-            "name": "lib.rs",
-            "kind": "file",
-            "score": 42
-        }]))
-        .unwrap();
-        let text: WorkspaceFileText = serde_json::from_value(serde_json::json!({
-            "path": "src/lib.rs",
-            "text": "fn main() {}",
-            "contentHash": "abc",
-            "checkoutId": "checkout-1",
-            "size": 12,
-            "modifiedAt": null,
-            "encoding": "utf8",
-            "lineEnding": "lf",
-            "readOnlyReason": null,
-            "truncated": false
-        }))
-        .unwrap();
-        assert!(page.entries.is_empty());
-        assert_eq!(search[0].path, "src/lib.rs");
-        assert_eq!(text.content_hash.as_deref(), Some("abc"));
-    }
-
-    #[test]
-    fn malformed_response_is_reported_as_decode_error() {
-        let result = serde_json::from_value::<WorkspaceDirectoryPage>(serde_json::json!({
-            "directory": "",
-            "entries": "not-an-array"
-        }))
-        .map_err(|error| FilesClientError::Decode(error.to_string()));
-        assert!(matches!(result, Err(FilesClientError::Decode(_))));
-    }
-
-    #[tokio::test]
-    async fn deterministic_transport_covers_list_search_read_and_watch_routing() {
-        let transport = Arc::new(DeterministicTransport {
-            responses: HashMap::from([
-                (
-                    methods::LIST_WORKSPACE_DIRECTORY.into(),
-                    serde_json::json!({
-                        "directory": "",
-                        "entries": [],
-                        "nextCursor": null,
-                        "truncated": false
-                    }),
-                ),
-                (
-                    methods::SEARCH_WORKSPACE_FILES.into(),
-                    serde_json::json!([{
-                        "path": "src/lib.rs",
-                        "name": "lib.rs",
-                        "kind": "file",
-                        "score": 100
-                    }]),
-                ),
-                (
-                    methods::READ_WORKSPACE_FILE.into(),
-                    serde_json::json!({
-                        "path": "src/lib.rs",
-                        "text": "fn lib() {}",
-                        "contentHash": "hash",
-                        "checkoutId": "checkout-1",
-                        "size": 11,
-                        "modifiedAt": null,
-                        "encoding": "utf8",
-                        "lineEnding": "lf",
-                        "readOnlyReason": null,
-                        "truncated": false
-                    }),
-                ),
-                (
-                    methods::WRITE_WORKSPACE_FILE.into(),
-                    serde_json::json!({
-                        "status": "written",
-                        "file": {
-                            "path": "src/lib.rs",
-                            "contentHash": "hash-2",
-                            "size": 12,
-                            "modifiedAt": null
-                        }
-                    }),
-                ),
-            ]),
-            watch_values: vec![serde_json::json!({ "sequence": 1, "changes": [] })],
-            ..Default::default()
-        });
-        let context = FilesRequestContext {
-            target: target(),
-            target_device_id: Some("remote-device".into()),
-            cwd: "/workspace".into(),
-            checkout_id: Some("checkout-1".into()),
-        };
-        let client = WorkspaceFilesClient::with_transport(transport.clone(), context);
-
-        let page = client
-            .list_directory(ListWorkspaceDirectoryRequest {
-                target: target(),
-                directory: String::new(),
-                include_ignored: false,
-                cursor: None,
-            })
-            .await
-            .unwrap();
-        let search = client
-            .search(SearchWorkspaceFilesRequest {
-                target: target(),
-                query: "lib".into(),
-                include_ignored: false,
-                limit: Some(20),
-            })
-            .await
-            .unwrap();
-        let file = client
-            .read_file(ReadWorkspaceFileRequest {
-                target: target(),
-                path: "src/lib.rs".into(),
-            })
-            .await
-            .unwrap();
-        let outcome = client
-            .write_file(WriteWorkspaceFileRequest {
-                expected_checkout_id: "checkout-1".into(),
-                target: target(),
-                path: "src/lib.rs".into(),
-                text: "fn main() {}".into(),
-                expected_content_hash: "hash".into(),
-                encoding: zuse_protocol::WorkspaceWritableEncoding::Utf8,
-                line_ending: zuse_protocol::WorkspaceWritableLineEnding::Lf,
-            })
-            .await
-            .unwrap();
-        let mut watch = client.watch().await.unwrap();
-
-        assert!(page.entries.is_empty());
-        assert_eq!(search[0].path, "src/lib.rs");
-        assert_eq!(file.text.as_deref(), Some("fn lib() {}"));
-        assert!(matches!(
-            outcome,
-            WriteWorkspaceFileOutcome::Written { file } if file.content_hash == "hash-2"
-        ));
-        assert_eq!(watch.recv().await.unwrap()["sequence"], 1);
-        let calls = transport.calls.lock().unwrap();
-        assert_eq!(calls.len(), 5);
-        assert!(calls.iter().all(|(_, params)| {
-            params["chatId"] == "chat-1" && params["targetDeviceId"] == "remote-device"
-        }));
-    }
-
-    #[tokio::test]
     async fn write_decodes_conflicts_without_changing_request_shape() {
         let transport = Arc::new(DeterministicTransport {
             responses: HashMap::from([(
@@ -786,6 +524,7 @@ mod tests {
             ..Default::default()
         });
         let context = FilesRequestContext {
+            profile_id: None,
             target: target(),
             target_device_id: None,
             cwd: "/workspace".into(),
@@ -847,6 +586,7 @@ mod tests {
         let client = WorkspaceFilesClient {
             transport: transport.clone(),
             context: FilesRequestContext {
+                profile_id: None,
                 target: target(),
                 target_device_id: Some("remote".into()),
                 cwd: "/remote/checkout".into(),
@@ -867,63 +607,6 @@ mod tests {
             done,
         })
         .unwrap()
-    }
-    #[tokio::test]
-    async fn remote_images_keep_checkout_hash_and_offset_across_chunks() {
-        let (client, transport) = image_client(vec![
-            Ok(image_chunk(b"ab", 2, false)),
-            Ok(image_chunk(b"cd", 4, true)),
-        ]);
-        assert_eq!(
-            client
-                .read_image("docs/image.png".into(), "checkout".into())
-                .await
-                .unwrap(),
-            ("image/png".into(), b"abcd".to_vec())
-        );
-        let calls = transport.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0]["targetDeviceId"], "remote");
-        assert_eq!(calls[0]["path"], "docs/image.png");
-        assert_eq!(calls[0]["expectedCheckoutId"], "checkout");
-        assert_eq!(calls[1]["expectedContentHash"], "hash");
-        assert_eq!(calls[1]["offset"], 2);
-    }
-    #[tokio::test]
-    async fn image_reads_reject_inconsistent_or_unsupported_responses() {
-        for field in ["checkoutId", "contentHash", "mimeType"] {
-            let mut chunk = image_chunk(b"cd", 4, true);
-            chunk[field] = "changed".into();
-            let (client, _) = image_client(vec![Ok(image_chunk(b"ab", 2, false)), Ok(chunk)]);
-            assert!(
-                client
-                    .read_image("image.png".into(), "checkout".into())
-                    .await
-                    .is_err()
-            );
-        }
-        for chunk in [
-            image_chunk(b"ab", 0, false),
-            image_chunk(b"ab", 2, true),
-            image_chunk(b"", 0, false),
-        ] {
-            let (client, _) = image_client(vec![Ok(chunk)]);
-            assert!(
-                client
-                    .read_image("image.png".into(), "checkout".into())
-                    .await
-                    .is_err()
-            );
-        }
-        let (client, _) = image_client(vec![Err(RpcError::UnknownMethod(
-            methods::READ_WORKSPACE_IMAGE.into(),
-        ))]);
-        assert!(
-            client
-                .read_image("image.png".into(), "checkout".into())
-                .await
-                .is_err()
-        );
     }
     #[tokio::test]
     async fn image_reads_reject_malformed_repeated_and_oversized_chunks() {

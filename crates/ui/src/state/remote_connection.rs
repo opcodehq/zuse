@@ -1,13 +1,11 @@
 //! Stable native remote clients; each authentication mode supplies its own channel.
 use super::*;
 use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
+pub(super) mod routes;
 #[cfg(test)]
 mod tests;
 #[async_trait]
 pub(super) trait Source: Send + Sync {
-    fn controller(&self) -> Option<EngineHandle> {
-        None
-    }
     /// Whether account sign-in is served by an engine on this machine.
     fn signs_in_on_this_machine(&self) -> bool {
         false
@@ -54,9 +52,6 @@ struct RemoteEngine {
 }
 #[async_trait]
 impl EngineBackend for RemoteEngine {
-    fn controller(&self) -> Option<EngineHandle> {
-        self.source.controller()
-    }
     fn signs_in_on_this_machine(&self) -> bool {
         self.source.signs_in_on_this_machine()
     }
@@ -170,6 +165,7 @@ async fn verify_identity(
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| RpcError::Transport("Invalid computer identity".into()))?;
                 Ok(EngineInfo {
+                    profile_id: None,
                     device_id: device.into(),
                     workspace_scope: WorkspaceScope::Synced,
                     cursor_sdk_version: None,
@@ -195,51 +191,148 @@ async fn reconnect(
 ) {
     let stopped = control.stopped();
     let cancelled = source.cancellation();
+    // Held for the connection's lifetime: a wake, a returning network path or
+    // a changed network during a backoff tries again at once, from the start.
+    let mut kicks = Kicks::subscribe();
     loop {
         tokio::select! {biased;_=stopped.cancelled()=>return,_=cancelled.cancelled()=>{},_=lease.cancelled()=>{}}
         if cancelled.is_cancelled() {
             control.close();
             status.send_replace(Status::Blocked(source.closed_message().into()));
+            tracing::info!("remote connection ended");
             return;
         }
         status.send_replace(Status::Reconnecting);
-        let mut attempt = 0;
+        let lost_at = tokio::time::Instant::now();
+        tracing::info!("remote connection lost; reconnecting");
+        let mut attempt = 0u32;
         loop {
             let delay = std::time::Duration::from_millis(
                 zuse_protocol::browser_link::retry_delay_ms(attempt) as u64,
             );
-            tokio::select! {biased;_=stopped.cancelled()=>return,_=cancelled.cancelled()=>break,_=retry.notified()=>{},_=tokio::time::sleep(delay)=>{}}
-            let result = tokio::select! {biased;_=stopped.cancelled()=>return,_=cancelled.cancelled()=>break,result=verified(source.clone())=>result};
+            kicks.drain();
+            let kicked = tokio::select! {biased;
+                _=stopped.cancelled()=>return,
+                _=cancelled.cancelled()=>break,
+                _=retry.notified()=>true,
+                fresh=kicks.recv()=>fresh,
+                _=tokio::time::sleep(delay)=>false,
+            };
+            // A wake or a new network starts the backoff over. Another
+            // socket's success only cuts this wait short, so two reconnecting
+            // links cannot keep resetting each other.
+            if kicked {
+                attempt = 0;
+            }
+            let result = tokio::select! {biased;
+                _=stopped.cancelled()=>return,
+                _=cancelled.cancelled()=>break,
+                result=tokio::time::timeout(ATTEMPT_LIMIT, verified(source.clone()))=>result
+                    .unwrap_or_else(|_| Err(RpcError::Transport("Reconnect attempt timed out".into()))),
+            };
             match result {
                 Ok((channel, info, next)) => {
                     if info != expected {
                         cancelled.cancel();
                         control.close();
                         status.send_replace(Status::Blocked("The computer identity or runtime changed. Reopen it from Remote access before continuing; local edits are preserved.".into()));
+                        tracing::info!("remote connection identity changed; stopped");
                         return;
                     }
-                    source.connected(&next).await;
+                    let _ = tokio::time::timeout(ATTEMPT_LIMIT, source.connected(&next)).await;
                     if cancelled.is_cancelled() {
                         break;
                     }
                     match control.attach(channel) {
                         Ok(next) => lease = next,
-                        Err(_) => return,
+                        Err(error) => {
+                            if stopped.is_cancelled() {
+                                return;
+                            }
+                            // Never leave the client without a socket and
+                            // without anyone trying to get it one.
+                            tracing::warn!(%error, "remote connection could not attach; retrying");
+                            attempt = attempt.saturating_add(1);
+                            continue;
+                        }
                     }
                     *origin.write().unwrap_or_else(|e| e.into_inner()) = next;
                     status.send_replace(Status::Ready);
+                    tracing::info!(
+                        attempts = attempt + 1,
+                        down_ms = lost_at.elapsed().as_millis() as u64,
+                        "remote connection restored"
+                    );
                     break;
                 }
                 Err(error) => {
                     if source.blocked_error(&error) {
                         cancelled.cancel();
                         control.close();
+                        tracing::info!(%error, "remote connection blocked");
                         status.send_replace(Status::Blocked(error.to_string()));
                         return;
+                    }
+                    if attempt % LOG_EVERY == 0 {
+                        tracing::warn!(
+                            attempt,
+                            %error,
+                            down_ms = lost_at.elapsed().as_millis() as u64,
+                            "remote reconnect attempt failed"
+                        );
                     }
                     attempt = attempt.saturating_add(1);
                 }
             }
+        }
+    }
+}
+/// One attempt may never outlive this. Each step inside has its own timeout,
+/// but an attempt that hangs must not leave the connection "reconnecting"
+/// forever with no fresh try. Above the cloud source's 120 s wait for its
+/// computer to report ready.
+const ATTEMPT_LIMIT: std::time::Duration = std::time::Duration::from_secs(150);
+/// Failed attempts are logged on the first and then every this many.
+const LOG_EVERY: u32 = 10;
+/// Process events that make a reconnect worth trying now: the system woke,
+/// a network path came back (or any socket in the process reconnected), or
+/// the network changed.
+struct Kicks {
+    woke: tokio::sync::broadcast::Receiver<()>,
+    online: tokio::sync::broadcast::Receiver<()>,
+    network: tokio::sync::broadcast::Receiver<()>,
+}
+impl Kicks {
+    fn subscribe() -> Self {
+        Self {
+            woke: zuse_sync::wake::subscribe(),
+            online: zuse_sync::wake::subscribe_online(),
+            network: zuse_sync::wake::subscribe_network_changed(),
+        }
+    }
+    /// Only events during the coming wait cut it short.
+    fn drain(&mut self) {
+        while self.woke.try_recv().is_ok() {}
+        while self.online.try_recv().is_ok() {}
+        while self.network.try_recv().is_ok() {}
+    }
+    /// True for a wake or a network change, false for another socket's success.
+    async fn recv(&mut self) -> bool {
+        // A lagged receiver still saw an event; a closed one never fires.
+        async fn next(rx: &mut tokio::sync::broadcast::Receiver<()>) {
+            loop {
+                match rx.recv().await {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        std::future::pending::<()>().await
+                    }
+                }
+            }
+        }
+        tokio::select! {
+            _ = next(&mut self.woke) => true,
+            _ = next(&mut self.network) => true,
+            _ = next(&mut self.online) => false,
         }
     }
 }
@@ -258,6 +351,11 @@ pub(super) async fn bootstrap(
         "The controller account connection closed"
     );
     let (client, control) = RpcClient::reconnecting();
+    client.bind_workspace_profile(info.capabilities.iter().find_map(|value| {
+        value
+            .strip_prefix("workspace-runtime-binding:")
+            .map(str::to_owned)
+    }));
     let lease = control.attach(channel)?;
     let (status, snapshots) = tokio::sync::watch::channel(Status::Ready);
     let retry = Arc::new(tokio::sync::Notify::new());
@@ -322,21 +420,15 @@ impl Source for Pairing {
         Some(self.host.status())
     }
 }
+/// A computer reached over one paired link.
+#[cfg(test)]
 pub(super) async fn paired(
     target: zuse_remote::PairedTarget,
     data_dir: &std::path::Path,
 ) -> anyhow::Result<EngineHandle> {
-    // Learned addresses persist so the next launch can start on the fastest
-    // route. They contain no pairing secret.
-    let routes = data_dir.join("paired-routes");
-    let host = zuse_rpc::paired_link::PairedHost::new(&target, Some(&routes));
-    bootstrap(
-        Arc::new(Pairing {
-            target,
-            host,
-            closed: CancellationToken::new(),
-        }),
-        None,
+    routes::connect(
+        super::ComputerRoutes::single(super::RouteTarget::Paired(target)),
+        data_dir,
     )
     .await
 }

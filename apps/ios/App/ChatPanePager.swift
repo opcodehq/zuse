@@ -1,6 +1,52 @@
 import SwiftUI
 import ZuseCore
 
+extension EnvironmentValues {
+  /// How far a chat page may draw past its top and bottom, under the navigation bar and the home
+  /// indicator, so the conversation scrolls to the edges of the screen.
+  @Entry var pageBleed = EdgeInsets()
+}
+
+/// A page's outline: its card, or full screen with the space above and below it as well.
+private struct PageOutline: Shape {
+  var radius: CGFloat
+  var top: CGFloat
+  var bottom: CGFloat
+  var animatableData: AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>> {
+    get { .init(radius, .init(top, bottom)) }
+    set { (radius, top, bottom) = (newValue.first, newValue.second.first, newValue.second.second) }
+  }
+  func path(in rect: CGRect) -> Path {
+    let outline = CGRect(
+      x: rect.minX, y: rect.minY - top, width: rect.width, height: rect.height + top + bottom)
+    return RoundedRectangle(cornerRadius: max(0, radius), style: .continuous).path(in: outline)
+  }
+}
+
+/// Whether the pages are moving, kept where changing it doesn't redraw them.
+@MainActor private final class PagerMotion {
+  var active = false {
+    didSet { ScreenMotion.set(self, active) }
+  }
+}
+
+/// What is moving under a finger. Work that would make it stutter waits for it to stop.
+@MainActor enum ScreenMotion {
+  private struct Mover {
+    weak var owner: AnyObject?
+    let until: ContinuousClock.Instant
+  }
+  private static var movers: [ObjectIdentifier: Mover] = [:]
+  static var active: Bool {
+    !movers.isEmpty && movers.values.contains { $0.owner != nil && $0.until > .now }
+  }
+  static func set(_ owner: AnyObject, _ moving: Bool) {
+    // Nothing moves for long; one that never said it stopped doesn't hold the rest up.
+    movers[ObjectIdentifier(owner)] =
+      moving ? Mover(owner: owner, until: .now + .seconds(4)) : nil
+  }
+}
+
 /// A chat's pages side by side: swipe between them full screen, or pinch (or press the header
 /// button) to zoom out to cards. In the overview a card swipes up to close and a tap brings it
 /// back; the chat and the picker can't be closed.
@@ -12,18 +58,17 @@ struct ChatPanePager<Page: View>: View {
   @ViewBuilder let page: (ChatPanePage) -> Page
 
   @State private var scroll = ScrollPosition(idType: String.self)
+  @State private var motion = PagerMotion()
   /// The fingers' magnification while pinching.
   @State private var magnification: CGFloat?
   @State private var lift: (id: String, offset: CGFloat)?
   @State private var leaving: String?
   @State private var showsHint = false
+  /// The pages built so far. Opening a chat builds the one in front; the others follow.
+  @State private var built: Set<String> = []
+  @State private var building: Task<Void, Never>?
   @AppStorage("chat-panes.hint-shown") private var hintShown = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
-    /// The keyboard covers the handle, so pages take its strip back while typing.
-    @State private var keyboardUp = false
-  #endif
 
   var body: some View {
     let deck = store.deck(chatID)
@@ -33,11 +78,15 @@ struct ChatPanePager<Page: View>: View {
       let small = Self.overviewScale(size)
       let scale = Self.scale(magnification, overview: overview, small: small)
       let progress = min(1, max(0, (1 - scale) / (1 - small)))
+      let bleed = Self.bleed(proxy.safeAreaInsets)
       ScrollView(.horizontal) {
         HStack(spacing: 18 * progress) {
           ForEach(deck.pages) { page in
-            card(page, size: size, scale: scale, progress: progress, overview: overview)
-              .id(page.id)
+            card(
+              page, size: size, bleed: bleed, scale: scale, progress: progress, overview: overview
+            )
+            .environment(\.pageBleed, bleed)
+            .id(page.id)
           }
         }
         .scrollTargetLayout()
@@ -63,10 +112,35 @@ struct ChatPanePager<Page: View>: View {
       .onAppear { scroll.scrollTo(id: deck.focus, anchor: .center) }
       // A swipe that settles on another page brings it to the front.
       .onScrollPhaseChange { _, phase in
-        guard phase == .idle, magnification == nil, let id = scroll.viewID(type: String.self),
+        motion.active = phase != .idle
+        if phase == .interacting { buildNeighbours() }
+        guard phase == .idle else { return }
+        defer { store.swiping(chatID, at: nil) }
+        guard magnification == nil, let id = scroll.viewID(type: String.self),
           id != store.deck(chatID).focus
         else { return }
         store.focus(chatID, id)
+      }
+      // The dots follow the finger; what the page in front brings along waits until it settles.
+      .onScrollGeometryChange(for: CGFloat.self) { geometry in
+        let pitch = size.width * scale + 18 * progress
+        guard pitch > 0 else { return 0 }
+        let position = (geometry.contentOffset.x + geometry.contentInsets.leading) / pitch
+        return (position * 50).rounded() / 50
+      } action: { _, position in
+        if motion.active, magnification == nil { store.swiping(chatID, at: position) }
+      }
+      .onDisappear {
+        motion.active = false
+        store.swiping(chatID, at: nil)
+      }
+      .onChange(of: [chatID, deck.focus] + deck.pageIDs, initial: true) { old, new in
+        if old[0] != new[0] {
+          built = []
+        } else if old[1] != new[1] {
+          built.insert(old[1])
+        }
+        buildPages()
       }
       .onChange(of: deck.focus) { _, id in
         guard scroll.viewID(type: String.self) != id else { return }
@@ -94,11 +168,6 @@ struct ChatPanePager<Page: View>: View {
       }
     }
     .overlay(alignment: .trailing) { hint }
-    #if os(iOS)
-      .simultaneousGesture(swipeUp, including: showsSwipeUp ? .all : .subviews)
-      .onReceive(KeyboardNotes.shows) { _ in keyboardUp = true }
-      .onReceive(KeyboardNotes.hides) { _ in keyboardUp = false }
-    #endif
     #if DEBUG
       .task {
         // `--pane-hint` shows the one-time hint on every launch, for screenshots.
@@ -127,53 +196,71 @@ struct ChatPanePager<Page: View>: View {
     return min(0.74, max(0.42, 460 / size.width))
   }
 
+  /// The bars around the pages, without the keyboard, which the bottom inset includes.
+  private static func bleed(_ insets: EdgeInsets) -> EdgeInsets {
+    #if os(iOS)
+      return EdgeInsets(top: insets.top, leading: 0, bottom: min(insets.bottom, 34), trailing: 0)
+    #else
+      return EdgeInsets()
+    #endif
+  }
+
   // MARK: Cards
 
   private func card(
-    _ page: ChatPanePage, size: CGSize, scale: CGFloat, progress: CGFloat, overview: Bool
+    _ page: ChatPanePage, size: CGSize, bleed: EdgeInsets, scale: CGFloat, progress: CGFloat,
+    overview: Bool
   ) -> some View {
     let lifted: CGFloat = lift?.id == page.id ? lift?.offset ?? 0 : 0
-    return face(page, size: size, scale: scale, progress: progress, overview: overview)
-      .overlay {
-        cardLabel(page, size: size, scale: scale, progress: progress, lifted: lifted)
-      }
-      .offset(y: -24 * progress + lifted)
-      .opacity(leaving == page.id ? 0 : 1)
-      .contentShape(Rectangle())
-      .gesture(
-        TapGesture().onEnded { bringForward(page.id) },
-        including: overview && page != .selection ? .all : .subviews
-      )
-      .modifier(
-        CardLift(
-          enabled: overview && page.isClosable,
-          changed: { offset in lift = (page.id, offset) },
-          ended: { offset, velocity in endLift(page.id, offset, velocity, height: size.height) })
-      )
-      .overlay(alignment: .topLeading) {
-        closeButton(page, size: size, scale: scale, progress: progress, overview: overview)
-      }
-      .modifier(
-        CardAccessibility(
-          // The picker's tiles stay their own buttons in the overview.
-          overview: overview && page != .selection, closable: page.isClosable,
-          // Full screen, only the page in front is read; the others are off screen.
-          hidden: !overview && page.id != store.deck(chatID).focus,
-          title: label(page)?.title ?? "Pane picker", id: page.id,
-          open: { bringForward(page.id) }, close: { close(page.id) }))
+    return face(
+      page, size: size, bleed: bleed, scale: scale, progress: progress, overview: overview
+    )
+    .overlay {
+      cardLabel(page, size: size, scale: scale, progress: progress, lifted: lifted)
+    }
+    .offset(y: -24 * progress + lifted)
+    .opacity(leaving == page.id ? 0 : 1)
+    .contentShape(Rectangle())
+    .gesture(
+      TapGesture().onEnded { bringForward(page.id) },
+      including: overview && page != .selection ? .all : .subviews
+    )
+    .modifier(
+      CardLift(
+        enabled: overview && page.isClosable,
+        changed: { offset in lift = (page.id, offset) },
+        ended: { offset, velocity in endLift(page.id, offset, velocity, height: size.height) })
+    )
+    .overlay(alignment: .topLeading) {
+      closeButton(page, size: size, scale: scale, progress: progress, overview: overview)
+    }
+    .modifier(
+      CardAccessibility(
+        // The picker's tiles stay their own buttons in the overview.
+        overview: overview && page != .selection, closable: page.isClosable,
+        // Full screen, only the page in front is read; the others are off screen.
+        hidden: !overview && page.id != store.deck(chatID).focus,
+        title: label(page)?.title ?? "Pane picker", id: page.id,
+        open: { bringForward(page.id) }, close: { close(page.id) }))
   }
 
   /// The page itself, drawn at full size and scaled down to a card.
   private func face(
-    _ page: ChatPanePage, size: CGSize, scale: CGFloat, progress: CGFloat, overview: Bool
+    _ page: ChatPanePage, size: CGSize, bleed: EdgeInsets, scale: CGFloat, progress: CGFloat,
+    overview: Bool
   ) -> some View {
     let picker = page == .selection
-    let shape = RoundedRectangle(cornerRadius: 22 * progress / scale, style: .continuous)
+    let shape = PageOutline(
+      radius: 22 * progress / scale, top: bleed.top * (1 - progress),
+      bottom: bleed.bottom * (1 - progress))
     let fill: AnyShapeStyle = picker ? AnyShapeStyle(.clear) : AnyShapeStyle(AppTheme.surface)
     let shadow = Color.black.opacity(picker ? 0 : 0.22 * progress)
     // As a card, the page draws a little inside its edges so its content gets a margin.
     let inset = picker ? 1 : 1 - 0.07 * progress
-    return self.page(page)
+    let shows =
+      overview || magnification != nil || built.contains(page.id)
+      || page.id == store.deck(chatID).focus
+    return Group { if shows { self.page(page) } else { Color.clear } }
       .frame(width: size.width, height: size.height)
       .scaleEffect(inset)
       .background(fill)
@@ -220,6 +307,36 @@ struct ChatPanePager<Page: View>: View {
         .accessibilityLabel("Close")
       }
     #endif
+  }
+
+  /// Builds the pages beside the one in front, nearest first, while nothing is moving.
+  private func buildPages() {
+    building?.cancel()
+    let deck = store.deck(chatID)
+    let front = deck.focusIndex
+    let waiting = deck.pageIDs.indices.filter { !built.contains(deck.pageIDs[$0]) }
+      .sorted { abs($0 - front) < abs($1 - front) }
+    guard !waiting.isEmpty else { return }
+    let opening = built.isEmpty
+    building = Task {
+      for (step, index) in waiting.enumerated() {
+        // The chat slides in first.
+        try? await Task.sleep(for: .milliseconds(opening && step == 0 ? 600 : 100))
+        while ScreenMotion.active, !Task.isCancelled {
+          try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard !Task.isCancelled else { return }
+        built.insert(deck.pageIDs[index])
+      }
+    }
+  }
+
+  /// A swipe straight after the chat opens doesn't wait for the page it is heading to.
+  private func buildNeighbours() {
+    let deck = store.deck(chatID)
+    let near = [deck.focusIndex - 1, deck.focusIndex + 1].filter(deck.pageIDs.indices.contains)
+      .map { deck.pageIDs[$0] }
+    if !built.isSuperset(of: near) { built.formUnion(near) }
   }
 
   /// Scrolls to a page after the current update, so pages added with it are laid out first.
@@ -283,56 +400,6 @@ struct ChatPanePager<Page: View>: View {
     }
   }
 
-  // MARK: Swipe up
-
-  /// On iPhone a swipe up from the bottom of any page zooms out to the cards, the pages
-  /// shrinking under the finger, the way the Home Screen opens the app switcher. Nothing is
-  /// drawn for it. It starts above the system's Home edge and is off while typing, when that
-  /// strip belongs to the keyboard.
-  private var showsSwipeUp: Bool {
-    #if os(iOS)
-      return sizeClass == .compact && !keyboardUp && !store.isOverview(chatID)
-    #else
-      return false
-    #endif
-  }
-
-  /// On the chat, tall enough for a swipe to start on the composer; on a pane, a thin strip,
-  /// so scrolling a list from near its bottom stays a scroll.
-  private var swipeZone: CGFloat {
-    store.deck(chatID).focus == ChatPaneDeck.mainID ? 96 : 48
-  }
-
-  private var swipeUp: some Gesture {
-    DragGesture(minimumDistance: 12, coordinateSpace: .global)
-      .onChanged { value in
-        guard showsSwipeUp, startsInSwipeZone(value.startLocation) else { return }
-        let rise = -value.translation.height
-        guard rise > 0, rise > abs(value.translation.width) else { return }
-        // About 250 points of travel brings the cards to their overview size.
-        magnification = 1 - rise / 720
-      }
-      .onEnded { value in
-        guard magnification != nil else { return }
-        let rise = -value.translation.height
-        let flung = -value.predictedEndTranslation.height
-        // Past a third of the way, or flicked up after a real start.
-        let opens = rise > 90 || (rise > 40 && flung > 220)
-        endPinch(opens ? 0.5 : 1, overview: false)
-      }
-  }
-
-  private func startsInSwipeZone(_ point: CGPoint) -> Bool {
-    #if os(iOS)
-      let screen =
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        .first?.screen.bounds.height ?? 0
-      return screen > 0 && point.y > screen - swipeZone
-    #else
-      return false
-    #endif
-  }
-
   // MARK: Hint
 
   /// An edge cue: two right-aligned lines beside a thin handle at the screen's edge, over a
@@ -389,18 +456,6 @@ private struct PaneEdgeHint: View {
 
 /// Two-finger pinch over the pages. On iPhone and iPad it is a UIKit pinch that recognises
 /// alongside the scroll views inside, so the transcript and lists keep scrolling.
-#if os(iOS)
-  /// The keyboard coming and going, for the pane handle.
-  private enum KeyboardNotes {
-    static var shows: NotificationCenter.Publisher {
-      NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)
-    }
-    static var hides: NotificationCenter.Publisher {
-      NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)
-    }
-  }
-#endif
-
 private struct PinchToZoomOut: ViewModifier {
   let changed: (CGFloat) -> Void
   let ended: (CGFloat?) -> Void
@@ -542,6 +597,8 @@ private struct CardLift: ViewModifier {
 struct ChatPageDots: View {
   let count: Int
   let index: Int
+  /// Where between the pages a swipe is, if there is one.
+  var position: () -> CGFloat? = { nil }
   /// Tapping the dots zooms out to every pane.
   var action: (() -> Void)?
   /// Solid ink: the navigation bar's vibrancy would otherwise wash the current dot out. A
@@ -565,15 +622,19 @@ struct ChatPageDots: View {
     }
   }
   private var dots: some View {
-    HStack(spacing: 5) {
-      ForEach(0..<min(count, 9), id: \.self) { dot in
-        let current = dot == min(index, 8)
+    let shown = min(count, 9)
+    let swipe = position()
+    let place = min(max(swipe ?? CGFloat(index), 0), CGFloat(max(shown - 1, 0)))
+    return HStack(spacing: 5) {
+      ForEach(0..<shown, id: \.self) { dot in
+        let current = max(0, 1 - abs(place - CGFloat(dot)))
         Circle()
-          .fill(current ? Self.ink : Self.ink.opacity(0.25))
-          .frame(width: current ? 6 : 5, height: current ? 6 : 5)
+          .fill(Self.ink.opacity(0.25 + 0.75 * current))
+          .frame(width: 6, height: 6)
+          .scaleEffect(0.83 + 0.17 * current)
       }
     }
-    .animation(.snappy(duration: 0.25), value: index)
+    .animation(swipe == nil ? .snappy(duration: 0.25) : nil, value: place)
     .animation(.snappy(duration: 0.25), value: count)
     .accessibilityElement()
     .accessibilityLabel("Page \(index + 1) of \(count)")

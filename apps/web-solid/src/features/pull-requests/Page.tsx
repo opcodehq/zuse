@@ -3,6 +3,7 @@ import type { Chat, Space } from "@/core/protocol";
 import { state } from "@/core/store";
 import { view } from "@/core/view";
 import { spaceName } from "@/features/sidebar/model";
+import { PageBar } from "@/features/workspace/PageBar";
 import { PullRequest } from "@/features/workspace/PullRequest";
 import { targetForChat, targetMemoOptions, sameTarget, type Target } from "@/features/workspace/store";
 import { Button, Menu } from "@/ui/primitives";
@@ -34,6 +35,8 @@ export function PullRequestsPage() {
   const target = createMemo(() => { const selected = space(); return selected ? projectTarget(selected) : state.localDeviceId ? { chatId: "", deviceId: state.localDeviceId, targetDeviceId: null, cwd: null, archived: false, space: null, git: false, local: true, branch: null, repoPath: null } : null; }, targetMemoOptions);
   const selection = createMemo(() => ({ target: target(), repository: repository() }), { equals: (a, b) => sameTarget(a.target, b.target) && a.repository === b.repository });
   return (
+    <>
+    <PageBar />
     <section class="pr-page" aria-label="Pull requests">
       <header class="pr-page-header">
         <h1>Pull requests</h1>
@@ -46,7 +49,7 @@ export function PullRequestsPage() {
           <Popover.Portal><Popover.Content class="ws-popover pr-repository-picker">
             <form onSubmit={event => { event.preventDefault(); const value = repositoryInput().trim(); if (/^[^/\s]+\/[^/\s]+$/.test(value)) { setRepository(value); setPickerOpen(false); } }}>
               <label for="pr-repository">Repository</label>
-              <input id="pr-repository" aria-label="Repository owner/name" placeholder="owner/repository" value={repositoryInput()} onInput={event => setRepositoryInput(event.currentTarget.value)} required pattern="[^/\s]+/[^/\s]+" autofocus />
+              <input id="pr-repository" aria-label="Repository owner/name" placeholder="owner/repository" value={repositoryInput()} onInput={event => setRepositoryInput(event.currentTarget.value)} required pattern="\s*[^\/\s]+\/[^\/\s]+\s*" autofocus />
               <Button type="submit" size="sm">Open repository</Button>
             </form>
           </Popover.Content></Popover.Portal>
@@ -56,5 +59,6 @@ export function PullRequestsPage() {
         {selected => <PullRequest target={selected.target!} repository={selected.repository || undefined} active={true} listFirst />}
       </Show>
     </section>
+    </>
   );
 }

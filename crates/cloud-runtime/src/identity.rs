@@ -421,15 +421,21 @@ impl Identity {
 /// Capability names this runtime advertises: sent at bootstrap, printed by
 /// `zuse-cloud-runtime bootstrap-capabilities`, and attested after an update.
 pub fn bootstrap_capabilities() -> Vec<String> {
-    vec![
+    #[allow(unused_mut)]
+    let mut capabilities = vec![
+        zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY.into(),
+        zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY.into(),
+        zuse_protocol::cloud_computers::WORKSPACE_FORK_SENDER_CAPABILITY.into(),
         "rust-fast-start-v1".into(),
         zuse_protocol::cloud::STARTUP_BIND_CAPABILITY.into(),
         crate::project_cache::CAPABILITY.into(),
+        zuse_protocol::cloud_catalog::MANAGED_INFERENCE_CAPABILITY.into(),
         "rust-rpc-v1".into(),
         "rust-session-commands-v1".into(),
         zuse_protocol::cloud_task_commands::CAPABILITY.into(),
         zuse_protocol::cloud_task_commands::DIRECT_UPLOADS_CAPABILITY.into(),
         zuse_protocol::cloud_task_commands::MESSAGE_ACCESS_MODE_CAPABILITY.into(),
+        zuse_protocol::cloud_task_commands::MESSAGE_ATTACHMENTS_CAPABILITY.into(),
         zuse_protocol::cloud_task_commands::LIVENESS_CAPABILITY.into(),
         "rust-organization-execution-v1".into(),
         "rust-workload-secrets-v1".into(),
@@ -441,7 +447,15 @@ pub fn bootstrap_capabilities() -> Vec<String> {
         zuse_protocol::cloud_runtime_updates::CAPABILITY.into(),
         zuse_protocol::cloud_computers::MACHINE_DELIVERY_CAPABILITY.into(),
         zuse_protocol::cloud_harness_updates::CAPABILITY.into(),
-    ]
+    ];
+    // Only a runtime hosting the engine can capture and upload a chat for a
+    // move to a device (`HandoffRpc`).
+    #[cfg(feature = "engine")]
+    capabilities.push(zuse_protocol::cloud_handoff::CAPABILITY.into());
+    // ...and receive a device's chat (`ImportHandoffCheckpoint`).
+    #[cfg(feature = "engine")]
+    capabilities.push(zuse_protocol::cloud_handoff::TO_CLOUD_CAPABILITY.into());
+    capabilities
 }
 fn validate_binding(stored: &Stored, boot: &CloudRuntimeBootstrap, generation: i64) -> Result<()> {
     ensure!(

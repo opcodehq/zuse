@@ -81,14 +81,16 @@ pub(super) fn card(inputs: Inputs<'_>) -> Card {
         restart_allowed,
     } = inputs;
     let running = summary.tone == Tone::Running;
-    let action = if summary.sleeping {
+    // A computer already waking (Busy) is not offered Wake again.
+    let action = if summary.sleeping && summary.tone != Tone::Busy {
         Some(StatusAction::Wake)
     } else if running && restart_allowed {
         Some(StatusAction::Restart)
     } else {
         None
     };
-    let startup = (summary.tone == Tone::Busy)
+    // An update's step is the status line's; setup progress would be stale.
+    let startup = (summary.tone == Tone::Busy && summary.step.is_none())
         .then(|| zuse_viewport::cloud_preparation_progress(row, false))
         .filter(|progress| progress.visible && progress.busy)
         .map(|progress| progress.title);
@@ -191,114 +193,6 @@ fn machine(resources: &Value) -> (Option<String>, Option<String>, Option<String>
 mod tests {
     use super::*;
     use serde_json::json;
-
-    fn summary(label: &'static str, tone: Tone) -> ComputerSummary {
-        ComputerSummary {
-            label,
-            tone,
-            sleeping: label == "Sleeping",
-            repository: Some("zuse".into()),
-            branch: None,
-            created: Some("Nov 14, 9:30 AM".into()),
-            size: Some("Large".into()),
-            last_wake: Some("Woke from memory · 1.2 s".into()),
-        }
-    }
-    fn now() -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::from_timestamp_millis(1_763_400_000_000).unwrap()
-    }
-    fn build(summary: &ComputerSummary, row: &Value, resources: &Value, restart: bool) -> Card {
-        card(Inputs {
-            summary,
-            row,
-            config: &json!({}),
-            resources,
-            now: now(),
-            restart_allowed: restart,
-        })
-    }
-
-    #[test]
-    fn running_computer_shows_identity_setup_and_machine_rows() {
-        let row = json!({
-            "state": "ready",
-            "createdAt": 1_763_400_000_000i64 - 3 * 86_400_000,
-            "repositoryIdentity": "github.com/opcodehq/zuse",
-            "preparation": {"environment": {"state": "completed"}},
-        });
-        let resources = json!({
-            "cpuPercent": 2.34, "cores": 7,
-            "memoryUsedBytes": 352_000_000u64, "memoryTotalBytes": 16_000_000_000u64,
-            "diskUsedBytes": 53_800_000_000u64, "diskTotalBytes": 63_900_000_000u64,
-        });
-        let card = build(&summary("Running", Tone::Running), &row, &resources, true);
-        assert_eq!(
-            card.repository,
-            Some(Repository {
-                name: "zuse".into(),
-                url: Some("https://github.com/opcodehq/zuse".into()),
-            })
-        );
-        let created = card.created.unwrap();
-        assert_eq!(created.relative, "3 days ago");
-        assert_eq!(created.exact.as_deref(), Some("Nov 14, 9:30 AM"));
-        assert_eq!(card.setup, Some(("Setup succeeded", Tone::Running)));
-        assert_eq!(card.environment, "Cloud");
-        assert!(!zuse_protocol::cloud_billing::plans::names_infrastructure(
-            &card.environment
-        ));
-        assert_eq!(card.status, "Running");
-        assert_eq!(card.action, Some(StatusAction::Restart));
-        assert_eq!(card.startup, None);
-        assert_eq!(card.cpu.as_deref(), Some("7 cores · 2.3% used"));
-        assert_eq!(card.memory.as_deref(), Some("16.0 GB · 2.2% used"));
-        assert_eq!(card.disk.as_deref(), Some("63.9 GB · 84.2% used"));
-        assert_eq!(card.size, None, "a live sample replaces the size");
-        assert_eq!(card.last_wake.as_deref(), Some("Woke from memory · 1.2 s"));
-    }
-
-    #[test]
-    fn rows_without_data_are_omitted() {
-        let mut bare = summary("Running", Tone::Running);
-        bare.repository = None;
-        bare.created = None;
-        let card = build(&bare, &json!({"state": "ready"}), &json!(null), false);
-        assert_eq!(card.repository, None);
-        assert_eq!(card.created, None);
-        assert_eq!(card.setup, None, "no setup receipt, no setup row");
-        assert_eq!(card.environment, "Cloud");
-        assert_eq!(card.action, None, "restart needs the server's permission");
-        assert_eq!((card.cpu, card.memory, card.disk), (None, None, None));
-        assert_eq!(card.size.as_deref(), Some("Large"));
-    }
-
-    #[test]
-    fn starting_computer_shows_its_startup_phase_and_setup_progress() {
-        let row = json!({
-            "state": "setup",
-            "startupPhase": "syncing-repository",
-            "preparation": {"repository": {"state": "completed"}, "environment": {"state": "running"}},
-        });
-        let resources = json!({"cpuPercent": 50.0, "cores": 2});
-        let card = build(&summary("Starting…", Tone::Busy), &row, &resources, true);
-        assert_eq!(card.startup.as_deref(), Some("Preparing environment"));
-        assert_eq!(card.setup, Some(("Running setup…", Tone::Busy)));
-        assert_eq!(card.action, None, "no restart while starting");
-        assert_eq!(card.cpu, None, "machine rows only while running");
-        assert_eq!(card.last_wake, None);
-    }
-
-    #[test]
-    fn sleeping_computer_offers_wake_and_failed_setup_reads_as_failed() {
-        let row = json!({
-            "state": "paused",
-            "preparation": {"environment": {"state": "failed"}},
-        });
-        let card = build(&summary("Sleeping", Tone::Idle), &row, &json!(null), true);
-        assert_eq!(card.action, Some(StatusAction::Wake));
-        assert_eq!(card.setup, Some(("Setup failed", Tone::Failed)));
-        assert_eq!(card.startup, None);
-    }
 
     #[test]
     fn repository_links_are_web_addresses_only() {

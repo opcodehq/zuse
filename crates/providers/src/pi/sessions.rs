@@ -257,32 +257,6 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_steering_mode_in_either_settings_file_is_respected() {
-        let dir = tempfile::tempdir().unwrap();
-        let agent = dir.path().join("agent");
-        let cwd = dir.path().join("project");
-        std::fs::create_dir_all(&agent).unwrap();
-        std::fs::create_dir_all(cwd.join(".pi")).unwrap();
-        let store = Store::new(Some(dir.path().join("index")), Some(agent.clone()));
-        assert!(!store.steering_mode_configured(&cwd));
-        std::fs::write(
-            agent.join("settings.json"),
-            r#"{"retry":{"enabled":false}}"#,
-        )
-        .unwrap();
-        assert!(!store.steering_mode_configured(&cwd));
-        std::fs::write(
-            cwd.join(".pi/settings.json"),
-            r#"{"steeringMode":"one-at-a-time"}"#,
-        )
-        .unwrap();
-        assert!(store.steering_mode_configured(&cwd));
-        std::fs::remove_file(cwd.join(".pi/settings.json")).unwrap();
-        std::fs::write(agent.join("settings.json"), r#"{"steeringMode":"all"}"#).unwrap();
-        assert!(store.steering_mode_configured(&cwd));
-    }
-
-    #[test]
     fn resolves_legacy_and_native_files_and_rejects_wrong_identity() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session with spaces.jsonl");

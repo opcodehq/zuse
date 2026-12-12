@@ -1,0 +1,408 @@
+/* Platform bento (PlatformGrid.tsx). The tiles themselves come from
+   src/styles/tiles.css; this file only holds what is inside each picture.
+   Structure inside a picture comes from fills (.fill), never outlines. */
+
+.pg .tile-art {
+	height: 340px;
+	flex: none;
+}
+.pg .tile[data-tile="mobile"] .tile-art {
+	height: 380px;
+}
+@media (max-width: 899px) {
+	.pg .tile-art,
+	.pg .tile[data-tile="mobile"] .tile-art {
+		height: 340px;
+	}
+}
+
+/* Shared bits */
+.pg-spin {
+	width: 12px;
+	height: 12px;
+	border-radius: 999px;
+	border: 1.5px solid var(--tile-fill-strong);
+	border-top-color: var(--accent-text);
+	animation: dl-spin 0.8s linear infinite;
+}
+.pg-check {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 18px;
+	height: 18px;
+	border-radius: 999px;
+	background: var(--tile-ok);
+	color: #fff;
+}
+.dark .pg-check {
+	color: #0b0b0c;
+}
+.pg-rise {
+	animation: pg-rise 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes pg-rise {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+}
+.pg-fade {
+	transition: opacity 0.4s ease;
+}
+.pg-fade[data-fading] {
+	opacity: 0;
+}
+.pg-sentry {
+	display: block;
+	flex: none;
+	background: #362d59;
+	mask: url(/brands/sentry.svg) center / contain no-repeat;
+}
+.dark .pg-sentry {
+	background: var(--ink);
+}
+
+/* ---------- Automations: trigger, run and result as three filled rows ---------- */
+.pa {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	padding: 0 var(--tile-pad) 12px;
+}
+.pa-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 16px;
+	color: var(--muted);
+	font-size: 13px;
+}
+.pa-title b {
+	color: var(--ink);
+	font-weight: 500;
+}
+.pa-live {
+	width: 6px;
+	height: 6px;
+	border-radius: 999px;
+	background: var(--tile-ok);
+}
+.pa-steps {
+	display: grid;
+	gap: 14px;
+	max-width: 520px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.pa-step {
+	position: relative;
+	display: grid;
+	grid-template-columns: 20px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 14px;
+	height: 56px;
+	padding: 0 18px;
+	border-radius: 14px;
+	color: var(--ink);
+}
+/* The link down to the next row, lit once the run has passed it */
+.pa-step:not(:last-child)::before,
+.pa-step:not(:last-child)::after {
+	content: "";
+	position: absolute;
+	top: 100%;
+	left: 27.5px;
+	width: 1px;
+	height: 14px;
+	background: var(--tile-fill-strong);
+}
+.pa-step:not(:last-child)::after {
+	background: var(--accent-text);
+	transform: scaleY(var(--fill, 0));
+	transform-origin: top;
+	transition: transform 0.6s ease;
+}
+.pa-icon {
+	display: grid;
+	place-items: center;
+	color: var(--muted);
+}
+.pa-step[data-lit] .pa-icon {
+	color: inherit;
+}
+.pa-v {
+	overflow: hidden;
+	font-size: 16px;
+	letter-spacing: -0.01em;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pa-step[data-idle] .pa-v {
+	color: var(--faint);
+}
+.pa-k {
+	display: flex;
+	align-items: center;
+	color: var(--faint);
+	font-size: 13px;
+	white-space: nowrap;
+}
+.pa-step[data-lit] .pa-k {
+	color: inherit;
+	opacity: 0.7;
+}
+
+/* ---------- Plugins: the connected tools, one of them sending work in ---------- */
+.pp {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 28px;
+	padding: 0 var(--tile-pad) 12px;
+}
+.pp-grid {
+	display: grid;
+	grid-template-columns: repeat(3, 64px);
+	gap: 12px;
+}
+.pp-mark {
+	display: grid;
+	place-items: center;
+	width: 64px;
+	height: 64px;
+	border-radius: 16px;
+	color: var(--ink);
+	filter: grayscale(1);
+	opacity: 0.45;
+	transition:
+		filter 0.5s ease,
+		opacity 0.5s ease;
+}
+.pp-mark[data-on] {
+	filter: none;
+	opacity: 1;
+}
+.pp-event {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-width: 0;
+	color: var(--ink);
+	font-size: 15px;
+}
+.pp-event-mark {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 8px;
+}
+.pp-event-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pp-event-when {
+	flex: none;
+	color: var(--faint);
+	font-size: 13px;
+}
+
+/* ---------- Zappers: one goal, four threads on four agents, landed together ---------- */
+.pz {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	gap: 6px;
+	padding: 0 var(--tile-pad) 12px;
+	font-size: 14px;
+}
+.pz-goal {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 16px 12px 12px;
+	border-radius: 14px;
+}
+.pz-goal-copy {
+	display: grid;
+	gap: 2px;
+	min-width: 0;
+}
+.pz-goal-who {
+	overflow: hidden;
+	font-size: 12px;
+	opacity: 0.75;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pz-goal-text {
+	overflow: hidden;
+	color: var(--ink);
+	font-size: 15px;
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pz-threads {
+	display: grid;
+	gap: 6px;
+	margin: 0 0 0 18px;
+	padding: 0;
+	list-style: none;
+}
+.pz-thread {
+	position: relative;
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr) auto;
+	align-items: center;
+	gap: 10px;
+	height: 40px;
+	padding: 0 12px;
+	border-radius: 12px;
+	color: var(--ink);
+}
+/* Each thread hangs off the goal */
+.pz-thread::before {
+	content: "";
+	position: absolute;
+	top: -6px;
+	bottom: 50%;
+	left: -10px;
+	width: 10px;
+	border-bottom: 1px solid var(--tile-fill-strong);
+	border-left: 1px solid var(--tile-fill-strong);
+	border-bottom-left-radius: 6px;
+}
+.pz-thread:not(:first-child)::before {
+	top: -26px;
+}
+.pz-agent {
+	display: grid;
+	place-items: center;
+}
+.pz-title {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.pz-status {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	font-size: 12.5px;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.pz-work {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--muted);
+}
+.pz-prs {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	color: var(--tile-ok);
+	font-weight: 500;
+}
+.pz-ask {
+	color: var(--tile-wait);
+	font-weight: 500;
+}
+.pz-thread[data-state="ask"] {
+	background: rgb(245 158 11 / 0.14);
+}
+.pz-foot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	margin-top: 8px;
+	color: var(--muted);
+}
+.pz-foot b {
+	color: var(--ink);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+.pz-merge {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	height: 34px;
+	padding: 0 14px;
+	border-radius: 10px;
+	background: var(--tile-fill);
+	color: var(--faint);
+	font-size: 13px;
+	font-weight: 500;
+	transition:
+		background 0.35s ease,
+		color 0.35s ease,
+		transform 0.15s ease;
+}
+.pz-merge[data-ready] {
+	background: var(--ink);
+	color: var(--bg);
+}
+.pz-merge[data-pressed] {
+	transform: scale(0.96);
+}
+.pz-merge[data-merged] {
+	background: var(--tile-ok);
+	color: #fff;
+}
+.dark .pz-merge[data-merged] {
+	color: #0b0b0c;
+}
+
+/* ---------- Phones: the same run on iPhone and Android, off the tile's foot ---------- */
+.pg-phones {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: flex-start;
+	justify-content: center;
+	padding-top: 8px;
+}
+.pg-phones .ss-phone {
+	box-shadow: none;
+}
+.pg-phones .zip-phone {
+	filter: none;
+}
+.pg-phone-slot {
+	width: 250px;
+	flex: none;
+}
+.pg-phone-ios {
+	position: relative;
+	z-index: 1;
+	margin-right: 10px;
+}
+.pg-phone-android {
+	margin-left: 10px;
+	transform: translateY(32px);
+}
+@media (max-width: 520px) {
+	.pg-phone-slot {
+		width: 190px;
+	}
+	.pg-phone-ios {
+		margin-right: -36px;
+	}
+	.pg-phone-android {
+		margin-left: -36px;
+	}
+}

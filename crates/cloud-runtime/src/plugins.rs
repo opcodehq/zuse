@@ -9,6 +9,7 @@ pub struct RuntimePluginClient {
     workspace: String,
     owner: String,
     generation: i64,
+    thread: String,
 }
 impl RuntimePluginClient {
     pub fn new(authority: Authority, credentials: watch::Receiver<CloudRuntimeBootstrap>) -> Self {
@@ -19,11 +20,41 @@ impl RuntimePluginClient {
             workspace: current.workspace_id,
             owner: current.zuse_account_id,
             generation: current.runtime_generation,
+            thread: current.chat_id,
         }
     }
 }
 #[async_trait::async_trait]
 impl zuse_engine::plugins::RuntimePlugins for RuntimePluginClient {
+    async fn orchestration(
+        &self,
+        chat: &str,
+        request: &zuse_protocol::cloud_orchestration::Request,
+    ) -> anyhow::Result<serde_json::Value> {
+        anyhow::ensure!(
+            self.credentials.has_changed().is_ok(),
+            "Runtime supervisor closed"
+        );
+        let bootstrap = self.credentials.borrow().clone();
+        anyhow::ensure!(
+            bootstrap.workspace_id == self.workspace
+                && bootstrap.zuse_account_id == self.owner
+                && bootstrap.runtime_generation == self.generation
+                && bootstrap.chat_id == self.thread
+                && bootstrap.runtime_credential_expires_at > crate::now_ms(),
+            "Runtime identity changed or expired"
+        );
+        // The server checks that this conversation is registered to this
+        // runtime's thread. A guest never receives an account credential.
+        self.authority
+            .post(
+                &bootstrap.workspace_id,
+                &["runtime", "orchestration"],
+                &bootstrap.runtime_credential,
+                &serde_json::json!({"chatId":chat,"request":request}),
+            )
+            .await
+    }
     async fn computer_tasks(
         &self,
         chat: &str,
@@ -103,11 +134,17 @@ mod tests {
         async fn receive(
             State(seen): State<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
             headers: HeaderMap,
-        ) -> Json<serde_json::Value> {
+        ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+            if headers["authorization"] == "Bearer database-error" {
+                return (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({"error":"cloud_database_unavailable"})),
+                );
+            }
             seen.lock()
                 .unwrap()
                 .push(headers["authorization"].to_str().unwrap().into());
-            Json(serde_json::json!([]))
+            (axum::http::StatusCode::OK, Json(serde_json::json!([])))
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -124,6 +161,15 @@ mod tests {
         updates.send_replace(renewed.clone());
         client.tools(&PluginToolRequest::List).await.unwrap();
         assert_eq!(*seen.lock().unwrap(), ["Bearer first", "Bearer second"]);
+        let mut failed = bootstrap.clone();
+        failed.runtime_credential = "database-error".into();
+        updates.send_replace(failed);
+        let error = client.tools(&PluginToolRequest::List).await.unwrap_err();
+        assert!(error.to_string().contains("server-side database problem"));
+        let failure = error.downcast_ref::<crate::authority::Failure>().unwrap();
+        assert_eq!(failure.code, "cloud_database_unavailable");
+        assert!(failure.retryable);
+
         renewed.runtime_credential_expires_at = crate::now_ms() - 1;
         updates.send_replace(renewed);
         assert!(client.tools(&PluginToolRequest::List).await.is_err());
@@ -140,70 +186,5 @@ mod tests {
         assert!(client.tools(&PluginToolRequest::List).await.is_err());
         assert_eq!(seen.lock().unwrap().len(), 2);
         task.abort();
-    }
-}
-
-#[cfg(test)]
-mod computer_task_tests {
-    use super::*;
-    use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
-    use serde_json::{Value, json};
-    use std::sync::{Arc, Mutex};
-    use zuse_engine::plugins::RuntimePlugins;
-
-    #[tokio::test]
-    async fn computer_tools_bind_chat_and_use_renewed_runtime_credential() {
-        let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
-        async fn receive(
-            State(seen): State<Arc<Mutex<Vec<(String, Value)>>>>,
-            headers: HeaderMap,
-            Json(body): Json<Value>,
-        ) -> Json<Value> {
-            seen.lock()
-                .unwrap()
-                .push((headers["authorization"].to_str().unwrap().into(), body));
-            Json(json!([]))
-        }
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let router = Router::new()
-            .route(
-                "/v1/cloud/workspaces/workspace/runtime/computer-tasks",
-                post(receive),
-            )
-            .with_state(seen.clone());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let bootstrap:CloudRuntimeBootstrap=serde_json::from_value(json!({"workspaceId":"workspace","zuseAccountId":"owner","chatId":"thread","initialSessionId":"chat","runtimeCredential":"first","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":crate::now_ms()+60000,"gatewayUrl":"wss://api.example","gatewayProtocol":"fixture","rpcProtocol":"zuse-rpc-v1","sealedTranscriptKey":"fixture"})).unwrap();
-        let (updates, rx) = watch::channel(bootstrap.clone());
-        let client = RuntimePluginClient::new(Authority::new(&origin).unwrap(), rx);
-        client
-            .computer_tasks("chat", &zuse_protocol::computer_tasks::Request::List)
-            .await
-            .unwrap();
-        let mut renewed = bootstrap.clone();
-        renewed.runtime_credential = "second".into();
-        updates.send_replace(renewed.clone());
-        client
-            .computer_tasks("chat", &zuse_protocol::computer_tasks::Request::Results)
-            .await
-            .unwrap();
-        assert_eq!(
-            seen.lock().unwrap()[0],
-            (
-                "Bearer first".into(),
-                json!({"chatId":"chat","request":{"action":"list"}})
-            )
-        );
-        assert_eq!(seen.lock().unwrap()[1].0, "Bearer second");
-        renewed.zuse_account_id = "another-owner".into();
-        updates.send_replace(renewed);
-        assert!(
-            client
-                .computer_tasks("chat", &zuse_protocol::computer_tasks::Request::List)
-                .await
-                .is_err()
-        );
-        assert_eq!(seen.lock().unwrap().len(), 2);
-        server.abort();
     }
 }

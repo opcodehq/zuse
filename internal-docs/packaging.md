@@ -6,6 +6,17 @@ archives for x64 and ARM64. Each platform also has a standalone command-line
 archive, `zuse-cli-VERSION-PLATFORM-ARCH.tar.gz` (a `.zip` on Windows), for
 machines without a display. The release's `SHA256SUMS` covers every asset.
 
+## Zuse Review
+
+Release packages include `zuse-review`, the reviewer behind Zuse Review, beside
+the other executables (`Zuse.app/Contents/MacOS`, `libexec/`, or `libexec\` on
+Windows). It has no launcher; the engine finds it there. Its source is private,
+so release jobs build it from `opcodehq/zuse-review` at the revision in
+`dist/zuse-review-revision`, with the `ZUSE_REVIEW_TOKEN` secret. Builds
+without that secret, including local `scripts/package.py` runs, ship without
+it, and the app hides Zuse Review. `ZUSE_REVIEW_EXECUTABLE` points the engine
+at another copy.
+
 ## Command line only
 
 The desktop `zuse` links the windowing and WebKitGTK libraries, so it cannot
@@ -62,8 +73,8 @@ launcher, it keeps that command's old interface.
   set -e
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
-  curl -fsSL https://github.com/opcodehq/zuse/releases/download/v0.27.15/install.sh -o "$installer"
-  sh "$installer" --version 0.27.15
+  curl -fsSL https://github.com/opcodehq/zuse/releases/download/v0.27.19/install.sh -o "$installer"
+  sh "$installer" --version 0.27.19
 )
 ```
 

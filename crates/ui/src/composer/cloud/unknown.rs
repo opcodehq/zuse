@@ -7,6 +7,15 @@
 //! Retry then sends the same text as a new message. A message that already
 //! has a reply may have run; it only offers Dismiss, never a resend.
 //!
+//! It never blocks a new message. Send reviews it first, then sends what was
+//! typed; the lost message stays in the chat, files included, with Retry and
+//! Dismiss, so nothing of it is dropped or resent unasked:
+//!
+//! ```text
+//! lost ─ Send "new" ─▶ review-unknown(lost) ─▶ submit "new"
+//!                       └─ lost stays: Didn't go through · [Retry] [Dismiss]
+//! ```
+//!
 //! The server also records why a turn failed or ended unknown as a fixed
 //! class (`failureClass`: model at capacity, agent sign-in, a stalled turn…).
 //! The row names it, and a newest turn that *failed* for such a reason with
@@ -15,6 +24,7 @@
 use super::*;
 use crate::composer::tray::{TrayPill, TrayTone, tray_text_action};
 use zuse_protocol::cloud_task_commands::TASK_UNKNOWN_OUTCOME_PREFIX;
+use zuse_protocol::failure_class::{FailureClass, Wording};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::composer) struct Unknown {
@@ -23,7 +33,7 @@ pub(in crate::composer) struct Unknown {
     pub(in crate::composer) text: Option<String>,
     attachments: Value,
     /// Why it failed or ended unknown, from the server's fixed vocabulary.
-    pub(in crate::composer) class: Option<String>,
+    pub(in crate::composer) class: Option<FailureClass>,
 }
 impl Unknown {
     fn from_row(row: &Value) -> Self {
@@ -35,20 +45,20 @@ impl Unknown {
                 .map(str::to_owned),
             text: row["text"].as_str().map(str::to_owned),
             attachments: row.get("attachments").cloned().unwrap_or(json!([])),
-            class: row["failureClass"].as_str().map(str::to_owned),
+            class: serde_json::from_value(row["failureClass"].clone()).ok(),
         }
     }
-    /// The class's title and next step, when it has specific copy.
-    fn copy(&self) -> Option<(&'static str, &'static str)> {
-        zuse_engine::cloud::task_commands::failure_message(self.class.as_deref())
+    /// The class's title and next step, when it has specific wording.
+    fn wording(&self) -> Option<Wording> {
+        self.class.and_then(FailureClass::wording)
     }
 }
 
 #[derive(Default)]
 pub(in crate::composer) struct State {
     pub(in crate::composer) current: Option<Unknown>,
-    /// Retry or Discard in flight: its message, and whether it resends.
-    review: Option<(Task<()>, Unknown, bool)>,
+    /// Retry, Discard or a new Send's review in flight, and its message.
+    review: Option<(Task<()>, Unknown, Review)>,
     /// Reviewed here; a history read from before the review can't bring it back.
     reviewed: HashSet<String>,
     /// Recent admitted runs by command, so Retry resends the same files and settings.
@@ -57,11 +67,37 @@ pub(in crate::composer) struct State {
     pub(in crate::composer) failed: Option<Unknown>,
     /// Failed messages retried or dismissed here.
     settled_failures: HashSet<String>,
+    /// A lost message reviewed so a newer one could be sent. It stays in the
+    /// chat with Retry and Dismiss.
+    pub(in crate::composer) superseded: Option<Unknown>,
 }
 
-/// What a new Send says while an earlier message needs Retry or Discard.
-const RESOLVE_FIRST: &str =
-    "Your earlier message didn't go through. Retry or discard it first. Your draft is kept.";
+/// What reviewing an unknown message is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Review {
+    /// Drop it; its text returns to the draft.
+    Discard,
+    /// Send it again as a new message.
+    Retry,
+    /// Clear the way for a newer message, which is sent next; it stays shown.
+    Supersede,
+}
+
+/// `text` with `attachments` (server asset records) as the file references a
+/// message bubble shows. Files without a valid record are left out.
+fn with_files(text: &str, attachments: &Value) -> String {
+    let refs: Vec<String> = attachments
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|asset| {
+            let asset = serde_json::from_value(asset.clone()).ok()?;
+            zuse_engine::cloud::task_commands::asset_ref(&asset).ok()
+        })
+        .collect();
+    zuse_protocol::message_attachments::with_attachments(text, &refs)
+}
 
 impl Composer {
     /// Remember an admitted run so a later Retry can resend it as it was.
@@ -103,26 +139,72 @@ impl Composer {
                         .is_some_and(|command| !command.is_empty() && !settled.contains(command))
             })
             .map(Unknown::from_row)
-            .filter(|failed| failed.copy().is_some() && failed.text.is_some());
+            .filter(|failed| failed.wording().is_some() && failed.text.is_some());
         if self.cloud.unknown.current != found || self.cloud.unknown.failed != failed {
+            if let Some(found) = found.as_ref() {
+                self.show_cloud_unknown_files(found, cx);
+            }
             self.cloud.unknown.current = found;
             self.cloud.unknown.failed = failed;
             cx.notify();
         }
     }
-    /// True when a new Send must wait for an earlier message's Retry or
-    /// Discard; says so and keeps the draft.
-    pub(super) fn cloud_unknown_blocks_send(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.cloud.unknown.review.is_some() {
-            // Retry or Discard is a moment away; the draft stays put.
-            return true;
+    /// The lost message's bubble shows its files. While the computer's live
+    /// transcript is connected the bubble is this app's echo, which carried
+    /// only the text; the server's record names the files.
+    fn show_cloud_unknown_files(&mut self, unknown: &Unknown, cx: &mut Context<Self>) {
+        let (Some(message), Some(text), Some(task)) = (
+            unknown.message.as_deref(),
+            unknown.text.as_deref(),
+            self.cloud.native.as_ref(),
+        ) else {
+            return;
+        };
+        if unknown
+            .attachments
+            .as_array()
+            .is_none_or(|files| files.is_empty())
+        {
+            return;
         }
-        if self.cloud.unknown.current.is_none() {
+        let session = task.target.initial_session.clone();
+        let text = with_files(text, &unknown.attachments);
+        self.state.update(cx, |state, cx| {
+            if state.transcript.iter().any(|entry| entry.id == message) {
+                // Saved history already shows it from the same record.
+                return;
+            }
+            let created_at = state
+                .pending_echoes()
+                .iter()
+                .find(|echo| echo.id == message)
+                .map_or_else(
+                    || chrono::Utc::now().timestamp_millis(),
+                    |echo| echo.created_at,
+                );
+            let echo = state.user_echo(message, format!("text:{message}"), text, created_at);
+            state.upsert_echo(&session, echo);
+            cx.notify();
+        });
+    }
+    /// True only while Retry, Discard or a review for a new Send is a moment
+    /// away; the draft stays put. A lost earlier message never blocks Send:
+    /// see [`Self::supersede_cloud_unknown`].
+    pub(super) fn cloud_unknown_blocks_send(&self) -> bool {
+        self.cloud.unknown.review.is_some()
+    }
+    /// The pending message is a new run while an earlier message is lost.
+    /// The server admits no run until that one is reviewed, so review it
+    /// first; the pending message is sent once it is. True when the send now
+    /// waits for that review.
+    pub(super) fn supersede_cloud_unknown(&mut self, cx: &mut Context<Self>) -> bool {
+        let run = self.cloud.pending_native.as_ref().is_some_and(|request| {
+            request["action"]["type"] == "submit" && request["action"]["payload"]["kind"] == "run"
+        });
+        let Some(unknown) = self.cloud.unknown.current.clone().filter(|_| run) else {
             return false;
-        }
-        self.failure = Some(RESOLVE_FIRST.into());
-        self.failure_key = None;
-        cx.notify();
+        };
+        self.review_cloud_unknown(unknown, Review::Supersede, cx);
         true
     }
     pub(super) fn cloud_unknown_retrying(&self) -> bool {
@@ -130,7 +212,7 @@ impl Composer {
             .unknown
             .review
             .as_ref()
-            .is_some_and(|(_, _, retry)| *retry)
+            .is_some_and(|(_, _, review)| *review != Review::Discard)
     }
     /// The message got a reply, so it may have run: never resend it.
     fn cloud_unknown_ran(&self, unknown: &Unknown, cx: &App) -> bool {
@@ -150,13 +232,15 @@ impl Composer {
             return None;
         }
         let Some(unknown) = self.cloud.unknown.current.as_ref() else {
-            return self.cloud_failed_row(theme, cx);
+            return self
+                .cloud_superseded_row(theme, cx)
+                .or_else(|| self.cloud_failed_row(theme, cx));
         };
         let retry = self.cloud_unknown_can_retry(unknown, cx);
         let pill = if retry {
             let text = unknown.text.as_deref().unwrap_or_default().trim();
-            let (title, subtitle) = match unknown.copy() {
-                Some((title, next)) => (title, next.to_owned()),
+            let (title, subtitle) = match unknown.wording() {
+                Some(Wording { title, next }) => (title, next.to_owned()),
                 None => ("Didn't go through", format!("“{text}”")),
             };
             TrayPill::new("cloud-unknown-outcome", title)
@@ -169,8 +253,8 @@ impl Composer {
             TrayPill::new(
                 "cloud-unknown-outcome",
                 unknown
-                    .copy()
-                    .map_or("Couldn't confirm this message", |(title, _)| title),
+                    .wording()
+                    .map_or("Couldn't confirm this message", |wording| wording.title),
             )
             .subtitle("It may have run. Check its reply.")
         } else {
@@ -190,11 +274,76 @@ impl Composer {
                 ),
         )
     }
+    /// A lost message a newer one was sent past: it can still be sent again.
+    fn cloud_superseded_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
+        let lost = self.cloud.unknown.superseded.as_ref()?;
+        let text = lost.text.as_deref().unwrap_or_default().trim();
+        let (title, subtitle) = match lost.wording() {
+            Some(Wording { title, next }) => (title, next.to_owned()),
+            None => ("Didn't go through", format!("“{text}”")),
+        };
+        Some(
+            TrayPill::new("cloud-superseded", title)
+                .subtitle(subtitle)
+                .tone(TrayTone::Warning)
+                .glyph(crate::icons::ALERT_CIRCLE)
+                .action(
+                    tray_text_action("retry-cloud-superseded", "Retry", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_cloud_superseded(cx))),
+                )
+                .action(
+                    tray_text_action("dismiss-cloud-superseded", "Dismiss", None, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_cloud_superseded(cx))),
+                ),
+        )
+    }
+    /// Send a lost message a newer one went past again, as a new message. It
+    /// was already reviewed, so it goes straight out.
+    pub(in crate::composer) fn retry_cloud_superseded(&mut self, cx: &mut Context<Self>) {
+        let Some(lost) = self.cloud.unknown.superseded.clone() else {
+            return;
+        };
+        if self.cloud.unknown.review.is_some() || self.cloud.task.is_some() {
+            return;
+        }
+        let Some((request, text, session, message)) = self.cloud_resend_request(&lost, cx) else {
+            return;
+        };
+        self.cloud.unknown.superseded = None;
+        self.cloud.pending_native = Some(request);
+        self.cloud.native_take = Some(DraftTake::from_prompt(&text, Vec::new(), &message));
+        self.failure = None;
+        if let Some(old) = lost.message.as_deref() {
+            self.state.update(cx, |state, cx| {
+                state.remove_admission_message(&session, old);
+                cx.notify();
+            });
+        }
+        self.push_cloud_echo(
+            &session,
+            &message,
+            &with_files(&text, &lost.attachments),
+            cx,
+        );
+        self.dispatch_cloud_task(cx);
+    }
+    pub(in crate::composer) fn dismiss_cloud_superseded(&mut self, cx: &mut Context<Self>) {
+        let Some(lost) = self.cloud.unknown.superseded.take() else {
+            return;
+        };
+        if let (Some(message), Some(task)) = (lost.message.as_deref(), &self.cloud.native) {
+            let session = task.target.initial_session.clone();
+            self.state.update(cx, |state, _| {
+                state.remove_admission_message(&session, message);
+            });
+        }
+        cx.notify();
+    }
     /// The newest message failed for a known reason that nothing else in the
     /// conversation explains: say why, with Retry and Dismiss.
     fn cloud_failed_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<TrayPill> {
         let failed = self.cloud.unknown.failed.as_ref()?;
-        let (title, next) = failed.copy()?;
+        let Wording { title, next } = failed.wording()?;
         {
             let state = self.state.read(cx);
             // The agent's own error is in the transcript: its row says it.
@@ -238,10 +387,14 @@ impl Composer {
             .insert(failed.command.clone());
         self.cloud.unknown.failed = None;
         self.cloud.pending_native = Some(request);
-        self.cloud.pending_native_text = Some(text.clone());
-        self.cloud.native_staged.clear();
+        self.cloud.native_take = Some(DraftTake::from_prompt(&text, Vec::new(), &message));
         self.failure = None;
-        self.push_cloud_echo(&session, &message, &text, cx);
+        self.push_cloud_echo(
+            &session,
+            &message,
+            &with_files(&text, &failed.attachments),
+            cx,
+        );
         self.dispatch_cloud_task(cx);
     }
     pub(in crate::composer) fn dismiss_cloud_failed(&mut self, cx: &mut Context<Self>) {
@@ -331,8 +484,7 @@ impl Composer {
             return;
         };
         self.cloud.pending_native = Some(request);
-        self.cloud.pending_native_text = Some(text.clone());
-        self.cloud.native_staged.clear();
+        self.cloud.native_take = Some(DraftTake::from_prompt(&text, Vec::new(), &message));
         self.failure = None;
         self.state.update(cx, |state, cx| {
             if let Some(old) = unknown.message.as_deref() {
@@ -340,8 +492,13 @@ impl Composer {
             }
             cx.notify();
         });
-        self.push_cloud_echo(&session, &message, &text, cx);
-        self.review_cloud_unknown(unknown, true, cx);
+        self.push_cloud_echo(
+            &session,
+            &message,
+            &with_files(&text, &unknown.attachments),
+            cx,
+        );
+        self.review_cloud_unknown(unknown, Review::Retry, cx);
     }
     /// Review the unknown message and drop it; its text returns to an empty
     /// draft so nothing typed is lost.
@@ -356,8 +513,9 @@ impl Composer {
         if let Some(text) = unknown.text.as_deref().filter(|_| restore)
             && self.input.read(cx).text().is_empty()
         {
-            self.input
-                .update(cx, |input, cx| input.set_text(text.to_owned(), cx));
+            let take = DraftTake::from_prompt(text, Vec::new(), &unknown.command);
+            let key = self.current_key.clone();
+            self.return_draft(take, &key, &[], None, cx);
         }
         if let (Some(message), Some(task)) = (unknown.message.as_deref(), &self.cloud.native) {
             let session = task.target.initial_session.clone();
@@ -367,9 +525,9 @@ impl Composer {
             });
         }
         self.failure = None;
-        self.review_cloud_unknown(unknown, false, cx);
+        self.review_cloud_unknown(unknown, Review::Discard, cx);
     }
-    fn review_cloud_unknown(&mut self, unknown: Unknown, retry: bool, cx: &mut Context<Self>) {
+    fn review_cloud_unknown(&mut self, unknown: Unknown, review: Review, cx: &mut Context<Self>) {
         let Some(task) = self.cloud.native.as_ref() else {
             return;
         };
@@ -412,24 +570,43 @@ impl Composer {
                     {
                         this.cloud.unknown.current = None;
                     }
-                    if let Some(message) = unknown.message.as_deref() {
+                    if review == Review::Supersede {
+                        // It stays in the chat, still offered to send again,
+                        // unless it may already have run.
+                        if this.cloud_unknown_can_retry(&unknown, cx) {
+                            this.cloud.unknown.superseded = Some(unknown.clone());
+                        }
+                    } else if let Some(message) = unknown.message.as_deref() {
                         let session = target.initial_session.clone();
                         this.state.update(cx, |state, cx| {
                             state.remove_admission_message(&session, message);
                             cx.notify();
                         });
                     }
-                    if retry {
-                        this.dispatch_cloud_task(cx);
-                    } else {
+                    if review == Review::Discard {
                         cx.emit(ComposerEvent::CloudLaunchChanged);
+                    } else {
+                        this.dispatch_cloud_task(cx);
                     }
                 } else {
                     let error = match result {
                         Err(error) => error.to_string(),
                         Ok(_) => "the server didn't confirm it.".into(),
                     };
-                    if retry {
+                    let failure: SharedString = match review {
+                        Review::Supersede => format!("Couldn't send: {error}"),
+                        Review::Retry => format!("Couldn't retry the message: {error}"),
+                        Review::Discard => format!("Couldn't discard the message: {error}"),
+                    }
+                    .into();
+                    if review == Review::Supersede {
+                        // Nothing was sent: the new message returns to the
+                        // draft with its files. The notice also carries its
+                        // text when a newer draft keeps the editor.
+                        this.return_native_send(Some(failure.clone()), cx);
+                        this.cloud.pending_native = None;
+                        this.cloud.native_take = None;
+                    } else if review == Review::Retry {
                         // Nothing was sent: the new copy leaves, the message
                         // keeps its Retry and Discard.
                         if let Some(message) = this
@@ -444,29 +621,33 @@ impl Composer {
                                 .update(cx, |state, _| state.remove_echo(&session, &message));
                         }
                         this.cloud.pending_native = None;
-                        this.cloud.pending_native_text = None;
-                    } else if unknown
-                        .text
-                        .as_deref()
-                        .is_some_and(|text| this.input.read(cx).text() == text)
-                    {
-                        this.input.update(cx, |input, cx| input.set_text("", cx));
+                        this.cloud.native_take = None;
+                    } else if let Some(text) = unknown.text.as_deref() {
+                        // It keeps its Discard, so what went back to the
+                        // draft comes out again.
+                        let take = DraftTake::from_prompt(text, Vec::new(), &unknown.command);
+                        if this.input.read(cx).text() == take.text() {
+                            this.input.update(cx, |input, cx| input.set_text("", cx));
+                        }
+                        let key = this.current_key.clone();
+                        this.state.update(cx, |state, cx| {
+                            for context in &take.contexts {
+                                state.remove_context_source(&key, &context.source_key);
+                            }
+                            cx.notify();
+                        });
                     }
-                    this.failure = Some(
-                        format!(
-                            "Couldn't {} the message: {error}",
-                            if retry { "retry" } else { "discard" }
-                        )
-                        .into(),
-                    );
-                    this.failure_key = None;
+                    if review != Review::Supersede {
+                        this.failure = Some(failure);
+                        this.failure_key = None;
+                    }
                     // A history read brings the message back if it is still there.
                     cx.emit(ComposerEvent::CloudLaunchChanged);
                 }
                 cx.notify();
             });
         });
-        self.cloud.unknown.review = Some((work, reviewing, retry));
+        self.cloud.unknown.review = Some((work, reviewing, review));
         cx.notify();
     }
 }
@@ -474,24 +655,6 @@ impl Composer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[gpui::test]
-    fn a_message_with_an_unknown_outcome_counts_as_unsent_input(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let composer = cx.new(|cx| Composer::new(state, cx));
-        composer.update(cx, |composer, cx| {
-            composer.cloud.unknown.current = Some(Unknown {
-                command: "lost".into(),
-                message: Some("lost-message".into()),
-                text: Some("Fix the build".into()),
-                attachments: json!([]),
-                class: None,
-            });
-            assert!(composer.unsent_input_key(cx).is_some());
-            composer.cloud.unknown.current = None;
-            assert_eq!(composer.unsent_input_key(cx), None);
-        });
-    }
 
     /// A cloud task composer whose RPC requests land in the returned channel.
     fn composer_with_requests(
@@ -580,7 +743,7 @@ mod tests {
             c.retry_cloud_unknown(cx);
             assert_eq!(
                 c.cloud_activity(),
-                Some(("Sending message…", true)),
+                Some("Sending message…"),
                 "Retry shows progress at once"
             );
             let echoed = state.read(cx).pending_echoes().iter().any(|entry| {
@@ -618,106 +781,6 @@ mod tests {
             c.observe_cloud_unknown(&unknown_rows(), cx);
             assert!(c.cloud.unknown.current.is_none());
             c.cloud.task = None;
-        });
-    }
-
-    #[gpui::test]
-    fn an_unknown_message_names_why_it_did_not_go_through(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, _requests, _replies) = composer_with_requests(cx);
-        let mut rows = unknown_rows();
-        rows[0]["errorCode"] = json!("model_capacity");
-        rows[0]["failureClass"] = json!("model_capacity");
-        composer.update(cx, |c, cx| {
-            c.observe_cloud_unknown(&rows, cx);
-            let unknown = c.cloud.unknown.current.clone().expect("held for review");
-            assert_eq!(unknown.class.as_deref(), Some("model_capacity"));
-            assert_eq!(
-                unknown.copy().map(|(title, _)| title),
-                Some("Model at capacity")
-            );
-            assert!(c.cloud.unknown.failed.is_none(), "unknown is not failed");
-            c.cloud.task = None;
-        });
-    }
-
-    fn failed_rows(class: Option<&str>, code: &str) -> Value {
-        json!([
-            {"sessionId":"session","commandId":"earlier","messageId":"earlier-message","text":"Plan it",
-                "attachments":[],"createdAt":1,"executionState":"completed","unknownReviewed":false},
-            {"sessionId":"session","commandId":"stuck","messageId":"stuck-message","text":"Run the build",
-                "attachments":[],"createdAt":2,"executionState":"failed","unknownReviewed":false,
-                "errorCode":code,"failureClass":class}
-        ])
-    }
-
-    #[gpui::test]
-    fn a_stalled_turn_offers_retry_and_resends_without_review(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, mut requests, _replies) = composer_with_requests(cx);
-        composer.update(cx, |c, cx| {
-            c.observe_cloud_unknown(&failed_rows(Some("stalled"), "stalled"), cx);
-            let failed = c
-                .cloud
-                .unknown
-                .failed
-                .clone()
-                .expect("the stalled turn shows");
-            assert_eq!(failed.command, "stuck");
-            assert_eq!(
-                failed.copy().map(|(title, _)| title),
-                Some("Agent stopped responding")
-            );
-            assert!(c.cloud.unknown.current.is_none(), "nothing to review");
-            assert!(
-                !c.cloud_unknown_blocks_send(cx),
-                "a failed turn never blocks Send"
-            );
-            c.retry_cloud_failed(cx);
-            assert!(c.cloud.unknown.failed.is_none());
-            // A history read from before the retry can't bring it back.
-            c.observe_cloud_unknown(&failed_rows(Some("stalled"), "stalled"), cx);
-            assert!(c.cloud.unknown.failed.is_none());
-        });
-        settle(cx, &runtime);
-        let resend = next(&mut requests).expect("the message is sent again");
-        let action = &resend["params"]["request"]["action"];
-        assert_eq!(action["type"], "submit", "no review-unknown first");
-        assert_eq!(action["payload"]["request"]["prompt"], "Run the build");
-        assert_ne!(action["messageId"], "stuck-message");
-        composer.update(cx, |c, _| c.cloud.task = None);
-    }
-
-    #[gpui::test]
-    fn only_a_newest_failure_with_a_known_class_shows(cx: &mut gpui::TestAppContext) {
-        let runtime = runtime();
-        let _entered = runtime.enter();
-        let (composer, _state, _requests, _replies) = composer_with_requests(cx);
-        composer.update(cx, |c, cx| {
-            // An older runtime's code, or a refusal the activity line explains.
-            c.observe_cloud_unknown(&failed_rows(Some("unknown"), "agent-turn-failed"), cx);
-            assert!(c.cloud.unknown.failed.is_none());
-            c.observe_cloud_unknown(&failed_rows(None, "cloud_command_upload_missing"), cx);
-            assert!(c.cloud.unknown.failed.is_none());
-            // A later message supersedes the failure.
-            let mut rows = failed_rows(Some("runtime_lost"), "runtime-process-lost");
-            rows[0]["createdAt"] = json!(3);
-            c.observe_cloud_unknown(&rows, cx);
-            assert!(c.cloud.unknown.failed.is_none());
-            // Dismiss keeps it gone.
-            c.observe_cloud_unknown(
-                &failed_rows(Some("runtime_lost"), "runtime-process-lost"),
-                cx,
-            );
-            assert!(c.cloud.unknown.failed.is_some());
-            c.dismiss_cloud_failed(cx);
-            c.observe_cloud_unknown(
-                &failed_rows(Some("runtime_lost"), "runtime-process-lost"),
-                cx,
-            );
-            assert!(c.cloud.unknown.failed.is_none());
         });
     }
 
@@ -760,33 +823,100 @@ mod tests {
         });
     }
 
+    fn reviewed(review: &Value) -> Value {
+        json!({"id":review["id"],"ok":{"accountId":"owner","organizationId":null,
+            "data":{"reviewed":true,"interruptedCommandId":"lost",
+                "commandId":review["params"]["request"]["commandId"],"durablyAdmitted":true}}})
+    }
+    fn admitted(submit: &Value) -> Value {
+        json!({"id":submit["id"],"ok":{"accountId":"owner","organizationId":null,
+            "data":{"commandId":submit["params"]["request"]["commandId"],"durablyAdmitted":true,
+                "state":"accepted"}}})
+    }
+    fn lost_with_files() -> Value {
+        let mut rows = unknown_rows();
+        rows[0]["attachments"] = json!([{"assetId":"asset_lost_shot_fixture_0001","mimeType":"image/png",
+            "originalName":"shot.png","sizeBytes":3,"sha256":"AAAA"}]);
+        rows[0]["errorCode"] = json!("delivery-outcome-unknown");
+        rows[0]["failureClass"] = json!("runtime_lost");
+        rows
+    }
+
+    /// REGRESSION (2026-12-05): after a lost turn, a new message was refused
+    /// with "Your earlier message didn't go through. Retry or discard it
+    /// first." Send now reviews the lost message and sends the new one; the
+    /// lost one stays in the chat with its files and its Retry.
     #[gpui::test]
-    fn a_new_send_while_a_message_is_unknown_offers_retry_instead_of_busy(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn a_new_send_after_a_lost_turn_goes_out(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
         let _entered = runtime.enter();
-        let (composer, _state, mut requests, _replies) = composer_with_requests(cx);
+        let (composer, state, mut requests, replies) = composer_with_requests(cx);
         composer.update(cx, |c, cx| {
-            c.observe_cloud_unknown(&unknown_rows(), cx);
+            c.observe_cloud_unknown(&lost_with_files(), cx);
             c.input
                 .update(cx, |input, cx| input.set_text("Something new", cx));
             assert!(c.send_cloud_task("Something new".into(), false, cx));
+            assert!(c.failure.is_none(), "{:?}", c.failure);
             assert!(
-                c.cloud.pending_native.is_none(),
-                "nothing is sent to be refused"
+                c.cloud.pending_native.is_some(),
+                "the new message is on its way"
             );
             assert_eq!(
                 c.input.read(cx).text(),
-                "Something new",
-                "the draft is kept"
+                "",
+                "it left the draft like any Send"
             );
-            let failure = c.failure.as_deref().unwrap_or_default().to_owned();
-            assert!(failure.contains("Retry or discard"), "{failure}");
-            assert!(!failure.contains("busy"));
+            assert_eq!(c.cloud_activity(), Some("Sending message…"));
         });
         settle(cx, &runtime);
-        assert!(next(&mut requests).is_none());
+        let review = next(&mut requests).expect("the lost message is reviewed first");
+        assert_eq!(
+            review["params"]["request"]["action"],
+            json!({"type":"review-unknown","interruptedCommandId":"lost"})
+        );
+        assert!(
+            next(&mut requests).is_none(),
+            "the new run waits for the review"
+        );
+        reply(&runtime, &replies, reviewed(&review));
+        settle(cx, &runtime);
+        let submit = next(&mut requests).expect("then the new message is sent");
+        let action = &submit["params"]["request"]["action"];
+        assert_eq!(action["type"], "submit");
+        assert_eq!(action["payload"]["request"]["prompt"], "Something new");
+        reply(&runtime, &replies, admitted(&submit));
+        settle(cx, &runtime);
+        assert!(
+            next(&mut requests).is_none(),
+            "the lost message is not resent unasked"
+        );
+        composer.update(cx, |c, cx| {
+            assert!(c.cloud.unknown.current.is_none());
+            assert!(c.cloud.pending_native.is_none(), "admitted");
+            let lost = c.cloud.unknown.superseded.clone().expect("still offered");
+            assert_eq!(lost.command, "lost");
+            // A history read from before the review can't bring it back as
+            // a blocker.
+            c.observe_cloud_unknown(&lost_with_files(), cx);
+            assert!(c.cloud.unknown.current.is_none());
+            assert!(!c.cloud_unknown_blocks_send());
+        });
+        // The lost bubble stays, with its file.
+        let bubble = state
+            .read_with(cx, |state, _| {
+                state
+                    .pending_echoes()
+                    .iter()
+                    .find(|echo| echo.id == "lost-message")
+                    .cloned()
+            })
+            .expect("the lost message stays in the chat");
+        let zuse_model::MessagePart::Text { text, .. } = &bubble.parts[0] else {
+            panic!("text bubble");
+        };
+        assert!(text.starts_with("Fix the build"), "{text}");
+        assert!(text.contains("cloud-asset://"), "its file shows: {text}");
+        assert!(text.contains("shot.png"), "{text}");
     }
 
     #[gpui::test]
@@ -827,20 +957,24 @@ mod tests {
         composer.update(cx, |c, _| c.cloud.unknown.review = None);
     }
 
-    /// A cloud turn that is running (as its conversation reports it) puts
-    /// Stop on the empty composer, and Stop sends the interrupt to the
+    /// A cloud turn that is running (as the server's command record says)
+    /// puts Stop on the empty composer, and Stop sends the interrupt to the
     /// chat's computer.
     #[gpui::test]
     fn stop_on_a_running_cloud_turn_sends_the_interrupt(cx: &mut gpui::TestAppContext) {
         let runtime = runtime();
         let _entered = runtime.enter();
         let (composer, _state, mut requests, _replies) = composer_with_requests(cx);
+        let turn = |state: &str| {
+            json!([{"commandId":"turn","messageId":"turn-message","text":"Fix the build",
+                "executionState":state,"createdAt":1}])
+        };
         composer.update(cx, |c, cx| {
             assert_eq!(c.button_mode(cx), crate::composer::SendButtonMode::Send);
-            c.set_cloud_turn_running(true, cx);
+            c.apply_cloud_admissions(&turn("running"), cx);
             assert_eq!(c.button_mode(cx), crate::composer::SendButtonMode::Stop);
             c.interrupt_selected(cx);
-            assert_eq!(c.cloud_activity(), Some(("Stopping agent…", true)));
+            assert_eq!(c.cloud_activity(), Some("Stopping agent…"));
         });
         settle(cx, &runtime);
         let stop = next(&mut requests).expect("interrupt sent");
@@ -852,7 +986,7 @@ mod tests {
             json!({"kind":"interrupt"})
         );
         composer.update(cx, |c, cx| {
-            c.set_cloud_turn_running(false, cx);
+            c.apply_cloud_admissions(&turn("cancelled"), cx);
             assert!(!c.run_live(cx), "the turn ended: no Stop");
         });
     }

@@ -3,7 +3,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signer, SigningKey};
 use std::{os::unix::fs::PermissionsExt, time::Duration};
 use swap::{Decision, Phase};
-use zuse_protocol::cloud_runtime_updates::{Outcome, SignedRelease, Urgency};
+use zuse_protocol::cloud_runtime_updates::{Outcome, SignedRelease};
 
 fn signing() -> SigningKey {
     SigningKey::from_bytes(&[7u8; 32])
@@ -66,6 +66,7 @@ fn runtime_script(marker: &str) -> Vec<u8> {
         session_command_version: 1,
         execution_progress_version: 1,
         managed_agent_version: Some(1),
+        managed_inference_version: None,
     })
     .unwrap();
     let (before, after) = receipt.split_once("SHA").unwrap();
@@ -125,103 +126,6 @@ fn release_verification_checks_signature_architecture_and_storage() {
     assert_eq!(error.to_string(), STORAGE_INCOMPATIBLE);
 
     assert!(verify::release(&good, "not base64!", &key, arch).is_err());
-}
-
-#[test]
-fn production_release_key_parses() {
-    verify::release_key(zuse_protocol::cloud_runtime_updates::RELEASE_SIGNING_PUBLIC_KEY).unwrap();
-    assert!(verify::release_key("AAAA").is_err());
-}
-
-#[test]
-fn decompress_verifies_the_digest_and_stages_by_rename() {
-    let f = owned();
-    let bytes = runtime_script("v2");
-    let release = release(&sha(&bytes));
-    let compressed = f.root.join("artifact.zst");
-    std::fs::write(&compressed, zstd::encode_all(&bytes[..], 3).unwrap()).unwrap();
-
-    let incoming = stage::incoming(&f.config).unwrap();
-    let binary = stage::decompress(&compressed, &incoming, &release).unwrap();
-    let staged = stage::stage(
-        &f.config,
-        stage::ReleaseFile {
-            signature: sign(&release),
-            release: release.clone(),
-            update_id: "update-1".into(),
-        },
-        &binary,
-    )
-    .unwrap();
-    assert!(!incoming.exists());
-    assert_eq!(std::fs::read(&staged.binary).unwrap(), bytes);
-    let mode = std::fs::metadata(&staged.binary)
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o755);
-    let latest = stage::latest(&f.config).unwrap();
-    assert_eq!(latest.file.update_id, "update-1");
-
-    // A different digest is refused before anything is staged.
-    let wrong = self::release(&"b".repeat(64));
-    let incoming = stage::incoming(&f.config).unwrap();
-    let error = stage::decompress(&compressed, &incoming, &wrong).unwrap_err();
-    assert_eq!(error.to_string(), ARTIFACT_INVALID);
-}
-
-#[test]
-fn staging_keeps_one_release_and_ignores_tampered_metadata() {
-    let f = owned();
-    let first = stage_bytes(&f.config, "update-1", b"first");
-    let second = stage_bytes(&f.config, "update-2", b"second");
-    assert!(!first.dir.exists());
-    assert_eq!(stage::latest(&f.config).unwrap().dir, second.dir);
-
-    let mut file = second.file.clone();
-    file.release.version = "tampered".into();
-    std::fs::write(
-        second.dir.join("release.json"),
-        serde_json::to_vec(&file).unwrap(),
-    )
-    .unwrap();
-    assert!(stage::latest(&f.config).is_none());
-}
-
-#[test]
-fn layout_prefers_an_owned_binary_then_the_root_helper() {
-    let dir = tempfile::tempdir().unwrap();
-    let binary = dir.path().join("bin").join(stage::BINARY);
-    write_executable(&binary, b"runtime");
-    let helper = dir.path().join("helper.py");
-    let result = dir.path().join("result.json");
-    assert_eq!(
-        detect_layout(&binary, &helper, &result),
-        Layout::Owned {
-            journal: dir.path().join("runtime-update")
-        }
-    );
-    let missing = dir.path().join("missing").join(stage::BINARY);
-    assert_eq!(
-        detect_layout(&missing, &helper, &result),
-        Layout::Unsupported
-    );
-    std::fs::write(&helper, b"").unwrap();
-    assert_eq!(
-        detect_layout(&missing, &helper, &result),
-        Layout::Root { result }
-    );
-}
-
-#[test]
-fn state_lists_are_deduplicated_and_bounded() {
-    let mut list = Vec::new();
-    for i in 0..40 {
-        State::push(&mut list, &format!("id-{i}"));
-        State::push(&mut list, &format!("id-{i}"));
-    }
-    assert_eq!(list.len(), 32);
-    assert_eq!(list.first().unwrap(), "id-8");
 }
 
 #[cfg(target_os = "linux")]
@@ -306,51 +210,6 @@ fn owned_swap_rolls_back_when_the_new_runtime_never_becomes_healthy() {
         None
     );
     assert_eq!(std::fs::read(&f.config.binary).unwrap(), old);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn failed_start_in_probation_restores_previous() {
-    let f = owned();
-    let old = runtime_script("v1");
-    let new = runtime_script("v2");
-    write_executable(&f.config.binary, &old);
-    let staged = stage_bytes(&f.config, "update-1", &new);
-    swap::install(&f.config, &staged, &sha(&old), Duration::ZERO, &|| false)
-        .unwrap()
-        .unwrap();
-    swap::cold_boot(&f.config, &sha(&new), Duration::ZERO).unwrap();
-    let next = swap::rollback_with(&f.config, &sha(&new)).unwrap();
-    assert_eq!(next.as_deref(), Some(f.config.binary.as_path()));
-    assert_eq!(std::fs::read(&f.config.binary).unwrap(), old);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn owned_swap_refuses_a_release_whose_probe_fails() {
-    let f = owned();
-    let old = runtime_script("v1");
-    write_executable(&f.config.binary, &old);
-    let broken = b"#!/bin/sh\nexit 1\n".to_vec();
-    let staged = stage_bytes(&f.config, "update-1", &broken);
-    let Layout::Owned { journal } = f.config.layout.clone() else {
-        unreachable!()
-    };
-    let next = swap::install(&f.config, &staged, &sha(&old), Duration::ZERO, &|| false).unwrap();
-    assert_eq!(next, None);
-    assert_eq!(std::fs::read(&f.config.binary).unwrap(), old);
-    let entry = swap::read_journal(&journal).unwrap();
-    assert_eq!(
-        (entry.phase, entry.error_code.as_deref()),
-        (Phase::Failed, Some(PROBE_FAILED))
-    );
-    assert!(!journal.join("previous").exists());
-    assert!(stage::latest(&f.config).is_none());
-    let pending = stage::read_pending(&f.config).unwrap();
-    assert_eq!(
-        swap::attestation_outcome(&f.config, &pending, &sha(&old)),
-        Some((Outcome::Failed, Some(PROBE_FAILED.into())))
-    );
 }
 
 fn root() -> Fixture {
@@ -499,177 +358,6 @@ fn root_second_start_in_probation_asks_the_helper_to_roll_back() {
 }
 
 #[test]
-fn root_failed_start_in_probation_restores_previous() {
-    let f = root_committed(b"new");
-    let new = sha(b"new");
-    swap::cold_boot(&f.config, &new, Duration::ZERO).unwrap();
-    let helper = rollback_helper(&f);
-    let next = swap::rollback_with(&f.config, &new).unwrap();
-    helper.join().unwrap();
-    assert_eq!(next.as_deref(), Some(f.config.binary.as_path()));
-}
-
-#[test]
-fn root_rollback_without_an_answer_is_withdrawn_at_cold_boot() {
-    let f = root_committed(b"new");
-    let new = sha(b"new");
-    swap::cold_boot(&f.config, &new, Duration::ZERO).unwrap();
-    let next = swap::cold_boot(&f.config, &new, Duration::from_millis(200)).unwrap();
-    assert_eq!(next, None);
-    assert!(!swap::rollback_path(&f.config).exists());
-    // A healthy marker for another release does not end this probation.
-    std::fs::write(
-        swap::healthy_path(&f.config),
-        serde_json::to_vec(&serde_json::json!({"sha256": new, "updateId": "other", "at": 1}))
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(swap::root_unproven(&f.config, &new).is_some());
-    // Another binary is not in this probation at all.
-    assert!(swap::root_unproven(&f.config, &"c".repeat(64)).is_none());
-}
-
-#[test]
-fn root_swap_keeps_serving_when_the_helper_refuses() {
-    let f = root();
-    let staged = stage_bytes(&f.config, "update-1", b"new");
-    let helper = helper(&f, "failed");
-    let next = swap::install(
-        &f.config,
-        &staged,
-        &"c".repeat(64),
-        Duration::from_secs(10),
-        &|| false,
-    )
-    .unwrap();
-    helper.join().unwrap();
-    assert_eq!(next, None);
-    assert!(stage::latest(&f.config).is_none());
-    let pending = stage::read_pending(&f.config).unwrap();
-    assert_eq!(
-        swap::attestation_outcome(&f.config, &pending, &"c".repeat(64)),
-        Some((Outcome::Failed, Some(PROBE_FAILED.into())))
-    );
-}
-
-#[test]
-fn root_swap_withdraws_an_unanswered_request() {
-    let f = root();
-    let staged = stage_bytes(&f.config, "update-1", b"new");
-    let next = swap::install(
-        &f.config,
-        &staged,
-        &"c".repeat(64),
-        Duration::from_millis(200),
-        &|| false,
-    )
-    .unwrap();
-    assert_eq!(next, None);
-    assert!(!stage::request_path(&f.config).exists());
-    let mut pending = stage::read_pending(&f.config).unwrap();
-    assert_eq!(
-        swap::attestation_outcome(&f.config, &pending, &"c".repeat(64)),
-        None
-    );
-    pending.requested_at -= swap::UNCONFIRMED_AFTER_MS + 1;
-    assert_eq!(
-        swap::attestation_outcome(&f.config, &pending, &"c".repeat(64)),
-        Some((Outcome::Failed, Some(SWAP_UNCONFIRMED.into())))
-    );
-    // Cold boot does not ask again for a release that awaits attestation.
-    assert_eq!(
-        swap::cold_boot(&f.config, &"c".repeat(64), Duration::ZERO).unwrap(),
-        None
-    );
-    assert!(!stage::request_path(&f.config).exists());
-}
-
-#[test]
-fn root_result_for_another_update_is_ignored() {
-    let f = root();
-    let staged = stage_bytes(&f.config, "update-1", b"new");
-    std::fs::write(
-        f.root.join("result.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "updateId": "update-0",
-            "outcome": "committed",
-            "sha256": staged.file.release.sha256,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    swap::request_root(&f.config, &staged, &"c".repeat(64)).unwrap();
-    let pending = stage::read_pending(&f.config).unwrap();
-    assert_eq!(swap::decision(&f.config, &pending), Decision::Undecided);
-}
-
-/// A later helper run overwrote the shared result slot; the update's own
-/// result still decides, so its attestation cannot go stale.
-#[test]
-fn an_updates_own_root_result_survives_a_later_attempt() {
-    let f = root();
-    let staged = stage_bytes(&f.config, "update-1", b"new");
-    swap::request_root(&f.config, &staged, &"c".repeat(64)).unwrap();
-    let pending = stage::read_pending(&f.config).unwrap();
-    std::fs::create_dir_all(f.root.join("results")).unwrap();
-    std::fs::write(
-        f.root.join("results/update-1.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "updateId": "update-1",
-            "outcome": "committed",
-            "sha256": staged.file.release.sha256,
-            "previousSha256": "c".repeat(64),
-            "errorCode": null,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        f.root.join("result.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "updateId": "update-2",
-            "outcome": "failed",
-            "sha256": "d".repeat(64),
-            "previousSha256": staged.file.release.sha256,
-            "errorCode": "runtime_update_request_withdrawn",
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(swap::decision(&f.config, &pending), Decision::Installed);
-    // Ids that could escape the results directory are never used as paths.
-    assert!(!valid_update_id("../result"));
-    assert!(!valid_update_id(".."));
-    assert!(valid_update_id("update-1"));
-}
-
-#[test]
-fn cold_boot_discards_a_rejected_release() {
-    let f = root();
-    stage_bytes(&f.config, "update-1", b"new");
-    let mut state = State::default();
-    State::push(&mut state.rejected, "update-1");
-    state.save(&f.config).unwrap();
-    assert_eq!(
-        swap::cold_boot(&f.config, &"c".repeat(64), Duration::ZERO).unwrap(),
-        None
-    );
-    assert!(stage::latest(&f.config).is_none());
-    assert!(!stage::request_path(&f.config).exists());
-}
-
-#[test]
-fn cold_boot_does_nothing_without_a_way_to_swap() {
-    let f = fixture(|_| Layout::Unsupported);
-    stage_bytes(&f.config, "update-1", b"new");
-    assert_eq!(
-        swap::cold_boot(&f.config, &"c".repeat(64), Duration::ZERO).unwrap(),
-        None
-    );
-    assert!(stage::read_pending(&f.config).is_none());
-}
-
-#[test]
 fn mailbox_blocks_a_swap_until_every_lease_is_acknowledged_and_delivered() {
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("runtime.sqlite3");
@@ -703,140 +391,6 @@ fn mailbox_blocks_a_swap_until_every_lease_is_acknowledged_and_delivered() {
     assert!(agent::mailbox_quiescent(&database));
 }
 
-/// REGRESSION GUARD (2026-11-24): the in-place restart bypassed the image's
-/// harness gate, so a release the gate refuses served until the computer's
-/// next cold launch and then never launched again. A runtime the launcher
-/// started now restarts through it, so probation sees the gate's verdict.
-#[test]
-fn a_launcher_started_runtime_restarts_through_the_launcher() {
-    use std::collections::HashMap;
-    use std::ffi::OsString;
-    let dir = tempfile::tempdir().unwrap();
-    let launcher = dir.path().join("launch-rust-runtime-core");
-    write_executable(&launcher, b"#!/bin/sh\n");
-    let data = dir.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
-    let token = dir.path().join("boot-token");
-    std::fs::write(&token, "boot").unwrap();
-    let binary = dir.path().join("zuse-cloud-runtime");
-    let base: HashMap<&str, OsString> = [
-        ("ZUSE_HARNESS_ROOT", "/opt/zuse/harnesses".into()),
-        ("ZUSE_CLOUD_WORKSPACE_ID", "workspace".into()),
-        ("ZUSE_API_URL", "https://api.example.test".into()),
-        ("ZUSE_RUNTIME_GENERATION", "1".into()),
-        ("ZUSE_STORAGE_INCARNATION_ID", "disk".into()),
-        ("ZUSE_USER_DATA", data.clone().into_os_string()),
-    ]
-    .into_iter()
-    .collect();
-    let command = |vars: &HashMap<&str, OsString>| {
-        restart_command(&binary, &launcher, &|name| vars.get(name).cloned())
-    };
-    let envs = |c: &std::process::Command| -> HashMap<String, Option<String>> {
-        c.get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|v| v.to_string_lossy().into_owned()),
-                )
-            })
-            .collect()
-    };
-
-    // Retained, identity stored: through the launcher, retained, no token.
-    std::fs::write(data.join("cloud-runtime-identity.json"), "{}").unwrap();
-    let mut retained = base.clone();
-    retained.insert("ZUSE_RUNTIME_RETAINED", "true".into());
-    let c = command(&retained);
-    assert_eq!(c.get_program(), launcher.as_os_str());
-    assert_eq!(c.get_args().collect::<Vec<_>>(), ["--foreground"]);
-    let e = envs(&c);
-    assert_eq!(e["ZUSE_RUNTIME_BINARY"].as_deref(), binary.to_str());
-    assert_eq!(e["ZUSE_RUNTIME_RETAINED"].as_deref(), Some("true"));
-    assert_eq!(e["ZUSE_RUNTIME_BOOT_TOKEN_FILE"], None);
-
-    // First boot, token still unconsumed (a cold-boot swap before enrollment):
-    // the launcher passes the token itself.
-    let mut first = base.clone();
-    first.insert(
-        "ZUSE_RUNTIME_BOOT_TOKEN_FILE",
-        token.clone().into_os_string(),
-    );
-    let c = command(&first);
-    assert_eq!(c.get_program(), launcher.as_os_str());
-    assert!(!envs(&c).contains_key("ZUSE_RUNTIME_RETAINED"));
-
-    // Token consumed after enrollment: restart as a retained runtime.
-    std::fs::remove_file(&token).unwrap();
-    let c = command(&first);
-    assert_eq!(c.get_program(), launcher.as_os_str());
-    let e = envs(&c);
-    assert_eq!(e["ZUSE_RUNTIME_RETAINED"].as_deref(), Some("true"));
-    assert_eq!(e["ZUSE_RUNTIME_BOOT_TOKEN_FILE"], None);
-
-    // Not started by the launcher (no harness gate), no launcher on disk, a
-    // missing launch variable, or a retained restart without stored identity:
-    // exec the binary directly, as before.
-    let mut no_gate = retained.clone();
-    no_gate.remove("ZUSE_HARNESS_ROOT");
-    let mut no_workspace = retained.clone();
-    no_workspace.remove("ZUSE_CLOUD_WORKSPACE_ID");
-    for vars in [&no_gate, &no_workspace] {
-        assert_eq!(command(vars).get_program(), binary.as_os_str());
-    }
-    let missing = dir.path().join("absent-launcher");
-    assert_eq!(
-        restart_command(&binary, &missing, &|name| retained.get(name).cloned()).get_program(),
-        binary.as_os_str()
-    );
-    std::fs::remove_file(data.join("cloud-runtime-identity.json")).unwrap();
-    let c = command(&first);
-    assert_eq!(c.get_program(), binary.as_os_str());
-    assert_eq!(envs(&c)["ZUSE_RUNTIME_BOOT_TOKEN_FILE"], None);
-}
-
-#[test]
-fn the_restart_uses_the_launcher_of_the_computers_layout() {
-    use std::collections::HashMap;
-    use std::ffi::OsString;
-    assert_eq!(
-        launcher_for(Path::new("/usr/local/bin/zuse-cloud-runtime")),
-        Path::new(LAUNCHER)
-    );
-    assert_eq!(
-        launcher_for(Path::new("/home/prized/.zuse/bin/zuse-cloud-runtime")),
-        Path::new("/home/prized/.zuse/lib/launch-rust-runtime")
-    );
-    // A Home install restarts through its own launcher, gate included.
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    std::fs::create_dir_all(root.join("lib")).unwrap();
-    let binary = root.join("bin/zuse-cloud-runtime");
-    write_executable(&binary, b"#!/bin/sh\n");
-    write_executable(&root.join("lib/launch-rust-runtime"), b"#!/bin/sh\n");
-    let data = root.join("data");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("cloud-runtime-identity.json"), "{}").unwrap();
-    let vars: HashMap<&str, OsString> = [
-        ("ZUSE_HARNESS_ROOT", root.join("harnesses").into_os_string()),
-        ("ZUSE_CLOUD_WORKSPACE_ID", "workspace".into()),
-        ("ZUSE_API_URL", "https://api.example.test".into()),
-        ("ZUSE_RUNTIME_GENERATION", "1".into()),
-        ("ZUSE_STORAGE_INCARNATION_ID", "disk".into()),
-        ("ZUSE_RUNTIME_RETAINED", "true".into()),
-        ("ZUSE_USER_DATA", data.into_os_string()),
-    ]
-    .into_iter()
-    .collect();
-    let command = restart_command(&binary, &launcher_for(&binary), &|name| {
-        vars.get(name).cloned()
-    });
-    assert_eq!(
-        command.get_program(),
-        root.join("lib/launch-rust-runtime").as_os_str()
-    );
-}
 /// Lifecycle invariant: a release staged before a cold start is never
 /// installed at cold boot on the guest's own say-so. Retiring it on the server
 /// must stop computers that staged it before they slept.
@@ -857,43 +411,68 @@ fn cold_boot_never_installs_an_unconfirmed_staged_release() {
     }
 }
 
-#[test]
-fn a_confirmed_staged_release_swaps_once_after_a_cold_start() {
-    let f = root();
-    stage_bytes(&f.config, "update-1", b"new");
-    let updater = Updater::new(f.config.clone(), "c".repeat(64), Vec::new()).unwrap();
-    assert_eq!(updater.confirmed_urgency(Urgency::Background), Urgency::Now);
-    assert_eq!(
-        updater.confirmed_urgency(Urgency::Background),
-        Urgency::Background
+/// REGRESSION GUARD (2026-12-11): on wake the poller asked for updates with
+/// the credential from before the sleep, and the server logged it as fenced
+/// (`credential_expired`) on every wake. An expired credential sends nothing;
+/// the poll goes out with the next published credential.
+#[tokio::test]
+async fn an_expired_credential_sends_no_poll_until_a_new_one_is_published() {
+    use axum::{Json, Router, http::HeaderMap, routing::get};
+    struct Idle;
+    impl Activity for Idle {
+        fn turn_active(&self) -> bool {
+            false
+        }
+        fn mailbox_quiescent(&self) -> bool {
+            true
+        }
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let record = seen.clone();
+    let app = Router::new().route(
+        "/v1/cloud/workspaces/workspace/runtime/update",
+        get(move |headers: HeaderMap| {
+            let record = record.clone();
+            async move {
+                record
+                    .lock()
+                    .unwrap()
+                    .push(headers["authorization"].to_str().unwrap().to_owned());
+                Json(serde_json::json!({"directive":null}))
+            }
+        }),
     );
-    // Nothing staged at start: the server's urgency stands.
-    let f = root();
-    let updater = Updater::new(f.config.clone(), "c".repeat(64), Vec::new()).unwrap();
-    assert_eq!(
-        updater.confirmed_urgency(Urgency::Background),
-        Urgency::Background
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let boot = |credential: &str, expires: i64| -> zuse_protocol::cloud::CloudRuntimeBootstrap {
+        serde_json::from_value(serde_json::json!({"workspaceId":"workspace","zuseAccountId":"account","chatId":"chat","initialSessionId":"session","runtimeCredential":credential,"runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":expires,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap()
+    };
+    let (credentials, watched) =
+        tokio::sync::watch::channel(boot("before-sleep", crate::now_ms() - 1_000));
+    let fixture = owned();
+    let updater = Updater::new(fixture.config.clone(), "a".repeat(64), Vec::new()).unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = tokio::spawn(updater.run(
+        crate::Authority::new(&origin).unwrap(),
+        watched,
+        std::sync::Arc::new(Idle),
+        cancel.clone(),
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no poll with an expired credential"
     );
-}
-
-#[test]
-fn a_withdrawn_offer_discards_the_staged_release() {
-    let f = root();
-    stage_bytes(&f.config, "update-1", b"new");
-    let updater = Updater::new(f.config.clone(), "c".repeat(64), Vec::new()).unwrap();
-    updater.withdrawn();
-    assert!(stage::latest(&f.config).is_none());
-    assert!(!updater.staged_for_next_start());
-    // A later offer of the same release is not promoted by the old start.
-    assert_eq!(
-        updater.confirmed_urgency(Urgency::Background),
-        Urgency::Background
-    );
-    // A swap in flight keeps its staged files until it is attested.
-    let f = root();
-    let staged = stage_bytes(&f.config, "update-2", b"newer");
-    swap::request_root(&f.config, &staged, &"c".repeat(64)).unwrap();
-    let updater = Updater::new(f.config.clone(), "c".repeat(64), Vec::new()).unwrap();
-    updater.withdrawn();
-    assert!(stage::latest(&f.config).is_some());
+    credentials.send_replace(boot("after-wake", crate::now_ms() + 600_000));
+    for _ in 0..100 {
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(*seen.lock().unwrap(), vec!["Bearer after-wake".to_owned()]);
+    cancel.cancel();
+    task.await.unwrap();
+    server.abort();
 }

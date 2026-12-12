@@ -30,6 +30,7 @@ export function General() {
         <Account />
         <Language />
         <Theme />
+        <EnterKey />
         <Notices />
         <Analytics />
         <UsageResume />
@@ -306,6 +307,31 @@ function Theme() {
             options={THEMES.map((o) => ({ value: o.value, label: o.label() }))}
             onChange={(value) => setView(draft => { draft["preferences"]!["theme"] = value; })}
           />
+        </Row>
+      </Card>
+    </Group>
+  );
+}
+
+function EnterKey() {
+  const options = () => [
+    { value: "auto" as const, label: t("settings-enter_key_auto", "Auto") },
+    { value: "send" as const, label: t("settings-enter_key_send", "Send") },
+    { value: "newline" as const, label: t("settings-enter_key_newline", "New line") },
+  ];
+  const title = () => t("settings-enter_key", "Enter key");
+  return (
+    <Group title={t("settings-composer", "Composer")}>
+      <Card>
+        <Row
+          title={title()}
+          description={t(
+            "settings-enter_key_description",
+            "Auto sends with a physical keyboard and inserts a new line with a touch keyboard. Shift+Enter always inserts a new line. Alt+Enter always sends.",
+          )}
+          top
+        >
+          <Segmented label={title()} value={pref("enterKey")} options={options()} onChange={(value) => setPref("enterKey", value)} />
         </Row>
       </Card>
     </Group>

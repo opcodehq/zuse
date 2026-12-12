@@ -1,8 +1,10 @@
 // One message entry: a user bubble or an assistant turn, plus its hover metadata strip.
 import type { MessagePart, SessionMessageEntry } from "@/core/protocol";
 import { state } from "@/core/store";
+import { zappersEnabled } from "@/core/experiments";
 import { Avatar, defaultAvatar } from "@/features/zappers/Avatar";
 import { zapperMessage } from "@/features/zappers/messages";
+import { Summary } from "@/features/zappers/Summary";
 import { openChat, view } from "@/core/view";
 import { Icon } from "@/ui/Icon";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
@@ -63,7 +65,7 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
   const bodyId = () => `${props.entry.id}-body`;
   return (
     <div class="t-entry" data-role="user" data-zapper-message={attributed() ? "true" : undefined}>
-      <Show when={attributed()}>{message => <button class="zp-message-sender" onClick={() => openChat(message().sender.chatId)}><Avatar avatar={message().sender.avatar ?? defaultAvatar(message().sender.zapperId)} size={22} /><strong>{message().sender.name}</strong><Show when={message().sender.activity}><span>Activity</span></Show></button>}</Show>
+      <Show when={zappersEnabled() && attributed()}>{message => <button class="zp-message-sender" onClick={() => openChat(message().sender.chatId)}><Avatar avatar={message().sender.avatar ?? defaultAvatar(message().sender.zapperId)} size={22} /><strong>{message().sender.name}</strong><Show when={message().sender.activity}><span>Activity</span></Show></button>}</Show>
       <For each={switches()}>{(s) => <AgentSwitch from={s.from} to={s.to} />}</For>
       <Show when={parsed().attachments.length}>
         <Attachments items={parsed().attachments} device={props.ctx.device()} />
@@ -72,7 +74,7 @@ function UserEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }) {
         <div class="t-user-row">
           <div class="t-bubble">
             <div id={bodyId()} class="t-bubble-text" data-collapsed={collapsible() && !expanded() ? "true" : undefined}>
-              <Markdown text={parsed().text} live={false} />
+              <Markdown text={parsed().text} live={false} breaks />
             </div>
             <Show when={collapsible()}>
               <button type="button" class="t-bubble-toggle" aria-expanded={(expanded()) ? "true" : "false"} aria-controls={bodyId()} onClick={() => toggleOpen(foldKey())}>
@@ -95,8 +97,9 @@ function AssistantEntry(props: { entry: SessionMessageEntry; ctx: EntryContext }
   const streaming = () => props.entry.status === "streaming";
   // Visibility of text parts only flips once per part, so this never rebuilds items on a token.
   const filled = createMemo(() => props.entry.parts.map((p) => (p.kind === "text" || p.kind === "reasoning" ? /\S/.test(p.text) : true)), { equals: sameList });
-  const compact = () => foldsTurn(props.entry) || view.preferences.transcriptCompactMode === true;
-  const items = createMemo(() => buildItems(props.entry.id, props.entry.parts, filled(), streaming(), compact()));
+  const zapper = () => view.route.kind === "zappers";
+  const compact = () => zapper() || foldsTurn(props.entry) || view.preferences.transcriptCompactMode === true;
+  const items = createMemo(() => buildItems(props.entry.id, props.entry.parts, filled(), streaming(), compact(), zapper()));
   const settledCopy = () => (streaming() ? "" : assistantCopyText(props.entry));
   return (
     <div class="t-entry" data-role="assistant">
@@ -151,10 +154,12 @@ function ItemView(props: { item: Item; entry: SessionMessageEntry; ctx: EntryCon
           {(it) => <VisualPart chatId={props.ctx.chatId} part={it().part} />}
         </Match>
         <Match when={props.item.kind === "uiBlock" && props.item}>
-          {(it) => <UiBlockNotice part={it().part} />}
+          {(it) => <Show when={view.route.kind === "zappers"} fallback={<UiBlockNotice part={it().part} />}>
+            <Summary spec={it().part.spec} fallback={<UiBlockNotice part={it().part} />} />
+          </Show>}
         </Match>
         <Match when={props.item.kind === "input" && props.item}>
-          {(it) => <InputChip part={it().part} />}
+          {(it) => <Show when={view.route.kind !== "zappers" || it().part.resolved}><InputChip part={it().part} answerTool={it().answerTool} /></Show>}
         </Match>
         <Match when={props.item.kind === "error" && props.item}>
           {(it) => <ErrorChip part={it().part} />}
@@ -171,7 +176,7 @@ function TextItem(props: { part: Extract<MessagePart, { kind: "text" }>; live: b
   // Tokens land in the store as they arrive; the DOM sees at most one update per frame.
   const text = frameThrottled(() => props.part.text, () => props.live);
   return (
-    <Show when={props.ctx.references} fallback={<Markdown text={text()} live={props.live} htmlPreview />}>
+    <Show when={props.ctx.references} fallback={<Markdown text={text()} live={props.live} chatId={props.ctx.chatId} htmlPreview />}>
       {(references) => <ReferenceMarkdown text={text()} live={props.live} chatId={props.ctx.chatId} references={references()()} htmlPreview />}
     </Show>
   );

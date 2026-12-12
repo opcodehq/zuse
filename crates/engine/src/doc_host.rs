@@ -22,7 +22,6 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use base64::Engine as _;
-use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -30,13 +29,15 @@ use tokio_util::task::TaskTracker;
 
 use zuse_doc::{
     COMMAND_DEFAULT_TTL_MS, CommandBasedOn, CommandDisposition, DocError, EvaluationContext,
-    MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry,
+    MessagePart, MessageRole, MessageStatus, QueuedMessage, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
     evaluate_command, join_continuation_entries,
 };
+use zuse_protocol::chat_queue::{self, QueueDeliveryGate, QueueError};
 use zuse_protocol::{ConversationSourceContext, HarnessId, UserInputAnswer, UserInputQuestion};
 use zuse_sync::DocsStore;
 
+use crate::execution_progress::{FailureClass, Outcome};
 use crate::http_error::describe_http_error;
 use crate::project_actions::{
     ProjectActionSetupHandoff, ProjectActionsStore, launch_project_setup_action,
@@ -304,10 +305,9 @@ struct DocHostInner {
     secret_filter: OnceLock<Arc<zuse_providers::credentials::redaction::Secrets>>,
     store: Arc<DocsStore>,
     config: DocHostConfig,
-    /// Set-once (first wins), cleared by `shutdown_workers`: sessions and
-    /// doc-host reference each other through Arcs, so a retired runtime's
-    /// graph only drops once this back-edge is severed.
-    sessions: Mutex<Option<SessionsEngine>>,
+    /// The executor, set once by [`crate::chat_runtime::ChatRuntime`]. The
+    /// only strong edge between the two: sessions reach this host weakly.
+    sessions: OnceLock<SessionsEngine>,
     workspace: OnceLock<WorkspaceHost>,
     /// Worktree materialization for Run commands (see `set_repos`).
     repos: OnceLock<crate::repos::Repos>,
@@ -408,7 +408,9 @@ fn stop_target_is_past(
 
 /// The queued-attachment transfers a command's `pending://` refs imply —
 /// shared by the retry escort and the retry re-issue.
-fn command_transfers(entry: &SessionCommandEntry) -> Vec<crate::uploads::AttachmentTransfer> {
+fn command_transfers(
+    entry: &SessionCommandEntry,
+) -> Vec<zuse_protocol::session_commands::AttachmentTransfer> {
     let refs: Vec<String> = match &entry.payload {
         SessionCommandPayload::Run { request, .. } => request
             .attachments
@@ -422,7 +424,7 @@ fn command_transfers(entry: &SessionCommandEntry) -> Vec<crate::uploads::Attachm
     refs.iter()
         .filter_map(|r| crate::uploads::parse_pending_ref(r))
         .map(
-            |(upload_id, file_name)| crate::uploads::AttachmentTransfer {
+            |(upload_id, file_name)| zuse_protocol::session_commands::AttachmentTransfer {
                 upload_id: upload_id.to_string(),
                 file_name: file_name.to_string(),
             },
@@ -535,6 +537,17 @@ pub struct DocHost {
     inner: Arc<DocHostInner>,
 }
 
+/// How the sessions engine reaches the doc host: it never keeps the host (or
+/// the engine graph behind it) alive, so retiring a runtime needs no severing.
+#[derive(Clone)]
+pub(crate) struct WeakDocHost(std::sync::Weak<DocHostInner>);
+
+impl WeakDocHost {
+    pub(crate) fn upgrade(&self) -> Option<DocHost> {
+        self.0.upgrade().map(|inner| DocHost { inner })
+    }
+}
+
 /// How a taken queue row reaches the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum QueueSend {
@@ -577,63 +590,6 @@ fn queued_message_prompt(text: &str, attachments: &[String]) -> String {
 
 fn queue_text_hash(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(
-    tag = "outcome",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum BeginQueueEditOutcome {
-    Acquired {
-        lease_id: String,
-        text: String,
-        attachments: Vec<String>,
-        base_text_hash: String,
-        expires_at_ms: i64,
-    },
-    Locked {
-        owner_device_id: String,
-        expires_at_ms: i64,
-    },
-    Missing,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(
-    tag = "outcome",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum RenewQueueEditOutcome {
-    Renewed { expires_at_ms: i64 },
-    Lost,
-    Missing,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FinishQueueEditAction {
-    Commit,
-    Cancel,
-    Discard,
-    ReleaseUnchanged,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(
-    tag = "outcome",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum FinishQueueEditOutcome {
-    Committed,
-    Cancelled,
-    Discarded,
-    Released,
-    Conflict { current_text: String },
-    Lost,
-    Missing,
 }
 
 /// Content and its historical presentation cutoff travel atomically, even
@@ -683,8 +639,8 @@ pub struct ChatDocHandle {
     /// only executes now (a loaded host, a slow agent) was cancelled by it:
     /// running it would start the stopped work again in a fresh runtime.
     stopped_by: Mutex<Option<String>>,
-    /// An explicit user interrupt freezes automatic queue delivery. The next
-    /// explicit prompt or queue send resumes it; incidental doc/status changes
+    /// An explicit user interrupt or failed turn freezes automatic queue delivery.
+    /// The next explicit prompt or queue send resumes it; incidental doc/status changes
     /// must not turn Cancel into "send the next row".
     queue_paused: AtomicBool,
     queue_changes: watch::Sender<u64>,
@@ -1272,7 +1228,7 @@ impl DocHost {
                 secret_filter: OnceLock::new(),
                 store,
                 config,
-                sessions: Mutex::new(None),
+                sessions: OnceLock::new(),
                 workspace: OnceLock::new(),
                 repos: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
@@ -1348,18 +1304,22 @@ impl DocHost {
     /// The sessions engine, once wired. `None` before assembly or after
     /// `shutdown_workers` — callers treat both as "executor unavailable".
     fn sessions(&self) -> Option<SessionsEngine> {
-        lock(&self.inner.sessions).clone()
+        if self.inner.shutdown.is_cancelled() {
+            return None;
+        }
+        self.inner.sessions.get().cloned()
     }
 
-    /// Wire the sessions engine (engine assembly; see `SessionsEngine::set_doc_host`).
-    pub fn set_sessions(&self, sessions: SessionsEngine) {
+    /// A handle that does not keep this host alive (see [`WeakDocHost`]).
+    pub(crate) fn downgrade(&self) -> WeakDocHost {
+        WeakDocHost(Arc::downgrade(&self.inner))
+    }
+
+    /// Wire the executor (first wins). Only [`crate::chat_runtime::ChatRuntime`] calls this.
+    pub(crate) fn set_sessions(&self, sessions: SessionsEngine) {
         let statuses = sessions.watch_sessions();
-        {
-            // First set wins (the OnceLock contract this slot replaced).
-            let mut slot = lock(&self.inner.sessions);
-            if slot.is_none() {
-                *slot = Some(sessions);
-            }
+        if self.inner.sessions.set(sessions).is_err() {
+            return;
         }
         // Commands may already be pending in warm-opened docs.
         let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
@@ -1394,9 +1354,9 @@ impl DocHost {
     }
 
     /// Retire this host's workers (runtime replacement, e.g. sign-out): cancel
-    /// and await every spawned task, drop every open chat handle (ending the
-    /// weak-keyed room/join loops and watcher streams), and sever the sessions
-    /// back-edge so the replaced engine graph can actually drop. Idempotent.
+    /// and await every spawned task and drop every open chat handle (ending the
+    /// weak-keyed room/join loops and watcher streams). Drains find no executor
+    /// afterwards. Idempotent.
     pub async fn shutdown_workers(&self) {
         self.inner.shutdown.cancel();
         self.inner.tasks.close();
@@ -1419,14 +1379,13 @@ impl DocHost {
         drop(handles);
         lock(&self.inner.seeding).clear();
         lock(&self.inner.seed_waiting).clear();
-        lock(&self.inner.sessions).take();
     }
 
     /// Freeze every open queue before settling live runs during shutdown.
     /// Interrupting a run publishes Idle, which normally wakes the turn-end
     /// queue drainer; without this barrier quitting the host could promote a
     /// queued row in the narrow window before workers are retired.
-    pub fn pause_all_queues(&self) {
+    pub(crate) fn pause_all_queues(&self) {
         let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
         for handle in handles {
             handle.queue_paused.store(true, Ordering::Release);
@@ -1434,7 +1393,7 @@ impl DocHost {
     }
 
     /// Keep pre-archive queued rows held until an explicit send resumes them.
-    pub fn pause_chat_queue(&self, chat_id: &str) -> Result<(), EngineError> {
+    pub(crate) fn pause_chat_queue(&self, chat_id: &str) -> Result<(), EngineError> {
         let handle = self.open(chat_id)?;
         handle.queue_paused.store(true, Ordering::Release);
         handle.doc.set_queue_paused(true)?;
@@ -1489,7 +1448,7 @@ impl DocHost {
     /// upload commit lands bytes on this device: a Run or queued row deferred
     /// on those bytes (`pending://` refs not yet on disk) becomes executable
     /// the moment its transfer completes — event-driven, not timer luck.
-    pub fn kick_drains(&self) {
+    pub(crate) fn kick_drains(&self) {
         let handles: Vec<Arc<ChatDocHandle>> =
             lock(&self.inner.handles).values().cloned().collect();
         for handle in handles {
@@ -1667,7 +1626,7 @@ impl DocHost {
     }
     /// Managed task v2 execution comes only from authenticated API mailboxes;
     /// peer-editable documents remain a presentation/synchronization surface.
-    pub fn require_canonical_cloud_commands(&self) {
+    pub(crate) fn require_canonical_cloud_commands(&self) {
         self.inner
             .canonical_cloud_commands
             .store(true, Ordering::Release);
@@ -1807,9 +1766,13 @@ impl DocHost {
         // device has since cut over to chat2 would otherwise serve its frozen
         // fat lineage forever (the host writes only to the chat2 room now;
         // this device's s2 room has gone permanently silent).
+        // A quarantined registry binding is an authorization failure, never
+        // evidence of a new chat. Propagate it before cached handles or disk.
         let chat_row = self
             .workspace()
-            .and_then(|w| w.chat(chat_id).ok().flatten());
+            .map(|w| w.chat(chat_id))
+            .transpose()?
+            .flatten();
         // A row that EXISTS without `roomGen` is a pre-cutover legacy chat
         // (gen 1). A MISSING row is a chat being born right now: its
         // CreateChat mint (which stamps roomGen 2) is racing this open —
@@ -2033,7 +1996,7 @@ impl DocHost {
                 if row.delivery_gate.is_none() {
                     doc.set_queued_delivery_gate(
                         &row.id,
-                        Some(&zuse_doc::QueueDeliveryGate::ReviewRequired {
+                        Some(&QueueDeliveryGate::ReviewRequired {
                             previous_lease_id: format!("runtime-recovery:{}", row.id),
                             owner_device_id: self.inner.config.device_id.clone(),
                             since_ms: now_ms(),
@@ -3680,11 +3643,9 @@ impl DocHost {
         {
             let host = self.clone();
             self.spawn_worker(async move {
-                let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
-                    tick.tick().await;
                     let next = host.compute_connectivity();
+                    let disabled = next.state == zuse_protocol::ConnectivityState::Disabled;
                     if let Some(tx) = host.inner.connectivity.get() {
                         tx.send_if_modified(|cur| {
                             if *cur == next {
@@ -3695,6 +3656,12 @@ impl DocHost {
                             }
                         });
                     }
+                    let delay = if disabled {
+                        std::time::Duration::from_secs(10)
+                    } else {
+                        std::time::Duration::from_secs(1)
+                    };
+                    tokio::time::sleep(delay).await;
                 }
             });
         }
@@ -3911,7 +3878,7 @@ impl DocHost {
         &self,
         chat_id: &str,
         payload: SessionCommandPayload,
-        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        transfers: Vec<zuse_protocol::session_commands::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
         self.queue_identified_command(chat_id, payload, transfers, new_id())
     }
@@ -3920,7 +3887,7 @@ impl DocHost {
         &self,
         chat_id: &str,
         payload: SessionCommandPayload,
-        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        transfers: Vec<zuse_protocol::session_commands::AttachmentTransfer>,
         id: String,
     ) -> Result<String, EngineError> {
         self.reject_opaque_cloud_command()?;
@@ -3984,6 +3951,9 @@ impl DocHost {
                 ));
             }
         }
+        if let Some(moved) = self.sessions().and_then(|s| s.chat_move(chat_id)) {
+            return Err(EngineError::Other(crate::sessions::moved_away(&moved)));
+        }
         Ok(())
     }
 
@@ -4021,7 +3991,6 @@ impl DocHost {
                 .sessions()
                 .and_then(|sessions| sessions.last_request(chat_id))
             {
-                request.auto_approve = previous.auto_approve;
                 request.worktree = previous.worktree;
             }
             request.attachments = attachments.clone();
@@ -4029,7 +3998,7 @@ impl DocHost {
                 .doc
                 .set_queued_run_context(&id, Some(&request), false)?;
         }
-        handle.doc.push_queued(&QueuedMessage {
+        let row = QueuedMessage {
             id: id.clone(),
             text: text.to_string(),
             attachments,
@@ -4038,7 +4007,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
-        })?;
+        };
+        run_queue(chat_queue::queue(&mut DocQueue::new(&handle), row))?;
         handle.publish_queue();
         self.nudge_remote_host(chat_id);
         Ok(id)
@@ -4053,7 +4023,16 @@ impl DocHost {
         text: &str,
     ) -> Result<bool, EngineError> {
         let handle = self.open(chat_id)?;
-        let changed = handle.doc.set_queued_text(id, text, now_ms())?;
+        let edit = chat_queue::QueuedText {
+            text: text.into(),
+            attachments: None,
+        };
+        let changed = run_queue(chat_queue::update(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
+            edit,
+        ))?;
         if changed {
             handle.publish_queue();
         }
@@ -4068,11 +4047,26 @@ impl DocHost {
         to_index: usize,
     ) -> Result<bool, EngineError> {
         let handle = self.open(chat_id)?;
-        let changed = handle.doc.move_queued(id, to_index)?;
+        let changed = run_queue(chat_queue::move_to(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
+            to_index,
+        ))?;
         if changed {
             handle.publish_queue();
         }
         Ok(changed)
+    }
+
+    fn require_host(&self, chat_id: &str) -> Result<(), EngineError> {
+        if self.is_host(chat_id) {
+            return Ok(());
+        }
+        Err(EngineError::Other(format!(
+            "device {} does not host chat {chat_id}",
+            self.inner.config.device_id
+        )))
     }
 
     /// Cancel one queued message at the chat host. Removal shares the same
@@ -4083,18 +4077,11 @@ impl DocHost {
         chat_id: &str,
         id: &str,
     ) -> Result<bool, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        let removed = handle.doc.remove_queued(id)?;
+        let removed = run_queue(chat_queue::remove(&mut DocQueue::new(&handle), id, None))?;
         if removed {
-            handle.doc.set_queued_run_request(id, None)?;
-            lock(&handle.held_sends).remove(id);
             handle.publish_queue();
         }
         Ok(removed)
@@ -4109,63 +4096,31 @@ impl DocHost {
         id: &str,
         owner_device_id: &str,
         owner_instance_id: &str,
-    ) -> Result<BeginQueueEditOutcome, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+    ) -> Result<chat_queue::BeginEditOutcome, EngineError> {
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        let now = now_ms();
-        let Some(item) = handle
-            .doc
-            .read_queue()?
-            .into_iter()
-            .find(|item| item.id == id)
-        else {
-            return Ok(BeginQueueEditOutcome::Missing);
-        };
-        if let Some(QueueDeliveryGate::Editing {
+        let outcome = run_queue(chat_queue::begin_edit(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
             owner_device_id,
+            owner_instance_id,
+            now_ms(),
+        ))?;
+        if let chat_queue::BeginEditOutcome::Acquired {
+            lease_id,
             expires_at_ms,
             ..
-        }) = &item.delivery_gate
-            && *expires_at_ms > now
+        } = &outcome
         {
-            return Ok(BeginQueueEditOutcome::Locked {
-                owner_device_id: owner_device_id.clone(),
-                expires_at_ms: *expires_at_ms,
-            });
+            handle.publish_queue();
+            // A crash immediately after the client sees Acquired must not reopen
+            // the row as sendable from a pre-lease snapshot.
+            self.save_snapshot(&handle);
+            self.arm_queue_edit_expiry(&handle, id, lease_id, *expires_at_ms);
         }
-
-        let lease_id = new_id();
-        let expires_at_ms = now + QUEUE_EDIT_LEASE_MS;
-        let gate = QueueDeliveryGate::Editing {
-            lease_id: lease_id.clone(),
-            owner_device_id: owner_device_id.to_string(),
-            owner_instance_id: owner_instance_id.to_string(),
-            acquired_at_ms: now,
-            expires_at_ms,
-            base_text_hash: queue_text_hash(&item.text),
-        };
-        let base_text_hash = queue_text_hash(&item.text);
-        if !handle.doc.set_queued_delivery_gate(id, Some(&gate))? {
-            return Ok(BeginQueueEditOutcome::Missing);
-        }
-        handle.publish_queue();
-        // A crash immediately after the client sees Acquired must not reopen
-        // the row as sendable from a pre-lease snapshot.
-        self.save_snapshot(&handle);
-        self.arm_queue_edit_expiry(&handle, id, &lease_id, expires_at_ms);
-        Ok(BeginQueueEditOutcome::Acquired {
-            lease_id,
-            text: item.text,
-            attachments: item.attachments,
-            base_text_hash,
-            expires_at_ms,
-        })
+        Ok(outcome)
     }
 
     /// Extend an edit lease. An already-expired generation is never revived;
@@ -4175,71 +4130,29 @@ impl DocHost {
         chat_id: &str,
         id: &str,
         lease_id: &str,
-    ) -> Result<RenewQueueEditOutcome, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+    ) -> Result<chat_queue::RenewEditOutcome, EngineError> {
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        let now = now_ms();
-        let Some(item) = handle
-            .doc
-            .read_queue()?
-            .into_iter()
-            .find(|item| item.id == id)
-        else {
-            return Ok(RenewQueueEditOutcome::Missing);
-        };
-        let QueueDeliveryGate::Editing {
-            lease_id: current,
-            owner_device_id,
-            owner_instance_id,
-            acquired_at_ms,
-            expires_at_ms,
-            base_text_hash,
-        } = item
-            .delivery_gate
-            .unwrap_or(QueueDeliveryGate::ReviewRequired {
-                previous_lease_id: String::new(),
-                owner_device_id: String::new(),
-                since_ms: now,
-                base_text_hash: String::new(),
-            })
-        else {
-            return Ok(RenewQueueEditOutcome::Lost);
-        };
-        if current != lease_id || expires_at_ms <= now {
-            if current == lease_id && expires_at_ms <= now {
-                let review = QueueDeliveryGate::ReviewRequired {
-                    previous_lease_id: current,
-                    owner_device_id,
-                    since_ms: now,
-                    base_text_hash,
-                };
-                let _ = handle.doc.set_queued_delivery_gate(id, Some(&review));
+        let outcome = run_queue(chat_queue::renew_edit(
+            &mut DocQueue::new(&handle),
+            id,
+            lease_id,
+            now_ms(),
+        ))?;
+        match &outcome {
+            chat_queue::RenewEditOutcome::Renewed { expires_at_ms } => {
+                handle.publish_queue();
+                self.arm_queue_edit_expiry(&handle, id, lease_id, *expires_at_ms);
+            }
+            // An expired lease may just have turned into the review gate.
+            chat_queue::RenewEditOutcome::Lost => {
                 handle.publish_queue();
                 self.save_snapshot(&handle);
             }
-            return Ok(RenewQueueEditOutcome::Lost);
+            chat_queue::RenewEditOutcome::Missing => {}
         }
-        let expires_at_ms = now + QUEUE_EDIT_LEASE_MS;
-        let renewed = QueueDeliveryGate::Editing {
-            lease_id: current,
-            owner_device_id,
-            owner_instance_id,
-            acquired_at_ms,
-            expires_at_ms,
-            base_text_hash,
-        };
-        if !handle.doc.set_queued_delivery_gate(id, Some(&renewed))? {
-            return Ok(RenewQueueEditOutcome::Missing);
-        }
-        handle.publish_queue();
-        self.arm_queue_edit_expiry(&handle, id, lease_id, expires_at_ms);
-        Ok(RenewQueueEditOutcome::Renewed { expires_at_ms })
+        Ok(outcome)
     }
 
     /// Resolve an edit lease. A late finish may still resolve the matching
@@ -4249,106 +4162,25 @@ impl DocHost {
         chat_id: &str,
         id: &str,
         lease_id: &str,
-        action: FinishQueueEditAction,
-        text: Option<&str>,
-        expected_text_hash: Option<&str>,
-    ) -> Result<FinishQueueEditOutcome, EngineError> {
-        self.finish_queued_message_edit_with_attachments(
-            chat_id,
-            id,
-            lease_id,
-            action,
-            text,
-            expected_text_hash,
-            None,
-        )
-        .await
-    }
-
-    pub async fn finish_queued_message_edit_with_attachments(
-        &self,
-        chat_id: &str,
-        id: &str,
-        lease_id: &str,
-        action: FinishQueueEditAction,
-        text: Option<&str>,
-        expected_text_hash: Option<&str>,
-        attachments: Option<&[String]>,
-    ) -> Result<FinishQueueEditOutcome, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
-        if action == FinishQueueEditAction::Commit
-            && (text.is_none() || expected_text_hash.is_none())
-        {
-            return Err(EngineError::Other(
-                "commit requires text and expectedTextHash".into(),
-            ));
-        }
+        finish: chat_queue::Finish<chat_queue::QueuedText>,
+    ) -> Result<chat_queue::FinishEditOutcome, EngineError> {
+        use chat_queue::FinishEditOutcome::*;
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let outcome = {
             let _drain = handle.drain_lock.lock().await;
-            let Some(item) = handle
-                .doc
-                .read_queue()?
-                .into_iter()
-                .find(|item| item.id == id)
-            else {
-                return Ok(FinishQueueEditOutcome::Missing);
-            };
-            let (current_lease, base_text_hash) = match &item.delivery_gate {
-                Some(QueueDeliveryGate::Editing {
-                    lease_id,
-                    base_text_hash,
-                    ..
-                }) => (lease_id, base_text_hash),
-                Some(QueueDeliveryGate::ReviewRequired {
-                    previous_lease_id,
-                    base_text_hash,
-                    ..
-                }) => (previous_lease_id, base_text_hash),
-                None => return Ok(FinishQueueEditOutcome::Lost),
-            };
-            if current_lease != lease_id {
-                return Ok(FinishQueueEditOutcome::Lost);
-            }
-            if action == FinishQueueEditAction::Commit
-                && (expected_text_hash != Some(base_text_hash.as_str())
-                    || queue_text_hash(&item.text) != *base_text_hash)
-            {
-                return Ok(FinishQueueEditOutcome::Conflict {
-                    current_text: item.text,
-                });
-            }
-
-            let replacement = match action {
-                FinishQueueEditAction::Commit => Some(text.unwrap_or_default()),
-                FinishQueueEditAction::Cancel | FinishQueueEditAction::ReleaseUnchanged => None,
-                FinishQueueEditAction::Discard => Some(""),
-            };
-            if !handle.doc.finish_queued_edit_with_attachments(
+            let outcome = run_queue(chat_queue::finish_edit(
+                &mut DocQueue::new(&handle),
                 id,
-                replacement,
-                if action == FinishQueueEditAction::Commit {
-                    attachments
-                } else {
-                    None
-                },
-                now_ms(),
-            )? {
-                return Ok(FinishQueueEditOutcome::Missing);
+                lease_id,
+                finish,
+            ))?;
+            if !matches!(outcome, Committed | Cancelled | Discarded | Released) {
+                return Ok(outcome);
             }
             handle.publish_queue();
             self.save_snapshot(&handle);
-            match action {
-                FinishQueueEditAction::Commit => FinishQueueEditOutcome::Committed,
-                FinishQueueEditAction::Cancel => FinishQueueEditOutcome::Cancelled,
-                FinishQueueEditAction::Discard => FinishQueueEditOutcome::Discarded,
-                FinishQueueEditAction::ReleaseUnchanged => FinishQueueEditOutcome::Released,
-            }
+            outcome
         };
         // Turn-end may already have happened while the edit was open.
         self.drain_queue(&handle).await;
@@ -4390,9 +4222,8 @@ impl DocHost {
         });
     }
 
-    /// Expire exactly the lease generation that scheduled this wake. A stale
-    /// timer from before a renewal observes a different deadline and no-ops;
-    /// timers for other rows are completely independent.
+    /// Expire exactly the lease generation that scheduled this wake; timers
+    /// for other rows are completely independent.
     async fn expire_queued_message_edit(
         &self,
         handle: &Arc<ChatDocHandle>,
@@ -4400,50 +4231,24 @@ impl DocHost {
         lease_id: &str,
         scheduled_expires_at_ms: i64,
     ) {
-        let changed = {
+        {
             let _drain = handle.drain_lock.lock().await;
-            let Ok(queue) = handle.doc.read_queue() else {
-                return;
-            };
-            let Some(item) = queue.into_iter().find(|item| item.id == id) else {
-                return;
-            };
-            let Some(QueueDeliveryGate::Editing {
-                lease_id: current_lease_id,
-                owner_device_id,
-                expires_at_ms,
-                base_text_hash,
-                ..
-            }) = item.delivery_gate
-            else {
-                return;
-            };
-            if current_lease_id != lease_id
-                || expires_at_ms != scheduled_expires_at_ms
-                || expires_at_ms > now_ms()
-            {
+            let expired = chat_queue::ready(chat_queue::expire_edit(
+                &mut DocQueue::new(handle),
+                id,
+                lease_id,
+                scheduled_expires_at_ms,
+                now_ms(),
+            ));
+            if !matches!(expired, Ok(true)) {
                 return;
             }
-            let review = QueueDeliveryGate::ReviewRequired {
-                previous_lease_id: current_lease_id,
-                owner_device_id,
-                since_ms: now_ms(),
-                base_text_hash,
-            };
-            let Ok(changed) = handle.doc.set_queued_delivery_gate(id, Some(&review)) else {
-                return;
-            };
-            if changed {
-                handle.publish_queue();
-                self.save_snapshot(handle);
-            }
-            changed
-        };
-        if changed {
-            // If this was the head, the drain now observes ReviewRequired. If
-            // it was not, publishing still updates every client's row state.
-            self.drain_queue(handle).await;
+            handle.publish_queue();
+            self.save_snapshot(handle);
         }
+        // If this was the head, the drain now observes ReviewRequired. If it
+        // was not, publishing still updates every client's row state.
+        self.drain_queue(handle).await;
     }
 
     /// "Send this one now": take it out of the queue and put it in front of the
@@ -4452,28 +4257,20 @@ impl DocHost {
     /// only when the selected provider cannot steer the row. `false` when
     /// another device already took it.
     pub async fn send_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         // Sending one now sends ONE: the lock keeps the flush out of the idle
         // window the interrupt opens, and out of the take itself.
         let _drain = handle.drain_lock.lock().await;
-        let Some(candidate) = handle
-            .doc
-            .read_queue()?
-            .into_iter()
-            .find(|item| item.id == id)
-        else {
+        if run_queue(chat_queue::claimable(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
+            false,
+        ))?
+        .is_none()
+        {
             return Ok(false);
-        };
-        if candidate.delivery_gate.is_some() {
-            return Err(EngineError::Other(
-                "queued message is blocked for editing or review".into(),
-            ));
         }
         let Some(item) = handle.doc.take_queued(id)? else {
             return Ok(false);
@@ -4501,31 +4298,18 @@ impl DocHost {
     /// it starts normally as the next turn. Turn-boundary providers retain it
     /// in their mailbox until ready. Attachment-bearing rows stay untouched.
     pub async fn steer_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
-        if !self.is_host(chat_id) {
-            return Err(EngineError::Other(format!(
-                "device {} does not host chat {chat_id}",
-                self.inner.config.device_id
-            )));
-        }
+        self.require_host(chat_id)?;
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        let Some(candidate) = handle
-            .doc
-            .read_queue()?
-            .into_iter()
-            .find(|item| item.id == id)
-        else {
+        if run_queue(chat_queue::claimable(
+            &mut DocQueue::new(&handle),
+            id,
+            None,
+            true,
+        ))?
+        .is_none()
+        {
             return Ok(false);
-        };
-        if !candidate.attachments.is_empty() {
-            return Err(EngineError::Other(
-                "messages with attachments cannot be steered mid-turn".into(),
-            ));
-        }
-        if candidate.delivery_gate.is_some() {
-            return Err(EngineError::Other(
-                "queued message is blocked for editing or review".into(),
-            ));
         }
         if self
             .sessions()
@@ -4567,6 +4351,7 @@ impl DocHost {
     ///
     /// - Idle: send the head as the next turn (and loop — the agent is free).
     /// - Turn in flight: hold. The turn-end watcher comes back for it.
+    /// - Failed turn: persist a pause; only an explicit prompt or queue send resumes it.
     ///
     /// One at a time by design: each send changes the status this reads.
     pub async fn drain_queue(&self, handle: &Arc<ChatDocHandle>) {
@@ -4602,39 +4387,45 @@ impl DocHost {
             if sessions.execution_admission().is_closed() {
                 return;
             }
-            let Ok(Some(head)) = handle.doc.read_queue().map(|q| q.into_iter().next()) else {
+            // Failure is not a successful turn boundary. Do not let the next
+            // row silently overtake a prompt that never received an answer.
+            // Check under the take lock on EVERY drain (not just the status
+            // watcher), including the next iteration after a fast failed run.
+            // Explicit send-now/steer and fresh prompt paths bypass this drain
+            // and start a new turn before thawing the queue, so Errored does
+            // not permanently prevent deliberate recovery.
+            if sessions
+                .session_status(&handle.chat_id)
+                .is_some_and(|session| session.status == zuse_protocol::SessionStatus::Errored)
+                && handle.doc.read_queue().is_ok_and(|rows| !rows.is_empty())
+            {
+                handle.set_queue_paused(true);
+                handle.publish_queue();
+                self.save_snapshot(handle);
                 return;
-            };
-            match &head.delivery_gate {
-                Some(QueueDeliveryGate::Editing {
+            }
+            let head = chat_queue::ready(chat_queue::head(&mut DocQueue::new(handle), now_ms()));
+            let head = match head {
+                Ok(chat_queue::Head::Ready(row)) => row.stored,
+                Ok(chat_queue::Head::Editing {
+                    id,
                     lease_id,
-                    owner_device_id,
                     expires_at_ms,
-                    base_text_hash,
-                    ..
-                }) if *expires_at_ms <= now_ms() => {
-                    let review = QueueDeliveryGate::ReviewRequired {
-                        previous_lease_id: lease_id.clone(),
-                        owner_device_id: owner_device_id.clone(),
-                        since_ms: now_ms(),
-                        base_text_hash: base_text_hash.clone(),
-                    };
-                    let _ = handle.doc.set_queued_delivery_gate(&head.id, Some(&review));
+                }) => {
+                    self.arm_queue_edit_expiry(handle, &id, &lease_id, expires_at_ms);
+                    return;
+                }
+                Ok(chat_queue::Head::ReviewRequired { expired_now: true }) => {
                     handle.publish_queue();
                     self.save_snapshot(handle);
                     return;
                 }
-                Some(QueueDeliveryGate::Editing {
-                    lease_id,
-                    expires_at_ms,
-                    ..
-                }) => {
-                    self.arm_queue_edit_expiry(handle, &head.id, lease_id, *expires_at_ms);
-                    return;
-                }
-                Some(QueueDeliveryGate::ReviewRequired { .. }) => return,
-                None => {}
-            }
+                Ok(
+                    chat_queue::Head::ReviewRequired { expired_now: false }
+                    | chat_queue::Head::Empty,
+                )
+                | Err(_) => return,
+            };
             // In flight, not just Working: an agent parked on a question owns
             // the turn too, and the composer queues on the same reading. Taking
             // `AwaitingInput` for idle would send the follow-up as a fresh turn
@@ -4766,6 +4557,79 @@ impl DocHost {
         sessions.terminate(chat_id).await
     }
 
+    /// Run `f` while no queued message of `chat_id` can start: a drain
+    /// already sending one finishes first. A handoff stops and captures the
+    /// chat inside it.
+    pub(crate) async fn with_queue_held<T, F, Fut>(
+        &self,
+        chat_id: &str,
+        f: F,
+    ) -> Result<T, EngineError>
+    where
+        F: FnOnce(Arc<ChatDocHandle>) -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        let handle = self.open_local(chat_id)?;
+        let _drain = handle.drain_lock.lock().await;
+        Ok(f(handle.clone()).await)
+    }
+
+    /// The Stop button's teardown for a handoff, inside
+    /// [`Self::with_queue_held`]: the queue pauses and the runtime ends with
+    /// everything it started. Unlike Stop, messages held for the turn's end
+    /// stay queued, so they move with the chat.
+    pub(crate) async fn stop_turn_for_handoff(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+    ) -> Result<bool, EngineError> {
+        let Some(sessions) = self.sessions() else {
+            return Err(EngineError::Other("sessions engine not wired".into()));
+        };
+        handle.set_queue_paused(true);
+        sessions.interrupt(&handle.chat_id).await
+    }
+
+    /// Put moved queue rows on a chat that has just arrived, after any it
+    /// already has (a retried move adds nothing twice). The queue stays
+    /// paused; [`Self::release_moved_queue`] starts it.
+    pub(crate) fn queue_moved_rows(
+        &self,
+        chat_id: &str,
+        rows: &[QueuedMessage],
+    ) -> Result<(), EngineError> {
+        let handle = self.open_local(chat_id)?;
+        handle.set_queue_paused(true);
+        let existing: std::collections::HashSet<String> = handle
+            .doc
+            .read_queue()?
+            .into_iter()
+            .map(|row| row.id)
+            .chain(handle.doc.read_entries()?.into_iter().map(|entry| entry.id))
+            .collect();
+        for row in rows {
+            if !existing.contains(&row.id) {
+                handle.doc.push_queued(row)?;
+            }
+        }
+        handle.publish_queue();
+        self.flush_chat_checked(&handle)
+    }
+
+    /// Let a moved chat's queue run (or keep it paused) and drain it.
+    pub(crate) fn release_moved_queue(
+        &self,
+        chat_id: &str,
+        paused: bool,
+    ) -> Result<(), EngineError> {
+        let handle = self.open_local(chat_id)?;
+        handle.set_queue_paused(paused);
+        if !paused {
+            let host = self.clone();
+            tokio::spawn(async move { host.drain_queue(&handle).await });
+        }
+        Ok(())
+    }
+
     /// Stop the active turn without treating the resulting Idle transition as
     /// permission to release the next queued message. The same lock used by
     /// drains closes the race between clicking Cancel and the status watcher.
@@ -4887,7 +4751,6 @@ impl DocHost {
             self.continuation_request_from_chat_row(chat_id, &prompt)
                 .map(|mut current| {
                     if let Some(previous) = &previous {
-                        current.auto_approve = previous.auto_approve;
                         current.worktree = previous.worktree.clone();
                     }
                     current
@@ -4952,7 +4815,7 @@ impl DocHost {
         &self,
         chat_id: &str,
         entry: SessionCommandEntry,
-        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        transfers: Vec<zuse_protocol::session_commands::AttachmentTransfer>,
     ) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return; // bare sync callers (unit tests) skip rather than panic
@@ -5016,7 +4879,7 @@ impl DocHost {
     async fn deliver_attachments(
         &self,
         chat: &str,
-        transfers: &[crate::uploads::AttachmentTransfer],
+        transfers: &[zuse_protocol::session_commands::AttachmentTransfer],
     ) -> bool {
         let mut wake = zuse_sync::wake::subscribe();
         let mut online = zuse_sync::wake::subscribe_online();
@@ -5228,8 +5091,7 @@ impl DocHost {
                 self.resolve_command(
                     &handle,
                     &old.id,
-                    SessionCommandStatus::Rejected,
-                    Some("interrupted before completion — superseded by retry"),
+                    &Outcome::rejected("interrupted before completion — superseded by retry"),
                 );
             }
             let now = now_ms();
@@ -5263,7 +5125,7 @@ impl DocHost {
     }
 
     /// A canonical queued entry proves admission even if its HTTP/local receipt was lost.
-    pub fn mailbox_command_admitted(
+    pub(crate) fn mailbox_command_admitted(
         &self,
         chat_id: &str,
         command_id: &str,
@@ -5278,7 +5140,7 @@ impl DocHost {
         let entry = commands.iter().find(|entry| {
             entry.id == command_id
                 && entry.issued_by == issuer
-                && entry.resolution.as_deref() != Some("mailbox admission could not be persisted")
+                && entry.resolution.as_deref() != Outcome::AdmissionNotPersisted.resolution()
         });
         match entry {
             Some(entry) => self.cloud_entry_authorized(chat_id, entry),
@@ -5288,7 +5150,7 @@ impl DocHost {
 
     /// Private authority metadata is retained outside the replicated document.
     /// A late Stop is bound to one Run and must never retarget a later message.
-    pub fn bind_cloud_interrupt(
+    pub(crate) fn bind_cloud_interrupt(
         &self,
         chat: &str,
         command: &str,
@@ -5314,7 +5176,7 @@ impl DocHost {
     }
     /// Missing terminal delivery receipts are quarantined, never mistaken for
     /// completion merely because their command entered the durable queue.
-    pub fn quarantine_mailbox_command(
+    pub(crate) fn quarantine_mailbox_command(
         &self,
         chat_id: &str,
         command_id: &str,
@@ -5345,7 +5207,11 @@ impl DocHost {
         let result = (|| {
             self.inner.store.mark_processed(command_id)?;
             if commands.iter().any(|entry| entry.id == command_id) {
-                handle.doc.set_command_status(command_id,SessionCommandStatus::Rejected,Some("Outcome unknown after computer interruption. This command will not run again automatically."))?;
+                handle.doc.set_command_status(
+                    command_id,
+                    Outcome::Unknown.status(),
+                    Outcome::Unknown.resolution(),
+                )?;
                 self.persist_fork(&handle)?;
             }
             Ok::<(), EngineError>(())
@@ -5355,7 +5221,7 @@ impl DocHost {
     }
 
     /// Upgrade adapter for launches accepted before canonical mailbox queue receipts existed.
-    pub fn legacy_launch_admitted(
+    pub(crate) fn legacy_launch_admitted(
         &self,
         chat: &str,
         command: &str,
@@ -5384,18 +5250,9 @@ impl DocHost {
     /// Admit an encrypted-mailbox command to the existing durable command queue.
     /// `issued_by` binds the authenticated fingerprint. A retry retains the
     /// original queued request/configuration and never directly dispatches tools.
-    pub async fn admit_mailbox_command(
-        &self,
-        chat_id: &str,
-        entry: SessionCommandEntry,
-    ) -> Result<(), EngineError> {
-        self.admit_mailbox_command_with_source(chat_id, entry, None)
-            .await
-    }
-
     /// Attribution enters with the authenticated, encrypted mailbox payload and
     /// is persisted together with its command before the queue can dispatch.
-    pub async fn admit_mailbox_command_with_source(
+    pub(crate) async fn admit_mailbox_command(
         &self,
         chat_id: &str,
         entry: SessionCommandEntry,
@@ -5469,11 +5326,17 @@ impl DocHost {
         source: Option<&zuse_protocol::slack::MessageSource>,
         sessions: SessionsEngine,
     ) -> Result<(), EngineError> {
-        // Mailboxes relay Slack requests; only the local engine labels Zapper turns.
-        let source = source.filter(|source| source.is_slack());
+        // The mailbox verifies workspace actors and supplies their display profile.
+        let source = source.filter(|source| {
+            matches!(
+                source,
+                zuse_protocol::slack::MessageSource::Slack { .. }
+                    | zuse_protocol::slack::MessageSource::Member { .. }
+            )
+        });
         let handle = self.open_local(chat_id)?;
         let exclusive = handle.mailbox_admission.lock().await;
-        let filesystem = sessions.filesystem_admission().await;
+        let filesystem = sessions.chat_admission(chat_id).await;
         self.require_unarchived(chat_id)?;
         let commands = handle.doc.read_commands()?;
         let canonical = self.inner.canonical_cloud_commands.load(Ordering::Acquire);
@@ -5505,8 +5368,8 @@ impl DocHost {
                     return Err(EngineError::Other("mailbox_command_receipt_missing".into()));
                 }
                 let mut unknown = entry;
-                unknown.status = SessionCommandStatus::Rejected;
-                unknown.resolution=Some("Outcome unknown after computer interruption. This command will not run again automatically.".into());
+                unknown.status = Outcome::Unknown.status();
+                unknown.resolution = Outcome::Unknown.resolution().map(str::to_owned);
                 handle.doc.queue_command(&unknown)?;
                 self.persist_fork(&handle)?;
                 return Ok(());
@@ -5556,8 +5419,8 @@ impl DocHost {
             if let Err(error) = self.persist_fork(&handle) {
                 let _ = handle.doc.set_command_status(
                     &entry.id,
-                    SessionCommandStatus::Cancelled,
-                    Some("mailbox admission could not be persisted"),
+                    Outcome::AdmissionNotPersisted.status(),
+                    Outcome::AdmissionNotPersisted.resolution(),
                 );
                 return Err(error);
             }
@@ -5674,7 +5537,7 @@ impl DocHost {
     async fn push_attachments(
         &self,
         target: &str,
-        transfers: &[crate::uploads::AttachmentTransfer],
+        transfers: &[zuse_protocol::session_commands::AttachmentTransfer],
     ) -> Result<(), TransferError> {
         use TransferError::{Permanent, Transient};
         let Some(links) = self.inner.links.get() else {
@@ -5802,6 +5665,24 @@ impl DocHost {
             .save_tool_blobs(chat_id, &blobs)
             .map_err(|e| EngineError::Other(e.to_string()))?;
         Ok((output_ref, diff_ref))
+    }
+
+    /// Save full tool results that moved with a chat from another computer,
+    /// under references of `chat_id`.
+    pub(crate) fn save_moved_tool_blobs(
+        &self,
+        chat_id: &str,
+        blobs: &[(String, String)],
+    ) -> Result<(), EngineError> {
+        if blobs.iter().any(|(reference, _)| {
+            !valid_tool_blob_ref(reference) || !reference.starts_with(&format!("{chat_id}/"))
+        }) {
+            return Err(EngineError::Other("Invalid chat tool reference".into()));
+        }
+        self.inner
+            .store
+            .save_tool_blobs(chat_id, blobs)
+            .map_err(|e| EngineError::Other(e.to_string()))
     }
 
     pub async fn fetch_tool_blob_page(
@@ -6010,15 +5891,12 @@ impl DocHost {
         message_id: &str,
         text: &str,
         issued_at: i64,
-    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+    ) -> Result<Outcome, EngineError> {
         use crate::chat_commands::{AgentServers, NAMES, config_source, mcp_spec};
         if !NAMES.contains(&name) {
-            return Ok((
-                SessionCommandStatus::Rejected,
-                Some(format!(
-                    "/{name} isn't a command Zuse answers on this computer"
-                )),
-            ));
+            return Ok(Outcome::rejected(format!(
+                "/{name} isn't a command Zuse answers on this computer"
+            )));
         }
         let chat_id = &handle.chat_id;
         // Written mid-turn, the card would become the chat's latest entry and
@@ -6029,10 +5907,9 @@ impl DocHost {
                 zuse_protocol::SessionStatus::Working | zuse_protocol::SessionStatus::AwaitingInput
             )
         }) {
-            return Ok((
-                SessionCommandStatus::Rejected,
-                Some(format!("Run /{name} once the agent finishes this turn")),
-            ));
+            return Ok(Outcome::rejected(format!(
+                "Run /{name} once the agent finishes this turn"
+            )));
         }
         let harness = self.harness_for(chat_id);
         let servers = match sessions.harness_mcp_servers(chat_id) {
@@ -6056,15 +5933,12 @@ impl DocHost {
         // Never store a card readers can't render.
         if let Err(error) = zuse_ui_block::parse(&spec) {
             tracing::warn!(chat = %chat_id, %error, "the /mcp card failed validation");
-            return Ok((
-                SessionCommandStatus::Rejected,
-                Some("Couldn't build the /mcp card".into()),
-            ));
+            return Ok(Outcome::rejected("Couldn't build the /mcp card"));
         }
         let at = issued_at.min(now_ms());
         handle.write_user_message(message_id, text, at)?;
         handle.write_card_reply(&format!("{message_id}:card"), &spec, at.saturating_add(1))?;
-        Ok((SessionCommandStatus::Applied, None))
+        Ok(Outcome::Applied)
     }
 
     /// The harness a request dispatches on: the request's own pick when it
@@ -6080,7 +5954,7 @@ impl DocHost {
 
     /// Drain pending commands (host-only): evaluate → mark processed BEFORE execute →
     /// execute → write the outcome as the sole outcome writer.
-    pub async fn drain_commands(&self, handle: &Arc<ChatDocHandle>) {
+    pub(crate) async fn drain_commands(&self, handle: &Arc<ChatDocHandle>) {
         self.drain_command_kind(handle, false).await;
     }
 
@@ -6187,8 +6061,7 @@ impl DocHost {
                 self.resolve_command(
                     handle,
                     &entry.id,
-                    SessionCommandStatus::Rejected,
-                    Some("cloud_server_command_admission_required"),
+                    &Outcome::rejected("cloud_server_command_admission_required"),
                 );
                 skipped.insert(entry.id.clone());
                 continue;
@@ -6229,8 +6102,7 @@ impl DocHost {
                     self.resolve_command(
                         handle,
                         &entry.id,
-                        SessionCommandStatus::Rejected,
-                        Some("attachments never arrived"),
+                        &Outcome::rejected("attachments never arrived"),
                     );
                     continue;
                 }
@@ -6258,10 +6130,10 @@ impl DocHost {
                     skipped.insert(entry.id.clone());
                 }
                 CommandDisposition::Expired => {
-                    self.resolve_command(handle, &entry.id, SessionCommandStatus::Expired, None);
+                    self.resolve_command(handle, &entry.id, &Outcome::Expired);
                 }
                 CommandDisposition::Superseded => {
-                    self.resolve_command(handle, &entry.id, SessionCommandStatus::Superseded, None);
+                    self.resolve_command(handle, &entry.id, &Outcome::Superseded);
                 }
                 CommandDisposition::Execute => {
                     if matches!(
@@ -6270,11 +6142,12 @@ impl DocHost {
                     ) {
                         self.await_earlier_controls(handle, &entry.id).await;
                     }
-                    let (status, resolution) = match self.execute(&sessions, handle, &entry).await {
+                    // `execute` already reported the turn fact.
+                    let outcome = match self.execute(&sessions, handle, &entry).await {
                         Ok(outcome) => outcome,
-                        Err(err) => (SessionCommandStatus::Rejected, Some(err.to_string())),
+                        Err(err) => Outcome::rejected(err.to_string()),
                     };
-                    self.resolve_command(handle, &entry.id, status, resolution.as_deref());
+                    self.write_outcome(handle, &entry.id, &outcome);
                 }
             }
             lock(&self.inner.executing).remove(&entry.id);
@@ -6456,77 +6329,60 @@ impl DocHost {
         }
         tracing::warn!(chat = %handle.chat_id, command,
             "command consumed but never resolved (crash mid-execute?); rejecting");
-        self.resolve_command(
-            handle,
-            command,
-            SessionCommandStatus::Rejected,
-            Some(if self.inner.managed_recovery.load(Ordering::Acquire) {
-                "Outcome unknown after computer interruption. This command will not run again automatically."
-            } else {
-                "interrupted before completion — retry to send again"
-            }),
-        );
+        let outcome = if self.inner.managed_recovery.load(Ordering::Acquire) {
+            Outcome::Unknown
+        } else {
+            Outcome::rejected("interrupted before completion — retry to send again")
+        };
+        self.resolve_command(handle, command, &outcome);
         drop(executing);
         Ok(true)
     }
 
-    /// Host-only outcome write (ledger rule 2).
-    fn resolve_command(
-        &self,
-        handle: &ChatDocHandle,
-        command_id: &str,
-        status: SessionCommandStatus,
-        resolution: Option<&str>,
-    ) {
-        if let Err(err) = handle
-            .doc
-            .set_command_status(command_id, status, resolution)
-        {
-            tracing::warn!(
-                chat = %handle.chat_id,
-                command = %command_id,
-                error = %err,
-                "command outcome write failed"
-            );
+    /// Host-only outcome write (ledger rule 2), and its turn fact.
+    fn resolve_command(&self, handle: &ChatDocHandle, command_id: &str, outcome: &Outcome) {
+        if !self.write_outcome(handle, command_id, outcome) {
             return;
         }
-        let state = match status {
-            SessionCommandStatus::Expired
-            | SessionCommandStatus::Cancelled
-            | SessionCommandStatus::Superseded => Some(crate::execution_progress::State::Cancelled),
-            SessionCommandStatus::Rejected => Some(
-                if resolution.is_some_and(|value| value.starts_with("Outcome unknown")) {
-                    crate::execution_progress::State::OutcomeUnknown
-                } else {
-                    crate::execution_progress::State::Failed
-                },
-            ),
-            _ => None,
+        let Some(sessions) = self.sessions().filter(|s| s.observes_execution()) else {
+            return;
         };
-        if let Some(state) = state
-            && let Some(sessions) = self.sessions()
-            && sessions.observes_execution()
-        {
-            let message = handle
-                .doc
-                .read_commands()
-                .ok()
-                .and_then(|rows| rows.into_iter().find(|row| row.id == command_id))
-                .and_then(|entry| match entry.payload {
-                    SessionCommandPayload::Run { message_id, .. } => Some(message_id),
-                    SessionCommandPayload::Steer { message_id, .. } => message_id,
-                    _ => None,
-                });
-            let reason = (state != crate::execution_progress::State::Cancelled).then(|| {
-                crate::execution_progress::FailureReason::classify(resolution.unwrap_or_default())
-            });
+        let entry = handle
+            .doc
+            .read_commands()
+            .ok()
+            .and_then(|rows| rows.into_iter().find(|row| row.id == command_id));
+        let (model, message) = match entry.map(|entry| entry.payload) {
+            Some(SessionCommandPayload::Run { message_id, .. }) => (true, Some(message_id)),
+            Some(SessionCommandPayload::Steer { message_id, .. }) => (true, message_id),
+            _ => (false, None),
+        };
+        if let Some(state) = outcome.fact(model) {
             let _ = sessions.observe_command_execution(
                 &handle.chat_id,
                 command_id,
                 message.as_deref().unwrap_or(""),
                 state,
-                reason,
             );
+        }
+    }
+
+    /// Record the outcome in the document only. False when the write failed.
+    fn write_outcome(&self, handle: &ChatDocHandle, command_id: &str, outcome: &Outcome) -> bool {
+        match handle
+            .doc
+            .set_command_status(command_id, outcome.status(), outcome.resolution())
+        {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(
+                    chat = %handle.chat_id,
+                    command = %command_id,
+                    error = %err,
+                    "command outcome write failed"
+                );
+                false
+            }
         }
     }
 
@@ -6556,7 +6412,7 @@ impl DocHost {
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
         entry: &SessionCommandEntry,
-    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+    ) -> Result<Outcome, EngineError> {
         let result = self.execute_inner(sessions, handle, entry).await;
         let message = match &entry.payload {
             SessionCommandPayload::Run { message_id, .. } => message_id.as_str(),
@@ -6569,43 +6425,20 @@ impl DocHost {
             entry.payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
         );
-        let mut reason = None;
         let state = match &result {
-            Err(error) => {
-                reason = Some(crate::execution_progress::FailureReason::classify(
-                    &error.to_string(),
-                ));
-                Some(crate::execution_progress::State::OutcomeUnknown)
-            }
-            Ok((SessionCommandStatus::Rejected, why)) => {
-                reason = Some(crate::execution_progress::FailureReason::classify(
-                    why.as_deref().unwrap_or_default(),
-                ));
-                Some(crate::execution_progress::State::Failed)
-            }
-            Ok((SessionCommandStatus::Applied, Some(reason)))
-                if model
-                    && matches!(
-                        reason.as_str(),
-                        "cancelled by the Stop sent after it"
-                            | "cancelled by the authority-bound Stop"
-                    ) =>
-            {
-                Some(crate::execution_progress::State::Cancelled)
-            }
-            Ok((SessionCommandStatus::Applied, _)) if !model => {
-                Some(crate::execution_progress::State::Completed)
-            }
-            _ => None,
+            // Refused before anything reached the agent: the turn failed.
+            Err(EngineError::ExecutionRefused(why)) => Some(
+                crate::execution_progress::State::Failed(FailureClass::classify(why)),
+            ),
+            // A failed execution may have crossed into the agent: never infer
+            // that nothing happened.
+            Err(error) => Some(crate::execution_progress::State::OutcomeUnknown(
+                FailureClass::classify(&error.to_string()),
+            )),
+            Ok(outcome) => outcome.fact(model),
         };
         if let Some(state) = state {
-            sessions.observe_command_execution(
-                &handle.chat_id,
-                &entry.id,
-                message,
-                state,
-                reason,
-            )?;
+            sessions.observe_command_execution(&handle.chat_id, &entry.id, message, state)?;
         }
         result
     }
@@ -6615,7 +6448,7 @@ impl DocHost {
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
         entry: &SessionCommandEntry,
-    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+    ) -> Result<Outcome, EngineError> {
         let chat_id = &handle.chat_id;
         if let Some(message_id) = self.cancelled_by_stop(handle, entry) {
             // Still the user's message: it stays in the transcript, unrun.
@@ -6630,10 +6463,7 @@ impl DocHost {
                 tracing::warn!(chat = %chat_id, error = %err, "cancelled message write failed");
             }
             tracing::info!(chat = %chat_id, "prompt sent before a Stop that has acted: cancelled");
-            return Ok((
-                SessionCommandStatus::Applied,
-                Some("cancelled by the Stop sent after it".into()),
-            ));
+            return Ok(Outcome::CancelledByStop);
         }
         match &entry.payload {
             SessionCommandPayload::Run {
@@ -6646,10 +6476,7 @@ impl DocHost {
                         .store
                         .cloud_run_stopped(chat_id, &entry.id, message_id)?
                 {
-                    return Ok((
-                        SessionCommandStatus::Applied,
-                        Some("cancelled by the authority-bound Stop".into()),
-                    ));
+                    return Ok(Outcome::CancelledByBoundStop);
                 }
 
                 if self
@@ -6706,10 +6533,7 @@ impl DocHost {
                                             },
                                         );
                                     }
-                                    return Ok((
-                                        SessionCommandStatus::Rejected,
-                                        Some(error.to_string()),
-                                    ));
+                                    return Ok(Outcome::rejected(error.to_string()));
                                 }
                             };
                         request.cwd = cwd;
@@ -6811,10 +6635,7 @@ impl DocHost {
                         false,
                         Some(&request),
                     )?;
-                    return Ok((
-                        SessionCommandStatus::Applied,
-                        Some("held until the turn ends".into()),
-                    ));
+                    return Ok(Outcome::HeldUntilTurnEnd);
                 }
                 // Timestamp canonicalization: the user message lands in
                 // history at the moment the user SENT it (the entry's
@@ -6841,7 +6662,7 @@ impl DocHost {
                 // thaws a queue frozen by Cancel. Clear only after dispatch
                 // succeeds so a failed send cannot silently unfreeze it.
                 handle.set_queue_paused(false);
-                Ok((SessionCommandStatus::Applied, None))
+                Ok(Outcome::Applied)
             }
             SessionCommandPayload::Steer { prompt, message_id } => {
                 self.deliver_prompt(
@@ -6867,7 +6688,7 @@ impl DocHost {
                     if let Some((_command, message)) = target {
                         sessions.stop_admitted_message(chat_id, &message).await?;
                     }
-                    return Ok((SessionCommandStatus::Applied, None));
+                    return Ok(Outcome::Applied);
                 }
 
                 self.await_earlier_prompts(sessions, handle, &entry.id)
@@ -6894,7 +6715,7 @@ impl DocHost {
                     sessions.cancel_sent_messages(&handle.chat_id, earlier);
                 }
                 self.interrupt_and_pause_queue(sessions, handle).await?;
-                Ok((SessionCommandStatus::Applied, None))
+                Ok(Outcome::Applied)
             }
             SessionCommandPayload::ChatCommand {
                 name,
@@ -6915,12 +6736,9 @@ impl DocHost {
             }
             SessionCommandPayload::StopBackgroundTask { task_id } => {
                 if sessions.stop_background_task(chat_id, task_id) {
-                    Ok((SessionCommandStatus::Applied, None))
+                    Ok(Outcome::Applied)
                 } else {
-                    Ok((
-                        SessionCommandStatus::Rejected,
-                        Some("no running background task to stop".into()),
-                    ))
+                    Ok(Outcome::rejected("no running background task to stop"))
                 }
             }
             SessionCommandPayload::RespondInput {
@@ -6928,15 +6746,11 @@ impl DocHost {
                 answers,
             } => {
                 if sessions.respond_input(chat_id, request_id, answers.clone())? {
-                    return Ok((SessionCommandStatus::Applied, None));
+                    return Ok(Outcome::Applied);
                 }
                 if self.inner.canonical_cloud_commands.load(Ordering::Acquire) {
-                    return Ok((
-                        SessionCommandStatus::Rejected,
-                        Some(
-                            "This input request is no longer active; send a new task message."
-                                .into(),
-                        ),
+                    return Ok(Outcome::rejected(
+                        "This input request is no longer active; send a new task message.",
                     ));
                 }
                 // No live resolver. Only a request id the doc shows as an
@@ -6963,10 +6777,7 @@ impl DocHost {
                         })
                 });
                 let Some(questions) = questions else {
-                    return Ok((
-                        SessionCommandStatus::Rejected,
-                        Some("no pending input request".into()),
-                    ));
+                    return Ok(Outcome::rejected("no pending input request"));
                 };
                 // The run died under the question (engine restart, crash).
                 // The question is still open in the doc and the command is
@@ -6979,9 +6790,8 @@ impl DocHost {
                     .last_request(chat_id)
                     .or_else(|| self.continuation_request_from_chat_row(chat_id, ""));
                 let Some(mut request) = request else {
-                    return Ok((
-                        SessionCommandStatus::Rejected,
-                        Some("no pending input request and no prior run config".into()),
+                    return Ok(Outcome::rejected(
+                        "no pending input request and no prior run config",
                     ));
                 };
                 request.prompt = respond_input_prompt(&questions, answers);
@@ -6994,10 +6804,7 @@ impl DocHost {
                 let harness = self.harness_for_request(chat_id, &request);
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, None)
                     .await?;
-                Ok((
-                    SessionCommandStatus::Applied,
-                    Some("answered as new turn".into()),
-                ))
+                Ok(Outcome::AnsweredAsNewTurn)
             }
         }
     }
@@ -7059,7 +6866,7 @@ impl DocHost {
         prompt: &str,
         message_id: Option<String>,
         issued_at: i64,
-    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+    ) -> Result<Outcome, EngineError> {
         let chat_id = &handle.chat_id;
         // Explicit steering uses the run mailbox when the agent reads it
         // mid-turn. A turn-boundary agent would read it only after the turn,
@@ -7076,10 +6883,7 @@ impl DocHost {
         {
             let id = message_id.unwrap_or_else(new_id);
             self.hold_until_turn_end(handle, &id, &prompt, issued_at, true, None)?;
-            return Ok((
-                SessionCommandStatus::Applied,
-                Some("held until the turn ends".into()),
-            ));
+            return Ok(Outcome::HeldUntilTurnEnd);
         }
         // The transcript shows the send while mailbox backpressure holds it.
         // A pending agent update instead holds it in the queue below, where a
@@ -7097,7 +6901,7 @@ impl DocHost {
         {
             SteerOutcome::Accepted => {
                 handle.set_queue_paused(false);
-                Ok((SessionCommandStatus::Applied, None))
+                Ok(Outcome::Applied)
             }
             SteerOutcome::NotSteerable => {
                 if let Some(message_id) = message_id.as_deref() {
@@ -7107,10 +6911,7 @@ impl DocHost {
                     .last_request(chat_id)
                     .or_else(|| self.continuation_request_from_chat_row(chat_id, &prompt));
                 let Some(mut request) = request else {
-                    return Ok((
-                        SessionCommandStatus::Rejected,
-                        Some("no live run and no prior run config".into()),
-                    ));
+                    return Ok(Outcome::rejected("no live run and no prior run config"));
                 };
                 request.prompt = prompt;
                 request.resume = None; // dispatch re-derives the harness session
@@ -7121,10 +6922,7 @@ impl DocHost {
                 self.dispatch_with_source_context(sessions, chat_id, harness, request, message_id)
                     .await?;
                 handle.set_queue_paused(false);
-                Ok((
-                    SessionCommandStatus::Applied,
-                    Some("queued as new turn".into()),
-                ))
+                Ok(Outcome::QueuedAsNewTurn)
             }
             SteerOutcome::DeferredByUpdate => {
                 let id = message_id.unwrap_or_else(new_id);
@@ -7132,10 +6930,7 @@ impl DocHost {
                 // The completed turn's status publication normally re-drains
                 // this queue. Also cover completion racing the enqueue itself.
                 self.drain_queue(handle).await;
-                Ok((
-                    SessionCommandStatus::Applied,
-                    Some("held until the agent update finishes".into()),
-                ))
+                Ok(Outcome::HeldForAgentUpdate)
             }
         }
     }
@@ -7143,9 +6938,14 @@ impl DocHost {
     async fn capture_source_context(&self, cwd: &str) -> Option<ConversationSourceContext> {
         let repos = self.inner.repos.get()?;
         let path = Path::new(cwd);
-        let identity = repos.checkout_identity(path).await.ok()?;
-        let branch = repos.current_branch(path).await.ok()?;
-        let head_sha = repos.head_sha(path).await.ok().flatten();
+        let (identity, branch, head_sha) = tokio::join!(
+            repos.checkout_identity(path),
+            repos.current_branch(path),
+            repos.head_sha(path),
+        );
+        let identity = identity.ok()?;
+        let branch = branch.ok()?;
+        let head_sha = head_sha.ok().flatten();
         Some(ConversationSourceContext {
             checkout_id: identity.id,
             repo_root: identity.root.to_string_lossy().into_owned(),
@@ -7398,8 +7198,6 @@ impl DocHost {
         })
     }
 
-    /// Automation never interrupts an active turn, bypasses a queued message,
-    /// or thaws a queue the user paused with Stop.
     /// The conversation's persisted messages, for engine-side readers.
     pub(crate) fn chat_entries(
         &self,
@@ -7408,6 +7206,8 @@ impl DocHost {
         Ok(self.open(chat_id)?.doc.read_entries()?)
     }
 
+    /// Automation never interrupts an active turn, bypasses a queued message,
+    /// or thaws a queue the user paused with Stop.
     pub(crate) fn ci_repair_idle(&self, chat_id: &str) -> Result<bool, EngineError> {
         let Some(sessions) = self.sessions() else {
             return Ok(false);
@@ -7446,6 +7246,11 @@ impl DocHost {
                 .any(|c| c.status == SessionCommandStatus::Pending))
     }
 
+    /// Start a CI repair turn now, or return `false` when the chat is busy.
+    /// It skips the command queue that [`crate::ChatRuntime::deliver`] uses
+    /// on purpose: the idle check, the attempt reservation and the dispatch
+    /// happen under both drain locks, so nothing the user sends or stops in
+    /// between is overtaken, and a queued run would thaw a paused queue.
     pub(crate) async fn dispatch_ci_repair(
         &self,
         chat_id: &str,
@@ -7608,13 +7413,13 @@ impl DocHost {
     }
 
     /// Explicit fallible snapshot barrier for a retained handle after worker shutdown.
-    pub fn flush_chat_checked(&self, handle: &ChatDocHandle) -> Result<(), EngineError> {
+    pub(crate) fn flush_chat_checked(&self, handle: &ChatDocHandle) -> Result<(), EngineError> {
         self.persist_fork(handle)
     }
 
     /// Fallible barrier while execution admission is closed. Keeps workers and
     /// retained harness/terminal processes alive for a memory-preserving sleep.
-    pub fn flush_all_checked(&self) -> Result<(), EngineError> {
+    pub(crate) fn flush_all_checked(&self) -> Result<(), EngineError> {
         let handles: Vec<_> = lock(&self.inner.handles).values().cloned().collect();
         for handle in handles {
             self.persist_fork(&handle)?;
@@ -7741,23 +7546,6 @@ mod continuation_request_tests {
     }
 
     #[tokio::test]
-    async fn restarted_full_access_chat_keeps_its_approval_bypass() {
-        let root = tempfile::tempdir().unwrap();
-        let host = host_with_chat(root.path(), SandboxLevel::DangerFullAccess);
-        let request = host
-            .continuation_request_from_chat_row("chat", "go on")
-            .unwrap();
-        assert!(request.auto_approves_tools());
-        // Automated callers read the row directly and stay without the bypass.
-        assert!(
-            !host
-                .request_from_chat_row("chat", "go on")
-                .unwrap()
-                .auto_approve
-        );
-    }
-
-    #[tokio::test]
     async fn restarted_restricted_chats_still_ask() {
         for sandbox in [SandboxLevel::WorkspaceWrite, SandboxLevel::Auto] {
             let root = tempfile::tempdir().unwrap();
@@ -7771,450 +7559,14 @@ mod continuation_request_tests {
 }
 
 #[cfg(test)]
-mod transfer_progress_tests {
-    use super::{DocHost, DocHostConfig, TransferProgressGuard};
-    use std::sync::Arc;
-
-    fn host() -> (tempfile::TempDir, DocHost) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let store = Arc::new(zuse_sync::DocsStore::open(dir.path()).expect("store opens"));
-        let host = DocHost::new(
-            store,
-            DocHostConfig {
-                device_id: "dev-test".into(),
-                default_harness: zuse_protocol::HarnessId::Mock,
-                edge: None,
-            },
-        );
-        (dir, host)
-    }
-
-    #[tokio::test]
-    async fn document_dirty_feed_reports_changes_without_pinning_history() {
-        let (_dir, host) = host();
-        let handle = host.open_local("dirty-feed").unwrap();
-        let owners = Arc::strong_count(&handle);
-        let mut changes = host.document_changes();
-        assert_eq!(Arc::strong_count(&handle), owners);
-        for _ in 0..300 {
-            handle.doc.doc().get_text("body").insert(0, "x").unwrap();
-            handle.doc.doc().commit();
-        }
-        assert!(matches!(
-            changes.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
-        ));
-        assert_eq!(changes.try_recv().unwrap(), "dirty-feed");
-        drop(handle);
-        for i in 0..60 {
-            host.open_local(&format!("other-{i}")).unwrap();
-        }
-        assert!(
-            !host
-                .inner
-                .handles
-                .lock()
-                .unwrap()
-                .contains_key("dirty-feed")
-        );
-        host.shutdown_workers().await;
-    }
-
-    #[tokio::test]
-    async fn whale_snapshot_opens_and_reopens_without_network() {
-        let (_dir, host) = host();
-        let source = zuse_doc::SessionDoc::init("persisted-whale").unwrap();
-        for i in 0..2000 {
-            source
-                .push_message(&zuse_doc::SessionMessageEntry {
-                    id: format!("row-{i}"),
-                    role: zuse_doc::MessageRole::User,
-                    parts: vec![zuse_doc::MessagePart::Text {
-                        id: "text".into(),
-                        text: "x".repeat(2048),
-                    }],
-                    created_at: i,
-                    device_id: "remote".into(),
-                    status: None,
-                    continuation_of: None,
-                    duration_ms: None,
-                })
-                .unwrap();
-        }
-        host.inner
-            .store
-            .save_snapshot_with_cursor("persisted-whale", &source.export_snapshot().unwrap(), 0, 2)
-            .unwrap();
-        drop(source);
-        let start = std::time::Instant::now();
-        let handle = host.open("persisted-whale").unwrap();
-        let rx = handle.watch_messages();
-        assert_eq!(rx.borrow().entries.len(), 2000);
-        eprintln!("offline whale cold open: {:?}", start.elapsed());
-        drop(rx);
-        // An unwatched commit clears the mirror; attach still serves local data.
-        handle.publish_messages_if_watched();
-        let start = std::time::Instant::now();
-        assert_eq!(handle.watch_messages().borrow().entries.len(), 2000);
-        eprintln!("offline whale rebuilt mirror: {:?}", start.elapsed());
-    }
-
-    #[tokio::test]
-    async fn transcript_attach_and_unwatched_clear_share_a_critical_section() {
-        let (_dir, host) = host();
-        let handle = host.open("cached").unwrap();
-        handle
-            .write_user_message("row", "locally persisted transcript", 0)
-            .unwrap();
-        let rx = handle.watch_messages();
-        assert_eq!(rx.borrow().entries.len(), 1);
-        drop(rx);
-
-        // Freeze attach's critical section. An unwatched publisher must not
-        // pass its receiver check and clear the mirror while attach owns it.
-        let guard = super::lock(&handle.transcript_import);
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let worker_handle = handle.clone();
-        let worker = std::thread::spawn(move || {
-            started_tx.send(()).unwrap();
-            worker_handle.publish_messages_if_watched();
-            done_tx.send(()).unwrap();
-        });
-        started_rx.recv().unwrap();
-        let result = done_rx.recv_timeout(std::time::Duration::from_millis(100));
-        // Simulate the subscription attaching before the worker can inspect it.
-        let rx = handle.messages_tx.subscribe();
-        drop(guard);
-        worker.join().unwrap();
-        assert!(
-            matches!(result, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
-            "unwatched clear escaped attach's critical section"
-        );
-        assert_eq!(rx.borrow().entries.len(), 1, "no empty reset after attach");
-        drop(rx);
-        handle.publish_messages_if_watched();
-        assert!(handle.messages_tx.borrow().entries.is_empty());
-        assert_eq!(
-            handle.watch_messages().borrow().entries.len(),
-            1,
-            "offline reopen rebuilds from local content"
-        );
-    }
-
-    #[test]
-    fn set_upserts_by_upload_id_and_clear_retires_only_its_entry() {
-        let (_dir, host) = host();
-        let rx = host.watch_transfers();
-        assert!(rx.borrow().is_empty());
-
-        host.transfer_progress_set("u1", "a.png", 0, 1_000);
-        host.transfer_progress_set("u2", "b.png", 0, 400);
-        host.transfer_progress_set("u1", "a.png", 300, 1_000);
-        let snapshot = rx.borrow().clone();
-        assert_eq!(snapshot.len(), 2, "upsert must not duplicate u1");
-        let u1 = snapshot.iter().find(|t| t.upload_id == "u1").unwrap();
-        assert_eq!((u1.done, u1.total), (300, 1_000));
-
-        host.transfer_progress_clear("u1");
-        let snapshot = rx.borrow().clone();
-        assert_eq!(snapshot.len(), 1, "u2 must survive u1's retirement");
-        assert_eq!(snapshot[0].upload_id, "u2");
-    }
-
-    #[test]
-    fn guard_retires_the_entry_on_every_exit_path() {
-        let (_dir, host) = host();
-        let rx = host.watch_transfers();
-        host.transfer_progress_set("u1", "a.png", 0, 9);
-        {
-            let _guard = TransferProgressGuard {
-                host: &host,
-                upload_id: "u1",
-            };
-            assert_eq!(rx.borrow().len(), 1);
-            // An early return / error propagation drops the guard here.
-        }
-        assert!(
-            rx.borrow().is_empty(),
-            "a failed attempt must not leave a phantom ring behind"
-        );
-    }
-
-    #[test]
-    fn late_subscriber_sees_current_set_first() {
-        let (_dir, host) = host();
-        host.transfer_progress_set("u1", "a.png", 750, 1_000);
-        // watch_stream's contract: current value first, then changes — a UI
-        // attaching mid-transfer must render the ring immediately.
-        let rx = host.watch_transfers();
-        assert_eq!(rx.borrow().len(), 1);
-        assert_eq!(rx.borrow()[0].done, 750);
-    }
-}
-
-#[cfg(test)]
-mod source_context_tests {
-    use super::{DocHost, DocHostConfig};
-    use std::process::Command;
-    use std::sync::Arc;
-
-    fn git(repo: &std::path::Path, args: &[&str]) {
-        let status = Command::new("git")
-            .args(args)
-            .current_dir(repo)
-            .status()
-            .expect("git runs");
-        assert!(status.success(), "git {args:?} failed");
-    }
-
-    #[tokio::test]
-    async fn capture_source_context_reads_the_dispatch_checkout() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo = dir.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-b", "feature/captured"]);
-        git(&repo, &["config", "user.name", "Zuse Test"]);
-        git(&repo, &["config", "user.email", "zuse@example.com"]);
-        std::fs::write(repo.join("README.md"), "capture\n").unwrap();
-        git(&repo, &["add", "README.md"]);
-        git(&repo, &["commit", "-m", "capture"]);
-
-        let store =
-            Arc::new(zuse_sync::DocsStore::open(dir.path().join("docs")).expect("store opens"));
-        let host = DocHost::new(
-            store,
-            DocHostConfig {
-                device_id: "device-a".into(),
-                default_harness: zuse_protocol::HarnessId::Mock,
-                edge: None,
-            },
-        );
-        host.set_repos(crate::repos::Repos::new(
-            &dir.path().join("data"),
-            "device-a",
-        ));
-
-        let context = host
-            .capture_source_context(repo.to_str().unwrap())
-            .await
-            .expect("source context");
-        assert_eq!(context.branch, "feature/captured");
-        assert_eq!(context.cwd, repo.to_string_lossy());
-        assert_eq!(
-            context.repo_root,
-            repo.canonicalize().unwrap().to_string_lossy()
-        );
-        assert!(context.head_sha.is_some());
-        assert!(!context.checkout_id.is_empty());
-    }
-
-    #[tokio::test]
-    async fn stamp_source_context_records_checkout_without_a_turn() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let repo = dir.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
-        git(&repo, &["init", "-b", "feature/imported"]);
-        git(&repo, &["config", "user.name", "Zuse Test"]);
-        git(&repo, &["config", "user.email", "zuse@example.com"]);
-        std::fs::write(repo.join("README.md"), "import\n").unwrap();
-        git(&repo, &["add", "README.md"]);
-        git(&repo, &["commit", "-m", "import"]);
-        let cwd = repo.to_string_lossy().into_owned();
-
-        let store =
-            Arc::new(zuse_sync::DocsStore::open(dir.path().join("docs")).expect("store opens"));
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "device-a".into(),
-                default_harness: zuse_protocol::HarnessId::Mock,
-                edge: None,
-            },
-        );
-        host.set_repos(crate::repos::Repos::new(
-            &dir.path().join("data"),
-            "device-a",
-        ));
-        let workspace = crate::workspace_host::WorkspaceHost::open(
-            store,
-            crate::workspace_host::WorkspaceHostConfig {
-                device_id: "device-a".into(),
-                device_name: "Test host".into(),
-                platform: "linux".into(),
-                org_id: "test-org".into(),
-                user_id: "test-user".into(),
-                edge: None,
-                local_only: false,
-            },
-        )
-        .unwrap();
-        workspace
-            .create_chat("imported", None, Some("device-a"), None, Some(cwd.clone()))
-            .unwrap();
-        workspace
-            .create_chat("moved", None, Some("device-a"), None, Some(cwd.clone()))
-            .unwrap();
-        host.set_workspace(workspace.clone());
-
-        host.stamp_source_context("imported", &cwd).await;
-        let source = workspace
-            .chat("imported")
-            .unwrap()
-            .unwrap()
-            .source_context
-            .expect("imported chat gets a source context");
-        assert_eq!(source.branch, "feature/imported");
-        assert_eq!(source.cwd, cwd);
-
-        host.stamp_source_context("moved", &cwd).await;
-        let previous = workspace.chat("moved").unwrap().unwrap().source_context;
-        workspace.set_chat_cwd("moved", "/elsewhere").unwrap();
-        // A late stamp must not overwrite the previously recorded context.
-        host.stamp_source_context("moved", &cwd).await;
-        assert_eq!(
-            workspace.chat("moved").unwrap().unwrap().source_context,
-            previous
-        );
-    }
-}
-
-#[cfg(test)]
-mod degrade_grace_tests {
-    use super::{DEGRADE_GRACE, DegradeGrace, GraceKey};
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn blips_shorter_than_the_grace_never_report() {
-        let mut g = DegradeGrace::default();
-        let t0 = Instant::now();
-        // A 300ms room join: degraded at t0, healthy again shortly after.
-        assert!(!g.degraded(GraceKey::Chat("c1"), true, t0));
-        assert!(!g.degraded(GraceKey::Chat("c1"), true, t0 + Duration::from_millis(300)));
-        assert!(!g.degraded(GraceKey::Chat("c1"), false, t0 + Duration::from_millis(600)));
-        // The recovery cleared the timer — a fresh blip starts from zero.
-        assert!(!g.degraded(GraceKey::Chat("c1"), true, t0 + Duration::from_secs(10)));
-    }
-
-    #[test]
-    fn persistent_degradation_reports_after_the_grace_and_clears_instantly() {
-        let mut g = DegradeGrace::default();
-        let t0 = Instant::now();
-        assert!(!g.degraded(GraceKey::Registry, true, t0));
-        assert!(!g.degraded(GraceKey::Registry, true, t0 + DEGRADE_GRACE / 2));
-        assert!(g.degraded(GraceKey::Registry, true, t0 + DEGRADE_GRACE));
-        assert!(g.degraded(GraceKey::Registry, true, t0 + DEGRADE_GRACE * 3));
-        // Hide-fast: one healthy sample reports Connected immediately.
-        assert!(!g.degraded(GraceKey::Registry, false, t0 + DEGRADE_GRACE * 4));
-    }
-
-    #[test]
-    fn sources_are_independent_and_closed_chats_are_dropped() {
-        let mut g = DegradeGrace::default();
-        let t0 = Instant::now();
-        assert!(!g.degraded(GraceKey::Chat("gone"), true, t0));
-        assert!(!g.degraded(GraceKey::OsPath, true, t0));
-        // The chat's doc closes; its timer must not leak.
-        g.retain_chats(|id| id != "gone");
-        assert!(g.chats.is_empty());
-        // OsPath kept its own timer through the retain.
-        assert!(g.degraded(GraceKey::OsPath, true, t0 + DEGRADE_GRACE));
-    }
-
-    #[tokio::test]
-    async fn dormant_chat_clears_old_degradation_before_reconnection() {
-        use super::{DocHost, DocHostConfig, EdgeConfig, lock};
-        use std::sync::Arc;
-        use std::sync::atomic::Ordering;
-        use zuse_protocol::{ChatSyncState, HarnessId};
-
-        let dir = tempfile::tempdir().unwrap();
-        let host = DocHost::new(
-            Arc::new(zuse_sync::DocsStore::open(dir.path()).unwrap()),
-            DocHostConfig {
-                device_id: "local".into(),
-                default_harness: HarnessId::Mock,
-                edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
-            },
-        );
-        let handle = host.open_local("dormant").unwrap();
-        lock(&host.inner.connectivity_grace)
-            .chats
-            .insert("dormant".into(), Instant::now() - DEGRADE_GRACE * 2);
-
-        let dormant = host.compute_connectivity();
-        assert_eq!(dormant.chats[0].sync_state, ChatSyncState::Local);
-        assert!(dormant.chats[0].connected);
-        assert!(!dormant.chats[0].delivery_live);
-        assert!(
-            !lock(&host.inner.connectivity_grace)
-                .chats
-                .contains_key("dormant")
-        );
-
-        // Focus requests a connection. Its first down sample gets a new grace
-        // period even though the doc was dormant longer than DEGRADE_GRACE.
-        handle.sync_requested.store(true, Ordering::Release);
-        let waking = host.compute_connectivity();
-        assert_eq!(waking.chats[0].sync_state, ChatSyncState::Waiting);
-        assert!(waking.chats[0].connected);
-        assert!(!waking.chats[0].delivery_live);
-
-        lock(&host.inner.connectivity_grace)
-            .chats
-            .insert("dormant".into(), Instant::now() - DEGRADE_GRACE);
-        assert!(!host.compute_connectivity().chats[0].connected);
-
-        // An active chat with the same sustained outage also reports down.
-        handle.sync_started.store(true, Ordering::Release);
-        handle.sync_requested.store(false, Ordering::Release);
-        let active = host.compute_connectivity();
-        assert_eq!(active.chats[0].sync_state, ChatSyncState::Connecting);
-        assert!(!active.chats[0].connected);
-        assert!(!active.chats[0].delivery_live);
-        host.shutdown_workers().await;
-    }
-}
-
-#[cfg(test)]
-mod part_segment_tests {
-    use super::encode_part_segment;
-
-    #[test]
-    fn hash_and_colon_are_escaped_unreserved_pass_through() {
-        assert_eq!(encode_part_segment("m1#c1"), "m1%23c1");
-        assert_eq!(encode_part_segment("tool:call_9"), "tool%3Acall_9");
-        assert_eq!(encode_part_segment("plain-id_0.diff~"), "plain-id_0.diff~");
-    }
-}
-
-#[cfg(test)]
 mod queued_message_prompt_tests {
-    use super::{ATTACHMENT_ONLY_PROMPT, ATTACHMENT_PROMPT_HEADER, queued_message_prompt};
-
-    #[test]
-    fn dispatch_adds_the_attachment_transport_to_visible_queue_text() {
-        let paths = vec!["/tmp/image.png".to_string()];
-        assert_eq!(
-            queued_message_prompt("inspect this", &paths),
-            format!("inspect this\n\n{ATTACHMENT_PROMPT_HEADER}\n- /tmp/image.png")
-        );
-    }
+    use super::{ATTACHMENT_PROMPT_HEADER, queued_message_prompt};
 
     #[test]
     fn legacy_expanded_rows_are_not_expanded_twice() {
         let paths = vec!["/tmp/image.png".to_string()];
         let legacy = format!("inspect this\n\n{ATTACHMENT_PROMPT_HEADER}\n- /tmp/image.png");
         assert_eq!(queued_message_prompt(&legacy, &paths), legacy);
-    }
-
-    #[test]
-    fn attachment_only_rows_get_a_non_empty_prompt_body() {
-        let paths = vec!["/tmp/image.png".to_string()];
-        assert_eq!(
-            queued_message_prompt("", &paths),
-            format!("{ATTACHMENT_ONLY_PROMPT}\n\n{ATTACHMENT_PROMPT_HEADER}\n- /tmp/image.png")
-        );
     }
 }
 
@@ -8385,125 +7737,6 @@ mod publication_eviction_tests {
         reopened.shutdown_workers().await;
     }
 
-    #[tokio::test]
-    async fn caller_and_watch_protect_the_open_to_attach_handoff() {
-        let dir = tempfile::tempdir().unwrap();
-        let host = DocHost::new(
-            Arc::new(DocsStore::open(dir.path()).unwrap()),
-            DocHostConfig {
-                device_id: "host".into(),
-                default_harness: HarnessId::Mock,
-                edge: None,
-            },
-        );
-        let held = host.open_local("held").unwrap();
-        for i in 0..30 {
-            host.open_local(&format!("other-{i}")).unwrap();
-        }
-        assert!(lock(&host.inner.handles).contains_key("held"));
-        let watch = held.watch_messages();
-        drop(held);
-        for i in 30..60 {
-            host.open_local(&format!("other-{i}")).unwrap();
-        }
-        assert!(lock(&host.inner.handles).contains_key("held"));
-        drop(watch);
-        host.open_local("overflow").unwrap();
-        assert!(!lock(&host.inner.handles).contains_key("held"));
-        host.shutdown_workers().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn opening_many_chats_bounds_active_clients() {
-        let _budget_guard = SYNC_TEST_LOCK.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store,
-            DocHostConfig {
-                device_id: "host".into(),
-                default_harness: HarnessId::Mock,
-                edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
-            },
-        );
-        for i in 0..300 {
-            host.open(&format!("chat-{i}")).unwrap();
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-        let running = lock(&host.inner.handles)
-            .values()
-            .filter(|h| h.sync_started.load(Ordering::Acquire))
-            .count();
-        assert!(
-            running > 0 && running <= ACTIVE_SYNC_CAP,
-            "active clients: {running}"
-        );
-        host.shutdown_workers().await;
-    }
-
-    #[tokio::test]
-    async fn local_open_journals_without_starting_sync_and_reuses_the_document() {
-        let _budget_guard = SYNC_TEST_LOCK.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "writer".into(),
-                default_harness: HarnessId::Mock,
-                edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
-            },
-        );
-        let handle = host.open_local("local").unwrap();
-        handle
-            .doc
-            .doc()
-            .get_text("body")
-            .insert(0, "offline update")
-            .unwrap();
-        handle.doc.doc().commit();
-        assert!(!handle.sync_started.load(Ordering::Acquire));
-        assert!(lock(&handle.chat2).is_none());
-        assert!(!store.pending_chat_updates("local").unwrap().is_empty());
-        assert!(lock(&handle.chat2_pending_local).is_empty());
-        let same = host.open("local").unwrap();
-        assert!(Arc::ptr_eq(&handle, &same));
-        assert!(handle.sync_requested.load(Ordering::Acquire));
-        host.shutdown_workers().await;
-    }
-
-    #[tokio::test]
-    async fn salvage_inspection_does_not_open_healthy_or_unrecoverable_chats() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
-        let host = DocHost::new(
-            store.clone(),
-            DocHostConfig {
-                device_id: "host".into(),
-                default_harness: HarnessId::Mock,
-                edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
-            },
-        );
-        for n in 0..300 {
-            let id = format!("healthy-{n}");
-            let doc = SessionDoc::init(&id).unwrap();
-            let entry: SessionMessageEntry = serde_json::from_value(serde_json::json!({
-                "id": "message", "role": "user", "parts": [], "createdAt": 1, "deviceId": "host"
-            }))
-            .unwrap();
-            doc.push_message(&entry).unwrap();
-            store
-                .save_snapshot_with_cursor(&id, &doc.export_snapshot().unwrap(), 0, 2)
-                .unwrap();
-            host.salvage_chat_transcript(&id).await.unwrap();
-        }
-        host.salvage_chat_transcript("no-recovery-source")
-            .await
-            .unwrap();
-        assert!(lock(&host.inner.handles).is_empty());
-        host.shutdown_workers().await;
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn lru_eviction_replays_unacknowledged_updates_after_reopen() {
         let _budget_guard = SYNC_TEST_LOCK.lock().await;
@@ -8593,12 +7826,23 @@ mod publication_eviction_tests {
     }
 }
 
-#[cfg(test)]
-#[path = "doc_host_sync_tests.rs"]
-mod sync_lifecycle_tests;
-
 #[path = "doc_host_delivery.rs"]
 mod remote_delivery;
+
+#[path = "doc_host_queue.rs"]
+mod queue_store;
+use queue_store::DocQueue;
+
+/// Run a queue verb on a doc store, which never waits. A rule's refusal
+/// reads as an engine error.
+fn run_queue<T>(
+    verb: impl std::future::Future<Output = Result<T, QueueError<DocError>>>,
+) -> Result<T, EngineError> {
+    chat_queue::ready(verb).map_err(|error| match error {
+        QueueError::Store(error) => error.into(),
+        refusal => EngineError::Other(refusal.to_string()),
+    })
+}
 
 #[cfg(test)]
 mod tool_result_tests {
@@ -8834,17 +8078,6 @@ mod stop_target_tests {
     }
 
     #[test]
-    fn the_turns_own_reply_keeps_it_stoppable() {
-        let stop = command("stop", SessionCommandPayload::Interrupt {});
-        let commands = vec![send("first", Some("u1")), stop.clone()];
-        let messages = vec![
-            message("u1", MessageRole::User),
-            message("a1", MessageRole::Assistant),
-        ];
-        assert!(!stop_target_is_past(&stop, &commands, &messages, "u1"));
-    }
-
-    #[test]
     fn a_turn_started_by_anything_sent_after_the_stop_makes_it_moot() {
         let stop = command("stop", SessionCommandPayload::Interrupt {});
         let commands = vec![
@@ -8868,146 +8101,5 @@ mod stop_target_tests {
         assert!(stop_target_is_past(&stop, &commands, &messages, "a1"));
         // An unknown target is never past.
         assert!(!stop_target_is_past(&stop, &commands, &messages, "gone"));
-    }
-}
-
-#[cfg(test)]
-mod sidecar_upload_order_tests {
-    use super::*;
-    use axum::{
-        Router,
-        extract::{Path as RoutePath, State},
-        http::StatusCode,
-        routing::put,
-    };
-    use std::time::Duration;
-    use tokio::sync::{Notify, mpsc};
-
-    #[derive(Clone)]
-    struct ServerState {
-        started: mpsc::UnboundedSender<(String, String)>,
-        committed: mpsc::UnboundedSender<(String, String)>,
-        release: Arc<Notify>,
-        contents: Arc<Mutex<HashMap<String, String>>>,
-    }
-
-    async fn upload(
-        State(state): State<ServerState>,
-        RoutePath(part): RoutePath<String>,
-        body: String,
-    ) -> StatusCode {
-        state.started.send((part.clone(), body.clone())).unwrap();
-        if body == "initial" {
-            state.release.notified().await;
-        }
-        lock(&state.contents).insert(part.clone(), body.clone());
-        state.committed.send((part, body)).unwrap();
-        StatusCode::OK
-    }
-
-    async fn receive(rx: &mut mpsc::UnboundedReceiver<(String, String)>) -> (String, String) {
-        tokio::time::timeout(Duration::from_secs(5), rx.recv())
-            .await
-            .unwrap()
-            .unwrap()
-    }
-
-    #[tokio::test]
-    async fn same_key_uploads_preserve_registration_order_and_release_tracking() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (started, mut starts) = mpsc::unbounded_channel();
-        let (committed, mut commits) = mpsc::unbounded_channel();
-        let release = Arc::new(Notify::new());
-        let contents = Arc::new(Mutex::new(HashMap::new()));
-        let router = Router::new()
-            .route("/blob/chat/{part}", put(upload))
-            .with_state(ServerState {
-                started,
-                committed,
-                release: release.clone(),
-                contents: contents.clone(),
-            });
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let dir = tempfile::tempdir().unwrap();
-        let host = DocHost::new(
-            Arc::new(DocsStore::open(dir.path()).unwrap()),
-            DocHostConfig {
-                device_id: "host".into(),
-                default_harness: HarnessId::Mock,
-                edge: Some(EdgeConfig::with_static_token(
-                    format!("http://{address}"),
-                    "test",
-                )),
-            },
-        );
-        let schedule = |part: &str, text: &str| {
-            host.upload_tool_sidecar(
-                "chat",
-                zuse_doc::SidecarPayload {
-                    part_id: part.into(),
-                    output: Some(text.into()),
-                    diff: None,
-                },
-            )
-        };
-        schedule("snapshot", "initial");
-        assert_eq!(
-            receive(&mut starts).await,
-            ("snapshot".into(), "initial".into())
-        );
-        schedule("snapshot", "late-result");
-        schedule("snapshot", "newest-result");
-        schedule("other", "independent");
-        assert_eq!(
-            receive(&mut starts).await,
-            ("other".into(), "independent".into()),
-            "same-key successors must not reach HTTP while the initial upload is held"
-        );
-        assert_eq!(
-            receive(&mut commits).await,
-            ("other".into(), "independent".into())
-        );
-        assert!(starts.try_recv().is_err());
-        release.notify_one();
-        for text in ["initial", "late-result", "newest-result"] {
-            assert_eq!(
-                receive(&mut commits).await,
-                ("snapshot".into(), text.into())
-            );
-        }
-        assert_eq!(
-            lock(&contents).get("snapshot").map(String::as_str),
-            Some("newest-result")
-        );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !lock(&host.inner.sidecar_uploads.tails).is_empty() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        // Once drained, the same key can start a new independent chain.
-        schedule("snapshot", "after-drain");
-        assert_eq!(
-            receive(&mut commits).await,
-            ("snapshot".into(), "after-drain".into())
-        );
-        host.shutdown_workers().await;
-        assert!(lock(&host.inner.sidecar_uploads.tails).is_empty());
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn dropping_upload_registrations_releases_waiters_and_tracking() {
-        let uploads = Arc::new(SidecarUploads::default());
-        let (first, first_done) = uploads.register("key".into());
-        let (second, second_done) = uploads.register("key".into());
-        assert!(first.is_none());
-        drop(first_done);
-        assert_eq!(lock(&uploads.tails).len(), 1);
-        assert!(second.unwrap().await.is_err());
-        drop(second_done);
-        assert!(lock(&uploads.tails).is_empty());
     }
 }

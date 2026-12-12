@@ -87,14 +87,14 @@ fn run(mut command: Command) -> Result<String> {
         .to_owned())
 }
 
-fn git_ok(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_ok(dir: &Path, args: &[&str]) -> Result<String> {
     let mut command = git(dir);
     command.args(args);
     run(command)
 }
 
 /// The commit `rev` names, if it does.
-fn commit(dir: &Path, rev: &str) -> Result<Option<String>> {
+pub(crate) fn commit(dir: &Path, rev: &str) -> Result<Option<String>> {
     let output = git(dir)
         .args([
             "rev-parse",

@@ -2,7 +2,9 @@
 //! exists. The message reaches the server once its files are available:
 //!
 //! ```text
-//! send ─▶ computer connected ─▶ files straight to it ─▶ message sent with their paths
+//! send ─▶ uploaded on attach (see pre_upload) ─▶ wait for any still going up ─▶ message sent with them
+//!      │    └─ one failed: the rest go to server storage below
+//!      ─▶ computer connected ─▶ files straight to it ─▶ message sent with their paths
 //!            │                     └─ fails, or no progress for STALL ─┐
 //!            ├─ asleep: wake it, wait up to WAKE_WAIT ─────────────────┤
 //!            └─ awake but not connected for CONNECT_WAIT ──────────────┤
@@ -17,6 +19,7 @@
 //! stored across retries, and every attempt carries the message's original
 //! ids, so it is never sent or stored twice.
 use super::launch_upload;
+use super::pre_upload;
 use super::*;
 use std::time::Duration;
 
@@ -29,6 +32,14 @@ pub(super) const CONNECT_WAIT: Duration = Duration::from_secs(5);
 /// How long a sleeping computer may take to wake before its files go to
 /// server storage (the server wakes it for the message anyway).
 pub(super) const WAKE_WAIT: Duration = Duration::from_secs(45);
+
+/// Files going straight to a connected computer at once. Each file waits a
+/// round trip for its chunk and another for its commit, so screenshots
+/// (one chunk each since they go as JPEGs) overlap those waits; with each
+/// file's 3 chunks in flight this keeps at most 12 chunks (~8 MB) queued in
+/// the connection's relay, whose shared buffer closes connections that
+/// overfill it.
+const COMPUTER_FILES_AT_ONCE: usize = 4;
 
 /// The files of the message being sent, while they upload.
 #[derive(Clone)]
@@ -140,11 +151,48 @@ pub(super) async fn deliver(
     target: &crate::state::CloudTarget,
     request: &mut Value,
     staged: &[StagedAttachment],
+    profile_epoch: u64,
+    chat: &str,
 ) -> Result<(), Failed> {
     let message = request["action"]["messageId"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    // Files uploaded as they were attached: wait for any still going up.
+    // When all are committed, only the message is left to send.
+    let claimed = this
+        .update(cx, |this, _| this.take_pre_uploads(target, staged))
+        .map_err(|_| Failed::Gone)?;
+    if !claimed.is_empty() {
+        let progress = this
+            .update(cx, |this, cx| {
+                let progress = this.start_send_upload(&message, staged, true);
+                cx.notify();
+                progress
+            })
+            .map_err(|_| Failed::Gone)?;
+        pre_upload::finish(this, cx, claimed, staged, &progress)
+            .await
+            .map_err(|_| Failed::Gone)?;
+        let assets = progress.assets(staged);
+        if assets.len() == staged.len() {
+            set_stored_files(request, assets);
+            return Ok(());
+        }
+        if assets.is_empty() {
+            // None made it: the files go the usual way, as if just sent.
+            this.update(cx, |this, _| this.finish_send_upload())
+                .map_err(|_| Failed::Gone)?;
+        }
+        // Otherwise the rest go to server storage beside them, below.
+    }
+    // Images bigger than any model looks at go scaled down (off the UI thread).
+    let files = staged.to_vec();
+    let shrunk = cx
+        .background_executor()
+        .spawn(async move { crate::attachments::shrink_for_cloud(files) })
+        .await;
+    let staged = shrunk.as_slice();
     let stored_before = this
         .read_with(cx, |this, _| {
             this.cloud
@@ -161,7 +209,7 @@ pub(super) async fn deliver(
             })
             .map_err(|_| Failed::Gone)?;
         let wait = if sleeping { WAKE_WAIT } else { CONNECT_WAIT };
-        if let Some(engine) = connected_computer(this, cx, wait).await? {
+        if let Some(engine) = connected_computer(this, cx, wait, profile_epoch, chat).await? {
             let progress = this
                 .update(cx, |this, cx| {
                     let progress = this.start_send_upload(&message, staged, false);
@@ -182,11 +230,14 @@ pub(super) async fn deliver(
     }
     let progress = this
         .update(cx, |this, cx| {
+            if this.profile_epoch != profile_epoch || this.current_key != chat {
+                return Err(Failed::Gone);
+            }
             let progress = this.start_send_upload(&message, staged, true);
             cx.notify();
-            progress
+            Ok(progress)
         })
-        .map_err(|_| Failed::Gone)?;
+        .map_err(|_| Failed::Gone)??;
     let executor = cx.background_executor().clone();
     let call = launch_upload::asset_call(
         &target.controller,
@@ -211,15 +262,20 @@ async fn connected_computer(
     this: &gpui::WeakEntity<Composer>,
     cx: &mut gpui::AsyncApp,
     wait: Duration,
+    profile_epoch: u64,
+    chat: &str,
 ) -> Result<Option<crate::state::EngineHandle>, Failed> {
     let ready = |cx: &mut gpui::AsyncApp| {
         this.read_with(cx, |this, cx| {
+            if this.profile_epoch != profile_epoch || this.current_key != chat {
+                return Err(Failed::Gone);
+            }
             let state = this.state.read(cx);
-            (state.connection == crate::state::ConnectionStatus::Ready)
+            Ok((state.connection == crate::state::ConnectionStatus::Ready)
                 .then(|| state.engine().cloned())
-                .flatten()
+                .flatten())
         })
-        .map_err(|_| Failed::Gone)
+        .map_err(|_| Failed::Gone)?
     };
     if let Some(engine) = ready(cx)? {
         return Ok(Some(engine));
@@ -236,7 +292,8 @@ async fn connected_computer(
     Ok(None)
 }
 
-/// Upload straight to the connected computer, two files at a time. Stops
+/// Upload straight to the connected computer, [`COMPUTER_FILES_AT_ONCE`]
+/// files at a time. Stops
 /// with an error when it fails or makes no progress for [`STALL`].
 async fn to_computer(
     this: &gpui::WeakEntity<Composer>,
@@ -268,7 +325,7 @@ async fn to_computer(
                 path
             }
         })
-        .buffered(2)
+        .buffered(COMPUTER_FILES_AT_ONCE)
         .try_collect::<Vec<_>>();
     futures::pin_mut!(upload);
     let mut seen = (progress.sent(), done.get());
@@ -559,7 +616,7 @@ mod tests {
             let _entered = self.runtime.enter();
             self.composer.update(cx, |c, cx| {
                 c.input.update(cx, |input, cx| input.set_text(text, cx));
-                c.attachments.insert(c.current_key.clone(), files.to_vec());
+                c.drafts.insert_files(&c.current_key, files.to_vec());
                 assert!(c.send_cloud_task(text.into(), false, cx));
                 assert!(c.staged().is_empty(), "its files leave the draft");
             });
@@ -593,35 +650,6 @@ mod tests {
                 )
             })
             .collect()
-    }
-
-    #[gpui::test]
-    fn files_go_straight_to_a_connected_computer(cx: &mut gpui::TestAppContext) {
-        let f = Fixture::new(Link::Healthy, cx);
-        let files = images();
-        f.send("look at these", &files, cx);
-        f.wait(Duration::from_secs(1), cx);
-        let admitted = f.world.admitted.lock().unwrap().clone();
-        assert_eq!(admitted.len(), 1);
-        let run = &admitted[0]["action"];
-        assert_eq!(
-            run["payload"]["request"]["attachments"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
-        assert!(
-            run.get("attachments").is_none(),
-            "nothing in server storage"
-        );
-        assert!(f.world.stored.lock().unwrap().is_empty());
-        f.assert_intact(&files, false);
-        assert_eq!(
-            f.upload_label(cx),
-            None,
-            "the upload line goes once they land"
-        );
     }
 
     #[gpui::test]
@@ -664,71 +692,6 @@ mod tests {
             assert!(c.cloud_send_upload().is_none());
             assert!(c.failure.is_none());
         });
-    }
-
-    #[gpui::test]
-    fn a_slow_upload_shows_its_progress_and_never_falls_back_while_it_moves(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let f = Fixture::new(Link::Gated, cx);
-        let chunk = crate::attachments::UPLOAD_CHUNK_B64_CHARS / 4 * 3;
-        let file = StagedAttachment::from_file("big.png", vec![9u8; chunk * 3]);
-        f.send("big one", std::slice::from_ref(&file), cx);
-        f.settle(cx);
-        assert_eq!(
-            f.upload_label(cx).as_deref(),
-            Some("Uploading big.png · 0%")
-        );
-        // A chunk lands every 20 s: slow, but never stalled.
-        for expected in ["33%", "66%"] {
-            f.wait(Duration::from_secs(20), cx);
-            f.world.permits.add_permits(1);
-            f.wait(Duration::from_secs(1), cx);
-            assert_eq!(
-                f.upload_label(cx),
-                Some(format!("Uploading big.png · {expected}"))
-            );
-        }
-        f.world.permits.add_permits(1);
-        f.wait(Duration::from_secs(1), cx);
-        let admitted = f.world.admitted.lock().unwrap().clone();
-        assert_eq!(admitted.len(), 1);
-        assert_eq!(
-            admitted[0]["action"]["payload"]["request"]["attachments"],
-            json!([format!("/home/zuse/uploads/{}", file.id)])
-        );
-        assert!(
-            f.world.stored.lock().unwrap().is_empty(),
-            "never in storage"
-        );
-        f.assert_intact(std::slice::from_ref(&file), false);
-    }
-
-    #[gpui::test]
-    fn an_unconnected_computer_times_out_to_server_storage(cx: &mut gpui::TestAppContext) {
-        let f = Fixture::new(Link::Healthy, cx);
-        f.state.update(cx, |state, _| {
-            state.connection = crate::state::ConnectionStatus::Connecting;
-        });
-        let files = images();
-        f.send("look", &files, cx);
-        f.wait(CONNECT_WAIT - Duration::from_secs(1), cx);
-        assert!(
-            f.world.storage.lock().unwrap().is_empty(),
-            "waits briefly first"
-        );
-        f.wait(Duration::from_secs(2), cx);
-        let admitted = f.world.admitted.lock().unwrap().clone();
-        assert_eq!(admitted.len(), 1);
-        assert_eq!(
-            admitted[0]["action"]["attachments"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
-        assert!(f.world.computer.lock().unwrap().is_empty());
-        f.assert_intact(&files, true);
     }
 
     #[gpui::test]

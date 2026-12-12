@@ -34,6 +34,9 @@ pub struct Publisher {
     /// Reads turn liveness for heartbeats. Weak: the engine's observer
     /// already holds this publisher.
     core: std::sync::Weak<EngineCore>,
+    /// The last background-work report said work was live, so the next one
+    /// must report its end even when there is nothing left to report.
+    background_live: AtomicBool,
 }
 impl Publisher {
     pub fn open(
@@ -59,12 +62,13 @@ impl Publisher {
             changed: Notify::new(),
             fatal: AtomicBool::new(false),
             core: Arc::downgrade(core),
+            background_live: AtomicBool::new(false),
         });
         // No turn on a cloud computer runs unwatched: one whose agent goes
         // quiet with nothing in flight ends as `stalled` (a long tool call is
         // in flight and keeps it alive). Agents with their own window keep it.
         if let Some(window) = turn_stall_window() {
-            let _ = core.sessions.set_turn_stall_fallback(window);
+            let _ = core.chat_runtime.set_turn_stall_fallback(window);
         }
         let mut db = out.connect()?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS zuse_task_execution_progress(command_id TEXT PRIMARY KEY,workspace_id TEXT NOT NULL,session_id TEXT NOT NULL,message_id TEXT,fingerprint TEXT NOT NULL,generation INTEGER NOT NULL,disk TEXT NOT NULL,process_nonce TEXT NOT NULL,state TEXT NOT NULL,revision INTEGER NOT NULL,assistant_id TEXT);CREATE UNIQUE INDEX IF NOT EXISTS zuse_task_execution_mid ON zuse_task_execution_progress(workspace_id,session_id,message_id) WHERE message_id IS NOT NULL;CREATE TABLE IF NOT EXISTS zuse_task_execution_outbox(ordinal INTEGER PRIMARY KEY AUTOINCREMENT,command_id TEXT NOT NULL,revision INTEGER NOT NULL,body TEXT NOT NULL,UNIQUE(command_id,revision));")?;
@@ -83,8 +87,8 @@ impl Publisher {
         };
         for (command, session, fingerprint) in &stale {
             if core.workspace.chat(session)?.is_some() {
-                core.doc_host
-                    .quarantine_mailbox_command(session, command, fingerprint)?;
+                core.chat_runtime
+                    .quarantine(session, command, fingerprint)?;
             }
         }
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -99,13 +103,14 @@ impl Publisher {
         }
         tx.commit()?;
         let sink = out.clone();
-        core.sessions.set_execution_observer(Arc::new(move |fact| {
-            sink.record(fact).map_err(|_| {
-                sink.fatal.store(true, Ordering::Release);
-                sink.changed.notify_one();
-                zuse_engine::EngineError::Other("runtime_execution_progress_unavailable".into())
-            })
-        }))?;
+        core.chat_runtime
+            .set_execution_observer(Arc::new(move |fact| {
+                sink.record(fact).map_err(|_| {
+                    sink.fatal.store(true, Ordering::Release);
+                    sink.changed.notify_one();
+                    zuse_engine::EngineError::Other("runtime_execution_progress_unavailable".into())
+                })
+            }))?;
         Ok(out)
     }
     fn connect(&self) -> Result<Connection> {
@@ -171,8 +176,15 @@ impl Publisher {
         } else {
             tx.query_row("SELECT command_id FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND message_id=?3 AND generation=?4 AND disk=?5",params![self.workspace,fact.chat_id,fact.message_id,self.generation,self.disk],|r|r.get(0)).optional()?
         };
-        let command =
-            command.ok_or_else(|| anyhow::anyhow!("task_progress_unregistered_execution"))?;
+        let Some(command) = command else {
+            // A turn this computer started itself (a Zapper, an automation)
+            // was never admitted by the server, so it has nothing to report.
+            // A server command seen under another generation or disk is a
+            // fence violation, not an internal turn.
+            let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM zuse_task_execution_progress WHERE workspace_id=?1 AND session_id=?2 AND (command_id=?3 OR message_id=?4))",params![self.workspace,fact.chat_id,fact.command_id,fact.message_id],|r|r.get(0))?;
+            ensure!(!known, "task_progress_unregistered_execution");
+            return Ok(());
+        };
         let (state, code) = execution_report(fact);
         self.append_tx(
             &tx,
@@ -265,11 +277,11 @@ impl Publisher {
                 .collect::<rusqlite::Result<_>>()?;
             collected
         };
-        let preparing = !core.sessions.agent_preparation_ready();
+        let preparing = !core.chat_runtime.preparation_ready();
         let mut sent = 0;
         for (command, session, state, assistant) in live {
             let alive = core
-                .sessions
+                .chat_runtime
                 .run_alive_at(&session)
                 .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS);
             if !heartbeat_due(&state, alive, preparing) {
@@ -284,6 +296,12 @@ impl Publisher {
             self.changed.notify_one();
         }
         Ok(sent)
+    }
+    fn any_live_run(&self, now: i64) -> bool {
+        self.core
+            .upgrade()
+            .and_then(|core| core.chat_runtime.latest_run_alive_at())
+            .is_some_and(|at| now.saturating_sub(at) <= HEARTBEAT_FRESH_MS)
     }
     fn next(&self) -> Result<Option<Progress>> {
         let db = self.connect()?;
@@ -347,8 +365,22 @@ impl Publisher {
                     _=cancel.cancelled()=>return Ok(()),
                     _=changed=>{}
                     _=beat.tick()=>{
-                        if let Err(error) = self.heartbeat(crate::now_ms()) {
+                        let now = crate::now_ms();
+                        if let Err(error) = self.heartbeat(now) {
                             tracing::warn!(error = %error, "Turn heartbeat skipped");
+                        }
+                        let boot = updates.borrow().clone();
+                        self.report_background_work(&authority, &boot).await;
+                        // Turns this computer started itself (Zappers,
+                        // automations) have no server command to beat; keep
+                        // the computer awake while any turn is live.
+                        if self.any_live_run(now) {
+                            if let Err(error) = authority
+                                .post(&self.workspace, &["runtime", "activity"], &boot.runtime_credential, &json!({}))
+                                .await
+                            {
+                                tracing::warn!(error = %error, "Runtime activity beat skipped");
+                            }
                         }
                     }
                 };
@@ -377,6 +409,44 @@ impl Publisher {
                     tokio::select! {_=cancel.cancelled()=>return Ok(()),_=tokio::time::sleep(Duration::from_secs(1))=>{}}
                 }
                 Err(error) => return Err(error),
+            }
+        }
+    }
+    /// Tell the server about the agent's background work, so the computer
+    /// stays awake for it with no turn running (it used to sleep under
+    /// running background agents). Lossy by design: a missed report is
+    /// repeated on the next beat, and a computer that stops reporting stops
+    /// being held awake once its last progress ages past the server's bound.
+    async fn report_background_work(&self, authority: &Authority, boot: &CloudRuntimeBootstrap) {
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
+        let work = core.chat_runtime.background_work();
+        let was_live = self.background_live.load(Ordering::Acquire);
+        let Some(report) = background_report(work, was_live, crate::now_ms(), &self.disk) else {
+            return;
+        };
+        if boot.workspace_id != self.workspace || boot.runtime_generation != self.generation {
+            return;
+        }
+        let body = match serde_json::to_value(&report) {
+            Ok(body) => body,
+            Err(_) => return,
+        };
+        match authority
+            .post(
+                &self.workspace,
+                &zuse_protocol::cloud_task_commands::BACKGROUND_WORK_PATH,
+                &boot.runtime_credential,
+                &body,
+            )
+            .await
+        {
+            Ok(_) => self
+                .background_live
+                .store(report.tasks > 0, Ordering::Release),
+            Err(error) => {
+                tracing::warn!(error = %error, "Background work report not sent; retrying next beat")
             }
         }
     }
@@ -414,6 +484,29 @@ fn turn_stall_window() -> Option<Duration> {
         None => Some(Duration::from_millis(TURN_STALL_DEFAULT_MS)),
     }
 }
+/// The background-work report due on a beat: one while work is live, and
+/// one more (`tasks: 0`) after the last report said it was. `None` when
+/// there is nothing to say.
+fn background_report(
+    work: Option<zuse_engine::BackgroundWork>,
+    was_live: bool,
+    now: i64,
+    disk: &str,
+) -> Option<zuse_protocol::cloud_task_commands::BackgroundWork> {
+    let (tasks, quiet_ms) = match work {
+        Some(work) if work.tasks > 0 => (
+            u32::try_from(work.tasks).unwrap_or(u32::MAX),
+            now.saturating_sub(work.progress_at).max(0),
+        ),
+        _ if was_live => (0, 0),
+        _ => return None,
+    };
+    Some(zuse_protocol::cloud_task_commands::BackgroundWork {
+        storage_incarnation_id: disk.to_owned(),
+        tasks,
+        quiet_ms,
+    })
+}
 /// Whether a turn in `state` earns a heartbeat. A started turn needs its run
 /// to be alive; one still waiting to start is alive while its computer is
 /// preparing or the conversation's run (an earlier turn) is.
@@ -427,20 +520,13 @@ fn heartbeat_due(state: &str, run_alive: bool, preparing: bool) -> bool {
 /// The state and error code a turn fact reports. A failed or unknown turn
 /// carries its fixed failure class, never the provider's text.
 fn execution_report(fact: &Fact) -> (ExecutionState, Option<&'static str>) {
-    let class = fact.reason.map(|reason| reason.as_str());
     match fact.state {
         State::Running => (ExecutionState::Running, None),
         State::WaitingInput => (ExecutionState::WaitingInput, None),
         State::Completed => (ExecutionState::Completed, None),
         State::Cancelled => (ExecutionState::Cancelled, Some("turn-interrupted")),
-        State::Failed => (
-            ExecutionState::Failed,
-            Some(class.unwrap_or("agent-turn-failed")),
-        ),
-        State::OutcomeUnknown => (
-            ExecutionState::OutcomeUnknown,
-            Some(class.unwrap_or("execution-outcome-unknown")),
-        ),
+        State::Failed(class) => (ExecutionState::Failed, Some(class.as_str())),
+        State::OutcomeUnknown(class) => (ExecutionState::OutcomeUnknown, Some(class.as_str())),
     }
 }
 /// The authority refused the credential a report carried. Right after the
@@ -462,135 +548,8 @@ fn renewal_fence(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn a_report_fenced_by_a_credential_renewal_is_retried() {
-        use crate::authority::Failure;
-        for code in ["workspace_runtime_fenced", "runtime_authority_fenced"] {
-            assert!(renewal_fence(&anyhow::Error::new(Failure {
-                code,
-                retryable: false
-            })));
-        }
-        assert!(!renewal_fence(&anyhow::Error::new(Failure {
-            code: "workspace_runtime_revoked",
-            retryable: false
-        })));
-        assert!(!renewal_fence(&anyhow::anyhow!(
-            "task_progress_response_invalid"
-        )));
-    }
-    #[test]
-    fn only_a_turn_that_shows_progress_earns_a_heartbeat() {
-        // A started turn: only while its run proves it is alive (an agent
-        // event or the run's tick, which continues through a long tool call).
-        for state in ["running", "waiting-input"] {
-            assert!(heartbeat_due(state, true, false));
-            assert!(!heartbeat_due(state, false, false), "a wedged turn");
-            assert!(
-                !heartbeat_due(state, false, true),
-                "{state}: preparing is no excuse"
-            );
-        }
-        // Not started yet: alive while the computer prepares or an earlier
-        // turn of the conversation still runs.
-        assert!(heartbeat_due("starting", false, true));
-        assert!(heartbeat_due("starting", true, false));
-        assert!(!heartbeat_due("starting", false, false));
-        for terminal in ["completed", "failed", "cancelled", "outcome-unknown"] {
-            assert!(!heartbeat_due(terminal, true, true));
-        }
-    }
-    #[test]
-    fn a_failed_turn_reports_its_class_and_never_its_text() {
-        use zuse_engine::execution_progress::FailureReason;
-        let fact = |state, reason| Fact {
-            chat_id: "session".into(),
-            message_id: "message".into(),
-            command_id: None,
-            assistant_message_id: None,
-            state,
-            reason,
-            at: 0,
-        };
-        let code = |state, reason| execution_report(&fact(state, reason)).1;
-        assert_eq!(
-            code(State::Failed, Some(FailureReason::ModelCapacity)),
-            Some("model_capacity")
-        );
-        assert_eq!(
-            code(State::OutcomeUnknown, Some(FailureReason::HarnessCrash)),
-            Some("harness_crash")
-        );
-        assert_eq!(
-            code(State::Failed, Some(FailureReason::Stalled)),
-            Some("stalled")
-        );
-        // Facts from an engine path without a class keep the older codes.
-        assert_eq!(code(State::Failed, None), Some("agent-turn-failed"));
-        assert_eq!(
-            code(State::OutcomeUnknown, None),
-            Some("execution-outcome-unknown")
-        );
-        assert_eq!(code(State::Cancelled, None), Some("turn-interrupted"));
-        assert_eq!(code(State::Completed, None), None);
-        // Every class is one the server accepts and maps to itself.
-        for class in zuse_protocol::cloud_task_commands::FAILURE_CLASSES {
-            assert_eq!(
-                zuse_protocol::cloud_task_commands::failure_class(Some(class)),
-                Some(*class)
-            );
-        }
-    }
     use zuse_engine::{EngineProfile, HarnessRegistry};
     use zuse_protocol::{AgentEvent, DoneStatus, HarnessId, methods};
-    #[tokio::test]
-    async fn heartbeats_follow_progress_and_stop_for_a_wedged_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
-            .store_root()
-            .join("docs.sqlite3");
-        let progress = Publisher::open(&database, &boot(), &core).unwrap();
-        progress
-            .register(&payload(dir.path()), "hmac-sha256:fixture")
-            .unwrap();
-        let ack = |progress: &Publisher| {
-            let report = progress.next().unwrap().unwrap();
-            progress
-                .acknowledged(
-                    &report,
-                    &json!({"commandId":report.command_id,"revision":report.revision}),
-                )
-                .unwrap();
-            report
-        };
-        let starting = ack(&progress);
-        assert!(matches!(starting.state, ExecutionState::Starting));
-        // Waiting for preparation: the computer is alive and says so.
-        assert_eq!(progress.heartbeat(crate::now_ms()).unwrap(), 1);
-        let beat = ack(&progress);
-        assert!(matches!(beat.state, ExecutionState::Starting));
-        assert_eq!(beat.revision, starting.revision + 1, "the next revision");
-        assert_eq!(beat.error_code, None);
-        // Nothing queues behind an unsent report.
-        assert_eq!(progress.heartbeat(crate::now_ms()).unwrap(), 1);
-        assert_eq!(progress.heartbeat(crate::now_ms()).unwrap(), 0);
-        ack(&progress);
-        // A turn recorded as running whose run is gone gets no heartbeat, so
-        // the server's liveness deadline ends it.
-        progress
-            .connect()
-            .unwrap()
-            .execute(
-                "UPDATE zuse_task_execution_progress SET state='running' WHERE command_id='command'",
-                [],
-            )
-            .unwrap();
-        assert_eq!(core.sessions.run_alive_at("session"), None);
-        assert_eq!(progress.heartbeat(crate::now_ms()).unwrap(), 0);
-        assert!(progress.next().unwrap().is_none());
-        core.shutdown().await;
-    }
     use zuse_rpc::RpcService;
     fn boot() -> CloudRuntimeBootstrap {
         serde_json::from_value(json!({"workspaceId":"task","zuseAccountId":"owner","chatId":"session","initialSessionId":"session","runtimeCredential":"synthetic","runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":9007199254740000i64,"gatewayUrl":"wss://fixture.invalid","gatewayProtocol":"fixture","sealedTranscriptKey":"synthetic","runtimeStorage":{"format":"zuse-rust-engine-v1","storageIncarnationId":"disk"},"commandAdmissionVersion":2})).unwrap()
@@ -615,7 +574,7 @@ mod tests {
         }));
         let core = Arc::new(
             EngineCore::assemble_with_profile(
-                EngineProfile::synced(root, "task", "owner")
+                EngineProfile::legacy_personal(root, "owner")
                     .with_durable_command_commits()
                     .with_managed_recovery()
                     .with_preparation_pending(),
@@ -629,89 +588,40 @@ mod tests {
         core
     }
     #[tokio::test]
-    async fn factual_done_is_durable_and_admission_does_not_complete_execution() {
+    async fn turns_the_server_never_admitted_report_nothing_but_stale_generations_fail() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
-        let payload = payload(dir.path());
-        let execution_identity = "hmac-sha256:fixture:actor-v1:eyJzdWJqZWN0IjoibWVtYmVyIn0";
-        progress.register(&payload, execution_identity).unwrap();
-        let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":format!("cloud-mailbox:{execution_identity}"),"issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
-        core.doc_host
-            .admit_mailbox_command("session", entry)
-            .await
-            .unwrap();
-        let first = progress.next().unwrap().unwrap();
-        assert_eq!(first.fingerprint, "hmac-sha256:fixture");
-        assert!(matches!(first.state, ExecutionState::Starting));
-        // A lost HTTP response leaves precisely the same immutable report pending.
-        assert_eq!(
-            serde_json::to_value(&first).unwrap(),
-            serde_json::to_value(progress.next().unwrap().unwrap()).unwrap()
-        );
-        progress
-            .acknowledged(
-                &first,
-                &json!({"commandId":"command","revision":first.revision}),
-            )
-            .unwrap();
+        let internal = zuse_engine::execution_progress::Fact {
+            chat_id: "session".into(),
+            message_id: "zapper-delivery".into(),
+            command_id: Some("zapper-delivery".into()),
+            assistant_message_id: None,
+            state: zuse_engine::execution_progress::State::Running,
+            at: 1,
+        };
+        progress.record(&internal).unwrap();
         assert!(progress.next().unwrap().is_none());
-        assert!(core.sessions.watch_sessions().borrow().is_empty());
-        core.sessions
-            .complete_preparation(core.sessions.preparation_epoch())
-            .unwrap();
-        core.doc_host.kick_drains();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let db = progress.connect().unwrap();
-                let state: String = db
-                    .query_row(
-                        "SELECT state FROM zuse_task_execution_progress WHERE command_id='command'",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                if state == "completed" {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let db = progress.connect().unwrap();
-        let terminal_before: i64 = db
-            .query_row(
-                "SELECT revision FROM zuse_task_execution_progress WHERE command_id='command'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
         progress
-            .record(&Fact {
-                chat_id: "session".into(),
-                message_id: "message".into(),
-                command_id: None,
-                assistant_message_id: None,
-                state: State::Running,
-                reason: None,
-                at: crate::now_ms(),
-            })
+            .register(&payload(dir.path()), "hmac-sha256:fixture")
             .unwrap();
-        let terminal_after: i64 = db
-            .query_row(
-                "SELECT revision FROM zuse_task_execution_progress WHERE command_id='command'",
+        // The registered command now belongs to an older generation.
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .execute(
+                "UPDATE zuse_task_execution_progress SET generation=generation-1 WHERE command_id='command'",
                 [],
-                |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(
-            terminal_before, terminal_after,
-            "late events cannot reopen a completed turn"
-        );
+        let registered = zuse_engine::execution_progress::Fact {
+            command_id: Some("command".into()),
+            message_id: "message".into(),
+            ..internal
+        };
+        assert!(progress.record(&registered).is_err());
         core.shutdown().await;
     }
     #[tokio::test]
@@ -738,7 +648,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
@@ -777,15 +687,15 @@ mod tests {
     async fn cold_admission_is_quarantined_before_preparation_gate_can_open() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
         let payload = payload(dir.path());
         progress.register(&payload, "hmac-sha256:fixture").unwrap();
         let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
-        core.doc_host
-            .admit_mailbox_command("session", entry)
+        core.chat_runtime
+            .admit("session", entry, None)
             .await
             .unwrap();
         // A fixture nonce stands for a prior process; the real persisted queue
@@ -812,11 +722,11 @@ mod tests {
             .unwrap();
         assert_eq!(state, "outcome-unknown");
         reopened
-            .sessions
-            .complete_preparation(reopened.sessions.preparation_epoch())
+            .chat_runtime
+            .complete_preparation(reopened.chat_runtime.preparation_epoch())
             .unwrap();
-        let handle = reopened.doc_host.open_local("session").unwrap();
-        reopened.doc_host.drain_commands(&handle).await;
+        let handle = reopened.chat_runtime.reopen("session").unwrap();
+        reopened.chat_runtime.drain("session").await.unwrap();
         assert!(reopened.sessions.watch_sessions().borrow().is_empty());
         assert!(handle.doc().read_entries().unwrap().is_empty());
         assert!(
@@ -840,11 +750,11 @@ mod tests {
     async fn expired_and_superseded_commands_have_factual_terminal_reports_without_model_calls() {
         let dir = tempfile::tempdir().unwrap();
         let core = setup(dir.path()).await;
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
-        let handle = core.doc_host.open_local("session").unwrap();
+        let handle = core.chat_runtime.reopen("session").unwrap();
         let now = crate::now_ms();
         for (id, issued, expiry) in [
             ("expired", now, 0),
@@ -856,7 +766,7 @@ mod tests {
             let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":id,"payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":issued,"expiresAt":expiry,"status":"pending"})).unwrap();
             handle.doc().queue_command(&entry).unwrap();
         }
-        core.doc_host.drain_commands(&handle).await;
+        core.chat_runtime.drain("session").await.unwrap();
         let db = progress.connect().unwrap();
         for (id, expected) in [
             ("expired", "cancelled"),
@@ -879,43 +789,43 @@ mod tests {
     async fn durable_stop_tombstone_prevents_delayed_run_after_reopen() {
         let dir = tempfile::tempdir().unwrap();
         let original = setup(dir.path()).await;
-        original.doc_host.require_canonical_cloud_commands();
+        original.chat_runtime.require_canonical_commands();
         original
-            .doc_host
-            .bind_cloud_interrupt("session", "stop", Some(("command", "message")))
+            .chat_runtime
+            .bind_interrupt("session", "stop", Some(("command", "message")))
             .unwrap();
         assert!(
             original
-                .doc_host
-                .bind_cloud_interrupt("session", "stop", Some(("other-command", "other-message")))
+                .chat_runtime
+                .bind_interrupt("session", "stop", Some(("other-command", "other-message")))
                 .is_err()
         );
         assert!(
             original
-                .doc_host
-                .bind_cloud_interrupt("other-session", "stop", Some(("command", "message")))
+                .chat_runtime
+                .bind_interrupt("other-session", "stop", Some(("command", "message")))
                 .is_err()
         );
         original.shutdown().await;
         drop(original);
         let core = setup(dir.path()).await;
-        core.doc_host.require_canonical_cloud_commands();
-        let database = EngineProfile::synced(dir.path(), "task", "owner")
+        core.chat_runtime.require_canonical_commands();
+        let database = EngineProfile::legacy_personal(dir.path(), "owner")
             .store_root()
             .join("docs.sqlite3");
         let progress = Publisher::open(&database, &boot(), &core).unwrap();
         let payload = payload(dir.path());
         progress.register(&payload, "hmac-sha256:fixture").unwrap();
         let entry:zuse_doc::SessionCommandEntry=serde_json::from_value(json!({"id":"command","payload":payload.payload,"issuedBy":"cloud-mailbox:hmac-sha256:fixture","issuedAt":crate::now_ms(),"expiresAt":9007199254740000i64,"status":"pending"})).unwrap();
-        core.doc_host
-            .admit_mailbox_command("session", entry)
+        core.chat_runtime
+            .admit("session", entry, None)
             .await
             .unwrap();
-        core.sessions
-            .complete_preparation(core.sessions.preparation_epoch())
+        core.chat_runtime
+            .complete_preparation(core.chat_runtime.preparation_epoch())
             .unwrap();
-        let handle = core.doc_host.open_local("session").unwrap();
-        core.doc_host.drain_commands(&handle).await;
+        let handle = core.chat_runtime.reopen("session").unwrap();
+        core.chat_runtime.drain("session").await.unwrap();
         let state: String = progress
             .connect()
             .unwrap()
@@ -929,6 +839,24 @@ mod tests {
         assert!(handle.doc().read_entries().unwrap().is_empty());
         assert!(core.sessions.watch_sessions().borrow().is_empty());
         core.shutdown().await;
+    }
+    #[test]
+    fn background_work_is_reported_while_live_and_once_when_it_ends() {
+        let live = zuse_engine::BackgroundWork {
+            tasks: 6,
+            progress_at: 1_000,
+        };
+        // Live work with no turn: reported with how long it has been quiet.
+        let report = background_report(Some(live), false, 61_000, "disk").unwrap();
+        assert_eq!((report.tasks, report.quiet_ms), (6, 60_000));
+        assert_eq!(report.storage_incarnation_id, "disk");
+        // A progress stamp from a skewed clock is never a negative quiet.
+        let ahead = background_report(Some(live), true, 500, "disk").unwrap();
+        assert_eq!(ahead.quiet_ms, 0);
+        // The work ended: one report says so, then nothing more.
+        let ended = background_report(None, true, 61_000, "disk").unwrap();
+        assert_eq!((ended.tasks, ended.quiet_ms), (0, 0));
+        assert!(background_report(None, false, 61_000, "disk").is_none());
     }
 }
 

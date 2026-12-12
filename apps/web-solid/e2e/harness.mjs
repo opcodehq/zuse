@@ -5,10 +5,12 @@ import { mkdtempSync, writeFileSync, chmodSync, rmSync, existsSync, mkdirSync } 
 import { tmpdir } from "node:os";
 import { basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const repo = join(here, "../../..");
-export const CHROME = process.env.ZUSE_CHROME ?? `${process.env.HOME}/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome`;
+// Playwright picks the Chromium revision that matches its version. Install it with `bunx playwright-core install chromium`.
+export const CHROME = process.env.ZUSE_CHROME ?? chromium.executablePath();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Build the app into a private directory so parallel runs never share output. */
@@ -66,6 +68,24 @@ export async function startEngine({ assets, server, extraArgs = [], agent = {}, 
   }
 }
 
+/** One request on a new WebSocket to the engine's loopback IPC port. */
+async function ipcCall(ipcPort, method, params) {
+  const ws = new WebSocket(`ws://127.0.0.1:${ipcPort}`);
+  await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 15000);
+    ws.onmessage = (event) => {
+      const frame = JSON.parse(event.data);
+      if (frame.id !== 1) return;
+      clearTimeout(timer);
+      ws.close();
+      if (frame.err) reject(new Error(frame.err));
+      else resolve(frame.ok ?? frame.item);
+    };
+    ws.send(JSON.stringify({ id: 1, method, params }));
+  });
+}
+
 async function serve(root, { assets, server, extraArgs, agent, prepare, extraEnv }, spawned) {
   const bin = join(root, "bin");
   const claude = writeFixtureAgent(bin, agent);
@@ -94,22 +114,14 @@ async function serve(root, { assets, server, extraArgs, agent, prepare, extraEnv
     origin: new URL(url).origin,
     ipcPort: Number(ipcPort),
     log: () => log,
-    /** One RPC call on the engine's loopback IPC port. */
+    /** One RPC call on the engine's loopback IPC port, bound to the workspace like the web app. */
     async rpc(method, params = {}) {
-      const ws = new WebSocket(`ws://127.0.0.1:${ipcPort}`);
-      await new Promise((resolve, reject) => ((ws.onopen = resolve), (ws.onerror = reject)));
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 15000);
-        ws.onmessage = (event) => {
-          const frame = JSON.parse(event.data);
-          if (frame.id !== 1) return;
-          clearTimeout(timer);
-          ws.close();
-          if (frame.err) reject(new Error(frame.err));
-          else resolve(frame.ok ?? frame.item);
-        };
-        ws.send(JSON.stringify({ id: 1, method, params }));
-      });
+      if (method === "EngineInfo") return ipcCall(ipcPort, method, params);
+      const prefix = "workspace-runtime-binding:";
+      const info = await ipcCall(ipcPort, "EngineInfo", {});
+      const binding = info?.capabilities?.find((value) => value.startsWith(prefix))?.slice(prefix.length);
+      const plain = params && typeof params === "object" && !Array.isArray(params);
+      return ipcCall(ipcPort, method, binding && plain ? { ...params, _zuseProfile: binding } : params);
     },
     async close() {
       if (child.exitCode === null) {

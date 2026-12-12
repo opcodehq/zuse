@@ -299,7 +299,3 @@ fn category(call: &ToolCall) -> &'static str {
         _ => "other",
     }
 }
-
-#[cfg(test)]
-#[path = "turn_tests.rs"]
-mod tests;

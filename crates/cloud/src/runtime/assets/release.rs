@@ -16,18 +16,19 @@ use super::*;
 
 /// An attachment that no computer received is deleted this long after upload.
 pub const UNDELIVERED_ASSET_TTL_MS: i64 = 7 * 86_400_000;
-/// Encrypted chunk bytes stay in PostgreSQL only until their object write is
-/// confirmed. An unconfirmed chunk older than this is an abandoned upload.
+/// Unconfirmed chunk receipts (left by servers that staged chunk bytes in
+/// PostgreSQL; none do now) older than this are abandoned uploads.
 pub const STALE_CHUNK_CIPHERTEXT_MS: i64 = 86_400_000;
 const SWEEP_BATCH: i64 = 16;
 /// A command that may still fetch its files: admitted but not yet running.
-const LIVE_HOLD: &str = "h.delivered_at IS NULL AND ((h.kind='queue' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=h.workspace_id AND q.session_id=h.session_id AND q.queue_id=h.holder AND q.state='queued')) OR (h.kind='command' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=h.workspace_id AND e.command_id=h.holder AND e.state IN ('queued','starting'))))";
+const LIVE_HOLD: &str = "h.delivered_at IS NULL AND ((h.kind='queue' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_queue q WHERE q.workspace_id=h.workspace_id AND q.session_id=h.session_id AND q.queue_id=h.holder AND q.state IN ('queued','carried'))) OR (h.kind='command' AND EXISTS(SELECT 1 FROM zuse_rust_task_command_execution e WHERE e.workspace_id=h.workspace_id AND e.command_id=h.holder AND e.state IN ('queued','starting'))))";
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime) enum Holder<'a> {
     /// An admitted command; its id is unique within the workspace.
     Command { session: &'a str, command: &'a str },
-    /// A queued message, live while its queue row is still `queued`.
+    /// A queued message, live while its queue row is still `queued` (or
+    /// `carried` by an unfinished handoff).
     Queue { session: &'a str, queue: &'a str },
 }
 
@@ -164,7 +165,7 @@ impl RuntimeControl {
 
     /// One bounded pass: expire undelivered assets, release delivered assets
     /// whose last other holder went away, retry pending deletes, and drop
-    /// abandoned chunk ciphertext. True when any work was found.
+    /// abandoned chunk receipts. True when any work was found.
     pub async fn sweep_asset_releases_once(&self, now: i64) -> Result<bool, ApiError> {
         let mut worked = false;
         let chunks: bool = crate::db::schema::present(

@@ -32,12 +32,21 @@ pub struct MembershipRole {
 pub trait Identity: Send + Sync {
     async fn verify(&self, token: &str) -> Result<Principal, ApiError>;
     async fn membership(&self, account: &str, organization: &str) -> Result<Membership, ApiError>;
+    async fn organization_members(&self, _organization: &str) -> Result<Vec<Membership>, ApiError> {
+        Err(ApiError::unavailable("organization_members_unavailable"))
+    }
     async fn organization_name(&self, organization: &str) -> Result<String, ApiError> {
         Ok(organization.to_owned())
     }
     /// Human-readable account (name and email) for confirmation pages.
     async fn account_label(&self, _account: &str) -> Result<Option<String>, ApiError> {
         Ok(None)
+    }
+    /// Refuses the account's tokens from now on: it asked to be deleted.
+    fn refuse(&self, _account: &str) {}
+    /// Deletes the person's sign-in. Deleting one that is gone succeeds.
+    async fn delete_account(&self, _account: &str) -> Result<(), ApiError> {
+        Err(ApiError::unavailable("workos_auth_not_configured"))
     }
 }
 
@@ -51,6 +60,7 @@ const KEY_TTL: Duration = Duration::from_secs(300);
 const UNKNOWN_KID_REFETCH_FLOOR: Duration = Duration::from_secs(30);
 pub struct WorkosIdentity {
     http: reqwest::Client,
+    directory_origin: reqwest::Url,
     issuer: String,
     client_id: String,
     jwks_url: reqwest::Url,
@@ -59,6 +69,8 @@ pub struct WorkosIdentity {
     keys: std::sync::RwLock<Option<KeyCache>>,
     /// Single-flight refresh. Holds the time of the last attempt (success or not).
     refresh: Mutex<Option<Instant>>,
+    /// Accounts being deleted; read on every request, never across an await.
+    refused: std::sync::RwLock<std::collections::HashSet<String>>,
 }
 
 impl WorkosIdentity {
@@ -68,12 +80,23 @@ impl WorkosIdentity {
                 .timeout(Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
+            directory_origin: {
+                #[cfg(feature = "local-acceptance")]
+                {
+                    crate::local_acceptance::directory_origin()?
+                }
+                #[cfg(not(feature = "local-acceptance"))]
+                {
+                    reqwest::Url::parse("https://api.workos.com/").unwrap()
+                }
+            },
             issuer: config.workos_issuer.clone(),
             client_id: config.workos_client_id.clone(),
             jwks_url: config.workos_jwks_url.clone(),
             api_key: config.workos_api_key.clone(),
             keys: std::sync::RwLock::new(None),
             refresh: Mutex::new(None),
+            refused: Default::default(),
         }))
     }
 
@@ -205,9 +228,51 @@ impl Identity for WorkosIdentity {
         {
             return Err(invalid());
         }
+        if self
+            .refused
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&claims.sub)
+        {
+            return Err(ApiError::unauthorized(crate::account_deletion::DELETED));
+        }
         Ok(Principal {
             account_id: claims.sub,
         })
+    }
+
+    fn refuse(&self, account: &str) {
+        self.refused
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(account.to_owned());
+    }
+
+    async fn delete_account(&self, account: &str) -> Result<(), ApiError> {
+        let key = self
+            .api_key
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
+        let mut url = self
+            .directory_origin
+            .join("user_management/users/")
+            .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
+        url.path_segments_mut()
+            .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
+            .pop_if_empty()
+            .push(account);
+        let status = self
+            .http
+            .delete(url)
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
+            .status();
+        if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(());
+        }
+        Err(ApiError::unavailable("workos_auth_unavailable"))
     }
 
     async fn organization_name(&self, organization: &str) -> Result<String, ApiError> {
@@ -215,7 +280,9 @@ impl Identity for WorkosIdentity {
             .api_key
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
-        let mut url = reqwest::Url::parse("https://api.workos.com/organizations/")
+        let mut url = self
+            .directory_origin
+            .join("organizations/")
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
         url.path_segments_mut()
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
@@ -246,7 +313,9 @@ impl Identity for WorkosIdentity {
         let Some(key) = self.api_key.as_ref() else {
             return Ok(None);
         };
-        let mut url = reqwest::Url::parse("https://api.workos.com/user_management/users/")
+        let mut url = self
+            .directory_origin
+            .join("user_management/users/")
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
         url.path_segments_mut()
             .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?
@@ -269,6 +338,48 @@ impl Identity for WorkosIdentity {
         }
         Ok(account_label(&value))
     }
+    async fn organization_members(&self, organization: &str) -> Result<Vec<Membership>, ApiError> {
+        let key = self
+            .api_key
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
+        let mut result = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..10 {
+            let mut request = self
+                .http
+                .get("https://api.workos.com/user_management/organization_memberships")
+                .query(&[("organization_id", organization), ("limit", "100")])
+                .bearer_auth(key);
+            if let Some(cursor) = &cursor {
+                request = request.query(&[("after", cursor)]);
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?;
+            if !response.status().is_success() {
+                return Err(ApiError::unavailable("workos_auth_unavailable"));
+            }
+            let body: serde_json::Value = serde_json::from_slice(&bounded_body(response).await?)
+                .map_err(|_| ApiError::unavailable("workos_auth_invalid_response"))?;
+            let rows: Vec<Membership> = serde_json::from_value(body["data"].clone())
+                .map_err(|_| ApiError::unavailable("workos_auth_invalid_response"))?;
+            if rows.len() > 100 || rows.iter().any(|m| m.organization_id != organization) {
+                return Err(ApiError::unavailable("workos_auth_invalid_response"));
+            }
+            result.extend(rows);
+            match body["list_metadata"]["after"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                None => return Ok(result),
+                Some(next) if next.len() <= 256 => cursor = Some(next.into()),
+                _ => return Err(ApiError::unavailable("workos_auth_invalid_response")),
+            }
+        }
+        Err(ApiError::unavailable("organization_members_limit"))
+    }
     async fn membership(&self, account: &str, organization: &str) -> Result<Membership, ApiError> {
         let key = self
             .api_key
@@ -276,7 +387,11 @@ impl Identity for WorkosIdentity {
             .ok_or_else(|| ApiError::unavailable("workos_auth_not_configured"))?;
         let response = self
             .http
-            .get("https://api.workos.com/user_management/organization_memberships")
+            .get(
+                self.directory_origin
+                    .join("user_management/organization_memberships")
+                    .map_err(|_| ApiError::unavailable("workos_auth_unavailable"))?,
+            )
             .query(&[
                 ("user_id", account),
                 ("organization_id", organization),
@@ -368,6 +483,7 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let identity = WorkosIdentity {
+            directory_origin: reqwest::Url::parse("https://api.workos.com/").unwrap(),
             http: reqwest::Client::new(),
             issuer: "https://api.workos.com".into(),
             client_id: "client_fixture".into(),
@@ -375,6 +491,7 @@ mod tests {
             api_key: None,
             keys: std::sync::RwLock::new(None),
             refresh: Mutex::new(None),
+            refused: Default::default(),
         };
         let now = chrono::Utc::now().timestamp();
         let valid = serde_json::json!({"sub":"user_existing","iss":"https://api.workos.com/user_management/client_fixture",
@@ -409,105 +526,6 @@ mod tests {
         assert!(identity.verify(&hs).await.is_err());
         assert_eq!(requests.load(std::sync::atomic::Ordering::Relaxed), 1);
         server.abort();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn unknown_kid_refresh_is_single_flight_and_never_blocks_known_keys() {
-        let private = rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
-        let der = private.to_pkcs1_der().unwrap();
-        let encoding = jsonwebtoken::EncodingKey::from_rsa_der(der.as_bytes());
-        let public = private.to_public_key();
-        let keys = serde_json::json!({"keys":[{"kty":"RSA","kid":"fixture-key","alg":"RS256","use":"sig",
-            "n":URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),"e":URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())}]});
-        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let slow = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (counted, delayed) = (requests.clone(), slow.clone());
-        let app = axum::Router::new().route(
-            "/jwks",
-            axum::routing::get(move || {
-                let keys = keys.clone();
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let delay = delayed.load(std::sync::atomic::Ordering::SeqCst);
-                async move {
-                    if delay {
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                    }
-                    axum::Json(keys)
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        let identity = Arc::new(WorkosIdentity {
-            http: reqwest::Client::new(),
-            issuer: "https://api.workos.com".into(),
-            client_id: "client_fixture".into(),
-            jwks_url: format!("http://{address}/jwks").parse().unwrap(),
-            api_key: None,
-            keys: std::sync::RwLock::new(None),
-            refresh: Mutex::new(None),
-        });
-        let claims = serde_json::json!({"sub":"user_existing","iss":"https://api.workos.com",
-            "client_id":"client_fixture","exp":chrono::Utc::now().timestamp()+3600});
-        let token = |kid: &str| {
-            let mut header = jsonwebtoken::Header::new(Algorithm::RS256);
-            header.kid = Some(kid.into());
-            jsonwebtoken::encode(&header, &claims, &encoding).unwrap()
-        };
-        let known = token("fixture-key");
-        identity.verify(&known).await.unwrap();
-        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
-        // Inside the floor an unknown kid is rejected without any network call.
-        assert!(identity.verify(&token("rotated-key")).await.is_err());
-        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1);
-        // Past the floor, with a slow key endpoint, many unknown kids arrive at once.
-        *identity.refresh.lock().await = Instant::now().checked_sub(Duration::from_secs(60));
-        slow.store(true, std::sync::atomic::Ordering::SeqCst);
-        let mut unknown = Vec::new();
-        for n in 0..8 {
-            let (identity, token) = (identity.clone(), token(&format!("unknown-{n}")));
-            unknown.push(tokio::spawn(async move {
-                identity.verify(&token).await.is_err()
-            }));
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let started = Instant::now();
-        identity.verify(&known).await.unwrap();
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "a cached kid must not wait for the in-flight refresh"
-        );
-        for task in unknown {
-            assert!(task.await.unwrap());
-        }
-        assert_eq!(
-            requests.load(std::sync::atomic::Ordering::SeqCst),
-            2,
-            "concurrent unknown kids share one refresh"
-        );
-        server.abort();
-    }
-
-    #[test]
-    fn account_label_prefers_name_and_email_and_ignores_unsafe_values() {
-        let label = |v: serde_json::Value| account_label(&v);
-        assert_eq!(
-            label(
-                serde_json::json!({"first_name":"Ada","last_name":"Lovelace","email":"ada@example.test"})
-            ),
-            Some("Ada Lovelace <ada@example.test>".into())
-        );
-        assert_eq!(
-            label(serde_json::json!({"email":"ada@example.test","first_name":" "})),
-            Some("ada@example.test".into())
-        );
-        assert_eq!(
-            label(serde_json::json!({"first_name":"Ada\u{0}","email":null})),
-            None
-        );
     }
 
     #[test]

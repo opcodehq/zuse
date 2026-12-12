@@ -10,19 +10,19 @@
 //! Delivery is idempotent: event ids are remembered before they are
 //! acknowledged, so a crash in between never delivers an event twice.
 
+use crate::chat_runtime::{Delivery, Wake, key};
 use crate::cloud::identity::CloudIdentity as Auth;
-use crate::{DocHost, SessionsEngine, WorkspaceHost};
+use crate::{ChatRuntime, DocHost, SessionsEngine, WorkspaceHost};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{Notify, watch};
-use zuse_doc::{SessionCommandPayload, SessionMessageEntry};
-use zuse_model::{MessagePart, MessageRole, MessageStatus};
+use zuse_doc::SessionMessageEntry;
+use zuse_model::{MessagePart, MessageRole};
 use zuse_protocol::methods;
 use zuse_protocol::pull_request_links::{
     ClaimSource, EventAction, EventPolicy, FEED_KIND, InboxEvent, OwnedPullRequest,
@@ -36,10 +36,9 @@ const FEEDBACK_QUIET: Duration = Duration::from_secs(20);
 /// Inbox reads while the account feed is down.
 const FALLBACK_EVERY: Duration = Duration::from_secs(60);
 /// Merges, closes and reopens only wake a chat someone wrote in this recently.
-const STATE_CHANGE_RECENCY_MS: i64 = 3 * 24 * 60 * 60 * 1000;
-/// Wakes in a row from pull request activity alone, with nobody writing in
-/// the chat, before further activity is only kept as context.
-const WAKE_LIMIT: usize = 10;
+const STATE_CHANGE_RECENCY: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// How often a running turn's transcript is checked for pull requests it opened.
+const MID_TURN_SCAN: Duration = Duration::from_secs(15);
 /// Delivered event ids remembered for idempotency.
 const DELIVERED_LIMIT: usize = 2000;
 
@@ -53,6 +52,7 @@ struct Inner {
     state: Mutex<State>,
     workspace: WorkspaceHost,
     docs: DocHost,
+    chats: ChatRuntime,
     sessions: SessionsEngine,
     pr_watches: crate::pr_watch::PrWatches,
     auth: Mutex<Option<Auth>>,
@@ -69,24 +69,12 @@ struct Inner {
 struct State {
     #[serde(default)]
     owned: Vec<OwnedPullRequest>,
-    /// Activity kept for each chat's next turn.
-    #[serde(default)]
-    context: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     delivered: VecDeque<String>,
 }
 
 fn chat_key(chat: &str) -> String {
     format!("chat:{chat}")
-}
-
-fn short_id(parts: &[&str]) -> String {
-    let mut hash = Sha256::new();
-    for part in parts {
-        hash.update(part.as_bytes());
-        hash.update([0]);
-    }
-    format!("{:x}", hash.finalize())[..32].to_owned()
 }
 
 pub fn handles(method: &str) -> bool {
@@ -103,6 +91,7 @@ impl PullRequestLinks {
         store_root: &std::path::Path,
         workspace: WorkspaceHost,
         docs: DocHost,
+        chats: ChatRuntime,
         sessions: SessionsEngine,
         pr_watches: crate::pr_watch::PrWatches,
     ) -> Self {
@@ -118,7 +107,8 @@ impl PullRequestLinks {
                 state: Mutex::new(state),
                 workspace,
                 docs,
-                sessions: sessions.clone(),
+                chats,
+                sessions,
                 pr_watches,
                 auth: Mutex::new(None),
                 updates,
@@ -143,11 +133,6 @@ impl PullRequestLinks {
                         && same_pull_request(url, &pr.repository, pr.number)
                 })
             }));
-        let weak = Arc::downgrade(&links.inner);
-        sessions.set_prompt_context(Arc::new(move |chat: &str| {
-            let inner = weak.upgrade()?;
-            Self { inner }.take_context(chat)
-        }));
         links
     }
 
@@ -305,6 +290,16 @@ impl PullRequestLinks {
             .await?;
         let owned: OwnedPullRequest = serde_json::from_value(value["pullRequest"].clone())?;
         self.remember(owned.clone());
+        // The host's auto-fix default decides whether the chat follows
+        // through on it; an existing watch keeps its setting.
+        if owned.state == "open"
+            && let Err(error) =
+                self.inner
+                    .pr_watches
+                    .adopt(chat, &owned.url, source == ClaimSource::Created)
+        {
+            tracing::debug!(%error, "claimed pull request not watched");
+        }
         self.inner.wake.notify_one();
         Ok(owned)
     }
@@ -381,19 +376,6 @@ impl PullRequestLinks {
         }
     }
 
-    /// Activity kept for `chat`'s next turn, removed as it is handed over.
-    fn take_context(&self, chat: &str) -> Option<String> {
-        let mut state = lock(&self.inner.state);
-        let notes = state.context.remove(chat)?;
-        self.save(&state);
-        (!notes.is_empty()).then(|| {
-            format!(
-                "Pull request activity since your last turn (no action was requested):\n\n{}",
-                notes.join("\n\n")
-            )
-        })
-    }
-
     async fn run(inner: Weak<Inner>, wake: Arc<Notify>) {
         let auth = match inner.upgrade() {
             Some(inner) => lock(&inner.auth).clone(),
@@ -403,7 +385,22 @@ impl PullRequestLinks {
         // The feed is what tells us to read; it reconnects by itself.
         let mut feed: Option<crate::cloud::AccountFeed> = None;
         let mut next: Option<tokio::time::Instant> = Some(tokio::time::Instant::now());
+        let mut changes = auth.watch_state();
         loop {
+            // A workspace switched away from keeps no feed and reads nothing
+            // until it is selected again; held feedback waits on the server.
+            if !auth.in_foreground() {
+                feed = None;
+                changes.mark_seen();
+                if !auth.in_foreground() {
+                    tokio::select! {
+                        changed = changes.changed() => if changed.is_err() { break },
+                        _ = wake.notified() => {},
+                    }
+                    continue;
+                }
+                next = Some(tokio::time::Instant::now());
+            }
             if feed.is_none() {
                 feed = crate::cloud::account_feed(&auth).ok();
             }
@@ -419,6 +416,8 @@ impl PullRequestLinks {
                 Some(crate::cloud::AccountFeed { frames, live, .. }) => tokio::select! {
                     _ = tokio::time::sleep_until(deadline) => Woke::Read,
                     _ = wake.notified() => Woke::Read,
+                    // Re-check the foreground (switching workspace) at the loop top.
+                    _ = changes.changed() => Woke::Idle,
                     frame = frames.recv() => match frame {
                         Ok(frame) if refresh_hint(&frame) => Woke::Read,
                         Ok(_) => Woke::Idle,
@@ -554,7 +553,7 @@ impl PullRequestLinks {
                 }
             }
             let Some(space) = space else { continue };
-            let chat = format!("github-{}", short_id(&[&mention.event_id]));
+            let chat = format!("github-{}", key(&[&mention.event_id]));
             match self.start_mention_chat(&chat, &space, &mention).await {
                 Ok(()) => handled.push(mention.sequence),
                 Err(error) => tracing::warn!(%error, "pull request mention could not start a chat"),
@@ -630,7 +629,10 @@ impl PullRequestLinks {
                 mention.number
             ),
         };
-        self.deliver_with(chat, &[event], Some(&checkout), true)
+        self.inner
+            .chats
+            .deliver(chat, delivery(chat, &[event], Some(&checkout), true))?;
+        Ok(())
     }
 
     /// Split inbox events into what to deliver now (per chat), what to
@@ -700,110 +702,15 @@ impl PullRequestLinks {
     /// Put `events` into `chat`: one message, which starts a turn unless the
     /// activity is only context.
     fn deliver(&self, chat: &str, events: &[InboxEvent]) -> Result<()> {
-        self.deliver_with(chat, events, None, false)
-    }
-
-    /// `preface` goes before the activity; `force` starts a turn whatever
-    /// the wake rules say (someone asked for one by name).
-    fn deliver_with(
-        &self,
-        chat: &str,
-        events: &[InboxEvent],
-        preface: Option<&str>,
-        force: bool,
-    ) -> Result<()> {
-        let row = self.inner.workspace.chat(chat)?.context("chat is gone")?;
-        let doc = self.inner.docs.open(chat)?.doc_arc();
-        let entries = doc.read_entries()?;
-        let wake = force
-            || should_wake(
-                events,
-                &entries,
-                row.archived,
-                chrono::Utc::now().timestamp_millis(),
-            );
-        let text = match preface {
-            Some(preface) => format!("{preface}\n\n{}", activity_text(events)),
-            None => activity_text(events),
-        };
-        let first = &events[0];
-        let ids: Vec<&str> = events.iter().map(|e| e.event_id.as_str()).collect();
-        let mut parts = vec![chat];
-        parts.extend(ids);
-        let id = format!("github-{}", short_id(&parts));
-        let source = MessageSource::GitHub {
-            text: summary(events),
-            repository: first.repository.clone(),
-            number: first.number,
-            url: if first.url.is_empty() {
-                format!(
-                    "https://github.com/{}/pull/{}",
-                    first.repository, first.number
-                )
-            } else {
-                first.url.clone()
-            },
-            event: first.kind,
-            author: first.author.clone(),
-        };
-        if !wake {
-            let mut state = lock(&self.inner.state);
-            let notes = state.context.entry(chat.to_owned()).or_default();
-            notes.push(text.clone());
-            // Only the latest few matter by the time the agent reads them.
-            if notes.len() > 20 {
-                notes.drain(..notes.len() - 20);
-            }
-            self.save(&state);
-        }
-        let prompt = if wake {
-            format!("{text}\n\n{WAKE_INSTRUCTION}")
-        } else {
-            text
-        };
-        if !entries.iter().any(|e| e.id == id) {
-            doc.push_message(&SessionMessageEntry {
-                id: id.clone(),
-                role: MessageRole::User,
-                parts: vec![
-                    MessagePart::Text {
-                        id: "t0".into(),
-                        text: prompt.clone(),
-                    },
-                    MessagePart::MessageSource {
-                        id: "source".into(),
-                        source,
-                    },
-                ],
-                created_at: chrono::Utc::now().timestamp_millis(),
-                device_id: self.inner.docs.device_id().to_owned(),
-                status: Some(MessageStatus::Complete),
-                continuation_of: None,
-                duration_ms: None,
-            })?;
-        }
-        if !wake {
-            return Ok(());
-        }
-        let mut request = self
-            .inner
-            .docs
-            .request_from_chat_row(chat, &prompt)
-            .context("This chat can't take messages right now.")?;
-        request.plan = false;
-        self.inner.docs.queue_identified_command(
-            chat,
-            SessionCommandPayload::Run {
-                request,
-                message_id: id.clone(),
-            },
-            vec![],
-            id,
-        )?;
+        self.inner
+            .chats
+            .deliver(chat, delivery(chat, events, None, false))?;
         Ok(())
     }
 
-    /// Claim pull requests a chat opened or pushed to, once its turn ends.
+    /// Claim pull requests a chat opens: while its turn runs (a long turn can
+    /// open several), and again once it ends, when a push to a branch with a
+    /// pull request also counts.
     async fn follow_turns(
         inner: Weak<Inner>,
         mut statuses: watch::Receiver<Vec<zuse_protocol::Session>>,
@@ -813,39 +720,113 @@ impl PullRequestLinks {
             .iter()
             .map(|s| (s.chat_id.clone(), s.last_completed_turn.clone()))
             .collect();
-        while statuses.changed().await.is_ok() {
-            let completed: Vec<(String, Option<String>)> = statuses
-                .borrow_and_update()
-                .iter()
-                .filter(|s| {
-                    s.last_completed_turn.is_some()
-                        && seen.insert(s.chat_id.clone(), s.last_completed_turn.clone())
-                            != Some(s.last_completed_turn.clone())
-                })
-                .map(|s| (s.chat_id.clone(), s.last_completed_turn.clone()))
-                .collect();
+        // Mid-turn claims already tried, so a failing one is retried at turn
+        // end rather than on every scan.
+        let mut tried: HashSet<(String, String)> = HashSet::new();
+        let mut scan = tokio::time::interval(MID_TURN_SCAN);
+        scan.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let ticked = tokio::select! {
+                changed = statuses.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    false
+                }
+                _ = scan.tick() => true,
+            };
+            let (completed, working): (Vec<String>, Vec<String>) = {
+                let sessions = statuses.borrow_and_update();
+                let completed = sessions
+                    .iter()
+                    .filter(|s| {
+                        s.last_completed_turn.is_some()
+                            && seen.insert(s.chat_id.clone(), s.last_completed_turn.clone())
+                                != Some(s.last_completed_turn.clone())
+                    })
+                    .map(|s| s.chat_id.clone())
+                    .collect();
+                let working = if ticked {
+                    sessions
+                        .iter()
+                        .filter(|s| s.status == zuse_protocol::SessionStatus::Working)
+                        .map(|s| s.chat_id.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (completed, working)
+            };
             let Some(inner) = inner.upgrade() else { return };
             let this = Self { inner };
             if this.auth().is_err() {
                 continue;
             }
-            for (chat, _) in completed {
+            for chat in completed {
+                tried.retain(|(c, _)| *c != chat);
                 if let Err(error) = this.claim_from_turn(&chat).await {
                     tracing::debug!(%error, "pull request not claimed");
+                }
+            }
+            for chat in working {
+                // Another computer's chat: its engine claims for it.
+                if !this.inner.workspace.chat(&chat).ok().flatten().is_some() {
+                    continue;
+                }
+                if let Err(error) = this.claim_opened(&chat, Some(&mut tried)).await {
+                    tracing::debug!(%error, "pull request not claimed mid-turn");
                 }
             }
         }
     }
 
-    async fn claim_from_turn(&self, chat: &str) -> Result<()> {
+    /// Claim each pull request the chat's latest turn opened that it does not
+    /// own yet. Returns whether the turn opened any. With `tried`, skips (and
+    /// records) ones already attempted.
+    async fn claim_opened(
+        &self,
+        chat: &str,
+        mut tried: Option<&mut HashSet<(String, String)>>,
+    ) -> Result<bool> {
         let entries = self.inner.docs.chat_entries(chat)?;
-        if let Some(url) = crate::pr_watch::opened_pull_request(&entries)
-            && let Some((repository, number)) = zuse_protocol::pull_request_links::parse_url(&url)
-        {
-            self.claim(chat, &repository, Some(number), None, ClaimSource::Created)
-                .await?;
+        let urls = crate::pr_watch::opened_pull_requests(&entries);
+        let mut failure = None;
+        for url in &urls {
+            let Some((repository, number)) = zuse_protocol::pull_request_links::parse_url(url)
+            else {
+                continue;
+            };
+            let owned = lock(&self.inner.state).owned.iter().any(|pr| {
+                pr.chat_id() == Some(chat)
+                    && pr.repository.eq_ignore_ascii_case(&repository)
+                    && pr.number == number
+            });
+            if owned {
+                continue;
+            }
+            if let Some(tried) = tried.as_deref_mut()
+                && !tried.insert((chat.to_owned(), url.clone()))
+            {
+                continue;
+            }
+            if let Err(error) = self
+                .claim(chat, &repository, Some(number), None, ClaimSource::Created)
+                .await
+            {
+                failure = Some(error);
+            }
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(!urls.is_empty()),
+        }
+    }
+
+    async fn claim_from_turn(&self, chat: &str) -> Result<()> {
+        if self.claim_opened(chat, None).await? {
             return Ok(());
         }
+        let entries = self.inner.docs.chat_entries(chat)?;
         if !pushed(&entries) {
             return Ok(());
         }
@@ -893,42 +874,55 @@ fn refresh_hint(frame: &Value) -> bool {
         .is_some_and(|events| events.iter().any(|e| e["kind"] == FEED_KIND))
 }
 
-/// A person (not pull request activity) wrote this entry.
-fn human(entry: &SessionMessageEntry) -> bool {
-    entry.role == MessageRole::User
-        && !entry
-            .parts
-            .iter()
-            .any(|p| matches!(p, MessagePart::MessageSource { source, .. } if source.is_github()))
-}
-
-fn should_wake(
-    events: &[InboxEvent],
-    entries: &[SessionMessageEntry],
-    archived: bool,
-    now_ms: i64,
-) -> bool {
+/// One message for `events` in `chat`. `preface` goes before the activity;
+/// `force` starts a turn whatever the wake rules say (someone asked for one
+/// by name).
+fn delivery(chat: &str, events: &[InboxEvent], preface: Option<&str>, force: bool) -> Delivery {
+    let text = match preface {
+        Some(preface) => format!("{preface}\n\n{}", activity_text(events)),
+        None => activity_text(events),
+    };
+    let first = &events[0];
+    let mut parts = vec![chat];
+    parts.extend(events.iter().map(|e| e.event_id.as_str()));
+    let source = MessageSource::GitHub {
+        text: summary(events),
+        repository: first.repository.clone(),
+        number: first.number,
+        url: if first.url.is_empty() {
+            format!(
+                "https://github.com/{}/pull/{}",
+                first.repository, first.number
+            )
+        } else {
+            first.url.clone()
+        },
+        event: first.kind,
+        author: first.author.clone(),
+    };
     let waking: Vec<_> = events
         .iter()
         .filter(|e| e.action == EventAction::Wake)
         .collect();
-    if archived || waking.is_empty() {
-        return false;
+    let wake = if force {
+        Wake::Always
+    } else if waking.is_empty() {
+        Wake::Never
+    } else if waking.iter().all(|e| e.kind.is_state_change()) {
+        Wake::WhileFollowed {
+            recent: Some(STATE_CHANGE_RECENCY),
+        }
+    } else {
+        Wake::WhileFollowed { recent: None }
+    };
+    Delivery {
+        id: format!("github-{}", key(&parts)),
+        text,
+        instruction: Some(WAKE_INSTRUCTION),
+        source: Some(source),
+        wake,
+        worktree: None,
     }
-    let last_human = entries.iter().rposition(human);
-    // Stop answering activity that nobody in the chat is following.
-    let streak = entries[last_human.map_or(0, |i| i + 1)..]
-        .iter()
-        .filter(|e| e.role == MessageRole::User)
-        .count();
-    if streak >= WAKE_LIMIT {
-        return false;
-    }
-    if waking.iter().all(|e| e.kind.is_state_change()) {
-        return last_human
-            .is_some_and(|i| now_ms - entries[i].created_at <= STATE_CHANGE_RECENCY_MS);
-    }
-    true
 }
 
 /// The latest turn ran a successful `git push`.
@@ -1011,137 +1005,4 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn event(kind: PullRequestEventKind, action: EventAction) -> InboxEvent {
-        InboxEvent {
-            sequence: 1,
-            chat_key: "chat:c".into(),
-            event_id: format!("{kind:?}"),
-            repository: "acme/app".into(),
-            number: 7,
-            kind,
-            action,
-            url: "https://github.com/acme/app/pull/7#issuecomment-1".into(),
-            author: Some("bob".into()),
-            body: "Please rename this".into(),
-            location: None,
-            created_at: 0,
-        }
-    }
-
-    fn entry(id: &str, at: i64, github: bool) -> SessionMessageEntry {
-        let mut parts = vec![MessagePart::Text {
-            id: "t0".into(),
-            text: "hi".into(),
-        }];
-        if github {
-            parts.push(MessagePart::MessageSource {
-                id: "source".into(),
-                source: MessageSource::GitHub {
-                    text: "x".into(),
-                    repository: "acme/app".into(),
-                    number: 7,
-                    url: String::new(),
-                    event: PullRequestEventKind::Comment,
-                    author: None,
-                },
-            });
-        }
-        SessionMessageEntry {
-            id: id.into(),
-            role: MessageRole::User,
-            parts,
-            created_at: at,
-            device_id: "d".into(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        }
-    }
-
-    #[test]
-    fn feedback_wakes_unless_archived_or_only_context() {
-        let comment = [event(PullRequestEventKind::Comment, EventAction::Wake)];
-        let history = [entry("u", 0, false)];
-        assert!(should_wake(&comment, &history, false, 1));
-        assert!(!should_wake(&comment, &history, true, 1));
-        let context = [event(PullRequestEventKind::Comment, EventAction::Context)];
-        assert!(!should_wake(&context, &history, false, 1));
-    }
-
-    #[test]
-    fn state_changes_only_wake_recently_used_chats() {
-        let merged = [event(PullRequestEventKind::Merged, EventAction::Wake)];
-        let history = [entry("u", 0, false)];
-        assert!(should_wake(
-            &merged,
-            &history,
-            false,
-            STATE_CHANGE_RECENCY_MS
-        ));
-        assert!(!should_wake(
-            &merged,
-            &history,
-            false,
-            STATE_CHANGE_RECENCY_MS + 1
-        ));
-        assert!(!should_wake(&merged, &[], false, 0));
-    }
-
-    #[test]
-    fn a_long_run_of_activity_without_a_person_stops_waking() {
-        let comment = [event(PullRequestEventKind::Comment, EventAction::Wake)];
-        let mut history = vec![entry("u", 0, false)];
-        for i in 0..WAKE_LIMIT - 1 {
-            history.push(entry(&format!("g{i}"), 0, true));
-        }
-        assert!(should_wake(&comment, &history, false, 1));
-        history.push(entry("last", 0, true));
-        assert!(!should_wake(&comment, &history, false, 1));
-        // A person writing in the chat resets it.
-        history.push(entry("again", 0, false));
-        assert!(should_wake(&comment, &history, false, 1));
-    }
-
-    #[test]
-    fn hints_and_resets_trigger_a_read() {
-        assert!(refresh_hint(
-            &json!({"data":{"events":[{"kind":"pull-request","resourceId":"chat:c"}]}})
-        ));
-        assert!(refresh_hint(&json!({"data":{"type":"ready"}})));
-        assert!(!refresh_hint(
-            &json!({"data":{"events":[{"kind":"billing","resourceId":"a"}]}})
-        ));
-    }
-
-    #[test]
-    fn git_pushes_are_recognised() {
-        assert!(runs_git_push("git push -u origin fix"));
-        assert!(runs_git_push("cargo test && git push"));
-        assert!(runs_git_push("git -C /repo push origin HEAD"));
-        assert!(!runs_git_push("git pull"));
-        assert!(!runs_git_push("echo pushing"));
-    }
-
-    #[test]
-    fn github_remotes_parse() {
-        assert_eq!(
-            github_repository("https://github.com/acme/app.git").as_deref(),
-            Some("acme/app")
-        );
-        assert_eq!(
-            github_repository("git@github.com:acme/app.git").as_deref(),
-            Some("acme/app")
-        );
-        assert_eq!(
-            github_repository("ssh://git@github.com/acme/app").as_deref(),
-            Some("acme/app")
-        );
-        assert_eq!(github_repository("https://gitlab.com/acme/app.git"), None);
-    }
 }

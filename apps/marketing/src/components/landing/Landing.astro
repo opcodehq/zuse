@@ -1,0 +1,275 @@
+---
+import FeatureTabs from "@/components/demos/FeatureTabs";
+import AppDemo from "@/components/demos/AppDemo";
+import HeroPhone from "@/components/demos/HeroPhone";
+import Workflow from "@/components/demos/Workflow";
+import { AgentCluster } from "@/components/demos/AgentChips";
+import DelegateFlow from "@/components/demos/DelegateFlow";
+import PlatformGrid from "@/components/demos/PlatformGrid";
+import "@/components/demos/sections.css";
+import DownloadButton from "@/components/site/DownloadButton.astro";
+import ZuseMark from "@/components/site/ZuseMark.astro";
+import { Brand } from "@/components/demos/brands";
+import GlassArt from "@/components/site/GlassArt.astro";
+import { catalog } from "@/i18n/catalog";
+import { landingCopy } from "@/i18n/landing";
+import { type WebsiteLocale, websiteLocales, websitePath } from "@/i18n/registry";
+import Base from "@/layouts/Base.astro";
+import { FAQ_ITEMS } from "@/lib/faq-items";
+import { localizedHref } from "@/lib/localized-pages";
+import { getSEO } from "@/lib/seo";
+import { DOCS_START_URL, GITHUB_URL, PRICING_PATH } from "@/lib/site";
+import { createHomepageStructuredData } from "@/lib/structured-data/homepage-structured-data";
+import { openGraphLocale } from "@/lib/website-localization";
+
+interface Props {
+	locale: WebsiteLocale;
+}
+
+const { locale } = Astro.props;
+const t = landingCopy(locale);
+const messages = catalog(locale);
+const english = catalog("en");
+// Only the demo's own strings go to the browser.
+const demoMessages = Object.fromEntries(Object.entries(messages).filter(([key]) => key.startsWith("demo:")));
+const seo = getSEO({
+	absoluteTitle: messages["landing:meta_title"],
+	description: messages["landing:meta_description"],
+	path: websitePath(locale),
+	alternatesOf: "/",
+	ogLocale: openGraphLocale(locale),
+	ogAlternateLocales: websiteLocales.filter((l) => l !== locale).map(openGraphLocale),
+});
+const structuredData = [createHomepageStructuredData(locale, messages, english)];
+const faqs = FAQ_ITEMS.map((item) => ({ q: messages[item.question], a: messages[item.answer] }));
+const pricingHref = localizedHref(PRICING_PATH, locale);
+
+// "{agents}" in the subtitle becomes the row of agent marks.
+const [subtitleBefore, subtitleAfter = ""] = t.subtitle.split("{agents}");
+const pillars = t.pillars;
+const repoPath = GITHUB_URL.replace(/^https?:\/\//, "");
+---
+
+<Base seo={seo} lang={locale} structuredData={structuredData}>
+	<main>
+		<!-- Hero -->
+		<section class="relative">
+			<GlassArt class="inset-x-0 -top-16 h-[860px] max-md:top-[260px] max-md:h-[520px] max-md:opacity-70" />
+			<div class="container-page relative pt-16 md:pt-24">
+				<a
+					href="/changelog"
+					class="bg-surface/70 text-ink-2 ring-line hover:ring-line-strong inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm ring-1 backdrop-blur transition-shadow"
+				>
+					<span class="bg-accent size-1.5 rounded-full shadow-[0_0_0_3px_rgb(200_245_66/0.35)]"></span>
+					{t.badge}
+					<span aria-hidden="true" class="text-faint">→</span>
+				</a>
+				<h1 class="mt-6 max-w-[15ch] text-[48px] md:text-[76px]">
+					{t.title}
+				</h1>
+				<p class="text-ink-2 mt-5 max-w-[50ch] text-lg leading-[1.6] md:text-xl">
+					{subtitleBefore}<AgentCluster />{subtitleAfter}
+				</p>
+				<div class="mt-8 flex flex-wrap items-center gap-3">
+					<DownloadButton locale={locale} />
+					<a href={DOCS_START_URL} class="btn btn-secondary">{t.docs}</a>
+				</div>
+			</div>
+
+			<div class="container-page relative mt-14 md:mt-20">
+				<div class="relative mx-auto max-w-[1152px] xl:mr-[160px]">
+					<div class="glass-frame">
+						<!-- Rendered in the browser only: the demo's timestamps come from the current time -->
+						<div class="inner min-h-[720px]">
+							<AppDemo client:only="react" locale={locale} messages={demoMessages} />
+						</div>
+					</div>
+					<!-- The same chat on iPhone, off the window's right edge, clear of the composer -->
+					<div class="pointer-events-none absolute top-[56px] -right-[256px] hidden w-[300px] xl:block">
+						<HeroPhone client:visible />
+					</div>
+				</div>
+			</div>
+		</section>
+
+		<!-- Tag @zuse -->
+		<section id="cloud" class="container-page scroll-mt-24 pt-32 md:pt-44" data-reveal>
+			<span class="section-eyebrow">{t.delegateEyebrow}</span>
+			<h2 class="mt-5 max-w-[18ch] text-4xl md:text-[56px]">{t.delegateTitle}</h2>
+			<p class="text-ink-2 mt-4 max-w-[56ch] text-lg">{t.delegateBody}</p>
+			<div class="mt-14">
+				<DelegateFlow client:visible cards={t.delegateCards} />
+			</div>
+		</section>
+
+		<!-- Workflow -->
+		<section id="product" class="container-page scroll-mt-24 pt-28 md:pt-40" data-reveal>
+			<h2 class="max-w-[18ch] text-4xl md:text-[56px]">{t.workflowTitle}</h2>
+			<p class="text-ink-2 mt-4 max-w-[52ch] text-lg">
+				{t.workflowBody}
+			</p>
+			<a href={DOCS_START_URL} class="text-ink mt-5 inline-flex items-center gap-1.5 text-[15px] font-medium hover:underline hover:underline-offset-4">
+				{t.quickstart} <span aria-hidden="true">→</span>
+			</a>
+			<div class="wk-panel mt-12">
+				<Workflow client:visible />
+			</div>
+		</section>
+
+		<!-- Platform -->
+		<section id="platform" class="container-page scroll-mt-24 pt-28 md:pt-40" data-reveal>
+			<div class="grid gap-6 md:grid-cols-2 md:items-end">
+				<div>
+					<span class="section-eyebrow">{t.platformEyebrow}</span>
+					<h2 class="mt-5 max-w-[16ch] text-4xl md:text-[56px]">{t.platformTitle}</h2>
+				</div>
+				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">{t.platformBody}</p>
+			</div>
+			<div class="mt-14">
+				<PlatformGrid client:visible tiles={t.platformTiles} />
+			</div>
+		</section>
+
+		<!-- How it works -->
+		<section class="container-page pt-28 md:pt-40" data-reveal>
+			<div class="grid gap-6 md:grid-cols-2 md:items-end">
+				<h2 class="max-w-[16ch] text-4xl md:text-[56px]">{t.tabsTitle}</h2>
+				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">
+					{t.tabsBody}
+				</p>
+			</div>
+			<div class="mt-14">
+				<FeatureTabs client:visible tabs={t.tabs} />
+			</div>
+			{
+				t.tabsGuides && (
+					<p class="text-ink-2 mt-8 flex flex-wrap gap-x-5 gap-y-2 text-[15px]">
+						<span>{t.tabsGuides.label}:</span>
+						{t.tabsGuides.links.map((link) => (
+							<a href={link.href} class="text-ink font-medium hover:underline hover:underline-offset-4">
+								{link.text}
+							</a>
+						))}
+					</p>
+				)
+			}
+		</section>
+
+		<!-- Why Zuse -->
+		<section class="container-page pt-28 md:pt-40" aria-labelledby="why-heading" data-reveal>
+			<div class="grid gap-6 md:grid-cols-2 md:items-end">
+				<h2 id="why-heading" class="max-w-[16ch] text-4xl md:text-[56px]">{t.pillarsTitle}</h2>
+				<p class="text-ink-2 max-w-[44ch] text-lg md:justify-self-end">{t.pillarsBody}</p>
+			</div>
+			<div class="tiles tiles-4 mt-12">
+				{
+					pillars.map((pillar, i) => (
+						<div class="tile pillar">
+							<div class="tile-copy">
+								<h3>{pillar.title}</h3>
+								<p>{pillar.body}</p>
+							</div>
+							<div class="tile-art pillar-art" aria-hidden="true">
+								{i === 0 && (
+									<div class="pa-term fill">
+										<span><b>$</b> git clone {repoPath}</span>
+										<span class="pa-dim">Cloning into 'zuse'…</span>
+										<span class="pa-ok">LICENSE · AGPL-3.0</span>
+									</div>
+								)}
+								{i === 1 && (
+									<div class="pa-receipt">
+										<span class="fill"><Brand name="claude" size={14} />Claude Max<em>Your plan</em></span>
+										<span class="fill"><Brand name="codex" size={14} />ChatGPT Pro<em>Your plan</em></span>
+										<span class="fill" data-lit><ZuseMark size={13} />Zuse markup<em>$0</em></span>
+									</div>
+								)}
+								{i === 2 && (
+									<div class="pa-tree">
+										<span class="pa-root">main</span>
+										<span class="fill">zuse/fix-login<em>worktree</em></span>
+										<span class="fill">zuse/dark-tokens<em>worktree</em></span>
+										<span class="fill" data-lit>zuse/billing-v2<em>cloud</em></span>
+									</div>
+								)}
+								{i === 3 && (
+									<div class="pa-platforms">
+										<span class="fill">macOS</span>
+										<span class="fill">Windows</span>
+										<span class="fill">Linux</span>
+										<span class="fill">Web</span>
+										<span class="fill">iOS</span>
+										<span class="fill">Android</span>
+									</div>
+								)}
+							</div>
+						</div>
+					))
+				}
+			</div>
+		</section>
+
+		<!-- FAQ -->
+		<section id="faq" class="container-page scroll-mt-24 pt-28 md:pt-40">
+			<div class="grid gap-10 md:grid-cols-[1fr_1.6fr]">
+				<div>
+					<h2 class="text-4xl md:text-[56px]">{t.faqTitle}</h2>
+					<p class="text-ink-2 mt-4">
+						{t.faqMore[0]}<a href={DOCS_START_URL} class="text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">{t.faqMore[1]}</a>{t.faqMore[2]}<a href={GITHUB_URL} class="text-ink underline decoration-line-strong underline-offset-4 hover:decoration-ink">GitHub</a>{t.faqMore[3]}
+					</p>
+				</div>
+				<div class="border-line divide-line divide-y border-y">
+					{
+						faqs.map((item, i) => (
+							<details class="group" open={i === 0}>
+								<summary class="text-ink flex cursor-pointer list-none items-center justify-between gap-4 py-5 text-lg [&::-webkit-details-marker]:hidden">
+									{item.q}
+									<span aria-hidden="true" class="text-muted grid size-6 flex-none place-items-center transition-transform group-open:rotate-45">
+										<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3v10M3 8h10" /></svg>
+									</span>
+								</summary>
+								<p class="text-ink-2 max-w-[62ch] pb-6">{item.a}</p>
+							</details>
+						))
+					}
+				</div>
+			</div>
+		</section>
+
+		<!-- Final call -->
+		<section class="relative pt-32 pb-12 md:pt-44">
+			<div class="container-page relative text-center">
+				<h2 class="mx-auto max-w-[20ch] text-5xl md:text-[72px]">{t.finalTitle}</h2>
+				<p class="text-ink-2 mx-auto mt-5 max-w-[44ch] text-lg">
+					{t.finalBody}
+				</p>
+				<div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+					<DownloadButton locale={locale} />
+					<a href={pricingHref} class="btn btn-secondary">{t.pricing}</a>
+				</div>
+			</div>
+		</section>
+	</main>
+</Base>
+
+<script>
+	// Sections rise in as they reach the viewport. Content stays visible without JS.
+	const sections = document.querySelectorAll<HTMLElement>("[data-reveal]");
+	if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches && "IntersectionObserver" in window) {
+		const observer = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					if (!entry.isIntersecting) continue;
+					entry.target.setAttribute("data-shown", "");
+					observer.unobserve(entry.target);
+				}
+			},
+			{ rootMargin: "0px 0px -10% 0px" },
+		);
+		for (const el of sections) {
+			if (el.getBoundingClientRect().top < window.innerHeight) el.setAttribute("data-shown", "");
+			else observer.observe(el);
+		}
+		document.documentElement.classList.add("reveal-ready");
+	}
+</script>

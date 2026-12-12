@@ -1,21 +1,25 @@
 import { UsageButton } from "@/features/settings/usage/ScopedUsage";
+import { Popover } from "@kobalte/core/popover";
+import "./chat.css";
 import { targetForChat, workspace, type Target } from "@/features/workspace/store";
 import { panelFor, pageKey, showPage, closePage } from "./panel";
 import { workerStatus } from "./threads-model";
 import { createEffect, createMemo, createSignal, For, Show, lazy } from "solid-js";
 import { state } from "@/core/store";
-import { navigate, openChat, setView, view } from "@/core/view";
-import type { Zapper, ZapperDecision, ZapperAction } from "@/core/zapper-types";
+import { navigate, narrowLayout, setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
+import type { Zapper, ZapperAction } from "@/core/zapper-types";
+import { Decision } from "./Decision";
 import { Composer } from "@/features/composer";
 import { Transcript } from "@/features/transcript";
 import { BottomTerminal } from "@/features/workspace/BottomTerminal";
 import { TopBar } from "@/features/workspace";
-import { Button, Dialog, Menu } from "@/ui/primitives";
+import { PageBar } from "@/features/workspace/PageBar";
+import { Button, Dialog, IconButton, Menu } from "@/ui/primitives";
 import { Icon } from "@/ui/Icon";
 import { Avatar, avatarOf, moodOf } from "./Avatar";
 import { now } from "@/features/sidebar/util";
 import { Issues, IssuePage } from "./Issues";
-import { overviewIssues } from "./issues-model";
+import { OverviewSections } from "./OverviewSections";
 import { Threads } from "./Threads";
 import { Drive, FileDialogs } from "./Drive";
 import {
@@ -67,28 +71,42 @@ export function ZapperPage() {
           <div class="zp-page" data-inspector={inspectorOpen() && !view.rightPanel ? "true" : undefined}>
             <div class="zp-conversation">
               <div class="zp-context">
+                <div class="zp-context-tools">
+                  <Show when={!sidebarVisible() || narrowLayout()}>
+                    <IconButton icon="split-columns" label="Show sidebar" size="sm" iconSize={16} onClick={() => setSidebarVisible(true)} />
+                  </Show>
+                  <Popover placement="bottom-start" gutter={8}>
+                    <Popover.Trigger class="zp-more" aria-label="Conversations and tools" title="Conversations and tools">
+                      <Icon name="more-horizontal" size={18} />
+                    </Popover.Trigger>
+                    <Popover.Portal>
+                      <Popover.Content class="ws-popover zp-conversation-tools" aria-label="Conversations and tools">
+                        <TopBar sidebarButton={false} usage={false} />
+                        <UsageButton lazy scope={{ zapperId: z().id, targetDeviceId: z().config.homeDeviceId }}
+                          breakdown="zapper" activity={z().activityRevision} />
+                      </Popover.Content>
+                    </Popover.Portal>
+                  </Popover>
+                </div>
                 <button class="zp-context-name" onClick={() => openZapper(z())}>
                   <Avatar avatar={avatarOf(z())} image={z().config.avatarImage} size={24} mood={moodOf(z(), now())} />
                   <strong>{z().config.name}</strong>
-                  <span class="zp-muted">
+                  <span class="zp-role">·&nbsp;
                     {view.selectedChatId === z().coordinatorChatId
                       ? "Coordinator"
                       : "Thread"}
                   </span>
                 </button>
-                <UsageButton
-                  scope={{ zapperId: z().id, targetDeviceId: z().config.homeDeviceId }}
-                  breakdown="zapper"
-                  activity={z().activityRevision}
-                />
                 <Button
                   size="sm"
+                  class="zp-inspect-toggle"
+                  aria-label={inspectorOpen() && !view.rightPanel ? "Hide Zapper" : "Show Zapper"}
                   onClick={() => { if (view.rightPanel) { setView(draft => { draft.rightPanel = null; }); setInspectorOpen(true); } else setInspectorOpen(!inspectorOpen()); }}
                 >
-                  {inspectorOpen() && !view.rightPanel ? "Hide Zapper" : "Show Zapper"}
+                  <span>{inspectorOpen() && !view.rightPanel ? "Hide Zapper" : "Show Zapper"}</span>
+                  <Icon name="widget" size={16} />
                 </Button>
               </div>
-              <TopBar />
               <div class="app-chat"><Show when={z().workers.find(worker=>worker.chatId===view.selectedChatId && (worker.queuePosition !== undefined || !state.chats[worker.chatId]))} fallback={<><Transcript showTabs={false} /><Composer /></>}>{worker => <div class="zp-thread-placeholder"><Icon name="clock-circle" size={28} /><h2>{workerStatus(worker())}</h2><p>{worker().objective}</p><span>{worker().queuePosition !== undefined ? "This thread will start automatically when a worker slot is available." : "Preparing this thread’s conversation…"}</span></div>}</Show></div>
               <BottomTerminal />
             </div>
@@ -106,6 +124,8 @@ function Directory() {
   const [query, setQuery] = createSignal("");
   const visible = createMemo(() => state.zappers.filter(z => (archived() || z.status !== "archived") && `${z.config.name} ${z.config.purpose}`.toLowerCase().includes(query().toLowerCase())));
   return (
+    <>
+    <PageBar />
     <div class="zp-directory">
       <div class="zp-section-heading">
         <h1>Zappers</h1>
@@ -161,6 +181,7 @@ function Directory() {
         </div>
       </Show>
     </div>
+    </>
   );
 }
 function Inspector(props: { zapper: Zapper }) {
@@ -315,47 +336,11 @@ function Inspector(props: { zapper: Zapper }) {
 function Overview(props: { zapper: Zapper; onOpenIssue: (id:string)=>void }) {
   const [decision,setDecision]=createSignal<string|null>(null);
   const working=()=>props.zapper.workers.filter(worker=>worker.queuePosition === undefined && state.sessions[worker.chatId]?.status === "working").length;
-  const decisions=()=>props.zapper.decisions.filter(decision=>decision.answer===null);
   return <>
     <div class="zp-overview-hero"><Avatar avatar={avatarOf(props.zapper)} image={props.zapper.config.avatarImage} size={40} mood={moodOf(props.zapper, now())} /><div><h2>{props.zapper.config.name}</h2><span class="zp-overview-status" data-status={props.zapper.status}><i />{props.zapper.status === "active" && working() ? `${working()} ${working()===1?"thread":"threads"} working` : statusLabel(props.zapper.status)}</span></div><Show when={["active","paused"].includes(props.zapper.status)}><Button size="sm" onClick={()=>act(props.zapper.id,{type:"setStatus",status:props.zapper.status === "active" ? "paused":"active"})}>{props.zapper.status === "active" ? "Pause":"Resume"}</Button></Show></div>
     <Show when={props.zapper.config.purpose.trim()}><p class="zp-purpose">{props.zapper.config.purpose}</p></Show>
-    <Show when={decisions().length}><div class="zp-decisions"><For each={decisions()}>{item=><button type="button" onClick={()=>setDecision(item.id)}><Icon name="info-circle" size={14} /><div><strong>{item.question}</strong></div><span>Answer</span></button>}</For></div></Show>
-    <div class="zp-section-heading zp-overview-issues"><h3>Open issues <span class="zp-count">{overviewIssues(props.zapper.issues).length}</span></h3><Button size="sm" onClick={()=>setTab("issues")}>All issues</Button></div><Issues zapper={props.zapper} compact onOpen={props.onOpenIssue} />
+    <OverviewSections zapper={props.zapper} onOpenIssue={props.onOpenIssue} onOpenDecision={setDecision} />
     <h3>Repositories</h3><div class="zp-repository-chips"><For each={props.zapper.config.repositories}>{repo=><span><Icon name="folder" size={13} />{state.spaces[repo.spaceId]?.name ?? state.spaces[repo.spaceId]?.path ?? repo.spaceId}</span>}</For></div>
     <Show when={props.zapper.decisions.find(item=>item.id===decision() && item.answer===null)}>{item=><Dialog open onOpenChange={open=>{if(!open)setDecision(null);}} title="Your decision"><Decision zapper={props.zapper} decision={item()} onDone={()=>setDecision(null)} /></Dialog>}</Show>
   </>;
-}
-function Decision(props: { zapper: Zapper; decision: ZapperDecision; onDone?:()=>void }) {
-  const [answer, setAnswer] = createSignal("");
-  return (
-    <form
-      class="zp-card zp-form"
-      onSubmit={async e => {
-        e.preventDefault();
-        if(!answer().trim()) return;
-        try {await command(props.zapper.id,{type:"decide",decision:{...props.decision,answer:answer().trim()}});props.onDone?.();}catch{/* shared command alert */}
-      }}
-    >
-      <p>{props.decision.question}</p>
-      <Show when={props.decision.workerChatId}>
-        <button
-          type="button"
-          onClick={() => openChat(props.decision.workerChatId)}
-        >
-          Open related thread
-        </button>
-      </Show>
-      <label>
-        Your answer
-        <textarea
-          required
-          value={answer()}
-          onInput={(e) => setAnswer(e.currentTarget.value)}
-        />
-      </label>
-      <Button type="submit" disabled={commandState.busy}>
-        Send decision
-      </Button>
-    </form>
-  );
 }

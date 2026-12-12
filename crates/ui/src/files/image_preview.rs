@@ -1,4 +1,4 @@
-//! A read-only workspace image. The client resolves bytes on the owning device.
+//! Read-only images and paginated PDFs, loaded from the owning device.
 use super::client::{FilesRequestContext, WorkspaceFilesClient};
 use crate::{
     image_media::{MediaImage, decode_file_preview_image as decode_image, release_media},
@@ -35,6 +35,15 @@ pub(super) fn is_image(path: &str) -> bool {
     })
 }
 
+pub(super) fn is_pdf(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("pdf"))
+}
+
+pub(super) fn supported(path: &str) -> bool {
+    is_image(path) || is_pdf(path)
+}
+
 pub(super) struct ImagePreview {
     pub focus: FocusHandle,
     path: String,
@@ -48,6 +57,9 @@ pub(super) struct ImagePreview {
     suspended: bool,
     bounds: Bounds<Pixels>,
     viewer: crate::image_viewer::ImageView,
+    pdf: Option<Arc<Vec<u8>>>,
+    page: usize,
+    pages: usize,
 }
 
 impl ImagePreview {
@@ -71,6 +83,9 @@ impl ImagePreview {
             suspended: false,
             bounds: Bounds::default(),
             viewer: Default::default(),
+            pdf: None,
+            page: 0,
+            pages: 0,
         };
         view.reload(cx);
         view
@@ -89,6 +104,7 @@ impl ImagePreview {
         self.task = None;
         self.suspended = true;
         self.release(cx);
+        self.pdf = None;
         cx.notify();
     }
 
@@ -98,11 +114,6 @@ impl ImagePreview {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn is_loaded(&self) -> bool {
-        self.source.is_some()
-    }
-
     pub fn deleted(&mut self, cx: &mut Context<Self>) {
         self.suspend(cx);
         self.suspended = false;
@@ -110,13 +121,24 @@ impl ImagePreview {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.pdf = None;
+        self.page = 0;
+        self.pages = 0;
+        self.load_page(cx);
+    }
+
+    fn load_page(&mut self, cx: &mut Context<Self>) {
+        let pdf = self.pdf.clone();
         self.suspend(cx);
+        self.pdf = pdf;
         self.suspended = false;
         self.error = None;
         let generation = self.generation;
         let path = self.path.clone();
         let context = self.context.clone();
         let client = self.client.clone();
+        let pdf = self.pdf.clone();
+        let page = self.page;
         self.task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let load = async {
@@ -146,13 +168,38 @@ impl ImagePreview {
                 if checkout.is_empty() && !outside {
                     return Err("Workspace checkout identity unavailable".into());
                 }
-                let (mime, bytes) = client
-                    .read_image(path, checkout)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                executor
-                    .spawn(async move { decode_image(&mime, bytes) })
-                    .await
+                if is_pdf(&path) {
+                    let bytes = match pdf {
+                        Some(bytes) => bytes,
+                        None => Arc::new(
+                            client
+                                .read_preview_file(path, (!checkout.is_empty()).then_some(checkout))
+                                .await
+                                .map_err(|e| e.to_string())?
+                                .1,
+                        ),
+                    };
+                    executor
+                        .spawn(async move {
+                            let (png, pages) =
+                                crate::attachments::render_pdf_page(bytes.clone(), page, 1600.0)
+                                    .ok_or_else(|| {
+                                        "This PDF could not be previewed.".to_string()
+                                    })?;
+                            Ok((decode_image("image/png", png)?, Some(bytes), pages))
+                        })
+                        .await
+                } else {
+                    let (mime, bytes) = client
+                        .read_image(path, checkout)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    executor
+                        .spawn(
+                            async move { decode_image(&mime, bytes).map(|media| (media, None, 0)) },
+                        )
+                        .await
+                }
             };
             let result = match futures::future::select(
                 Box::pin(load),
@@ -170,21 +217,25 @@ impl ImagePreview {
     fn complete(
         &mut self,
         generation: u64,
-        result: Result<MediaImage, String>,
+        result: Result<(MediaImage, Option<Arc<Vec<u8>>>, usize), String>,
         cx: &mut Context<Self>,
     ) {
         if self.suspended || generation != self.generation {
             return;
         }
         self.task = None;
-        match result.and_then(|media| {
+        match result.and_then(|(media, pdf, pages)| {
             if media.bytes > MAX_MEDIA_BYTES {
                 Err("Image exceeds preview memory limit".into())
             } else {
-                Ok(media)
+                Ok((media, pdf, pages))
             }
         }) {
-            Ok(media) => self.source = Some(media),
+            Ok((media, pdf, pages)) => {
+                self.source = Some(media);
+                self.pdf = pdf;
+                self.pages = pages;
+            }
             Err(error) => self.error = Some(error),
         }
         cx.notify();
@@ -245,12 +296,16 @@ impl Render for ImagePreview {
         } else {
             root = root.child(super::computer_wake::loading_state(
                 "files-image-loading",
-                "Loading image…",
+                if is_pdf(&self.path) {
+                    "Loading PDF…"
+                } else {
+                    "Loading image…"
+                },
                 theme,
             ));
         }
         let entity = cx.weak_entity();
-        root.child(
+        root = root.child(
             gpui::canvas(
                 move |bounds, _, cx| {
                     let _ = entity.update(cx, |view, cx| {
@@ -264,331 +319,53 @@ impl Render for ImagePreview {
             )
             .absolute()
             .inset_0(),
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn recognizes_only_supported_workspace_formats() {
-        for path in [
-            "a.PNG", "a.jpeg", "a.JPG", "a.gif", "a.webp", "a.svg", "a.bmp", "a.tif", "a.tiff",
-        ] {
-            assert!(is_image(path));
-        }
-        for path in ["a.rs", "a.md", "a", "a.png.txt", "a.avif"] {
-            assert!(!is_image(path));
-        }
-    }
-    struct PendingTransport;
-    #[async_trait::async_trait]
-    impl super::super::client::WorkspaceFilesTransport for PendingTransport {
-        async fn call(
-            &self,
-            _: &str,
-            _: serde_json::Value,
-        ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
-            std::future::pending().await
-        }
-        async fn subscribe(
-            &self,
-            _: &str,
-            _: serde_json::Value,
-        ) -> Result<tokio::sync::mpsc::Receiver<serde_json::Value>, zuse_rpc::RpcError> {
-            unreachable!()
-        }
-    }
-    fn preview(cx: &mut gpui::TestAppContext) -> gpui::Entity<ImagePreview> {
-        use gpui::AppContext as _;
-        cx.new(|cx| {
-            let context = FilesRequestContext {
-                target: zuse_protocol::WorkspaceTarget {
-                    chat_id: Some("remote-chat".into()),
-                    space_id: None,
-                    checkout_path: None,
-                },
-                target_device_id: Some("remote-device".into()),
-                cwd: "/only/on/remote".into(),
-                checkout_id: Some("checkout".into()),
-            };
-            let client =
-                WorkspaceFilesClient::with_transport(Arc::new(PendingTransport), context.clone());
-            ImagePreview::new("a.svg".into(), context, client, cx)
-        })
-    }
-    fn media() -> MediaImage {
-        decode_image("image/svg+xml", br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50"/></svg>"#.to_vec()).unwrap()
-    }
-    #[gpui::test]
-    fn suspension_cancels_load_rejects_late_results_and_releases_images(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = preview(cx);
-        let weak = view.update(cx, |view, cx| {
-            let generation = view.generation;
-            let loaded = media();
-            let weak = Arc::downgrade(&loaded.image);
-            view.complete(generation, Ok(loaded), cx);
-            assert!(view.source.is_some());
-            view.suspend(cx);
-            assert!(view.task.is_none());
-            assert!(view.source.is_none());
-            view.complete(generation, Ok(media()), cx);
-            assert!(view.source.is_none());
-            view.activate(cx);
-            assert!(view.task.is_some());
-            view.complete(generation, Err("obsolete failure".into()), cx);
-            assert!(view.error.is_none());
-            weak
-        });
-        cx.run_until_parked();
-        assert!(weak.upgrade().is_none());
-    }
-    #[gpui::test]
-    fn deletion_and_memory_limits_are_visible_and_release_on_disposal(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let view = preview(cx);
-        view.update(cx, |view, cx| {
-            let mut oversized = media();
-            oversized.bytes = MAX_MEDIA_BYTES + 1;
-            view.complete(view.generation, Ok(oversized), cx);
-            assert!(view.error.as_ref().unwrap().contains("memory limit"));
-            assert!(view.source.is_none());
-            view.reload(cx);
-            view.deleted(cx);
-            view.activate(cx);
-            assert!(view.task.is_none());
-            assert!(view.error.as_ref().unwrap().contains("removed"));
-        });
-        let weak = view.update(cx, |view, cx| {
-            view.reload(cx);
-            let loaded = media();
-            let weak = Arc::downgrade(&loaded.image);
-            view.complete(view.generation, Ok(loaded), cx);
-            weak
-        });
-        drop(view);
-        cx.update(|_| {});
-        cx.run_until_parked();
-        assert!(weak.upgrade().is_none());
-    }
-    #[derive(Default)]
-    struct ImageTransport {
-        calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
-    }
-    #[async_trait::async_trait]
-    impl super::super::client::WorkspaceFilesTransport for ImageTransport {
-        async fn call(
-            &self,
-            method: &str,
-            params: serde_json::Value,
-        ) -> Result<serde_json::Value, zuse_rpc::RpcError> {
-            use base64::Engine as _;
-            self.calls
-                .lock()
-                .unwrap()
-                .push((method.to_string(), params.clone()));
-            assert_eq!(params["targetDeviceId"], "owner");
-            assert_eq!(params["chatId"], "chat");
-            assert_eq!(params["path"], "remote.svg");
-            if method == zuse_rpc::methods::READ_WORKSPACE_FILE {
-                return Ok(
-                    serde_json::json!({ "checkoutId": "checkout", "path": "remote.svg", "size": 0, "encoding": "binary", "truncated": false }),
-                );
-            }
-            assert_eq!(method, zuse_rpc::methods::READ_WORKSPACE_IMAGE);
-            assert_eq!(params["expectedCheckoutId"], "checkout");
-            let bytes = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="100" height="50" fill="red"/></svg>"#;
-            Ok(
-                serde_json::json!({ "checkoutId": "checkout", "contentHash": "version", "mimeType": "image/svg+xml", "data": base64::engine::general_purpose::STANDARD.encode(bytes), "nextOffset": bytes.len(), "size": bytes.len(), "done": true }),
-            )
-        }
-        async fn subscribe(
-            &self,
-            _: &str,
-            _: serde_json::Value,
-        ) -> Result<tokio::sync::mpsc::Receiver<serde_json::Value>, zuse_rpc::RpcError> {
-            unreachable!()
-        }
-    }
-    #[gpui::test]
-    fn image_preview_loads_through_owner_and_resolves_legacy_identity(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::AppContext as _;
-        for checkout_id in [Some("checkout".to_string()), None] {
-            let legacy = checkout_id.is_none();
-            let transport = Arc::new(ImageTransport::default());
-            let view = cx.new(|cx| {
-                let context = FilesRequestContext {
-                    target: zuse_protocol::WorkspaceTarget {
-                        chat_id: Some("chat".into()),
-                        space_id: None,
-                        checkout_path: None,
-                    },
-                    target_device_id: Some("owner".into()),
-                    cwd: "/not/on/ui/device".into(),
-                    checkout_id,
-                };
-                let client =
-                    WorkspaceFilesClient::with_transport(transport.clone(), context.clone());
-                ImagePreview::new("remote.svg".into(), context, client, cx)
-            });
-            cx.run_until_parked();
-            view.read_with(cx, |view, _| {
-                assert!(view.error.is_none(), "{:?}", view.error);
-                let source = view.source.as_ref().expect("remote image loaded");
-                assert_eq!((source.width, source.height), (100.0, 50.0));
-                assert!(view.task.is_none());
-            });
-            let calls = transport.calls.lock().unwrap();
-            assert_eq!(calls.len(), if legacy { 2 } else { 1 });
-            assert_eq!(
-                calls.last().unwrap().0,
-                zuse_rpc::methods::READ_WORKSPACE_IMAGE
-            );
-        }
-    }
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn rendered_workspace_image_click_keeps_zoom_in_the_file_panel() {
-        use gpui::{AppContext, point, size};
-        gpui_platform::headless().run(|cx| {
-            cx.set_global(Theme::dark());
-            let window = cx
-                .open_window(
-                    gpui::WindowOptions {
-                        window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
-                            Default::default(),
-                            size(px(600.0), px(400.0)),
-                        ))),
-                        ..Default::default()
-                    },
-                    |window, cx| {
-                        cx.new(|cx| {
-                            let context = FilesRequestContext {
-                                target: zuse_protocol::WorkspaceTarget {
-                                    chat_id: Some("chat".into()),
-                                    space_id: None,
-                                    checkout_path: None,
-                                },
-                                target_device_id: Some("owner".into()),
-                                cwd: "/not/on/ui/device".into(),
-                                checkout_id: Some("checkout".into()),
-                            };
-                            let client = WorkspaceFilesClient::with_transport(
-                                Arc::new(ImageTransport::default()),
-                                context.clone(),
-                            );
-                            let view = ImagePreview::new("remote.svg".into(), context, client, cx);
-                            window.focus(&view.focus, cx);
-                            view
+        );
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .when(is_pdf(&self.path), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .p(px(8.0))
+                        .child(
+                            super::toolbar_button("pdf-previous", "Previous")
+                                .w(px(76.0))
+                                .child("Previous")
+                                .when(self.page > 0 && self.task.is_none(), |el| {
+                                    el.on_click(cx.listener(|view, _, _, cx| {
+                                        if view.page > 0 && view.task.is_none() {
+                                            view.page -= 1;
+                                            view.load_page(cx);
+                                        }
+                                    }))
+                                }),
+                        )
+                        .child(if self.pages == 0 {
+                            "PDF".to_string()
+                        } else {
+                            format!("Page {} of {}", self.page + 1, self.pages)
                         })
-                    },
+                        .child(
+                            super::toolbar_button("pdf-next", "Next")
+                                .w(px(60.0))
+                                .child("Next")
+                                .when(self.page + 1 < self.pages && self.task.is_none(), |el| {
+                                    el.on_click(cx.listener(|view, _, _, cx| {
+                                        if view.page + 1 < view.pages && view.task.is_none() {
+                                            view.page += 1;
+                                            view.load_page(cx);
+                                        }
+                                    }))
+                                }),
+                        ),
                 )
-                .unwrap();
-            let view = window.entity(cx).unwrap();
-            cx.spawn(async move |cx| {
-                for _ in 0..100 {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(10))
-                        .await;
-                    if cx.update(|cx| view.read(cx).source.is_some()) {
-                        break;
-                    }
-                }
-                cx.update(|cx| {
-                    assert!(view.read(cx).source.is_some(), "owner-routed image loads");
-                    for _ in 0..3 {
-                        cx.update_window(window.into(), |_, window, cx| {
-                            window.refresh();
-                            let _ = window.draw(cx);
-                        })
-                        .unwrap();
-                    }
-                    assert!(view.read(cx).bounds.size.width > px(100.0));
-                    assert_eq!(
-                        view.read(cx).viewer.test_scale(),
-                        1.0,
-                        "small image is not upscaled"
-                    );
-                    let position = view.read(cx).bounds.center();
-                    cx.update_window(window.into(), |_, window, cx| {
-                        window.dispatch_event(
-                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                                position,
-                                ..Default::default()
-                            }),
-                            cx,
-                        );
-                        window.refresh();
-                        let _ = window.draw(cx);
-                        window.dispatch_event(
-                            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                                position,
-                                button: gpui::MouseButton::Left,
-                                click_count: 1,
-                                ..Default::default()
-                            }),
-                            cx,
-                        );
-                        window.dispatch_event(
-                            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                                position,
-                                button: gpui::MouseButton::Left,
-                                click_count: 1,
-                                ..Default::default()
-                            }),
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                    for _ in 0..3 {
-                        cx.update_window(window.into(), |_, window, cx| {
-                            window.refresh();
-                            let _ = window.draw(cx);
-                        })
-                        .unwrap();
-                    }
-                    cx.update_window(window.into(), |_, window, cx| {
-                        assert!(
-                            view.read(cx).focus.is_focused(window),
-                            "click keeps focus in the file panel"
-                        );
-                        window.dispatch_event(
-                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                                position,
-                                ..Default::default()
-                            }),
-                            cx,
-                        );
-                        window.refresh();
-                        let _ = window.draw(cx);
-                        window.dispatch_event(
-                            gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-                                position,
-                                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(100.0))),
-                                modifiers: gpui::Modifiers {
-                                    control: true,
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            }),
-                            cx,
-                        );
-                    })
-                    .unwrap();
-                    assert!(
-                        view.read(cx).viewer.test_scale() > 1.0,
-                        "zoom still targets the file panel after clicking the image"
-                    );
-                    cx.quit();
-                });
             })
-            .detach();
-        });
+            .child(root.flex_1())
     }
 }

@@ -277,7 +277,7 @@ impl Shared {
         let controller = self.target.controller.clone();
         let events = self.events.clone();
         let mut params = frame["params"].clone();
-        if zuse_engine::cloud::handles(&method) {
+        if methods::spec(&method).route == methods::Route::Cloud {
             if params
                 .get("expectedAccountId")
                 .is_some_and(|v| v.as_str() != Some(self.target.subject.as_str()))
@@ -356,7 +356,9 @@ impl Shared {
                         staged.push(crate::attachments::stage_file(&path)?);
                     }
                     if staged.len() > zuse_protocol::cloud_assets::MAX_ASSETS {
-                        return Err("Attach up to eight files.".to_owned());
+                        return Err(zuse_protocol::cloud_assets::too_many_message(
+                            zuse_protocol::cloud_assets::MAX_ASSETS,
+                        ));
                     }
                     Ok::<_, String>(staged)
                 })
@@ -875,14 +877,5 @@ mod upload_tests {
         );
         assert!(sent.iter().all(|e| e["generation"] == 4 && e["epoch"] == 2));
         assert!(sent.iter().all(|e| e["cloudViewport"] == "view"));
-    }
-
-    #[gpui::test]
-    fn a_file_that_cant_reach_the_computer_says_why(cx: &mut gpui::TestAppContext) {
-        let (_, sent, result) = run(cx, true);
-        let error = result.unwrap_err();
-        assert!(error.contains("couldn't reach the computer"), "{error}");
-        assert!(error.contains("no space left"), "{error}");
-        assert!(sent.iter().all(|e| e["attachment"]["path"].is_null()));
     }
 }

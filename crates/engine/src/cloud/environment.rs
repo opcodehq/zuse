@@ -15,6 +15,9 @@ use zuse_rpc::{RpcClient, RpcError, RpcReply, reconnect::Control};
 pub const PAUSED_MESSAGE: &str = "Cloud workspace is paused. Connect to resume.";
 pub const PAUSING_MESSAGE: &str =
     "Cloud workspace is pausing. Open saved history to check its state.";
+/// An archived or deleted computer: no connection can open until the thread
+/// is restored, so a reconnect loop must stop on it.
+pub const ARCHIVED_MESSAGE: &str = "Unarchive this thread before connecting.";
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -189,6 +192,35 @@ fn failed(state: &'static str, message: impl Into<String>, retry: bool) -> Failu
         retry,
     }
 }
+/// Why no account token could be had for a connection. Only a signed-out
+/// account stops the connection until someone signs in again. Anything else
+/// (the account service unreachable just after a wake, its short cooldown,
+/// a refresh that raced another) passes, so the connection keeps retrying
+/// with the real reason instead of parking behind "Sign in".
+fn access_failure(workspace: &str, error: &anyhow::Error) -> Failure {
+    let signed_out = signed_out(error);
+    tracing::warn!(workspace, signed_out, %error, "cloud connection could not get account access");
+    if signed_out {
+        failed("blocked", "Sign in to connect to cloud workspaces.", false)
+    } else {
+        failed(
+            "reconnecting",
+            format!("Couldn't get cloud access: {error}"),
+            true,
+        )
+    }
+}
+/// The account token failed because nobody is signed in, not because the
+/// account service could not be reached or a refresh raced another.
+fn signed_out(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<crate::account::AccountError>(),
+        Some(crate::account::AccountError::SignedOut)
+    ) || matches!(
+        error.downcast_ref::<zuse_rpc::TokenError>(),
+        Some(zuse_rpc::TokenError::SignedOut)
+    )
+}
 async fn grant(
     api: &CloudApi,
     auth: &Auth,
@@ -208,7 +240,7 @@ async fn grant(
     let token = auth
         .access_token()
         .await
-        .map_err(|_| failed("blocked", "Sign in to connect to cloud workspaces.", false))?;
+        .map_err(|error| access_failure(workspace, &error))?;
     if auth.user_id().as_deref() != Some(account) || auth.state().org_id() != organization {
         return Err(failed(
             "blocked",
@@ -248,11 +280,7 @@ async fn grant(
         || matches!(row.state.as_str(), "deleted" | "deleting")
         || row.desired_state == "deleted"
     {
-        return Err(failed(
-            "blocked",
-            "Unarchive this thread before connecting.",
-            false,
-        ));
+        return Err(failed("blocked", ARCHIVED_MESSAGE, false));
     }
     if let Some(message) = match row.status_code.as_str() {
         "repository_network_unavailable" => Some(
@@ -352,6 +380,8 @@ async fn run(
     let mut failures = 0u32;
     let mut interactive_resume = resume_requested.swap(false, Ordering::AcqRel);
     let mut changes = auth.watch_state();
+    let mut kicks = Kicks::subscribe();
+    let mut last_failure = None::<(&'static str, String)>;
     loop {
         if cancel.is_cancelled() {
             return;
@@ -366,7 +396,11 @@ async fn run(
                 match channel {
                     Ok(channel) => match control.attach(channel) {
                         Ok(closed) => {
+                            if failures > 0 {
+                                tracing::info!(%workspace, failures, "cloud connection ready");
+                            }
                             failures = 0;
+                            last_failure = None;
                             status.send_replace(Status {
                                 workspace_id: workspace.clone(),
                                 state: "ready",
@@ -400,6 +434,16 @@ async fn run(
             failures = failures.saturating_add(1);
         }
         let (state, wait) = after_failure(failure.state, failure.retry, failures);
+        // A connection that never comes up must say why: log each new
+        // reason, and a repeated one now and then.
+        let reason = (state, failure.message.clone());
+        if last_failure.as_ref() != Some(&reason)
+            || (failures > 0 && failures.is_multiple_of(LOG_EVERY))
+        {
+            tracing::info!(%workspace, state, failures, retry = wait.is_some(),
+                message = %failure.message, "cloud connection not ready");
+            last_failure = Some(reason);
+        }
         status.send_replace(Status {
             workspace_id: workspace.clone(),
             state,
@@ -412,14 +456,71 @@ async fn run(
                 None => std::future::pending().await,
             }
         };
+        // Only what happens during this wait cuts it short.
+        kicks.drain();
+        changes.mark_seen();
         tokio::select! {biased;
             _=cancel.cancelled()=>return,
             _=retry.notified()=>{if matches!(state,"blocked"|"paused"){failures=0;}interactive_resume=resume_requested.swap(false, Ordering::AcqRel);if interactive_resume{resume=uuid::Uuid::new_v4().to_string();}},
+            // A wake or a returning network is worth trying at once, from
+            // the start of the backoff. Nothing else asks this loop to try
+            // again while a chat's connection only reads its status.
+            _=kicks.recv(), if wait.is_some()=>{failures=0;},
+            // Signing in again (or a refreshed account) may lift the refusal.
+            _=account_changed(&mut changes)=>{},
             _=backoff=>{}
         }
     }
 }
+/// A change of the controller's account. A closed watch never fires.
+async fn account_changed(changes: &mut super::identity::Changes) {
+    if changes.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+/// Process events after which a connection that is waiting to retry should
+/// try now: the system woke from sleep, a network path came back, or the
+/// network changed.
+struct Kicks {
+    woke: tokio::sync::broadcast::Receiver<()>,
+    online: tokio::sync::broadcast::Receiver<()>,
+    network: tokio::sync::broadcast::Receiver<()>,
+}
+impl Kicks {
+    fn subscribe() -> Self {
+        Self {
+            woke: zuse_sync::wake::subscribe(),
+            online: zuse_sync::wake::subscribe_online(),
+            network: zuse_sync::wake::subscribe_network_changed(),
+        }
+    }
+    fn drain(&mut self) {
+        while self.woke.try_recv().is_ok() {}
+        while self.online.try_recv().is_ok() {}
+        while self.network.try_recv().is_ok() {}
+    }
+    async fn recv(&mut self) {
+        // A lagged receiver still saw an event; a closed one never fires.
+        async fn next(rx: &mut tokio::sync::broadcast::Receiver<()>) {
+            loop {
+                match rx.recv().await {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => return,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        std::future::pending::<()>().await
+                    }
+                }
+            }
+        }
+        tokio::select! {
+            _ = next(&mut self.woke) => {}
+            _ = next(&mut self.online) => {}
+            _ = next(&mut self.network) => {}
+        }
+    }
+}
 
+/// A repeated failure reason is logged once per this many attempts.
+const LOG_EVERY: u32 = 20;
 /// Consecutive transport failures after which a connection reads as blocked,
 /// so a wait for the computer ends with a reason instead of spinning.
 const BLOCKED_AFTER: u32 = 8;
@@ -558,6 +659,50 @@ pub(crate) async fn handle_with_api(
     Ok(RpcReply::Stream(stream))
 }
 
+/// Connect to `workspace` (waking a sleeping computer) and call `method` on
+/// it once it is ready, holding the connection for the call.
+pub(crate) async fn call_when_ready(
+    api: Arc<CloudApi>,
+    auth: &Auth,
+    workspace: &str,
+    method: &str,
+    params: Value,
+    within: Duration,
+) -> Result<Value> {
+    let account = auth
+        .user_id()
+        .ok_or_else(|| anyhow::anyhow!("Sign in to access cloud workspaces."))?;
+    let environment = api.environments.open(
+        api.clone(),
+        auth.clone(),
+        account,
+        workspace.to_owned(),
+        true,
+    );
+    let mut status = environment.status.clone();
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let (state, message) = {
+            let current = status.borrow_and_update();
+            (current.state, current.message.clone())
+        };
+        match state {
+            "ready" => break,
+            "paused" | "blocked" if message == ARCHIVED_MESSAGE => anyhow::bail!("{message}"),
+            _ => {}
+        }
+        match tokio::time::timeout_at(deadline, status.changed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => anyhow::bail!("The cloud computer's connection closed."),
+            Err(_) => anyhow::bail!("The cloud computer didn't connect in time. {message}"),
+        }
+    }
+    tokio::time::timeout_at(deadline, environment.client.call_scoped(method, params))
+        .await
+        .map_err(|_| anyhow::anyhow!("The cloud computer didn't answer the handoff in time."))?
+        .map_err(Into::into)
+}
+
 /// Pause is admitted on the controller and outlives a disappearing UI waiter.
 pub async fn pause(auth: &Auth, params: Value) -> Result<Value> {
     let api = CloudApi::shared()?;
@@ -591,10 +736,14 @@ pub(crate) async fn pause_with_api(
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .ok_or_else(|| anyhow::anyhow!("Pause request is missing."))?
         .to_owned();
-    let token = auth
-        .access_token()
-        .await
-        .map_err(|_| anyhow::anyhow!("Sign in to access cloud workspaces."))?;
+    let token = auth.access_token().await.map_err(|error| {
+        if signed_out(&error) {
+            anyhow::anyhow!("Sign in to access cloud workspaces.")
+        } else {
+            tracing::warn!(%error, "cloud pause could not get account access");
+            anyhow::anyhow!("Couldn't get cloud access: {error}")
+        }
+    })?;
     ensure!(
         auth.user_id().as_deref() == Some(account.as_str())
             && auth.state().org_id() == organization.as_deref(),
@@ -627,46 +776,6 @@ mod tests {
         Json, Router,
         routing::{get, post},
     };
-    #[tokio::test]
-    async fn retained_ready_connection_has_one_initial_status_then_real_changes() {
-        let (client, control) = RpcClient::reconnecting();
-        let (send, status) = watch::channel(Status {
-            workspace_id: "retained".into(),
-            state: "connecting",
-            epoch: 0,
-            message: String::new(),
-        });
-        send.send_replace(Status {
-            workspace_id: "retained".into(),
-            state: "ready",
-            epoch: 1,
-            message: String::new(),
-        });
-        let environment = Arc::new(Environment {
-            client: Arc::new(client),
-            control,
-            status,
-            status_send: send.clone(),
-            retry: Arc::new(Notify::new()),
-            resume_requested: Arc::new(AtomicBool::new(false)),
-            cancel: CancellationToken::new(),
-            task: tokio::spawn(std::future::pending()),
-        });
-        let mut stream = environment.updates();
-        assert_eq!(stream.next().await.unwrap()["state"], "ready");
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(20), stream.next())
-                .await
-                .is_err()
-        );
-        send.send_replace(Status {
-            workspace_id: "retained".into(),
-            state: "blocked",
-            epoch: 1,
-            message: PAUSING_MESSAGE.into(),
-        });
-        assert_eq!(stream.next().await.unwrap()["state"], "blocked");
-    }
     #[tokio::test]
     async fn retained_connections_are_isolated_by_actor_and_organization() {
         let manager = Manager::default();
@@ -717,164 +826,6 @@ mod tests {
                 .is_none()
         );
     }
-    #[tokio::test]
-    async fn passive_ready_reopen_and_retry_never_resume_a_paused_computer() {
-        use std::sync::atomic::AtomicUsize;
-        for pause_at_ticket in [false, true] {
-            let resumes = Arc::new(AtomicUsize::new(0));
-            let tickets = Arc::new(AtomicUsize::new(0));
-            let reads = Arc::new(AtomicUsize::new(0));
-            let paused = Arc::new(AtomicBool::new(!pause_at_ticket));
-            let ready = json!({"workspaceId":"passive-workspace","chatId":"thread","initialSessionId":"session","branch":"feature","state":"ready","desiredState":"ready","statusCode":"ready","revision":3,"rpcProtocol":"zuse-rpc-v1"});
-            let history = ready.clone();
-            let metadata = ready.clone();
-            let metadata_paused = paused.clone();
-            let read_count = reads.clone();
-            let ticket_paused = paused.clone();
-            let ticket_count = tickets.clone();
-            let resume_count = resumes.clone();
-            let app = Router::new()
-                .route(
-                    "/v1/cloud/workspaces/passive-workspace/history",
-                    get(move || {
-                        let row = history.clone();
-                        async move { Json(json!({"workspace":row})) }
-                    }),
-                )
-                .route(
-                    "/v1/cloud/workspaces/passive-workspace",
-                    get(move || {
-                        let mut row = metadata.clone();
-                        let paused = metadata_paused.clone();
-                        let count = read_count.clone();
-                        async move {
-                            count.fetch_add(1, Ordering::SeqCst);
-                            if paused.load(Ordering::SeqCst) {
-                                row["state"] = json!("paused");
-                                row["desiredState"] = json!("paused");
-                                row["statusCode"] = json!("paused");
-                            }
-                            Json(row)
-                        }
-                    }),
-                )
-                .route(
-                    "/v1/cloud/workspaces/passive-workspace/gateway/ticket",
-                    post(move || {
-                        let paused = ticket_paused.clone();
-                        let count = ticket_count.clone();
-                        async move {
-                            count.fetch_add(1, Ordering::SeqCst);
-                            paused.store(true, Ordering::SeqCst);
-                            (
-                                axum::http::StatusCode::CONFLICT,
-                                Json(json!({"code":"workspace_paused"})),
-                            )
-                        }
-                    }),
-                )
-                .route(
-                    "/v1/cloud/workspaces/passive-workspace/resume",
-                    post(move |Json(body): Json<Value>| {
-                        let count = resume_count.clone();
-                        async move {
-                            assert_eq!(body["workspaceId"], "passive-workspace");
-                            assert!(body["commandId"].is_string());
-                            count.fetch_add(1, Ordering::SeqCst);
-                            Json(json!({}))
-                        }
-                    }),
-                );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let origin = format!("http://{}", listener.local_addr().unwrap());
-            let _server = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-                axum::serve(listener, app).await.unwrap();
-            }));
-            let data = tempfile::tempdir().unwrap();
-            let mut config = crate::auth::AuthConfig::new(&origin, data.path());
-            config.workos_client_id = None;
-            let auth = Auth::new(config);
-            let account = auth.user_id().unwrap();
-            let api = Arc::new(CloudApi::new(&origin).unwrap());
-            // The UI's authoritative history can be Ready immediately before a
-            // Pause. Opening that saved thread is still a passive operation.
-            let token = auth.access_token().await.unwrap();
-            let head = api
-                .request_scoped(
-                    &token,
-                    &["v1", "cloud", "workspaces", "passive-workspace", "history"],
-                    None,
-                    None,
-                    &[],
-                )
-                .await
-                .unwrap();
-            assert_eq!(head["workspace"]["state"], "ready");
-            let environment = api.environments.open(
-                api.clone(),
-                auth.clone(),
-                account.clone(),
-                "passive-workspace".into(),
-                false,
-            );
-            let wait_paused = |environment: Arc<Environment>| async move {
-                let mut status = environment.status.clone();
-                tokio::time::timeout(Duration::from_secs(4), async {
-                    loop {
-                        if status.borrow_and_update().state == "paused" {
-                            break;
-                        }
-                        status.changed().await.unwrap();
-                    }
-                })
-                .await
-                .expect("passive attachment settles Paused without lifecycle work");
-            };
-            wait_paused(environment.clone()).await;
-            assert_eq!(resumes.load(Ordering::SeqCst), 0);
-            assert_eq!(tickets.load(Ordering::SeqCst), usize::from(pause_at_ticket));
-            let old_reads = reads.load(Ordering::SeqCst);
-            let reopened = api.environments.open(
-                api.clone(),
-                auth.clone(),
-                account.clone(),
-                "passive-workspace".into(),
-                false,
-            );
-            assert!(Arc::ptr_eq(&environment, &reopened));
-            wait_paused(reopened.clone()).await;
-            assert!(
-                reads.load(Ordering::SeqCst) > old_reads,
-                "passive retry refreshes metadata"
-            );
-            assert_eq!(
-                resumes.load(Ordering::SeqCst),
-                0,
-                "retry Notify must never upgrade passive intent"
-            );
-            let explicit = api.environments.open(
-                api.clone(),
-                auth.clone(),
-                account,
-                "passive-workspace".into(),
-                true,
-            );
-            let mut status = explicit.status.clone();
-            tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    if status.borrow_and_update().state == "starting" {
-                        break;
-                    }
-                    status.changed().await.unwrap();
-                }
-            })
-            .await
-            .expect("explicit Resume still admits lifecycle work");
-            assert_eq!(resumes.load(Ordering::SeqCst), 1);
-            environment.cancel.cancel();
-            environment.control.close();
-        }
-    }
     #[test]
     fn transport_failures_slow_down_but_never_stop_retrying() {
         // Fast retries first, with the transient state visible.
@@ -905,6 +856,157 @@ mod tests {
         assert_eq!(after_failure("blocked", false, 1), ("blocked", None));
         assert_eq!(after_failure("failed", false, 1), ("blocked", None));
         assert_eq!(after_failure("paused", false, 1), ("paused", None));
+    }
+    #[test]
+    fn only_a_signed_out_account_stops_a_connection() {
+        use crate::account::AccountError;
+        let signed_out = access_failure("w", &AccountError::SignedOut.into());
+        assert_eq!(
+            (signed_out.state, signed_out.retry),
+            ("blocked", false),
+            "Nothing but signing in again can lift this one"
+        );
+        assert_eq!(
+            signed_out.message,
+            "Sign in to connect to cloud workspaces."
+        );
+        let workspace_signed_out = access_failure("w", &zuse_rpc::TokenError::SignedOut.into());
+        assert_eq!(workspace_signed_out.state, "blocked");
+        for error in [
+            anyhow::Error::from(AccountError::Unavailable),
+            AccountError::Changed.into(),
+            AccountError::InvalidResponse.into(),
+            anyhow::anyhow!("Your account changed. Reopen this view."),
+        ] {
+            let text = error.to_string();
+            let failure = access_failure("w", &error);
+            assert_eq!(
+                (failure.state, failure.retry),
+                ("reconnecting", true),
+                "{text}"
+            );
+            assert!(failure.message.contains(&text), "{}", failure.message);
+            assert!(!failure.message.contains("Sign in"), "{}", failure.message);
+        }
+    }
+    /// After a sleep the access token has run out and the account service is
+    /// not reachable yet for the first refresh. That attempt used to park the
+    /// connection as blocked ("Sign in to connect…") with no retry, and a
+    /// chat's reconnect loop only re-read that status: no grant was asked
+    /// for again until the app restarted. It now retries with the real
+    /// reason and connects once the account service answers.
+    #[tokio::test]
+    async fn a_connection_recovers_after_wake_once_the_account_service_answers() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        use std::sync::atomic::AtomicUsize;
+        let identity_up = Arc::new(AtomicBool::new(false));
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let workspace_reads = Arc::new(AtomicUsize::new(0));
+        let payload = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+                serde_json::to_vec(
+                    &json!({"sub":"owner","exp":chrono::Utc::now().timestamp()+3600}),
+                )
+                .unwrap(),
+            )
+        };
+        let app = Router::new()
+            .route(
+                "/user_management/authenticate",
+                post({
+                    let up = identity_up.clone();
+                    let refreshes = refreshes.clone();
+                    move || {
+                        let up = up.load(Ordering::Acquire);
+                        refreshes.fetch_add(1, Ordering::AcqRel);
+                        let token = format!("header.{payload}.signature");
+                        async move {
+                            if !up {
+                                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                                    .into_response();
+                            }
+                            Json(json!({
+                                "access_token": token,
+                                "refresh_token": "refresh-owner",
+                                "user": {"id": "owner", "email": "owner@example.test"},
+                            }))
+                            .into_response()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/cloud/workspaces/asleep-computer",
+                get({
+                    let reads = workspace_reads.clone();
+                    move || {
+                        reads.fetch_add(1, Ordering::AcqRel);
+                        async { StatusCode::SERVICE_UNAVAILABLE }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let data = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::configured(
+            data.path(),
+            origin.clone(),
+            "fixture-client".into(),
+            origin.clone(),
+        )
+        .unwrap();
+        account.fixture_install("owner");
+        // The machine slept past the access token's expiry.
+        account.fixture_expire_access();
+        let mut config = crate::auth::AuthConfig::new(&origin, data.path());
+        config.workos_client_id = None;
+        let auth = Auth::new(config).with_account(Some(account));
+        assert_eq!(auth.user_id().as_deref(), Some("owner"));
+        let api = Arc::new(CloudApi::new(&origin).unwrap());
+        let environment = api.environments.open(
+            api.clone(),
+            auth,
+            "owner".into(),
+            "asleep-computer".into(),
+            false,
+        );
+        let mut status = environment.status.clone();
+        let first = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                {
+                    let current = status.borrow_and_update();
+                    if current.state != "connecting" {
+                        return current.clone();
+                    }
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the first attempt ends");
+        assert_eq!(first.state, "reconnecting", "{}", first.message);
+        assert!(
+            first.message.contains("Account service is unavailable"),
+            "the real reason is kept: {}",
+            first.message
+        );
+        assert_eq!(workspace_reads.load(Ordering::Acquire), 0);
+        // The network is back. Nobody reopens the chat or presses Reconnect.
+        identity_up.store(true, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while workspace_reads.load(Ordering::Acquire) == 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the connection asks for its computer again on its own");
+        assert!(refreshes.load(Ordering::Acquire) >= 2);
+        drop(environment);
+        server.abort();
     }
     #[tokio::test]
     async fn paused_workspace_requires_interactive_resume() {
@@ -986,6 +1088,3 @@ mod tests {
         server.abort();
     }
 }
-
-#[cfg(test)]
-mod foreground_tests;

@@ -2,17 +2,13 @@
 
 Zuse embeds Brokeboy at `1e35dc7925f7b4df49c05283f687f51a77886e8a`. Stripe remains the payment processor. Enable the same account list and environment in the cloud API and `billing-worker`. The default remains the existing backend until an operator enrolls an account.
 
-The implementation includes subscription checkout and portal operations, signed webhook intake, customer/subscription adoption, host entitlement and compute-period projection, one shared compute/model credit wallet, durable model reservations/settlement/release/increases, maintenance and account-scoped operation recovery. Financial work retains the host's billing ownership fence.
+The implementation includes subscription checkout and portal operations, signed webhook intake, customer/subscription adoption, host entitlement and machine-minute period projection, a prepaid `zuse-usd` balance for Zuse-funded models, durable model reservations/settlement/release/increases, maintenance and account-scoped operation recovery. Financial work retains the host's billing ownership fence.
 
-The $40/month plan grants **$40 in shared USD credits each paid month**. Compute, image storage and Zuse-funded models debit the same `zuse-usd` wallet; top-ups fund that wallet too. Compute retains the existing 5% rate markup. BYO provider usage is excluded. Monthly subscription grants expire at the end of their period; purchased credits retain their purchase policy.
-
-Zuse retains canonical provider observations, resource attribution, storage checkpoints and the ownership fence. Confirmed retail compute costs enqueue durable wallet charges in the same host transaction. The worker consumes those charges with stable native idempotency keys; shared periods never create Stripe overage exports. Legacy accounts keep the original invoice/cap lane. Subscription invoices still collect $40 through Stripe; the credit grant funds usage and does not pay the subscription invoice itself.
-
-Admission checks the projected shared-credit hold locally. Native model reservations and the maintenance worker refresh that hold. Exhaustion blocks new paid operations and requests a safe retained pause for supported online computers through the existing lifecycle worker. Compute is charged from confirmed observations, so delayed provider reporting can create outstanding liabilities; this is not a real-time prepaid guarantee. Pending compute reduces available credit and takes priority over new model reservations. Closed-period observations are held for reconciliation instead of silently consuming the next month's grant.
+Enrolled accounts buy the same public plans as everyone else: Cloud ($20/month, 33,600 machine minutes) and Cloud Max ($50/month, 84,000 machine minutes), or a negotiated workspace agreement with its own included machine minutes. Projection writes machine-minute periods; settlement counts machine time against the allowance like any other account. Embedded billing has no metered pay as you go, so its periods stop at their allowance (cap 0). Cloud computers never draw on the model balance. BYO provider usage is excluded.
 
 ## Install schema and publish pricing
 
-Use the existing private-schema database workflow. Review `crates/cloud/migrations/0032_brokeboy.sql` and `0033_shared_credits.sql`, then run against the intended environment:
+Use the existing private-schema database workflow. Review `crates/cloud/migrations/0032_brokeboy.sql` and the workspace migrations it installs with, then run against the intended environment:
 
 ```sh
 python3 infra/cloud/database.py --environment staging apply-brokeboy
@@ -31,16 +27,16 @@ export BILLING_DEFAULT_PROVIDER=stripe
 export API_ISSUER=https://api-rust-stag.zuse.sh
 ```
 
-Keep existing `ZUSE_CLOUD_DATABASE_URL`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, the approved `STRIPE_PRICE_CLOUD_WORKSPACE_STANDARD_V1` and signing key. Keep meter/export configuration for legacy accounts only. Stripe test keys require `test`; live keys require `live`. `MACHINE_LIVE_CHECKOUT_ENABLED=true` and `RELAY_MINT_PRIVATE_JWK` enable signed checkout, including in the sandbox. With checkout disabled, balance reads remain available but purchases are unavailable.
+Keep existing `ZUSE_CLOUD_DATABASE_URL`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, the approved plan prices and signing key. Keep meter/export configuration for legacy accounts only. Stripe test keys require `test`; live keys require `live`. `MACHINE_LIVE_CHECKOUT_ENABLED=true` and `RELAY_MINT_PRIVATE_JWK` enable signed checkout, including in the sandbox. With checkout disabled, balance reads remain available but purchases are unavailable.
 
-Copy `infra/cloud/brokeboy.catalog.example.json` into deployment configuration and replace the placeholder subscription price ID with the approved USD 40/month price. The plan must include exactly 40 USD of `zuse-usd` credits resetting monthly. Validation rejects native metered prices and overage items, preventing duplicate compute collection.
+Copy `infra/cloud/brokeboy.catalog.example.json` into deployment configuration and replace the placeholder price IDs with the approved Cloud ($20) and Cloud Max ($50) monthly prices. Plans carry no items: machine minutes are host terms. Validation rejects native metered prices, overage items and wallet grants.
 
 ```sh
 cargo run -p zuse-cloud-api -- billing-catalog \
   --catalog /path/to/reviewed-catalog.json --expected-revision 0
 ```
 
-Later publication uses the next reviewed expected revision. It creates immutable plan versions; startup never republishes prices. Shared wallet amounts are exact six-place USD decimals. The example catalog explicitly grants the $40 monthly allowance.
+Later publication uses the next reviewed expected revision. It creates immutable plan versions; startup never republishes prices. Model balance amounts are exact six-place USD decimals.
 
 ## Enroll and serve
 
@@ -66,7 +62,7 @@ For Polar, configure its token, signing secret and `POLAR_PRODUCT_CLOUD_WORKSPAC
 
 ## Wallet and model calls
 
-`GET /v1/billing/prepaid` returns `funding: "shared-credits"` for enrolled accounts. Workspace billing presents the combined balance and compute/model usage attribution. Retained legacy Stripe invoice credit stays at Stripe and applies to invoices; it is never copied into the shared wallet. There is no automatic wallet-to-invoice transfer.
+`GET /v1/billing/prepaid` returns the model balance for enrolled accounts. Retained legacy Stripe invoice credit stays at Stripe and applies to invoices; it is never copied into the model balance. There is no automatic wallet-to-invoice transfer.
 
 Existing checkout endpoints accept optional `idempotencyKey`; the desktop supplies one. Reuse it after a lost reply, and use a new key for a deliberate new purchase. Saved checkout payloads preserve signed return URLs across retries. A created checkout is pending payment until canonical paid state is observed; unsigned redirects never grant credit.
 
@@ -75,11 +71,11 @@ Zuse-funded inference integrations use the trusted server methods on `Store`:
 1. `reserve_hosted_model(owner, ModelReservation, now)` before calling a paid provider. The request identifies the chat, model and an estimated USD cost in micros.
 2. `increase_hosted_model(owner, request_id, total_micros)` before spending beyond the funded hold.
 3. `settle_hosted_model(owner, request_id, actual_micros)` after receiving authoritative usage, including partial work on cancellation.
-4. `release_hosted_model` only if no billable work occurred.
+4. `release_hosted_model` when no billable work occurred, or to waive unverified work when the billing window closes.
 
-The one-hour reservation expiry settles an abandoned request at its funded estimate. Late or uncovered actual costs become explicit reconciliation work rather than a second debit. Stable host request records recover a committed native reservation/debit if the host ACK is lost. Insufficient initial funding refuses admission. Never call these methods for local or BYO provider subscriptions, and never derive actual cost from client-provided totals. This change supplies billing integration points; it does not add a new model inference transport or provider credentials.
+New model reservations release at their one-hour expiry, including if gateway maintenance is unavailable. An estimate is a hold, never authoritative usage. Only verified actual usage settles within that window; afterward the cost is absorbed by Zuse and the request cannot debit later funding. An already committed verified debit can still recover a lost acknowledgement using its original idempotency key. Stable host request records prevent duplicate debits. Insufficient initial funding refuses admission. Never call these methods for local or BYO provider subscriptions, and never derive actual cost from client-provided totals. Historical estimated charges need separate inspection and correction; this policy does not automatically refund them.
 
-`GET /v1/billing/models/usage?limit=50&cursor=...` exposes paginated account-scoped model/chat/request attribution to authorized billing readers. Usage attribution stays separate by resource while funding is shared. Legacy spending-cap controls are hidden for shared-credit accounts.
+`GET /v1/billing/models/usage?limit=50&cursor=...` exposes paginated account-scoped model/chat/request attribution to authorized billing readers. Usage attribution stays separate by resource.
 
 ## Inspect and recover
 
@@ -105,24 +101,3 @@ cargo check -p zuse-cloud-api
 ```
 
 Before enabling a merchant account, repeat checkout, signed public delivery, renewal, refunds/disputes, existing-customer adoption and restore/replay against that account's Stripe sandbox. Upstream merchant qualification does not establish that this host's deployment is configured correctly. No account is enrolled or balance transferred merely by installing this code.
-
-### Zuse merchant exercise, 2026-11-10
-
-Before the shared-credit policy change, the opt-in `stripe_merchant_checkout_wallet_refund_and_compute` test passed against a real Stripe test account and a disposable PostgreSQL schema. Chrome completed both native-created hosted Checkouts using a Stripe test card. Stripe reported both payments paid. The $40/month subscription produced the host compute period, the $10 prepaid payment granted exactly 1,000 cents, a real successful $5 partial refund left 500 cents, and a replayed 25-cent model settlement left 475 cents. Replaying the refund notification did not claw back twice.
-
-That historical run used the earlier model-only wallet policy; it does not qualify the new $40 monthly shared grant. The harness now expects $50 after subscription plus $10 top-up, $45 after the $5 refund and $44.75 after model settlement. Shared-policy accounting is covered by the isolated PostgreSQL integration test.
-
-The exercise retrieved real Stripe events and signed them locally before invoking Zuse's webhook entry point. This verifies canonical provider reconciliation and host accounting, **not registered public webhook delivery**. It does not qualify renewal, 3DS, ACH, disputes, tax, metered overage collection or live-mode payments. The first harness attempt included unrelated customer events despite having no legacy fallback adapter; the corrected harness selects the relevant billing notifications. No production billing change was required by this exercise.
-
-Both runs' synthetic customers were deleted, and their dedicated prices/products were archived and independently checked afterward. Raw IDs, browser checkout URLs and result evidence remain in the ignored `.context/stripe-live-evidence/` directory; no credential is committed.
-
-To repeat, use a protected test-key file and a fresh evidence directory, run the ignored test, complete the two URLs written to `checkouts.json`, then create the `browser-completed` marker only after Stripe confirms both sessions paid:
-
-```sh
-ZUSE_STRIPE_LIVE_QUALIFICATION=test-only \
-ZUSE_STRIPE_TEST_KEY_FILE=/absolute/path/to/test-key \
-ZUSE_STRIPE_EVIDENCE_DIR=/absolute/path/to/fresh-evidence-directory \
-ZUSE_CLOUD_TEST_DATABASE_URL=postgresql://user@localhost/disposable_database \
-  cargo test -p zuse-cloud --lib stripe_merchant_checkout_wallet_refund_and_compute \
-  -- --ignored --nocapture
-```

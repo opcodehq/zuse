@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+local-acceptance = []
 test-support = ["zuse-plugins/test-support"]
 
 [dependencies]
@@ -20,13 +21,14 @@ p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 ed25519-dalek = { version = "2", features = ["pkcs8"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = "1"
+unicode-segmentation = "1"
 zuse-serve.workspace = true
 zuse-remote.workspace = true
 zuse-harness.workspace = true
 zuse-harness-extensions = { path = "../harness-extensions" }
 zuse-mcp.workspace = true
 zuse-preview.workspace = true
-zuse-protocol.workspace = true
+zuse-protocol = { workspace = true, features = ["asset-cipher"] }
 zuse-plugins.workspace = true
 zuse-model-accounts.workspace = true
 zuse-doc.workspace = true
@@ -60,6 +62,7 @@ libc.workspace = true
 gethostname.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 sha2.workspace = true
+url.workspace = true
 rcgen = "0.14"
 reqwest.workspace = true
 ignore.workspace = true
@@ -82,3 +85,5 @@ tokio = { workspace = true, features = ["test-util"] }
 zip.workspace = true
 # In-process registry server for the two-engine workspace integration tests.
 zuse-sync = { workspace = true, features = ["mock-server"] }
+# The chat queue's scenario suite, run against the session-doc store.
+zuse-protocol = { workspace = true, features = ["test-support"] }
