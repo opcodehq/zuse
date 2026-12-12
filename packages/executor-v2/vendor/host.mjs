@@ -7373,7 +7373,7 @@ function validateAdapter(value, allowLoopback = false) {
     fail();
   if (!validPath(value.healthPath) || /[{}]/.test(value.healthPath))
     fail();
-  if (value.apiKeyHeader !== void 0 && (typeof value.apiKeyHeader !== "string" || !/^[A-Za-z0-9!#$&'*+.^_`|~-]{1,80}$/.test(value.apiKeyHeader) || [
+  if (value.apiKeyHeader !== void 0 && (typeof value.apiKeyHeader !== "string" || !/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/.test(value.apiKeyHeader) || [
     "host",
     "connection",
     "content-type",
@@ -7381,7 +7381,10 @@ function validateAdapter(value, allowLoopback = false) {
     "transfer-encoding",
     "accept",
     "cookie",
-    "proxy-authorization"
+    "proxy-authorization",
+    "proxy-connection",
+    "mcp-session-id",
+    "mcp-protocol-version"
   ].includes(value.apiKeyHeader.toLowerCase())))
     fail();
   if (!Array.isArray(value.tools) || value.tools.length < 1 || value.tools.length > 32 || !Array.isArray(value.fixtures) || value.fixtures.length < 1 || value.fixtures.length > 128)
@@ -18024,7 +18027,7 @@ globalThis.fetch = (async (input, init) => {
   const body = request.body ? Buffer.from(await request.arrayBuffer()).toString("base64") : null;
   const response = await nativeFetch(proxy, {
     method: "POST",
-    signal: request.method === "DELETE" ? AbortSignal.timeout(1e3) : AbortSignal.any([request.signal, state2.signal]),
+    signal: request.method === "DELETE" && request.headers.has("mcp-session-id") ? AbortSignal.timeout(1e3) : AbortSignal.any([request.signal, state2.signal]),
     headers: {
       authorization: `Bearer ${token}`,
       "content-type": "application/json"
@@ -18036,6 +18039,8 @@ globalThis.fetch = (async (input, init) => {
       body
     })
   });
+  if (response.status === 401 && state2.adapterAuth === "header")
+    state2.adapterAuth = "rejected";
   const reader = response.body?.getReader();
   const stream = reader ? new ReadableStream({
     async pull(controller) {
@@ -18303,6 +18308,8 @@ var server = createServer(async (req, res) => {
       "schema",
       "call"
     ].includes(input.operation) ? input.operation : "unknown";
+    if (input.operation === "call" && input.definition?.adapter?.apiKeyHeader)
+      scope.adapterAuth = "header";
     const value = await budget.run(scope, () => dispatch(input));
     const output = JSON.stringify({ ok: true, value });
     if (Buffer.byteLength(output) > MAX_BYTES)
@@ -18310,7 +18317,7 @@ var server = createServer(async (req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(output);
   } catch (error2) {
-    const code = pluginErrorCode(error2);
+    const code = scope.adapterAuth === "rejected" ? "needs_auth" : pluginErrorCode(error2);
     console.error(
       JSON.stringify({
         event: "executor_operation_failed",

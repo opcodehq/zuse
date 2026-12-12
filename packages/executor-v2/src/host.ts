@@ -418,7 +418,8 @@ const server = createServer(async (req, res) => {
 		res.writeHead(200, { "content-type": "application/json" });
 		res.end(output);
 	} catch (error: any) {
-		const code = scope.adapterAuth === "rejected" ? "needs_auth" : pluginErrorCode(error);
+		const code =
+			scope.adapterAuth === "rejected" ? "needs_auth" : pluginErrorCode(error);
 		console.error(
 			JSON.stringify({
 				event: "executor_operation_failed",

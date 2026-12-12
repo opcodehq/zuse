@@ -204,12 +204,17 @@ test("JSON request fixture comparisons ignore object key order across persisted 
 test("credential headers match the Rust contract and advertised limits", () => {
 	const rule = schema.properties.adapter.properties.apiKeyHeader;
 	for (const { header, valid } of headerCases) {
-		const validate = () => validateAdapter({ ...fixture(), apiKeyHeader: header });
+		const validate = () =>
+			validateAdapter({ ...fixture(), apiKeyHeader: header });
 		if (valid) expect(validate).not.toThrow();
 		else expect(validate).toThrow();
-		const wellFormed = header.length >= rule.minLength && header.length <= rule.maxLength && new RegExp(rule.pattern).test(header);
+		const wellFormed =
+			header.length >= rule.minLength &&
+			header.length <= rule.maxLength &&
+			new RegExp(rule.pattern).test(header);
 		if (valid) expect(wellFormed).toBe(true);
-		else if (wellFormed) expect(rule.description.toLowerCase()).toContain(header.toLowerCase());
+		else if (wellFormed)
+			expect(rule.description.toLowerCase()).toContain(header.toLowerCase());
 	}
 });
 

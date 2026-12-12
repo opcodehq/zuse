@@ -73224,7 +73224,7 @@ function discoveredScopes(declared, challenge, resource, server) {
 }
 
 // packages/sdk/src/implementation/oauth-challenge.ts
-var bearerParameter = (header, name2) => {
+var bearerParameter = (header, name3) => {
   if (header === void 0) return void 0;
   const parts2 = [];
   let part = "";
@@ -73264,7 +73264,7 @@ var bearerParameter = (header, name2) => {
       scheme = void 0;
       continue;
     }
-    if (scheme !== "bearer" || field[1]?.toLowerCase() !== name2) continue;
+    if (scheme !== "bearer" || field[1]?.toLowerCase() !== name3) continue;
     const raw3 = field[2];
     if (raw3 === void 0 || metadata3 !== void 0) return void 0;
     metadata3 = raw3.startsWith('"') ? raw3.slice(1, -1).replace(/\\(.)/g, "$1") : raw3;
@@ -98778,7 +98778,7 @@ function validateAdapter(value6, allowLoopback = false) {
     fail15();
   if (!validPath(value6.healthPath) || /[{}]/.test(value6.healthPath))
     fail15();
-  if (value6.apiKeyHeader !== void 0 && (typeof value6.apiKeyHeader !== "string" || !/^[A-Za-z0-9!#$&'*+.^_`|~-]{1,80}$/.test(value6.apiKeyHeader) || [
+  if (value6.apiKeyHeader !== void 0 && (typeof value6.apiKeyHeader !== "string" || !/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/.test(value6.apiKeyHeader) || [
     "host",
     "connection",
     "content-type",
@@ -98786,7 +98786,10 @@ function validateAdapter(value6, allowLoopback = false) {
     "transfer-encoding",
     "accept",
     "cookie",
-    "proxy-authorization"
+    "proxy-authorization",
+    "proxy-connection",
+    "mcp-session-id",
+    "mcp-protocol-version"
   ].includes(value6.apiKeyHeader.toLowerCase())))
     fail15();
   if (!Array.isArray(value6.tools) || value6.tools.length < 1 || value6.tools.length > 32 || !Array.isArray(value6.fixtures) || value6.fixtures.length < 1 || value6.fixtures.length > 128)
@@ -98860,9 +98863,30 @@ async function callAdapter(adapter, tool, args2, headers, signal2, fetcher) {
   });
   if (!response.ok)
     throw new Error(
-      response.status === 401 || response.status === 403 ? "Adapter authentication rejected" : "Adapter request failed"
+      response.status === 401 ? "Adapter authentication rejected" : "Adapter request failed"
     );
   return response.status === 204 || response.status === 205 ? null : response.json();
+}
+
+// adapter/adapter-router.ts
+function adapterRouter(definition, signal2, headers, options4) {
+  const adapter = validateAdapter(definition, options4.allowLoopbackHttp);
+  return router(
+    Object.fromEntries(
+      adapter.tools.map((tool) => [
+        tool.name,
+        (tool.readOnly ? query5 : mutation)(
+          {
+            description: tool.description,
+            input: jsonSchema2(inputSchema(tool)),
+            output: json4(),
+            annotations: { readOnlyHint: tool.readOnly }
+          },
+          async (_context, input) => callAdapter(adapter, tool, input, headers, signal2, options4.fetch)
+        )
+      ])
+    )
+  );
 }
 
 // adapter/bridge.ts
@@ -99192,23 +99216,7 @@ async function createPluginEngine(options4) {
         headers,
         ...accountId ? { accountId } : {}
       });
-    const adapter = validateAdapter(plugin.adapter, options4.allowLoopbackHttp);
-    return router(
-      Object.fromEntries(
-        adapter.tools.map((tool) => [
-          tool.name,
-          (tool.readOnly ? query5 : mutation)(
-            {
-              description: tool.description,
-              input: jsonSchema2(inputSchema(tool)),
-              output: json4(),
-              annotations: { readOnlyHint: tool.readOnly }
-            },
-            async (_context, input) => callAdapter(adapter, tool, input, headers, signal2, options4.fetch)
-          )
-        ])
-      )
-    );
+    return adapterRouter(plugin.adapter, signal2, headers, options4);
   };
   const register = (pluginId, auth2) => {
     const source = sourceOf(definition(pluginId), auth2);

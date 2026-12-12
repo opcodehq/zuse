@@ -64,9 +64,10 @@ replace a live connection. Repeating an identical creation returns the same draf
 Connect uses the existing secure key form, performs a bounded read-only GET
 health check against the approved API origin, and installs the SDK-backed tools.
 Definitions, grants and installation state persist independently of the creation
-chat. All existing gateway callers use the installed tools, including cloud
-runtimes and automations. Existing disable, disconnect, remove and sharing flows
-apply. No database migration is added: definitions use `zuse_plugin_servers` and
+chat. Connecting a personal plugin does not make it available to workspace
+chats or automations. Share it in the workspace's Plugins settings first.
+`connected` reports installation status. `availableToChat` reports whether the
+originating chat can use it. Existing disable, disconnect and removal flows apply. No database migration is added: definitions use `zuse_plugin_servers` and
 connections use the existing encrypted Executor vault.
 
 The browser now renders single `Connect` cards, including generated cards. New cards preserve any credential form or sign-in already in progress. Other

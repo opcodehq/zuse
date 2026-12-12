@@ -571,7 +571,7 @@ fn catalog() -> Vec<ToolDef> {
     });
     tools.push(ToolDef {
         name: "plugins_create",
-        description: "Build and test a new Zuse-hosted MCP integration from an HTTP API definition. Works in desktop chats, cloud chats and automations after the user connects. Never pass credentials or executable source. Each tool requires a passing request fixture. Supports public HTTPS JSON APIs with no auth or a key entered in Zuse's secure UI; OAuth-only APIs require a separately configured provider. Creates an immutable personal draft and shows its Connect card; does not activate it. Changed definitions create a new revision to connect separately.",
+        description: "Create an HTTP API plugin and check request fixtures without contacting the provider. Workspace chats and automations require explicit sharing after connection. Check availableToChat before claiming access. Never pass credentials or executable source. Each tool requires a passing request fixture. Supports public HTTPS JSON APIs with no auth or a key entered in Zuse's secure UI; OAuth-only APIs require a separately configured provider. Creates an immutable personal draft and shows its Connect card; does not activate it. Changed definitions create a new revision to connect separately.",
         input_schema: serde_json::from_str(include_str!("plugin-adapter-schema.json")).expect("valid adapter tool schema"),
     });
     tools.push(ToolDef {
@@ -1740,7 +1740,15 @@ impl Tools {
             let plugin = created["pluginId"]
                 .as_str()
                 .context("Missing generated plugin id")?;
-            self.plugins_connect(PluginsConnectArgs { plugin: plugin.into(), reason: Some(created["summary"].as_str().unwrap_or("Tested API integration, hosted by Zuse for desktop, cloud and automations. Review its tools and connect below.").chars().take(300).collect()), reconnect: false }).await?;
+            let summary = created["summary"]
+                .as_str()
+                .unwrap_or("Request fixtures passed. Review the tools before connecting. Workspace access requires sharing.");
+            self.plugins_connect(PluginsConnectArgs {
+                plugin: plugin.into(),
+                reason: Some(summary.chars().take(300).collect()),
+                reconnect: false,
+            })
+            .await?;
             Ok(created)
         } else if name == "plugins_call" {
             self.zuse

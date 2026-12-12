@@ -58,6 +58,7 @@ jobs:
       - name: Plugin executor transport and OAuth regressions
         run: |
           node packages/executor-v2/build.mjs --check --test
+          bun test packages/executor-v2/src/adapter.test.ts
           node --experimental-strip-types --test packages/executor-v2/src/errors.test.ts
 
   rust:
