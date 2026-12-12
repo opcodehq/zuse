@@ -356,10 +356,21 @@ impl Pickers {
         self.cloud.task_binding.as_ref().is_some_and(|binding| {
             binding.choice.as_ref().is_some_and(|choice| {
                 binding.running_choice.as_ref().is_none_or(|running| {
-                    running.harness != choice.harness
-                        || running.model != choice.model
-                        || running.reasoning != choice.reasoning
-                        || running.model_options != choice.model_options
+                    let selection =
+                        |choice: &ChatConfig| zuse_protocol::cloud_task_commands::RunSelection {
+                            harness: choice.harness,
+                            model: choice.model.clone().unwrap_or_default(),
+                            reasoning: choice.reasoning,
+                            model_options: choice.model_options.clone(),
+                            sandbox: choice.sandbox,
+                        };
+                    let catalog = self.cloud.catalog.as_ref().and_then(|catalog| {
+                        catalog
+                            .providers
+                            .iter()
+                            .find(|agent| agent.id == running.harness)
+                    });
+                    !selection(choice).steers_into(&selection(running), catalog)
                 })
             })
         })
@@ -1660,4 +1671,55 @@ fn cloud_project_label(project: &Value, labels: &crate::state::ProjectLabels) ->
 fn linked_to_local(project: &Value, catalog: &[Value], spaces: &[zuse_protocol::Space]) -> bool {
     zuse_protocol::presentation::cloud_project_group(project, catalog, spaces)
         .is_some_and(|group| group.local_space.is_some())
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn cloud_model_pick_restores_omitted_defaults(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        let (send, _receive) = tokio::sync::mpsc::channel(1);
+        let (_replies, replies) = tokio::sync::mpsc::channel(1);
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
+        let state = cx.new(|_| AppState::new());
+        let picker = cx.new(|cx| Pickers::new(state, cx));
+        picker.update(cx, |picker, cx| {
+            let running = ChatConfig {
+                harness: HarnessId::Codex,
+                model: Some("gpt-6.1-sol".into()),
+                reasoning: None,
+                model_options: Default::default(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                plan: false,
+            };
+            picker.bind_cloud_task(crate::state::CloudTarget {
+                controller, subject: "owner".into(), organization: None,
+                workspace: "task".into(), initial_session: "session".into(),
+            }, "boxd".into(), None, Default::default(), Some(running.clone()), cx);
+            picker.cloud.catalog = Some(serde_json::from_value(json!({"providers":[{
+                "id":"codex","name":"Codex","defaultModel":"gpt-6.1-sol","models":[{
+                    "id":"gpt-6.1-sol","label":"Sol","reasoningLevels":["low","medium","high"],
+                    "options":[{"id":"serviceTier","label":"Speed","defaultChoice":"standard",
+                        "choices":[{"id":"standard","label":"Standard"},{"id":"fast","label":"Fast"}]}]
+                }]
+            }]})).unwrap());
+            let mut picked = running.clone();
+            picked.reasoning = Some(ReasoningLevel::Low);
+            picker.pick_cloud_task_choice(picked.clone(), cx);
+            assert!(picker.cloud_task_selection_changed());
+            picked.reasoning = Some(ReasoningLevel::High);
+            picker.pick_cloud_task_choice(picked.clone(), cx);
+            assert!(!picker.cloud_task_selection_changed(), "High restores the omitted default");
+            picked.model_options.insert("serviceTier".into(), json!("fast"));
+            picker.pick_cloud_task_choice(picked.clone(), cx);
+            assert!(picker.cloud_task_selection_changed());
+            picked.model_options.insert("serviceTier".into(), json!("standard"));
+            picker.pick_cloud_task_choice(picked, cx);
+            assert!(!picker.cloud_task_selection_changed(), "explicit option defaults also restore the running selection");
+        });
+    }
 }
