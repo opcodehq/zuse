@@ -62,12 +62,15 @@ impl Drop for Panel {
     }
 }
 
-fn owner(state: &AppState) -> Option<&str> {
-    state
-        .cloud_account
-        .as_ref()
-        .and_then(|v| v["user"]["id"].as_str())
-        .or_else(|| state.auth_user().map(|user| user.id.as_str()))
+fn owner(state: &AppState) -> Option<Option<&str>> {
+    let status = state.cloud_account.as_ref()?;
+    if !status["login"].is_null() {
+        return None;
+    }
+    match status.get("user")? {
+        serde_json::Value::Null => Some(None),
+        user => Some(Some(user["id"].as_str().filter(|id| !id.is_empty())?)),
+    }
 }
 
 fn visible(state: &AppState, request: &Request) -> bool {
@@ -81,7 +84,9 @@ fn visible(state: &AppState, request: &Request) -> bool {
             !chat.archived
                 && state.local_device_id.as_deref() == Some(chat.device_id.as_str())
                 && engine.profile_id().is_some_and(|profile| {
-                    request.matches(profile, &chat.id, owner(state), &chat.device_id)
+                    owner(state).is_some_and(|owner| {
+                        request.matches(profile, &chat.id, owner, &chat.device_id)
+                    })
                 })
         })
 }
@@ -150,14 +155,14 @@ fn vault(state: &AppState) -> Option<Vault> {
     local_vault(
         state.engine()?.profile_id()?,
         state.local_device_id.as_deref()?,
-        owner(state),
+        owner(state)?,
         selected(state)?,
     )
 }
 
 impl Composer {
     pub(super) fn vault_button(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        selected(self.state.read(cx))?;
+        vault(self.state.read(cx))?;
         let button = crate::popover::btn_ghost(Theme::of(cx), "Saved items", "website-vault")
             .id("website-vault")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -358,9 +363,7 @@ impl Panel {
             return;
         }
         self.error = None;
-        let entry = if let Some(entry) = self.review.take() {
-            entry
-        } else {
+        let Some(entry) = self.review.take() else {
             let values = self
                 .inputs
                 .iter()
@@ -375,13 +378,12 @@ impl Panel {
                     cx.notify();
                     return;
                 }
-                Ok(entry) if self.request.order().is_some() => {
+                Ok(entry) => {
                     self.review = Some(entry);
                     window.focus(&self.focus, cx);
                     cx.notify();
                     return;
                 }
-                Ok(entry) => entry,
             }
         };
         if self.request.submit(entry, review) {
@@ -444,7 +446,9 @@ impl Render for Panel {
                 div()
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(theme.text_strong)
-                    .child(if review {
+                    .child(if review && self.request.order().is_none() {
+                        "Review website submission"
+                    } else if review {
                         "Review purchase"
                     } else if self.request.order().is_some() {
                         "Private checkout"
@@ -461,26 +465,42 @@ impl Render for Panel {
                     .child(format!("{} asks · {}", site.name, site.purpose)),
             );
         if self.submitted {
-            body = body.child("Waiting for the website…");
+            body = body.child(target("website-waiting", "Waiting for the website…"));
         } else if review {
-            let order = self.request.order().unwrap();
-            body = body
-                .child(
+            if !self.request.merchant_text().is_empty() {
+                body = body.child(target(
+                    "website-merchant-text",
                     div()
                         .flex_none()
-                        .text_color(theme.text_strong)
-                        .child(order.merchant.clone()),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .child(format!("Order {} · {}", order.id, order.description)),
-                )
-                .child(if self.remember {
-                    "Confirm to pay and save the marked fields locally."
+                        .child("Text from the website")
+                        .child(div().child(self.request.merchant_text().to_owned())),
+                ));
+            }
+            if let Some(order) = self.request.order() {
+                body = body
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.text_strong)
+                            .child(order.merchant.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(format!("Order {} · {}", order.id, order.description)),
+                    )
+                    .child(if self.remember {
+                        "Confirm to pay and save the marked fields locally."
+                    } else {
+                        "Confirm to pay once."
+                    });
+            } else {
+                body = body.child(if self.remember {
+                    "Confirm to save the marked fields and send this form. Decline if it authorizes a payment."
                 } else {
-                    "Confirm to pay once."
+                    "Confirm to send this form once. Decline if it authorizes a payment."
                 });
+            }
         } else {
             let reusable = self
                 .request
@@ -630,10 +650,8 @@ impl Render for Panel {
             ("website-confirm", "CONFIRM")
         } else if self.request.order().is_some() {
             ("website-review", "Review purchase")
-        } else if self.remember {
-            ("website-send", "Save and send")
         } else {
-            ("website-send", "Send once")
+            ("website-review", "Review form")
         };
         footer = footer.child(target(
             key,
@@ -666,8 +684,7 @@ impl Render for Panel {
                     .child(self.request.destination().as_str().to_owned()),
             )
             .child(body)
-            .when(review && !self.submitted, |el| {
-                let order = self.request.order().unwrap();
+            .when_some(self.request.order().filter(|_| review), |el, order| {
                 el.child(
                     div()
                         .flex_none()

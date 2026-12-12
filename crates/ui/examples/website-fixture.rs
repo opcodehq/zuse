@@ -111,7 +111,7 @@ impl Scenario {
             _ if path == "contact" => {
                 serde_json::json!([{"name":"phone","type":"tel","label":"Phone"}])
             }
-            _ => serde_json::json!([{"name":"member","type":"text","label":"Member number"}]),
+            _ => serde_json::json!([{"name":"member","type":"textarea","label":"Member number"}]),
         };
         let args = serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order","url":url,"kind":kind,"fields":fields});
         let task = self.call(self.tools.clone(), args);
@@ -235,7 +235,13 @@ impl Scenario {
         self.type_in("website-field-0", "4242424242424242", cx)
             .await;
         self.type_in("website-field-1", "777", cx).await;
+        self.review_form(cx).await;
+    }
+
+    async fn review_form(&self, cx: &mut AsyncApp) {
+        let before = self.merchant.posts.lock().unwrap().len();
         self.click("website-review", cx).await;
+        self.ready("website-confirm", cx).await;
         self.window
             .update(cx, |_, w, cx| {
                 w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
@@ -243,6 +249,66 @@ impl Scenario {
             .unwrap();
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_some());
+        assert_eq!(self.merchant.posts.lock().unwrap().len(), before);
+    }
+
+    async fn send(&self, cx: &mut AsyncApp) {
+        self.review_form(cx).await;
+        self.click("website-confirm", cx).await;
+    }
+
+    async fn leave_during_post(&self, task: JoinHandle<String>, expected: &str, cx: &mut AsyncApp) {
+        let before = self.merchant.posts.lock().unwrap().len();
+        let (received, release) = self.merchant.hold_response();
+        self.click("website-confirm", cx).await;
+        tokio::time::timeout(Duration::from_secs(12), received)
+            .await
+            .unwrap()
+            .unwrap();
+        self.ready("website-waiting", cx).await;
+        self.state.update(cx, |state, cx| {
+            state.selected_chat = None;
+            cx.notify();
+        });
+        self.frame(cx).await;
+        assert!(composer::website_target("website-waiting").is_none());
+        release.send(()).unwrap();
+        assert_eq!(task.await.unwrap(), expected);
+        assert_eq!(self.merchant.posts.lock().unwrap().len(), before + 1);
+        self.state.update(cx, |state, cx| {
+            state.selected_chat = Some(self.chat.clone());
+            cx.notify();
+        });
+        self.frame(cx).await;
+    }
+
+    fn check_storage(&self) -> PathBuf {
+        let root = self.profile.join("website-vault");
+        let database = root.join("items.sqlite");
+        assert!(database.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &std::path::Path| {
+                path.symlink_metadata().unwrap().permissions().mode() & 0o7777
+            };
+            assert_eq!(mode(&root), 0o700);
+            for entry in std::fs::read_dir(root).unwrap() {
+                let file = entry.unwrap();
+                assert!(file.file_type().unwrap().is_file());
+                assert_eq!(mode(&file.path()), 0o600);
+            }
+        }
+        database
+    }
+
+    async fn account_frame(&self, cx: &mut AsyncApp) {
+        let status = serde_json::to_value(self.core.account.status()).unwrap();
+        self.state.update(cx, |state, cx| {
+            state.apply_cloud_account(status);
+            cx.notify();
+        });
+        self.frame(cx).await;
     }
 
     async fn expiry(&self, cx: &mut AsyncApp) {
@@ -303,6 +369,8 @@ impl Scenario {
             "localverifyphrase",
             "357813",
             "ship_zip=87292",
+            "By continuing",
+            "view your past charges",
         ] {
             assert!(!transcript.contains(value));
         }
@@ -310,6 +378,9 @@ impl Scenario {
 
     async fn run(&self, save: bool, cx: &mut AsyncApp) {
         let posts = &self.merchant.posts;
+        assert!(composer::website_target("website-vault").is_none());
+        self.account_frame(cx).await;
+        self.ready("website-vault", cx).await;
         let login = self.open("shop.test", "login", cx).await;
         if save {
             self.click("website-save", cx).await;
@@ -317,7 +388,7 @@ impl Scenario {
             self.type_in("website-field-0", "gardener", cx).await;
             self.type_in("website-field-1", "syntheticpass", cx).await;
             self.type_in("website-field-2", "846253", cx).await;
-            self.click("website-send", cx).await;
+            self.click("website-review", cx).await;
             self.ready("website-error", cx).await;
             assert!(!login.is_finished());
             self.click("website-save", cx).await;
@@ -326,13 +397,13 @@ impl Scenario {
                 .await;
             self.capture("entry.png", cx).await;
             assert!(posts.lock().unwrap().is_empty());
-            self.click("website-send", cx).await;
+            self.send(cx).await;
             assert_eq!(login.await.unwrap(), "submitted");
             assert!(
                 posts.lock().unwrap().as_slice()
                     == ["account=gardener&password=syntheticpass&otp=846253&csrf=signed%26state"]
             );
-            let data = std::fs::read(self.profile.join("website-vault.sqlite")).unwrap();
+            let data = std::fs::read(self.check_storage()).unwrap();
             for secret in [
                 "syntheticpass",
                 "花花花花gardenphrase",
@@ -352,6 +423,7 @@ impl Scenario {
             assert_eq!(posts.lock().unwrap().len(), 1);
             self.click("website-confirm", cx).await;
             assert_eq!(lost.await.unwrap(), "uncertain");
+            self.check_storage();
             assert_eq!(posts.lock().unwrap().len(), 2);
             assert!(
                 posts.lock().unwrap()[1]
@@ -363,7 +435,7 @@ impl Scenario {
                 .await;
             self.type_in("website-field-0", "+447700900123", cx).await;
             self.type_in("website-field-1", "87292", cx).await;
-            self.click("website-send", cx).await;
+            self.send(cx).await;
             assert_eq!(contact.await.unwrap(), "submitted");
             assert!(posts.lock().unwrap()[2] == "phone=%2B447700900123&ship_zip=87292");
             self.assert_private();
@@ -380,11 +452,12 @@ impl Scenario {
         self.ready("website-saved-0", cx).await;
         assert!(composer::website_target("website-field-0").is_none());
         self.capture("reuse.png", cx).await;
-        self.click("website-send", cx).await;
+        self.click("website-review", cx).await;
         assert!(posts.lock().unwrap().is_empty());
         self.type_in("website-field-2", "752301", cx).await;
-        self.click("website-send", cx).await;
+        self.send(cx).await;
         assert_eq!(login.await.unwrap(), "submitted");
+        self.check_storage();
         assert!(
             posts.lock().unwrap().as_slice()
                 == ["password=syntheticpass&account=gardener&otp=752301&csrf=signed%26state"]
@@ -417,6 +490,7 @@ impl Scenario {
         self.capture("vault.png", cx).await;
         self.click("website-forget-login", cx).await;
         self.click("website-forget-login", cx).await;
+        self.check_storage();
         self.click("website-close", cx).await;
         assert_eq!(request_count(), requests);
         let reopen = self.open("shop.test", "login", cx).await;
@@ -436,7 +510,10 @@ impl Scenario {
                 assert_eq!(result, "unsupported");
             }
         }
+        let payment_terms = "<p>By continuing, you authorize a one-time payment of NZD 24.95 on your saved card.</p>";
         for notice in [
+            payment_terms,
+            "<p>By continuing, you authorize a one-time payment on your saved card.</p>",
             "<p>Garden apron <strong>24.95 EUR</strong></p>",
             "<p>Continuing authorises a payment on the card on file.</p>",
             "<p>We will bill your stored card when you sign in.</p>",
@@ -445,16 +522,26 @@ impl Scenario {
             let result = self.call(self.tools.clone(), self.request("continue", "login"));
             assert_eq!(result.await.unwrap(), "unsupported");
         }
-        *self.merchant.notice.lock().unwrap() = "<p>Sign in to view your order history</p>";
-        let changed = self.open("shop.test", "continue", cx).await;
-        self.type_in("website-field-0", "gardener", cx).await;
-        self.type_in("website-field-1", "syntheticpass", cx).await;
-        *self.merchant.notice.lock().unwrap() = "<p>Your saved card will be charged $24.95.</p>";
-        let requests = request_count();
-        self.click("website-send", cx).await;
-        assert_eq!(changed.await.unwrap(), "unavailable");
-        assert_eq!(request_count(), requests + 1);
-        assert_eq!(posts.lock().unwrap().len(), 1);
+        for (notice, outcome) in [
+            (payment_terms, "unavailable"),
+            (
+                "<p>Your saved card will be charged $24.95.</p>",
+                "unavailable",
+            ),
+            ("<p>Sign in to change your address.</p>", "changed"),
+        ] {
+            *self.merchant.notice.lock().unwrap() = "<p>Sign in to view your order history</p>";
+            let changed = self.open("shop.test", "continue", cx).await;
+            self.type_in("website-field-0", "gardener", cx).await;
+            self.type_in("website-field-1", "syntheticpass", cx).await;
+            self.review_form(cx).await;
+            *self.merchant.notice.lock().unwrap() = notice;
+            let requests = request_count();
+            self.click("website-confirm", cx).await;
+            assert_eq!(changed.await.unwrap(), outcome);
+            assert_eq!(request_count(), requests + 1);
+            assert_eq!(posts.lock().unwrap().len(), 1);
+        }
         for parts in [
             &["4242424242424242"][..],
             &["2222-2222-2222-2224"],
@@ -465,7 +552,7 @@ impl Scenario {
                 self.type_in(&format!("website-field-{index}"), part, cx)
                     .await;
             }
-            self.click("website-send", cx).await;
+            self.click("website-review", cx).await;
             self.ready("website-error", cx).await;
             assert!(!ambiguous.is_finished());
             assert_eq!(posts.lock().unwrap().len(), 1);
@@ -510,17 +597,36 @@ impl Scenario {
         self.frame(cx).await;
         let switched = self.review("checkout", cx).await;
         self.state.update(cx, |state, cx| {
-            state.cloud_account = Some(serde_json::json!({"user":{"id":"other-gardener"}}));
+            state.apply_cloud_account(serde_json::json!({"user":{"id":"other-gardener"}}));
             cx.notify();
         });
         self.frame(cx).await;
         assert_eq!(switched.await.unwrap(), "cancelled");
         assert!(composer::website_target("website-confirm").is_none());
+        assert!(composer::website_target("website-vault").is_none());
+        self.account_frame(cx).await;
+        let signing_in = self.review("checkout", cx).await;
         self.state.update(cx, |state, cx| {
-            state.cloud_account = None;
+            state.apply_cloud_account(serde_json::json!({"user":null,"login":{"pending":true}}));
             cx.notify();
         });
         self.frame(cx).await;
+        assert_eq!(signing_in.await.unwrap(), "cancelled");
+        assert!(composer::website_target("website-vault").is_none());
+        self.core.account.fixture_install("other-gardener");
+        self.account_frame(cx).await;
+        self.click("website-vault", cx).await;
+        self.ready("website-close", cx).await;
+        assert!(composer::website_target("website-forget-checkout").is_none());
+        self.click("website-close", cx).await;
+        let isolated = self.open("shop.test", "checkout", cx).await;
+        assert!(composer::website_target("website-unlock").is_none());
+        self.core.account.sign_out().unwrap();
+        assert_eq!(isolated.await.unwrap(), "cancelled");
+        self.account_frame(cx).await;
+        self.click("website-vault", cx).await;
+        self.ready("website-forget-checkout", cx).await;
+        self.click("website-close", cx).await;
         let changed = self.review("checkout", cx).await;
         *self.merchant.total.lock().unwrap() = "35.95".into();
         self.click("website-confirm", cx).await;
@@ -528,8 +634,8 @@ impl Scenario {
         let payment = self.review("checkout", cx).await;
         self.capture("checkout.png", cx).await;
         assert_eq!(posts.lock().unwrap().len(), 1);
-        self.click("website-confirm", cx).await;
-        assert_eq!(payment.await.unwrap(), "completed");
+        self.leave_during_post(payment, "completed", cx).await;
+        self.check_storage();
         assert!(
             posts.lock().unwrap()[1]
                 == "card_number=4242424242424242&cvv=777&merchant=Orchard+Supply&order_id=order42&item_name=One+garden+apron&amount=35.95&currency=USD"
@@ -540,7 +646,7 @@ impl Scenario {
         assert_eq!(posts.lock().unwrap().len(), 2);
         let rejected = self.open("shop.test", "fields", cx).await;
         self.type_in("website-field-0", "privatecustomer", cx).await;
-        self.click("website-send", cx).await;
+        self.send(cx).await;
         assert_eq!(rejected.await.unwrap(), "unconfirmed");
         assert!(posts.lock().unwrap()[2] == "member=privatecustomer");
         let lost = self.open("shop.test", "unclear", cx).await;
@@ -563,7 +669,7 @@ impl Scenario {
         self.ready("website-saved-1", cx).await;
         self.ready("website-saved-2", cx).await;
         self.ready("website-field-0", cx).await;
-        self.click("website-send", cx).await;
+        self.send(cx).await;
         assert_eq!(contact.await.unwrap(), "submitted");
         assert!(posts.lock().unwrap()[3] == "ship_zip=87292&phone=%2B447700900123");
         for (path, expected) in [
@@ -583,7 +689,7 @@ impl Scenario {
             self.type_in("website-field-0", "123456789012", cx).await;
             self.type_in("website-field-1", "634239", cx).await;
             self.type_in("website-field-2", "357813", cx).await;
-            self.click("website-send", cx).await;
+            self.send(cx).await;
             assert_eq!(verify.await.unwrap(), "submitted");
             assert!(posts.lock().unwrap().last().unwrap() == expected);
             let fresh = self.open("shop.test", path, cx).await;
@@ -593,7 +699,7 @@ impl Scenario {
             self.ready("website-saved-0", cx).await;
             self.ready("website-field-1", cx).await;
             self.ready("website-field-2", cx).await;
-            self.click("website-send", cx).await;
+            self.click("website-review", cx).await;
             self.ready("website-error", cx).await;
             if path == "verify" {
                 self.click("website-forget", cx).await;
@@ -608,12 +714,24 @@ impl Scenario {
         self.ready("website-saved-1", cx).await;
         self.type_in("website-field-0", "freshpassword", cx).await;
         self.type_in("website-field-2", "975215", cx).await;
-        self.click("website-send", cx).await;
+        self.send(cx).await;
         assert_eq!(login.await.unwrap(), "submitted");
         assert!(
             posts.lock().unwrap()[6]
                 == "password=freshpassword&account=123456789012&otp=975215&csrf=signed%26state"
         );
+        *self.merchant.notice.lock().unwrap() = "<p>Sign in to view your past charges.</p>";
+        let history = self.open("shop.test", "continue", cx).await;
+        self.type_in("website-field-0", "gardener", cx).await;
+        self.type_in("website-field-1", "syntheticpass", cx).await;
+        self.review_form(cx).await;
+        self.click("website-back", cx).await;
+        self.review_form(cx).await;
+        self.ready("website-merchant-text", cx).await;
+        self.capture("review.png", cx).await;
+        assert_eq!(posts.lock().unwrap().len(), 7);
+        self.leave_during_post(history, "submitted", cx).await;
+        assert!(posts.lock().unwrap()[7] == "account=gardener&password=syntheticpass");
         let stopped = self.review("checkout", cx).await;
         let sessions = self.core.sessions.clone();
         let chat = self.chat.clone();
@@ -624,7 +742,7 @@ impl Scenario {
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
-        assert_eq!(posts.lock().unwrap().len(), 7);
+        assert_eq!(posts.lock().unwrap().len(), 8);
         self.assert_private();
     }
 }
@@ -646,7 +764,22 @@ fn main() -> anyhow::Result<()> {
             let temp = tempfile::tempdir()?;
             let port = port().to_string();
             for stage in ["save", "reopen"] {
+                #[cfg(unix)]
+                if stage == "reopen" {
+                    use std::os::unix::fs::PermissionsExt;
+                    let vault = EngineProfile::local(temp.path())?
+                        .store_root()
+                        .join("website-vault");
+                    std::fs::set_permissions(&vault, std::fs::Permissions::from_mode(0o750))?;
+                    std::fs::set_permissions(
+                        vault.join("items.sqlite"),
+                        std::fs::Permissions::from_mode(0o640),
+                    )?;
+                }
                 let result = std::process::Command::new(std::env::current_exe()?)
+                    .env("ZUSE_DATA_DIR", temp.path())
+                    .env("ZUSE_CLOUD_HISTORY_CACHE_ROOT", temp.path().join("history"))
+                    .env_remove("ZUSE_EDGE_TOKEN")
                     .arg(output.join(mode))
                     .arg(temp.path())
                     .arg(&port)
@@ -722,6 +855,8 @@ fn main() -> anyhow::Result<()> {
             let state = cx.new(|_| {
                 let mut state = state::AppState::new();
                 state.fixture_attachment_engine(engine);
+                state.apply_auth(core.auth().state().to_proto());
+                assert!(state.auth_user().is_some());
                 state.connection = zuse_protocol::view::ConnectionStatus::Ready;
                 state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
                 state.local_device_id = Some(device.clone());

@@ -6,10 +6,7 @@ pub use form::{Field, Order};
 use reqwest::{Client, ClientBuilder, Url, header};
 
 use std::{
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::{oneshot, watch};
@@ -64,7 +61,6 @@ pub struct Request {
     form: Form,
     vault: Vault,
     answer: Mutex<Option<oneshot::Sender<Submission>>>,
-    sending: AtomicBool,
     expires: Instant,
     cancel: CancellationToken,
 }
@@ -200,6 +196,10 @@ impl Request {
         self.form.order.as_ref()
     }
 
+    pub fn merchant_text(&self) -> &str {
+        &self.form.text
+    }
+
     pub fn decline(&self) {
         self.cancel.cancel();
     }
@@ -286,7 +286,7 @@ impl Request {
     pub fn submit(&self, entry: Submission, confirmed: bool) -> bool {
         if !self.live()
             || entry.request != self.id
-            || confirmed != self.order().is_some()
+            || !confirmed
             || (entry.reusing && !self.has_saved())
         {
             return false;
@@ -325,7 +325,8 @@ impl Site {
         cancel: CancellationToken,
         current: impl Fn() -> bool,
     ) -> &'static str {
-        if !form::display(&self.purpose, 160)
+        if PENDING.receiver_count() == 0
+            || !form::display(&self.purpose, 160)
             || self.name.trim().is_empty()
             || self.name.chars().any(char::is_control)
             || Self::parse_url(self.url.as_str()).is_none()
@@ -371,7 +372,6 @@ impl Site {
             form,
             vault,
             answer: Mutex::new(Some(tx)),
-            sending: AtomicBool::new(false),
             expires,
             cancel: cancel.clone(),
         });
@@ -388,47 +388,44 @@ impl Site {
             return "busy";
         }
         let _registration = Registration(request.clone());
-        tokio::select! {
+        let dispatched = tokio::select! {
             biased;
-            _ = cancel.cancelled() => request.interrupted("cancelled"),
-            _ = tokio::time::sleep_until(expires.into()) => request.interrupted("expired"),
+            _ = cancel.cancelled() => return "cancelled",
+            _ = tokio::time::sleep_until(expires.into()) => return "expired",
             result = async {
-                let Ok(submission) = rx.await else { return "cancelled" };
-                request.deliver(client, submission, current).await
+                let submission = rx.await.map_err(|_| "cancelled")?;
+                request.dispatch(client, submission, current).await
             } => result,
+        };
+        match dispatched {
+            Err(outcome) => outcome,
+            Ok(response) => response.await.unwrap_or("uncertain"),
         }
     }
 }
 
 impl Request {
-    fn interrupted(&self, outcome: &'static str) -> &'static str {
-        if self.sending.load(Ordering::Acquire) {
-            "uncertain"
-        } else {
-            outcome
-        }
-    }
-
-    async fn deliver(
+    async fn dispatch(
         self: &Arc<Self>,
         client: Client,
         submission: Submission,
         current: impl Fn() -> bool,
-    ) -> &'static str {
+    ) -> Result<tokio::task::JoinHandle<&'static str>, &'static str> {
         let url = &self.site.url;
         let Some(fresh) = Form::fetch(&client, url, &self.site.kind, &self.site.requested).await
         else {
-            return "unavailable";
+            return Err("unavailable");
         };
         if fresh.fields != self.form.fields
+            || fresh.text != self.form.text
             || fresh.action != self.form.action
             || fresh.etag != self.form.etag
             || fresh.digest != self.form.digest
         {
-            return "changed";
+            return Err("changed");
         }
         if !self.live() || !current() {
-            return "cancelled";
+            return Err("cancelled");
         }
         let reusing = submission.reusing;
         let request = self.clone();
@@ -456,7 +453,7 @@ impl Request {
         })
         .await
         else {
-            return "blocked";
+            return Err("blocked");
         };
         let fields: Vec<_> = self
             .fields()
@@ -481,30 +478,29 @@ impl Request {
         if let Some(order) = self.order() {
             post = post.header("Idempotency-Key", &order.id);
         }
-        if !self.live() || !current() {
-            return "cancelled";
+        if (reusing && !self.has_saved()) || !current() || !self.live() {
+            return Err("cancelled");
         }
-        if reusing && !self.has_saved() {
-            return "cancelled";
-        }
-        self.sending.store(true, Ordering::Release);
-        let Ok(response) = post.send().await else {
-            return "uncertain";
-        };
-        if !response.status().is_success() {
-            return "unconfirmed";
-        }
-        if let Some(order) = self.order() {
-            if response.status() == reqwest::StatusCode::CREATED
-                && response
-                    .headers()
-                    .get("Zuse-Completed-Order")
-                    .and_then(|v| v.to_str().ok())
-                    == Some(order.id.as_str())
-            {
-                return "completed";
+        let order_id = self.order().map(|order| order.id.clone());
+        Ok(tokio::spawn(async move {
+            let Ok(response) = post.send().await else {
+                return "uncertain";
+            };
+            if !response.status().is_success() {
+                return "unconfirmed";
             }
-        }
-        "submitted"
+            if let Some(id) = order_id {
+                if response.status() == reqwest::StatusCode::CREATED
+                    && response
+                        .headers()
+                        .get("Zuse-Completed-Order")
+                        .and_then(|v| v.to_str().ok())
+                        == Some(id.as_str())
+                {
+                    return "completed";
+                }
+            }
+            "submitted"
+        }))
     }
 }

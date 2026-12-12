@@ -5,6 +5,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
+    sync::oneshot,
 };
 use tokio_rustls::{TlsAcceptor, rustls};
 
@@ -16,9 +17,17 @@ pub struct Merchant {
     pub requests: Arc<std::sync::atomic::AtomicUsize>,
     pub total: Arc<Mutex<String>>,
     pub notice: Arc<Mutex<&'static str>>,
+    pause: Arc<Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>>,
 }
 
 impl Merchant {
+    pub fn hold_response(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (accepted, received) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.pause.lock().unwrap() = Some((accepted, resume));
+        (received, release)
+    }
+
     pub async fn start(port: u16, reopen: bool) -> Self {
         let material =
             rcgen::generate_simple_self_signed(vec!["shop.test".into(), "other.test".into()])
@@ -45,6 +54,7 @@ impl Merchant {
             requests: Default::default(),
             total: Arc::new(Mutex::new("24.95".into())),
             notice: Default::default(),
+            pause: Default::default(),
         };
         let server = shop.clone();
         tokio::spawn(async move {
@@ -134,7 +144,7 @@ impl Merchant {
                               <button>Pay</button></form>"#)
                         }
                         "/fields" => r#"<form method=post action="/membership">
-                            <input name=member aria-label="Member number" required>
+                            <textarea name=member aria-label="Member number" required></textarea>
                             <input name=region><input name=district><input name=branch>
                             <button>Continue</button></form>"#.into(),
                         "/contact" => {
@@ -159,6 +169,11 @@ impl Merchant {
                     reader.read_exact(&mut body).await.unwrap();
                     let body = String::from_utf8(body).unwrap();
                     server.posts.lock().unwrap().push(body.clone());
+                    let pause = server.pause.lock().unwrap().take();
+                    if let Some((accepted, resume)) = pause {
+                        accepted.send(()).unwrap();
+                        resume.await.unwrap();
+                    }
                     let status = match target {
                         "/lost" => {
                             assert!(key);

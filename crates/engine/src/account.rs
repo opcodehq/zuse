@@ -129,6 +129,7 @@ struct State {
     error: Option<String>,
     login_cancel: CancellationToken,
     session_cancel: CancellationToken,
+    website_cancel: CancellationToken,
     retry_after: i64,
 }
 /// How long a verified content membership is reused. Matches the five-second
@@ -433,6 +434,7 @@ impl Account {
                     error: storage_error,
                     login_cancel: CancellationToken::new(),
                     session_cancel: CancellationToken::new(),
+                    website_cancel: CancellationToken::new(),
                     retry_after: 0,
                 }),
                 refresh: AsyncMutex::new(()),
@@ -464,7 +466,7 @@ impl Account {
         }
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn fixture_install(&self, subject: &str) {
+    pub fn fixture_install(&self, subject: &str) {
         let payload = URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&json!({"sub":subject,"exp":now()+3600})).unwrap());
         let generation = lock(&self.0.state).generation;
@@ -655,6 +657,16 @@ impl Account {
     pub fn watch(&self) -> watch::Receiver<AccountStatus> {
         self.0.status.subscribe()
     }
+    pub(crate) fn website_session(&self) -> Option<(Option<String>, CancellationToken)> {
+        let state = lock(&self.0.state);
+        if state.retired || state.login.is_some() || !self.actor_binding_current() {
+            return None;
+        }
+        Some((
+            state.saved.as_ref().map(|s| s.user.id.clone()),
+            state.website_cancel.clone(),
+        ))
+    }
     pub fn status(&self) -> AccountStatus {
         self.0.status.borrow().clone()
     }
@@ -662,7 +674,14 @@ impl Account {
         lock(&self.0.state).session_cancel.clone()
     }
 
-    fn publish(&self, state: &State) {
+    fn publish(&self, state: &mut State) {
+        if state.retired
+            || state.login.is_some()
+            || self.0.status.borrow().user.as_ref().map(|u| &u.id)
+                != state.saved.as_ref().map(|s| &s.user.id)
+        {
+            std::mem::take(&mut state.website_cancel).cancel();
+        }
         self.0.status.send_replace(AccountStatus {
             user: state.saved.as_ref().map(|s| s.user.clone()),
             login: state.login.clone(),
@@ -681,7 +700,7 @@ impl Account {
         state.login_cancel = CancellationToken::new();
         state.login = None;
         state.error = None;
-        self.publish(&state);
+        self.publish(&mut state);
         Ok((state.generation, state.login_cancel.clone()))
     }
 
@@ -692,7 +711,7 @@ impl Account {
             return Err(AccountError::Cancelled);
         }
         state.login = Some(progress.clone());
-        self.publish(&state);
+        self.publish(&mut state);
         Ok(())
     }
 
@@ -711,7 +730,7 @@ impl Account {
                     if !matches!(error, AccountError::Cancelled) {
                         state.error = Some(error.to_string());
                     }
-                    account.publish(&state);
+                    account.publish(&mut state);
                 }
             }
         });
@@ -785,7 +804,7 @@ impl Account {
             if state.generation == generation {
                 state.login = None;
                 state.error = Some(error.to_string());
-                self.publish(&state);
+                self.publish(&mut state);
             }
         }
         result
@@ -953,7 +972,7 @@ impl Account {
                     if !matches!(error, AccountError::Cancelled) {
                         state.error = Some(error.to_string());
                     }
-                    account.publish(&state);
+                    account.publish(&mut state);
                 }
             }
             result
@@ -1155,7 +1174,7 @@ impl Account {
         }
         state.error = None;
         state.retry_after = 0;
-        self.publish(&state);
+        self.publish(&mut state);
         Ok(())
     }
 
@@ -1227,7 +1246,7 @@ impl Account {
                     if self.persist(&Value::Null).is_err() {
                         state.error = Some(AccountError::Storage.to_string());
                     }
-                    self.publish(&state);
+                    self.publish(&mut state);
                 }
                 return Err(AccountError::SignedOut);
             }
@@ -1257,7 +1276,7 @@ impl Account {
         if state.generation == generation {
             state.retry_after = now() + 5;
             state.error = Some(AccountError::Unavailable.to_string());
-            self.publish(&state);
+            self.publish(&mut state);
         }
     }
 
@@ -1283,7 +1302,7 @@ impl Account {
         state.login = None;
         state.access = None;
         state.saved = None;
-        self.publish(&state);
+        self.publish(&mut state);
     }
 
     fn persist(&self, value: &impl Serialize) -> Result<(), AccountError> {
@@ -1308,17 +1327,17 @@ impl Account {
         state.login = None;
         state.error = None;
         state.retry_after = 0;
-        self.publish(&state);
+        self.publish(&mut state);
         // Persist a signed-out tombstone atomically, including directory fsync.
         let result = self.persist(&Value::Null);
         #[cfg(not(target_arch = "wasm32"))]
         if self.0.store.is_some() && crate::cloud::clear_native_history_cache().is_err() {
             state.error = Some("Signed out. Local history cache cleanup could not finish.".into());
-            self.publish(&state);
+            self.publish(&mut state);
         }
         if result.is_err() {
             state.error = Some(AccountError::Storage.to_string());
-            self.publish(&state);
+            self.publish(&mut state);
         }
         result
     }

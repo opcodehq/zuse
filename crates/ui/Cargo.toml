@@ -253,6 +253,7 @@ zip.workspace = true
 x11rb = { version = "0.14.0", features = ["image"] }
 
 [dev-dependencies]
+zuse-engine = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 zuse-mcp.workspace = true
 rcgen = "0.14"

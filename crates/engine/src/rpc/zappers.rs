@@ -21,17 +21,14 @@ impl EngineRpc {
         let store = self.zappers.as_ref().ok_or_else(denied)?;
         let chat = &zapper.coordinator_chat_id;
         let turn = self.sessions.website_turn(chat).ok_or_else(denied)?;
-        let account = self.account.as_ref();
-        let session = account
-            .map(|a| a.session_cancellation())
-            .unwrap_or_default();
-        let actor = || account.and_then(|a| a.status().user.map(|u| u.id));
-        let owner = actor();
+        let (owner, session) = self
+            .account
+            .as_ref()
+            .and_then(|a| a.website_session())
+            .ok_or_else(denied)?;
         let current = || {
             !turn.is_cancelled()
                 && !session.is_cancelled()
-                && actor() == owner
-                && account.is_none_or(|a| a.actor_binding_current())
                 && self.sessions.turn_in_flight(chat)
                 && store.get(&zapper.id).is_ok_and(|z| {
                     z.status == ZapperStatus::Active
@@ -53,7 +50,7 @@ impl EngineRpc {
             profile: self.engine_info.profile_id.clone().ok_or_else(denied)?,
             device: self.engine_info.device_id.clone(),
             requested: prompt.fields,
-            owner: owner.clone(),
+            owner,
             zapper_id: prompt.zapper_id,
             name: zapper.config.name.clone(),
             chat: chat.clone(),
@@ -81,6 +78,7 @@ impl EngineRpc {
                 result = &mut request => break result,
             }
         };
+        let outcome = if current() { outcome } else { "cancelled" };
         RpcReply::value(&serde_json::json!({"outcome": outcome}))
     }
 

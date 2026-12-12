@@ -32,7 +32,7 @@ impl Desktop {
         zappers: crate::zappers::Zappers,
     ) -> Arc<Self> {
         let desktop = Arc::new(Self {
-            path: path.join("website-vault.sqlite"),
+            path: path.join("website-vault").join("items.sqlite"),
             device: device.into(),
             account,
             zappers,
@@ -50,7 +50,6 @@ impl Desktop {
 #[derive(Clone)]
 pub struct Vault {
     desktop: Weak<Desktop>,
-    owner: Option<String>,
     session: CancellationToken,
     scope: [u8; 32],
 }
@@ -69,14 +68,15 @@ pub fn local_vault(
     zapper: &str,
 ) -> Option<Vault> {
     let desktop = DESKTOPS.lock().ok()?.get(profile)?.upgrade()?;
-    let session = desktop.account.session_cancellation();
-    if desktop.device != device || desktop.zappers.get(zapper).ok()?.config.home_device_id != device
+    let (actor, session) = desktop.account.website_session()?;
+    if actor.as_deref() != owner
+        || desktop.device != device
+        || desktop.zappers.get(zapper).ok()?.config.home_device_id != device
     {
         return None;
     }
     let vault = Vault {
         desktop: Arc::downgrade(&desktop),
-        owner: owner.map(str::to_owned),
         session,
         scope: Sha256::digest(serde_json::to_vec(&(profile, device, owner, zapper)).ok()?).into(),
     };
@@ -100,13 +100,67 @@ fn key(passphrase: &str, salt: &[u8]) -> Option<aead::LessSafeKey> {
     ))
 }
 
+#[cfg(unix)]
+fn protect(path: &Path, create: bool) -> std::io::Result<()> {
+    use std::fs::{DirBuilder, OpenOptions, Permissions};
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    let root = path.parent().ok_or(ErrorKind::InvalidInput)?;
+    if create
+        && let Err(error) = DirBuilder::new().mode(0o700).create(root)
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(root)?;
+    let uid = unsafe { libc::geteuid() };
+    let metadata = dir.metadata()?;
+    if metadata.uid() != uid {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    if metadata.mode() & 0o7777 != 0o700 {
+        dir.set_permissions(Permissions::from_mode(0o700))?;
+    }
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let file = Path::new(&name);
+        match file.symlink_metadata() {
+            Ok(meta) if !meta.is_file() || meta.uid() != uid || meta.nlink() != 1 => {
+                return Err(ErrorKind::PermissionDenied.into());
+            }
+            Ok(meta) if meta.mode() & 0o7777 == 0o600 => continue,
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                if !suffix.is_empty() || !create {
+                    continue;
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        let handle = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(create && suffix.is_empty())
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(file)?;
+        let meta = handle.metadata()?;
+        if !meta.is_file() || meta.uid() != uid || meta.nlink() != 1 {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        handle.set_permissions(Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
 impl Vault {
     pub(super) fn current(&self) -> bool {
-        !self.session.is_cancelled()
-            && self.desktop.upgrade().is_some_and(|desktop| {
-                desktop.account.actor_binding_current()
-                    && desktop.account.status().user.map(|u| u.id) == self.owner
-            })
+        self.desktop.upgrade().is_some() && !self.session.is_cancelled()
     }
 
     fn open(&self, create: bool) -> Option<Connection> {
@@ -114,10 +168,16 @@ impl Vault {
         if !self.current() {
             return None;
         }
-        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        if create {
-            flags |= OpenFlags::SQLITE_OPEN_CREATE;
-        }
+        #[cfg(unix)]
+        protect(&desktop.path, create).ok()?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        #[cfg(not(unix))]
+        let flags = if create {
+            std::fs::create_dir_all(desktop.path.parent()?).ok()?;
+            flags | OpenFlags::SQLITE_OPEN_CREATE
+        } else {
+            flags
+        };
         let db = Connection::open_with_flags(&desktop.path, flags).ok()?;
         if create {
             db.execute_batch(

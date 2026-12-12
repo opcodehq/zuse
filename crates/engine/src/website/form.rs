@@ -33,6 +33,7 @@ pub struct Order {
 
 pub(super) struct Form {
     pub action: Url,
+    pub text: String,
     pub fields: Vec<Field>,
     pub order: Option<Order>,
     pub state: Vec<(String, Secret)>,
@@ -216,23 +217,59 @@ fn payment(text: &str) -> bool {
 }
 
 fn purchase_terms(text: &str) -> bool {
-    static TERMS: LazyLock<regex::Regex> = LazyLock::new(|| {
+    static PRICE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?ix)
+            r"(?x)
             \p{Sc}\s*\d | \d\s*\p{Sc}
-            | \b(?:USD|EUR|GBP|CAD|AUD|JPY|INR|CHF)\s*\d
-            | \d\s*(?:USD|EUR|GBP|CAD|AUD|JPY|INR|CHF)\b
-            | \b(?:total|amount|price|balance\s+due)(?:\s+(?:due|is|of|today))*\s*[:=-]?\s*\d
-            | \b(?:charge[ds]?|charging|debit(?:s|ed|ing)?|billed|pay|buy)\b
-            | \b(?:bill|use|using)\s+(?:(?:the|your|my|saved|stored|default|credit|debit)\s+)*
-              (?:card|payment\s+method)\b
-            | \b(?:authori[sz]e|approve|place|submit|complete|confirm|make|process|collect)s?
-              \s+(?:(?:a|an|the|this|your|my|our|new)\s+)*(?:order|payment|purchase|transaction)\b
-            | \b(?:order|payment|purchase|transaction)\s+will\s+be\s+(?:placed|processed|completed|taken)\b",
+            | \b[A-Z]{3}\s*\d | \d\s*[A-Z]{3}\b
+            | (?i:\b[a-z]{3}\s*\d+[.,]\d{2}\b|\b\d+[.,]\d{2}\s*[a-z]{3}\b)
+            | (?i:\b(?:total|amount|price|balance\s+due)\b[^\d.?!]*\d)",
         )
         .unwrap()
     });
-    TERMS.is_match(text)
+    if PRICE.is_match(text) {
+        return true;
+    }
+    let words = words(text);
+    let tokens: HashSet<_> = words.split_whitespace().collect();
+    let has = |terms: &[&str]| terms.iter().any(|term| tokens.contains(*term));
+    let debit = has(&[
+        "bill", "debit", "charge", "charging", "billed", "debited", "charged",
+    ]);
+    let transaction = debit
+        || has(&[
+            "order",
+            "purchase",
+            "transaction",
+            "payment",
+            "payments",
+            "charges",
+            "checkout",
+        ]);
+    let approval = has(&[
+        "authorize",
+        "authorise",
+        "authorizes",
+        "authorises",
+        "authorization",
+        "authorisation",
+        "approve",
+        "agree",
+        "consent",
+        "place",
+        "places",
+        "submit",
+        "complete",
+        "confirm",
+        "process",
+        "collect",
+        "make",
+    ]);
+    let scheduled =
+        tokens.contains("will") && (debit || has(&["placed", "processed", "completed", "taken"]));
+    has(&["pay", "buy"])
+        || (transaction && (approval || scheduled))
+        || (has(&["card", "method"]) && (debit || has(&["use", "using"])))
 }
 
 fn labels(doc: &Document, form: &Selection<'_>, input: &Selection<'_>, name: &str) -> Vec<String> {
@@ -360,14 +397,13 @@ impl Field {
             return None;
         }
         let reusable = reusable.filter(|_| !transient && (!card || role.starts_with("cc-")));
+        let suggestion = asked.filter(|f| f.label != label);
         let mut label = if label == name {
             label
         } else {
             format!("{label} ({name})")
         };
-        if let Some(asked) = asked
-            && asked.label != label
-        {
+        if let Some(asked) = suggestion.filter(|f| f.label != label) {
             label.push_str(&format!(" · Asked for {}", asked.label));
         }
         let required = input.has_attr("required")
@@ -460,15 +496,22 @@ impl Form {
         let mut matches = forms
             .iter()
             .filter_map(|form| Self::candidate(&doc, form, url, kind, requested, etag.as_deref()));
-        let form = matches.next()?;
+        let mut form = matches.next()?;
         if matches.next().is_some() {
             return None;
         }
-        if kind != "checkout" {
-            doc.select("script, style, template").remove();
-            if purchase_terms(&doc.select("body").formatted_text()) {
-                return None;
-            }
+        doc.select("script, style, template, textarea").remove();
+        form.text = doc
+            .select("body")
+            .formatted_text()
+            .split_whitespace()
+            .chain(form.text.split_whitespace())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if (!form.text.is_empty() && !display(&form.text, 4096))
+            || (kind != "checkout" && purchase_terms(&form.text))
+        {
+            return None;
         }
         Some(form)
     }
@@ -502,31 +545,40 @@ impl Form {
         let mut state = Vec::new();
         let mut names = HashSet::new();
         let mut password = false;
-        let mut submits = 0;
+        let mut submit = None;
         for input in form.select("input, button, textarea").iter() {
             if input.has_attr("disabled") {
                 continue;
             }
-            let ty = input
-                .attr_or("type", if input.is("button") { "submit" } else { "text" })
-                .to_ascii_lowercase();
+            let ty = if input.is("textarea") {
+                "textarea".to_owned()
+            } else {
+                input
+                    .attr_or("type", if input.is("button") { "submit" } else { "text" })
+                    .to_ascii_lowercase()
+            };
             if matches!(ty.as_str(), "button" | "reset") {
                 continue;
             }
             if ty == "submit" {
+                if submit.is_some() {
+                    return None;
+                }
+                let labels = labels(doc, &form, &input, &input.attr_or("name", ""));
+                let value = attr(&input, "value").unwrap_or_default();
                 if kind != "checkout"
                     && (payment(&input.text())
-                        || input.attr("value").is_some_and(|v| payment(&v))
-                        || labels(doc, &form, &input, &input.attr_or("name", ""))
-                            .iter()
-                            .any(|label| payment(label)))
+                        || payment(&value)
+                        || labels.iter().any(|label| payment(label)))
                 {
                     return None;
                 }
-                submits += 1;
-                if submits > 1 {
-                    return None;
+                let mut text = labels.join(" ");
+                if input.is("input") && !value.is_empty() {
+                    text.push(' ');
+                    text.push_str(&value);
                 }
+                submit = Some(text);
             }
             let Some(name) = attr(&input, "name") else {
                 continue;
@@ -550,7 +602,15 @@ impl Form {
             }
             if !matches!(
                 ty.as_str(),
-                "text" | "password" | "email" | "tel" | "number" | "month" | "url" | "search"
+                "text"
+                    | "textarea"
+                    | "password"
+                    | "email"
+                    | "tel"
+                    | "number"
+                    | "month"
+                    | "url"
+                    | "search"
             ) || fields.len() >= 12
                 || input.has_attr("readonly")
             {
@@ -596,6 +656,7 @@ impl Form {
         };
         Some(Self {
             action,
+            text: submit.unwrap_or_default(),
             fields,
             state,
             order,
