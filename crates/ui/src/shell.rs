@@ -2612,6 +2612,7 @@ pub struct Shell {
     /// next subscribed answer is a fresh purchase (see `follow_cloud_access`).
     cloud_seen_unsubscribed: bool,
     devices_page: Option<Entity<DevicesPage>>,
+    setup_cloud: Option<setup_checklist::CloudState>,
     setup_plugins_observation: Option<(Entity<settings::plugins::PluginsCard>, Subscription)>,
     cloud_computers_page: Option<Entity<settings::cloud_chat_computers::CloudChatComputers>>,
     archived_page: Option<Entity<ArchivedPage>>,
@@ -3410,6 +3411,10 @@ impl Shell {
         let tab_row_pane = cx.new(|_| TabRowPane {
             shell: shell.downgrade(),
         });
+        let setup_shell = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = setup_shell.update(cx, |this, cx| this.sync_setup_checklist(cx));
+        });
         let sidebar_controls = Self::create_sidebar_controls(state.clone(), cx);
         Self {
             state: state.clone(),
@@ -3468,6 +3473,7 @@ impl Shell {
             cloud_first_chat: None,
             cloud_seen_unsubscribed: false,
             devices_page: None,
+            setup_cloud: None,
             setup_plugins_observation: None,
             cloud_computers_page: None,
             archived_page: None,
@@ -3852,6 +3858,7 @@ impl Shell {
         self.refresh_harness_update_watch(cx);
         self.sync_search_warm(cx);
         self.follow_cloud_access(cx);
+        self.sync_setup_checklist(cx);
         if state.read(cx).engine().is_none() {
             self.chat_surface
                 .update(cx, |chat, _| chat.chat.side_chats.clear());
