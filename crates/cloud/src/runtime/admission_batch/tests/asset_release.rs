@@ -268,14 +268,7 @@ pub(super) async fn fixture(pending: &[&str]) -> Fixture {
     let admin = PgPool::connect(&url).await.unwrap();
     let schema = "zuse_staging".to_owned();
     let _staging = crate::STAGING_SCHEMA_LOCK.lock().await;
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    crate::reset_staging_test_schema(&admin).await;
     let scope = schema.clone();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(5)
