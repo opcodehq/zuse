@@ -244,6 +244,9 @@ const PADDING_START = 4;
 const PADDING_END = 16;
 const LIST_PADDING = PADDING_START + PADDING_END;
 
+/** Keys that scroll a scroll container when no text field has focus. */
+const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+
 /** The list is the tail of the sidebar slab: `scroller` is the slab, `margin` the height of the content above the list, `height` the slab height. */
 export function List(props: { scroller: () => HTMLElement | undefined; margin: number; height: number }) {
   const model = createMemo(() => layout({ at: now(), query: query(), dragging: !!dragging() }));
@@ -375,10 +378,24 @@ export function List(props: { scroller: () => HTMLElement | undefined; margin: n
   });
   createEffect(() => (revealChatId() ? props.scroller() : undefined), (slab) => {
     if (!slab) return;
+    // Only input that scrolls the sidebar ends the reveal: a click or a typed letter does not.
     const stop = () => setRevealChatId(null);
-    const events = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
-    for (const name of events) slab.addEventListener(name, stop, { passive: true });
-    return () => { for (const name of events) slab.removeEventListener(name, stop); };
+    // A press on the slab itself, beyond its content width, is a press on its scrollbar.
+    const press = (event: PointerEvent) => { if (event.target === slab && event.offsetX > slab.clientWidth) stop(); };
+    const pressKey = (event: KeyboardEvent) => {
+      const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
+      if (!typing && SCROLL_KEYS.has(event.key)) stop();
+    };
+    slab.addEventListener("wheel", stop, { passive: true });
+    slab.addEventListener("touchmove", stop, { passive: true });
+    slab.addEventListener("pointerdown", press, { passive: true });
+    slab.addEventListener("keydown", pressKey, { passive: true });
+    return () => {
+      slab.removeEventListener("wheel", stop);
+      slab.removeEventListener("touchmove", stop);
+      slab.removeEventListener("pointerdown", press);
+      slab.removeEventListener("keydown", pressKey);
+    };
   });
   onCleanup(() => cancelAnimationFrame(revealFrame ?? 0));
   onCleanup(() => cancelAnimationFrame(selectionFrame ?? 0));

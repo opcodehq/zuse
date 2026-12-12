@@ -33,7 +33,9 @@ try {
   const settle = async () => { await page.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`); await sleep(400); };
   const distance = (chatId) => page.eval(`(() => {
     const slab = document.querySelector('.sb-slab').getBoundingClientRect();
-    const row = document.querySelector('[data-chat-id="${chatId}"]').getBoundingClientRect();
+    const element = document.querySelector('[data-chat-id="${chatId}"]');
+    if (!element) return Infinity;
+    const row = element.getBoundingClientRect();
     return Math.abs((row.top + row.bottom - slab.top - slab.bottom) / 2);
   })()`);
   await page.waitFor(`document.querySelectorAll(".sb-row").length > 3`);
@@ -56,6 +58,18 @@ try {
   // A row near the top of the list cannot be centered: the scroll position is then at its start.
   assert.ok((await distance(chatId)) < 16 || slabTop === 0, `the new chat is centered or at the top (${await distance(chatId)}px, scrollTop ${slabTop}, row ${rowTop})`);
   assert.equal(await page.eval(`(() => { const s = document.querySelector(".sb-slab").getBoundingClientRect(), r = document.querySelector('[data-chat-id="${chatId}"]').getBoundingClientRect(); return r.top >= s.top && r.bottom <= s.bottom })()`), true, "the new chat is in view");
+
+  // A click or a typed letter is not a scroll: the reveal goes on, so a later list change centers the row again.
+  await page.eval(`document.querySelector(".sb-slab").scrollTop = 0; true`);
+  await settle();
+  await page.call("Input.dispatchMouseEvent", { type: "mousePressed", x: 100, y: 300, button: "left", clickCount: 1 });
+  await page.call("Input.dispatchMouseEvent", { type: "mouseReleased", x: 100, y: 300, button: "left", clickCount: 1 });
+  await page.call("Input.insertText", { text: "a" });
+  await engine.rpc("Mutate", { op: "createChat", chatId: "reveal-click", spaceId: "reveal-space", branch: "main", config });
+  await engine.rpc("Mutate", { op: "renameChat", chatId: "reveal-click", title: "Click" });
+  await page.waitFor(`!!window.__zuse.state.chats["reveal-click"]`);
+  await settle();
+  assert.ok((await distance(chatId)) < 16 || slabTop === 0, `a click in the sidebar does not end the reveal (${await distance(chatId)}px)`);
 
   // A manual scroll ends the reveal: a later list change must not pull the view back.
   await page.call("Input.dispatchMouseEvent", { type: "mouseWheel", x: 100, y: 300, deltaX: 0, deltaY: 400 });
