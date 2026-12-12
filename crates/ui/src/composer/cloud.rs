@@ -222,36 +222,49 @@ impl Composer {
                 && previous.target.initial_session == target.initial_session
                 && previous.wake
         });
-        let seed = serde_json::from_value::<HarnessId>(config["agent"].clone())
-            .ok()
-            .map(|harness| zuse_protocol::ChatConfig {
-                harness,
-                plan: false,
-                model: config["model"].as_str().map(str::to_owned),
-                reasoning: serde_json::from_value(config["reasoning"].clone())
-                    .ok()
-                    .flatten(),
-                model_options: serde_json::from_value(
-                    config
-                        .get("modelOptions")
-                        .cloned()
-                        .unwrap_or_else(|| json!({})),
-                )
-                .unwrap_or_default(),
-                sandbox: serde_json::from_value(config["sandbox"].clone()).unwrap_or_else(|_| {
-                    match config["runtimeMode"].as_str() {
-                        Some("full-access") => SandboxLevel::DangerFullAccess,
-                        Some("auto") => SandboxLevel::Auto,
-                        _ => SandboxLevel::WorkspaceWrite,
-                    }
-                }),
-            });
+        let executor = if config["model"]
+            .as_str()
+            .and_then(zuse_protocol::cloud_catalog::native_provider)
+            .is_some()
+        {
+            Some(HarnessId::Zuse)
+        } else {
+            serde_json::from_value::<HarnessId>(config["agent"].clone()).ok()
+        };
+        let seed = executor.map(|harness| zuse_protocol::ChatConfig {
+            harness,
+            plan: false,
+            model: config["model"].as_str().map(str::to_owned),
+            reasoning: serde_json::from_value(config["reasoning"].clone())
+                .ok()
+                .flatten(),
+            model_options: serde_json::from_value(
+                config
+                    .get("modelOptions")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
+            )
+            .unwrap_or_default(),
+            sandbox: serde_json::from_value(config["sandbox"].clone()).unwrap_or_else(|_| {
+                match config["runtimeMode"].as_str() {
+                    Some("full-access") => SandboxLevel::DangerFullAccess,
+                    Some("auto") => SandboxLevel::Auto,
+                    _ => SandboxLevel::WorkspaceWrite,
+                }
+            }),
+        });
         self.pickers.update(cx, |pickers, cx| {
             pickers.bind_cloud_task(
                 target.clone(),
                 config["providerId"].as_str().unwrap_or("boxd").to_owned(),
                 config["agentConnectionId"].as_str().map(str::to_owned),
                 seed,
+                config["nativeModels"] == true
+                    || config["agent"] == "zuse"
+                    || config["model"]
+                        .as_str()
+                        .and_then(zuse_protocol::cloud_catalog::native_provider)
+                        .is_some(),
                 cx,
             )
         });

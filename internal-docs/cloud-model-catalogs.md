@@ -358,3 +358,9 @@ models. API-key inference continues through the existing per-request policy prox
 Child creation keeps the inherited provider connection and falls back to that
 provider's original model when the source thread switched providers. Existing
 unqualified Codex/Grok task policies are not rewritten.
+
+Launch context includes `legacyProviderAgentCatalogs` alongside the native
+new-chat catalogs. Existing tasks select the full legacy catalogs using their
+persistent execution mode, preserving CLI-specific model options rather than
+reconstructing legacy choices from native rows. New native tasks continue to
+hide separate Codex/Grok agents, including after selecting Claude.

@@ -74,6 +74,7 @@ pub(super) struct TaskBinding {
     pub(super) provider: String,
     connection_id: Option<String>,
     pub(super) choice: Option<ChatConfig>,
+    native_models: bool,
 }
 impl Cloud {
     pub(super) fn model_read_pending(&self) -> bool {
@@ -243,6 +244,7 @@ impl Pickers {
         provider: String,
         connection_id: Option<String>,
         seed: Option<ChatConfig>,
+        native_models: bool,
         cx: &mut Context<Self>,
     ) {
         let same = self.cloud.task_binding.as_ref().is_some_and(|binding| {
@@ -261,11 +263,16 @@ impl Pickers {
                 provider,
                 connection_id,
                 choice: None,
+                native_models,
             });
-        } else if let Some(binding) = self.cloud.task_binding.as_mut()
-            && connection_id.is_some()
-        {
-            binding.connection_id = connection_id;
+        } else if let Some(binding) = self.cloud.task_binding.as_mut() {
+            if connection_id.is_some() {
+                binding.connection_id = connection_id;
+            }
+            if native_models && !binding.native_models {
+                self.cloud.loaded = false;
+            }
+            binding.native_models |= native_models;
         }
         let seed = seed.filter(|seed| {
             seed.model
@@ -615,7 +622,15 @@ impl Pickers {
                 }
             });
         }
-        let catalog = if value["providerAgentCatalogs"].is_object() {
+        let catalog = if self
+            .cloud
+            .task_binding
+            .as_ref()
+            .is_some_and(|binding| !binding.native_models)
+            && value["legacyProviderAgentCatalogs"].is_object()
+        {
+            value["legacyProviderAgentCatalogs"][provider].clone()
+        } else if value["providerAgentCatalogs"].is_object() {
             value["providerAgentCatalogs"][provider].clone()
         } else {
             value["agentCatalog"].clone()

@@ -63,47 +63,7 @@ impl Pickers {
     pub(super) fn receive_cloud_models(&mut self, value: Value, cx: &mut Context<Self>) {
         self.model_menu.hover.cancel();
         match serde_json::from_value::<CloudAgentCatalog>(value) {
-            Ok(mut catalog) => {
-                if self.cloud.task_binding.is_some() {
-                    for provider in [HarnessId::Codex, HarnessId::Grok] {
-                        if self.config.harness != Some(provider) {
-                            continue;
-                        }
-                        let name = if provider == HarnessId::Codex {
-                            "codex"
-                        } else {
-                            "grok"
-                        };
-                        if catalog.providers.iter().any(|p| p.id == provider) {
-                            continue;
-                        }
-                        if let Some(native) =
-                            catalog.providers.iter().find(|p| p.id == HarnessId::Zuse)
-                        {
-                            let prefix = format!("cloud/{name}/");
-                            let models: Vec<_> = native
-                                .models
-                                .iter()
-                                .filter_map(|m| {
-                                    let mut model = m.clone();
-                                    model.id = m.id.strip_prefix(&prefix)?.into();
-                                    Some(model)
-                                })
-                                .collect();
-                            if let Some(first) = models.first() {
-                                catalog.providers.push(
-                                    zuse_protocol::cloud_catalog::CloudAgentModels {
-                                        id: provider,
-                                        name: name.into(),
-                                        default_model: first.id.clone(),
-                                        models,
-                                    },
-                                );
-                            }
-                        }
-                    }
-                }
-
+            Ok(catalog) => {
                 self.cloud.model_error = None;
                 self.cloud.model_waiting = false;
                 super::remember_model_labels(

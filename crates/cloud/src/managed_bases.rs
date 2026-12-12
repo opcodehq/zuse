@@ -214,6 +214,21 @@ impl crate::store::Store {
         std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
         ApiError,
     > {
+        self.provider_launch_catalogs_with_legacy(owner, connections)
+            .await
+            .map(|(catalogs, _)| catalogs)
+    }
+    pub(crate) async fn provider_launch_catalogs_with_legacy(
+        &self,
+        owner: &str,
+        connections: &[zuse_protocol::cloud_connections::AgentConnection],
+    ) -> Result<
+        (
+            std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
+            std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
+        ),
+        ApiError,
+    > {
         let mut catalogs = std::collections::BTreeMap::new();
         for id in ProviderId::ALL {
             catalogs.insert(
@@ -223,7 +238,7 @@ impl crate::store::Store {
         }
         let schema:bool=crate::db::schema::present(&self.pool, "SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='cloud_managed_bases' AND column_name='runtime_manifest')").await?;
         if !schema {
-            return Ok(catalogs);
+            return Ok((catalogs.clone(), catalogs));
         }
         let records:Vec<(String,Value)>=sqlx::query_as("SELECT provider,runtime_manifest FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest IS NOT NULL ORDER BY created_at DESC,release_id DESC").fetch_all(&self.pool).await?;
         let mut architectures = std::collections::BTreeMap::new();
@@ -363,6 +378,7 @@ impl crate::store::Store {
                 }
             }
         }
+        let legacy_catalogs = catalogs.clone();
         if native {
             for (provider_id, catalog) in catalogs.iter_mut() {
                 if !crate::model_catalog::native_models_available_for(
@@ -393,7 +409,7 @@ impl crate::store::Store {
                 }
             }
         }
-        Ok(catalogs)
+        Ok((catalogs, legacy_catalogs))
     }
 }
 impl ManagedBaseRelease {

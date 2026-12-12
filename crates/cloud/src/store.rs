@@ -605,6 +605,7 @@ impl Workspace {
             .is_some_and(|p| matches!(p, "codex" | "grok"))
         {
             out["agent"] = json!("zuse");
+            out["nativeModels"] = json!(true);
         }
         // A setup chat: the desktop marks its row.
         if crate::runtime::setup_workspace(row) {
