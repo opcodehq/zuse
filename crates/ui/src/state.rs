@@ -2735,6 +2735,23 @@ impl AppState {
         self.cloud_account.as_ref()?["orgId"].as_str()
     }
 
+    /// Stable setup/presentation identity, including account-scoped legacy personal
+    /// workspaces. No identity during bootstrap: never mistake reconnecting for
+    /// switching to a local workspace.
+    pub(crate) fn workspace_identity(&self) -> Option<String> {
+        if let Some(account) = &self.cloud_account {
+            if let Some(user) = account["user"]["id"].as_str() {
+                return Some(match account["orgId"].as_str() {
+                    Some(org) => format!("workspace:{org}"),
+                    None => format!("personal:{user}"),
+                });
+            }
+        }
+        (self.workspace_scope == Some(WorkspaceScope::Local)
+            && (self.cloud_account.is_some() || !zuse_viewport::cloud_gate::enabled()))
+        .then(|| "local".to_owned())
+    }
+
     /// The signed-in user, if the engine reports one.
     pub fn auth_user(&self) -> Option<&zuse_protocol::UserProfile> {
         match self.auth.as_ref()? {

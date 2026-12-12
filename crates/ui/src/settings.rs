@@ -1119,10 +1119,13 @@ pub struct UiSettings {
     pub plugins_moved_dismissed: bool,
     pub desktop_import_pending: Option<serde_json::Value>,
     pub desktop_import_applied: Vec<String>,
-    /// The workspace onboarding was finished or skipped on this computer.
-    /// Honor completion of the earlier setup too; saves use only the current key.
+    /// Legacy completion, consumed once for the first active workspace at upgrade.
+    /// Other workspaces are deliberately not inferred from this computer-wide flag.
     #[serde(rename = "workspaceOnboardingCompleted", alias = "onboardingCompleted")]
     pub onboarding_completed: bool,
+    /// Completed/skipped workspace identities (team id, account-scoped personal,
+    /// or local mode). This is the authoritative completion record after migration.
+    pub onboarding_completed_workspaces: std::collections::BTreeSet<String>,
     pub display_name: String,
     pub dictation_enabled: bool,
     /// Dictation microphone as a `zuse_voice::InputDevice` id; `None`
@@ -1394,6 +1397,7 @@ impl Default for UiSettings {
             desktop_import_pending: None,
             desktop_import_applied: Vec::new(),
             onboarding_completed: false,
+            onboarding_completed_workspaces: Default::default(),
             dictation_enabled: false,
             dictation_input: None,
             window_geometry: None,
@@ -2289,12 +2293,25 @@ impl UiSettings {
             }
     }
 
+    /// Migrate only the first known active workspace, then consume the legacy
+    /// flag so joining/switching to another workspace cannot auto-complete it.
+    pub(crate) fn migrate_onboarding_completion(&mut self, workspace: &str) -> bool {
+        if !self.onboarding_completed {
+            return false;
+        }
+        self.onboarding_completed_workspaces
+            .insert(workspace.to_owned());
+        self.onboarding_completed = false;
+        true
+    }
+
     /// Three-way merge for a view that keeps a working copy of the settings:
     /// fields `edited` changed since `base` win, every other field keeps
     /// `current`. A stale copy therefore never reverts a choice another
     /// surface saved meanwhile. The destructure is exhaustive, so a new field
     /// does not compile until it is merged here too.
     pub fn merge_changes(base: &Self, edited: &Self, mut current: Self) -> Self {
+        let completed_workspaces = current.onboarding_completed_workspaces.clone();
         macro_rules! merge {
             ($($field:ident),* $(,)?) => {{
                 let Self { $($field),* } = edited;
@@ -2310,6 +2327,7 @@ impl UiSettings {
             desktop_import_pending,
             desktop_import_applied,
             onboarding_completed,
+            onboarding_completed_workspaces,
             display_name,
             dictation_enabled,
             dictation_input,
@@ -2424,6 +2442,10 @@ impl UiSettings {
             last_pull_request_device,
             pull_request_stars,
         );
+        // Completion is monotonic across windows saving different workspaces.
+        current
+            .onboarding_completed_workspaces
+            .extend(completed_workspaces);
         current
     }
 
@@ -2641,6 +2663,44 @@ pub use zuse_protocol::SidebarSection;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_onboarding_migration_is_consumed_once_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        for key in ["onboardingCompleted", "workspaceOnboardingCompleted"] {
+            let mut settings: UiSettings =
+                serde_json::from_value(serde_json::json!({key:true})).unwrap();
+            assert!(settings.migrate_onboarding_completion("workspace:existing"));
+            assert!(!settings.migrate_onboarding_completion("workspace:joined"));
+            assert!(
+                !settings
+                    .onboarding_completed_workspaces
+                    .contains("workspace:joined")
+            );
+            settings.save(dir.path()).unwrap();
+            let restored = UiSettings::load(dir.path());
+            assert!(!restored.onboarding_completed);
+            assert!(
+                restored
+                    .onboarding_completed_workspaces
+                    .contains("workspace:existing")
+            );
+        }
+        let base = UiSettings::default();
+        let mut first = base.clone();
+        first
+            .onboarding_completed_workspaces
+            .insert("workspace:one".into());
+        let mut second = base.clone();
+        second
+            .onboarding_completed_workspaces
+            .insert("workspace:two".into());
+        let merged = UiSettings::merge_changes(&base, &first, second);
+        assert_eq!(merged.onboarding_completed_workspaces.len(), 2);
+        let mut fresh = UiSettings::default();
+        assert!(!fresh.migrate_onboarding_completion("workspace:new"));
+        assert!(fresh.onboarding_completed_workspaces.is_empty());
+    }
 
     #[test]
     fn onboarding_completion_loads_both_keys_and_saves_only_the_current_key() {

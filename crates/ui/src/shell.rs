@@ -2518,6 +2518,9 @@ pub struct Shell {
     state: Entity<AppState>,
     desktop_import: Entity<crate::desktop_import::Onboarding>,
     onboarding: Entity<crate::onboarding::FirstRun>,
+    active_workspace: Option<String>,
+    /// Switching lands on a blank canvas, even after the replacement runtime syncs.
+    workspace_switch_landing: bool,
     /// A chat onboarding asked to open before its row synced in.
     pending_open_chat: Option<String>,
     sidebar_pane: Entity<SidebarPane>,
@@ -3398,6 +3401,8 @@ impl Shell {
         Self {
             state: state.clone(),
             desktop_import,
+            active_workspace: state.read(cx).workspace_identity(),
+            workspace_switch_landing: false,
             onboarding,
             pending_open_chat: None,
             zapper_ui: zappers::ZapperUi::default(),
@@ -3799,6 +3804,7 @@ impl Shell {
         let local = self.own_rows();
         self.schedule_attention_wake(&local, cx);
         self.close_stale_snooze_dialog(&local, cx);
+        self.sync_workspace_selection(cx);
         self.sync_private_pane_scope(cx);
         if state.read(cx).workspace_switch_requested && self.runtime_change_task.is_none() {
             state.update(cx, |state, cx| {
@@ -3806,7 +3812,7 @@ impl Shell {
                 cx.notify();
             });
             if state.read(cx).has_workspace_runtime_host() {
-                self.space_boot_applied = false;
+                self.space_boot_applied = self.workspace_switch_landing;
                 // The device host retains the original execution graph. Only
                 // foreground views/receivers are replaced here.
                 state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
@@ -4038,7 +4044,9 @@ impl Shell {
         }
         // Boot landing: the most recent session once the first chats frame
         // syncs (manual selection wins).
-        self.boot_select_chat(cx);
+        if !self.workspace_switch_landing {
+            self.boot_select_chat(cx);
+        }
         // Heal a dangling sidebar filter (space deleted, possibly elsewhere):
         // fall back to "All" rather than filtering everything out. Only the
         // owner can validate the saved filter against its own spaces.
@@ -4195,6 +4203,61 @@ impl Shell {
 }
 
 impl Shell {
+    /// Account notifications arrive for startup, join and switch, independently
+    /// of whether the host replaces its runtime/profile.
+    fn sync_workspace_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = self.state.read(cx).workspace_identity() else {
+            return;
+        };
+        if self.active_workspace.as_ref() == Some(&next) {
+            return;
+        }
+        let previous = self.active_workspace.replace(next);
+        if previous.is_none() {
+            return;
+        }
+        self.workspace_switch_landing = true;
+        self.space_boot_applied = true;
+        self.pending_open_chat = None;
+        self.cloud_first_chat = None;
+        self.last_appshot_chat = None;
+        self.settings.space_filter = None;
+        self.settings.last_space_id = None;
+        self.route = Route::Chat;
+        self.nav = NavHistory::new(NavEntry::Chat(String::new()));
+        self.profile_navigation.clear();
+        self.schedule_save(cx);
+        self.voice.update(cx, |voice, cx| voice.cancel(cx));
+        self.state.update(cx, |state, cx| {
+            state.select_chat(None, cx);
+            state.selected_space = None;
+            state.selected_device = None;
+            state.canvas_target = None;
+            state.cloud_project = None;
+            state.no_project = false;
+            state.auto_selected = true;
+            cx.notify();
+        });
+        self.with_chat(cx, |chat, cx| {
+            chat.reset_private_presentation(cx);
+            chat.show_local(cx);
+            chat.chat.cloud_tabs = Default::default();
+            chat.chat.cloud_activity.clear();
+            chat.chat.main_tabs.clear();
+            chat.chat.right_tabs.clear();
+            chat.chat.panels = Default::default();
+            chat.chat.front = Default::default();
+            chat.chat.active_chat.clear();
+            chat.chat.active_panel_key.clear();
+            chat.chat.right_pane_expanded = false;
+            chat.clear_panel_transitions();
+            chat.chat
+                .own_composer
+                .update(cx, |composer, cx| composer.leave_workspace(cx));
+        });
+        cx.notify();
+    }
+
     fn sync_private_pane_scope(&mut self, cx: &mut Context<Self>) {
         let next = self.current_panel_cache_prefix(cx);
         if self.private_pane_scope == next {
@@ -4262,6 +4325,9 @@ impl Shell {
 /// The panel cache prefix for `state`'s workspace profile.
 fn current_panel_cache_prefix(state: &AppState) -> String {
     let mut prefix = panel_cache_prefix(state.engine().and_then(|engine| engine.profile_id()));
+    if let Some(workspace) = state.workspace_identity() {
+        prefix.push_str(&format!("{workspace}:"));
+    }
     if state.workspace_content_revoked {
         prefix.push_str("content-revoked:");
     }
@@ -8694,7 +8760,7 @@ impl Shell {
                 shell.runtime_change_task = None;
                 match result {
                     Ok(()) => {
-                        shell.space_boot_applied = false;
+                        shell.space_boot_applied = shell.workspace_switch_landing;
                         state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
                         AppState::bootstrap(state.clone(), boot, cx);
                     }
@@ -17626,6 +17692,108 @@ mod tests {
 mod exit_regressions {
     use super::*;
     use gpui::{AppContext, TestAppContext};
+
+    #[gpui::test]
+    fn workspace_switch_leaves_chat_tabs_panes_and_draft_target(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            settings::init(Default::default(), dir.path(), cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.cloud_account =
+                    Some(serde_json::json!({"user":{"id":"alice"},"orgId":"one"}));
+                state
+            });
+            Shell::new(
+                state,
+                EngineBootConfig {
+                    target: None,
+                    data_dir: dir.path().into(),
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        window
+            .update(cx, |shell, _, cx| {
+                let state = shell.state.clone();
+                state.update(cx, |state, _| {
+                    state.selected_chat = Some("old-chat".into());
+                    state.selected_space = Some("old-project".into());
+                    state.chats_synced = true;
+                });
+                shell.pending_open_chat = Some("delayed-old-chat".into());
+                shell.with_chat(cx, |surface, cx| {
+                    surface.chat.active_chat = "old-chat".into();
+                    surface.chat.own_composer.update(cx, |composer, cx| {
+                        composer.current_key = "old-chat".into();
+                        composer
+                            .input
+                            .update(cx, |input, cx| input.set_text("old private draft", cx));
+                    });
+                    surface
+                        .chat
+                        .main_tabs
+                        .insert("old-chat".into(), Default::default());
+                    surface.add_subagent_surface_in(
+                        state.clone(),
+                        "old-chat".into(),
+                        "old-agent".into(),
+                        "Agent".into(),
+                        false,
+                        cx,
+                    );
+                    assert!(!surface.chat.subagent_tabs.is_empty());
+                    assert!(!surface.chat.right_tabs.is_empty());
+                });
+                // The account changes while its runtime profile has not changed.
+                state.update(cx, |state, _| {
+                    state.apply_cloud_account(
+                        serde_json::json!({"user":{"id":"alice"},"orgId":"two"}),
+                    );
+                });
+                shell.sync_workspace_selection(cx);
+                assert!(state.read(cx).selected_chat.is_none());
+                assert!(state.read(cx).selected_space.is_none());
+                assert!(state.read(cx).canvas_target.is_none());
+                assert!(shell.pending_open_chat.is_none());
+                assert!(shell.workspace_switch_landing);
+                assert!(matches!(shell.route, Route::Chat));
+                shell.with_chat(cx, |surface, cx| {
+                    assert!(surface.chat.active_chat.is_empty());
+                    assert!(surface.chat.front.cloud().is_none());
+                    assert!(surface.chat.front.remote().is_none());
+                    assert!(surface.chat.main_tabs.is_empty());
+                    assert!(surface.chat.right_tabs.is_empty());
+                    assert!(surface.chat.subagent_tabs.is_empty());
+                    let composer = surface.chat.own_composer.read(cx);
+                    assert!(composer.current_key.is_empty());
+                    assert!(composer.input.read(cx).text().is_empty());
+                });
+                // Clock/account refreshes in the same workspace preserve manual selection.
+                state.update(cx, |state, _| state.selected_chat = Some("new-chat".into()));
+                shell.sync_workspace_selection(cx);
+                assert_eq!(state.read(cx).selected_chat.as_deref(), Some("new-chat"));
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn pull_request_context_appends_to_the_draft_without_sending(cx: &mut TestAppContext) {
