@@ -526,3 +526,41 @@ async fn completed_response_does_not_wait_for_transport_eof() {
     assert_eq!(output.text, "done");
     body.await.unwrap();
 }
+
+#[tokio::test]
+async fn generated_content_preserves_usage_trailer_and_finishes_held_connections() {
+    for trailer in [false, true] {
+        let mut events = vec![
+            json!({"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}]}),
+        ];
+        if trailer {
+            events.push(json!({"usageMetadata":{"promptTokenCount":17,"candidatesTokenCount":9}}));
+        }
+        events.push(json!({"fixtureHold":true}));
+        let (credential, body) = fixture(Protocol::GenerateContent, events, false).await;
+        let attempts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reports = attempts.clone();
+        let transport = NativeTransport::new()
+            .unwrap()
+            .with_observer(Arc::new(move |attempt| {
+                reports.lock().unwrap().push(attempt);
+            }));
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            transport.request(input(), credential),
+        )
+        .await
+        .expect("completion must not wait for EOF")
+        .unwrap();
+        body.await.unwrap();
+        assert_eq!(output.text, "done");
+        if trailer {
+            assert_eq!(output.usage.input_tokens, 17);
+            assert_eq!(output.usage.output_tokens, 9);
+            let attempts = attempts.lock().unwrap();
+            let usage = attempts[0].usage.as_ref().unwrap();
+            assert_eq!(usage.input_tokens, 17);
+            assert_eq!(usage.output_tokens, 9);
+        }
+    }
+}
