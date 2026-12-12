@@ -95,7 +95,7 @@ impl Scenario {
         let kind = match path {
             "missing" | "unclear" => "checkout",
             "contact" => "fields",
-            "verify" | "sms" | "continue" => "login",
+            "verify" | "sms" | "continue" | "history" => "login",
             _ => path,
         };
         let fields = match kind {
@@ -371,6 +371,7 @@ impl Scenario {
             "ship_zip=87292",
             "By continuing",
             "view your past charges",
+            "Terms of Service",
         ] {
             assert!(!transcript.contains(value));
         }
@@ -513,6 +514,10 @@ impl Scenario {
         let payment_terms = "<p>By continuing, you authorize a one-time payment of NZD 24.95 on your saved card.</p>";
         for notice in [
             payment_terms,
+            "<p>By continuing, you authorize monthly purchases on your saved card.</p>",
+            "<p>You consent to a recurring <strong>purchase</strong> each week.</p>",
+            "<p>You approve automatic debits from your account.</p>",
+            "<p>Monthly payments will be authorised when you continue.</p>",
             "<p>By continuing, you authorize a one-time payment on your saved card.</p>",
             "<p>Garden apron <strong>24.95 EUR</strong></p>",
             "<p>Continuing authorises a payment on the card on file.</p>",
@@ -521,6 +526,7 @@ impl Scenario {
             *self.merchant.notice.lock().unwrap() = notice;
             let result = self.call(self.tools.clone(), self.request("continue", "login"));
             assert_eq!(result.await.unwrap(), "unsupported");
+            assert_eq!(posts.lock().unwrap().len(), 1);
         }
         for (notice, outcome) in [
             (payment_terms, "unavailable"),
@@ -732,6 +738,12 @@ impl Scenario {
         assert_eq!(posts.lock().unwrap().len(), 7);
         self.leave_during_post(history, "submitted", cx).await;
         assert!(posts.lock().unwrap()[7] == "account=gardener&password=syntheticpass");
+        let history = self.open("shop.test", "history", cx).await;
+        self.type_in("website-field-0", "gardener", cx).await;
+        self.type_in("website-field-1", "syntheticpass", cx).await;
+        self.send(cx).await;
+        assert_eq!(history.await.unwrap(), "submitted");
+        assert!(posts.lock().unwrap()[8] == "account=gardener&password=syntheticpass");
         let stopped = self.review("checkout", cx).await;
         let sessions = self.core.sessions.clone();
         let chat = self.chat.clone();
@@ -742,7 +754,7 @@ impl Scenario {
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
-        assert_eq!(posts.lock().unwrap().len(), 8);
+        assert_eq!(posts.lock().unwrap().len(), 9);
         self.assert_private();
     }
 }

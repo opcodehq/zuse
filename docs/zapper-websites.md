@@ -26,7 +26,9 @@ Custom fields, security codes, PINs and one-time passwords are for one use. Zuse
 
 Zuse reads ordinary HTML directly from a public HTTPS page. The Zapper supplies the URL, purpose and kind (`login`, `fields` or `checkout`). It can also request fields by their actual HTML name, input type or autocomplete role, and a short label. Each request must match a real input. Zuse shows the other inputs too. A login needs a password input.
 
-Zuse checks the site’s action, controls, labels, order fields and submit button for signs of payment. It also checks the page text when opening the form and again before sending. A note about viewing past orders or charges is fine. A price or authorization to charge a card can block an ordinary form. Zuse doesn’t support purchases that rely on a card the merchant has on file. It recognizes common English payment terms and currency formats. It can miss unfamiliar wording or block a page with an unrelated price. It can’t tell what a merchant does behind the scenes.
+Zuse checks the site’s action, controls, labels, order fields and submit button for signs of payment. It checks the page text when opening the form and again before sending. A sign-in page can describe past orders or charges and ask you to agree to separate terms of service. An authorization for a new or recurring purchase can block the form even without a price. Zuse doesn’t support purchases that rely on a card the merchant has on file.
+
+Zuse recognizes common English payment instructions within a sentence or block of text and checks prices across the page. It can miss unfamiliar wording or instructions split across blocks. An unrelated price can also block a form. Review the full text before you confirm. Zuse can’t tell what a merchant does behind the scenes.
 
 Before saving or sending an ordinary form, Zuse checks new and unlocked values locally. International phone numbers and numeric account IDs can contain 12 digits. Two six-digit codes stay separate.
 

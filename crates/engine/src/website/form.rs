@@ -178,7 +178,7 @@ fn payment(text: &str) -> bool {
     let words = words(text);
     words.split_whitespace().any(|word| {
         matches!(
-            word,
+            word.strip_suffix('s').unwrap_or(word),
             "card"
                 | "cc"
                 | "pan"
@@ -216,7 +216,7 @@ fn payment(text: &str) -> bool {
     .any(|part| words.contains(*part))
 }
 
-fn purchase_terms(text: &str) -> bool {
+fn price(text: &str) -> bool {
     static PRICE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
             r"(?x)
@@ -227,49 +227,39 @@ fn purchase_terms(text: &str) -> bool {
         )
         .unwrap()
     });
-    if PRICE.is_match(text) {
-        return true;
-    }
-    let words = words(text);
-    let tokens: HashSet<_> = words.split_whitespace().collect();
-    let has = |terms: &[&str]| terms.iter().any(|term| tokens.contains(*term));
-    let debit = has(&[
-        "bill", "debit", "charge", "charging", "billed", "debited", "charged",
-    ]);
-    let transaction = debit
-        || has(&[
-            "order",
-            "purchase",
-            "transaction",
-            "payment",
-            "payments",
-            "charges",
-            "checkout",
-        ]);
-    let approval = has(&[
-        "authorize",
-        "authorise",
-        "authorizes",
-        "authorises",
-        "authorization",
-        "authorisation",
-        "approve",
-        "agree",
-        "consent",
-        "place",
-        "places",
-        "submit",
-        "complete",
-        "confirm",
-        "process",
-        "collect",
-        "make",
-    ]);
-    let scheduled =
-        tokens.contains("will") && (debit || has(&["placed", "processed", "completed", "taken"]));
-    has(&["pay", "buy"])
-        || (transaction && (approval || scheduled))
-        || (has(&["card", "method"]) && (debit || has(&["use", "using"])))
+    PRICE.is_match(text)
+}
+
+fn purchase_terms(text: &str) -> bool {
+    static ACTION: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let transaction =
+            r"(?:order|purchase|transaction|payment|checkout|charge|debit|bill|subscription)s?";
+        let debit = r"(?:bill(?:ed|ing)?|debit(?:ed|ing)?|charg(?:ed?|ing))";
+        let instrument = r"(?:card|method)s?";
+        regex::Regex::new(&format!(
+            r"(?x)\b(?:
+                pay | buy
+                | (?:authori[sz](?:e[sd]?|ing|ation)|approv(?:e[sd]?|ing|al)
+                    | (?:agree|consent|place|submit|complete|confirm|collect|make)s?|process(?:es)?)
+                    \b .* \b (?:{transaction}|{debit})
+                | will \b .* \b {debit}
+                | {transaction} \b .* \b (?:is|are|will) \b .* \b
+                    (?:authori[sz]ed|approved|placed|processed|completed|taken)
+                | (?:use|using|{debit}) \b .* \b {instrument}
+                | {instrument} \b .* \b (?:billed|debited|charged)
+            )\b"
+        ))
+        .unwrap()
+    });
+    static BOUNDARY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)[.!?;\n]|\b(?:to|and|then)\s+(?:view|read|see|browse|track|review)\b",
+        )
+        .unwrap()
+    });
+    BOUNDARY
+        .split(text)
+        .any(|clause| ACTION.is_match(&words(clause)))
 }
 
 fn labels(doc: &Document, form: &Selection<'_>, input: &Selection<'_>, name: &str) -> Vec<String> {
@@ -501,17 +491,21 @@ impl Form {
             return None;
         }
         doc.select("script, style, template, textarea").remove();
-        form.text = doc
-            .select("body")
+        let body = doc.select("body");
+        form.text = body
             .formatted_text()
             .split_whitespace()
             .chain(form.text.split_whitespace())
             .collect::<Vec<_>>()
             .join(" ");
-        if (!form.text.is_empty() && !display(&form.text, 4096))
-            || (kind != "checkout" && purchase_terms(&form.text))
-        {
+        if !form.text.is_empty() && !display(&form.text, 4096) {
             return None;
+        }
+        if kind != "checkout" {
+            doc.select("button").remove();
+            if price(&form.text) || purchase_terms(&body.formatted_text()) {
+                return None;
+            }
         }
         Some(form)
     }
@@ -566,10 +560,11 @@ impl Form {
                 }
                 let labels = labels(doc, &form, &input, &input.attr_or("name", ""));
                 let value = attr(&input, "value").unwrap_or_default();
+                let payment_action = |text: &str| payment(text) || purchase_terms(text);
                 if kind != "checkout"
-                    && (payment(&input.text())
-                        || payment(&value)
-                        || labels.iter().any(|label| payment(label)))
+                    && (payment_action(&input.text())
+                        || payment_action(&value)
+                        || labels.iter().any(|label| payment_action(label)))
                 {
                     return None;
                 }
