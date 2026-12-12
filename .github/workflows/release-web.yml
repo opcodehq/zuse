@@ -18,7 +18,7 @@ permissions:
 
 jobs:
   web:
-    runs-on: instabox-medium
+    runs-on: ubuntu-24.04
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/browser
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
