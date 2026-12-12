@@ -10118,17 +10118,18 @@ impl Composer {
             ));
         }
         let engine = state.engine()?;
-        let profile = match engine.profile_id() {
+        let mut profile = match engine.profile_id() {
             Some(profile) => format!("profile:{profile}"),
             // Older engines have no account profile. Their chats don't depend
             // on the signed-in account, and cloud drafts already leave with
             // the account they were written under (`drop_revoked_canvas_scope`).
             None => "legacy".to_owned(),
         };
-        Some(format!(
-            "{profile}:{}",
-            state.workspace_identity().unwrap_or_default()
-        ))
+        if let Some(workspace) = &state.workspace_presentation_scope {
+            profile.push(':');
+            profile.push_str(workspace);
+        }
+        Some(profile)
     }
 
     /// Retire the visible draft immediately, even while the replacement engine

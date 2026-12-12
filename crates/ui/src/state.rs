@@ -1141,6 +1141,10 @@ pub struct AppState {
     /// [`Self::chats`] until a frame confirms it.
     chat_changes: overlay::Overlay<Chat>,
     pub(crate) runtime_generation: u64,
+    /// Foreground namespace admitted by a confirmed workspace switch. Initial
+    /// identity discovery and reconnects must not rekey live drafts or panes.
+    /// Retained through runtime replacement until the next workspace switch.
+    pub(crate) workspace_presentation_scope: Option<String>,
     pub(crate) chat_configuration: crate::chat_configuration::ChatConfiguration,
     /// This side chat's state holds its chat as created and it was started
     /// by hand: nothing has minted it, no registry row, no doc, until its
@@ -1417,6 +1421,7 @@ impl AppState {
             chats: Vec::new(),
             chat_changes: Default::default(),
             runtime_generation: 0,
+            workspace_presentation_scope: None,
             chat_configuration: Default::default(),
             unsaved_side_chat: false,
             sessions: Vec::new(),

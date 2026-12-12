@@ -4212,7 +4212,7 @@ impl Shell {
         if self.active_workspace.as_ref() == Some(&next) {
             return;
         }
-        let previous = self.active_workspace.replace(next);
+        let previous = self.active_workspace.replace(next.clone());
         if previous.is_none() {
             return;
         }
@@ -4226,9 +4226,15 @@ impl Shell {
         self.route = Route::Chat;
         self.nav = NavHistory::new(NavEntry::Chat(String::new()));
         self.profile_navigation.clear();
-        self.schedule_save(cx);
+        // Reset only these preferences. The general view save snapshots
+        // unrelated history/appearance controls and is not a navigation step.
+        settings::update(SavePolicy::Debounced, cx, |settings| {
+            settings.space_filter = None;
+            settings.last_space_id = None;
+        });
         self.voice.update(cx, |voice, cx| voice.cancel(cx));
         self.state.update(cx, |state, cx| {
+            state.workspace_presentation_scope = Some(next);
             state.select_chat(None, cx);
             state.selected_space = None;
             state.selected_device = None;
@@ -4325,7 +4331,7 @@ impl Shell {
 /// The panel cache prefix for `state`'s workspace profile.
 fn current_panel_cache_prefix(state: &AppState) -> String {
     let mut prefix = panel_cache_prefix(state.engine().and_then(|engine| engine.profile_id()));
-    if let Some(workspace) = state.workspace_identity() {
+    if let Some(workspace) = &state.workspace_presentation_scope {
         prefix.push_str(&format!("{workspace}:"));
     }
     if state.workspace_content_revoked {
@@ -17763,6 +17769,24 @@ mod exit_regressions {
                     assert!(!surface.chat.subagent_tabs.is_empty());
                     assert!(!surface.chat.right_tabs.is_empty());
                 });
+                // Refreshing account metadata in the same workspace leaves the
+                // selected chat, draft and subagent surface in place.
+                state.update(cx, |state, _| {
+                    state.apply_cloud_account(
+                        serde_json::json!({"user":{"id":"alice","name":"Refreshed"},"orgId":"one"}),
+                    );
+                });
+                shell.sync_workspace_selection(cx);
+                assert_eq!(state.read(cx).selected_chat.as_deref(), Some("old-chat"));
+                assert!(state.read(cx).workspace_presentation_scope.is_none());
+                shell.with_chat(cx, |surface, cx| {
+                    assert!(!surface.chat.subagent_tabs.is_empty());
+                    assert!(!surface.chat.right_tabs.is_empty());
+                    assert_eq!(
+                        surface.chat.own_composer.read(cx).input.read(cx).text(),
+                        "old private draft"
+                    );
+                });
                 // The account changes while its runtime profile has not changed.
                 state.update(cx, |state, _| {
                     state.apply_cloud_account(
@@ -17771,6 +17795,10 @@ mod exit_regressions {
                 });
                 shell.sync_workspace_selection(cx);
                 assert!(state.read(cx).selected_chat.is_none());
+                assert_eq!(
+                    state.read(cx).workspace_presentation_scope.as_deref(),
+                    Some("workspace:two")
+                );
                 assert!(state.read(cx).selected_space.is_none());
                 assert!(state.read(cx).canvas_target.is_none());
                 assert!(shell.pending_open_chat.is_none());
