@@ -28,7 +28,7 @@ Zuse reads ordinary HTML directly from a public HTTPS page. The Zapper supplies 
 
 Zuse checks the site’s action, controls, labels, order fields and submit button for signs of payment. It checks the page text when opening the form and again before sending. A sign-in page can describe past orders or charges and ask you to agree to separate terms of service. An authorization for a new or recurring purchase can block the form even without a price. Zuse doesn’t support purchases that rely on a card the merchant has on file.
 
-Zuse checks the page text, button captions, submit values and accessible labels for common English payment terms. It recognizes direct references to viewing account history, such as “View past charges” or “Order history”. Other payment terms and prices on the same page still count, even if they appear in a separate notice. Ambiguous wording or an unrelated offer can block a form. Unfamiliar wording can go undetected. Review the full text before you confirm. Zuse can’t tell what a merchant does behind the scenes.
+Zuse checks the page text, button captions, submit values and accessible labels for common English payment terms. You can sign in to view several types of past activity together, such as orders and charges. Permission to take funds still blocks an ordinary form, even alongside a link to account history. A payment schedule, an unrelated price or ambiguous wording can also block the form. Unfamiliar wording can go undetected. Review the full text before you confirm. Zuse can’t tell what a merchant does behind the scenes.
 
 Before saving or sending an ordinary form, Zuse checks new and unlocked values locally. International phone numbers and numeric account IDs can contain 12 digits. Two six-digit codes stay separate.
 

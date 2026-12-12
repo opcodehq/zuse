@@ -95,7 +95,9 @@ impl Scenario {
         let kind = match path {
             "missing" | "unclear" => "checkout",
             "contact" => "fields",
-            "verify" | "sms" | "continue" | "history" | "records" | "statements" => "login",
+            "verify" | "sms" | "continue" | "history" | "records" | "statements" | "activity" => {
+                "login"
+            }
             _ => path,
         };
         let fields = match kind {
@@ -374,6 +376,7 @@ impl Scenario {
             "Terms of Service",
             "View past charges",
             "See previous orders",
+            "View orders, invoices and charges",
         ] {
             assert!(!transcript.contains(value));
         }
@@ -504,20 +507,25 @@ impl Scenario {
             self.open("shop.test", "missing", cx).await.await.unwrap(),
             "unsupported"
         );
-        for path in ["register", "details", "submit", "saved", "checkout"] {
+        for path in [
+            "register", "details", "submit", "saved", "checkout", "schedule",
+        ] {
             for kind in ["fields", "login"] {
                 let result = self
                     .call(self.tools.clone(), self.request(path, kind))
                     .await
                     .unwrap();
                 assert_eq!(result, "unsupported");
+                assert_eq!(posts.lock().unwrap().len(), 1);
             }
         }
         let payment_terms = "<p>By continuing, you authorize a one-time payment of NZD 24.95 on your saved card.</p>";
         let recurring = "<p>By continuing, you authorize Acme Inc. to take monthly payments from your saved card.</p>";
+        let withdrawal = "<p>View past orders and charges and authorize recurring withdrawals.</p>";
         for notice in [
             payment_terms,
             recurring,
+            withdrawal,
             "<p>View past charges. You authorize <strong>Acme Inc.</strong> to collect monthly payments.</p>",
             "<p>By continuing, you authorize monthly purchases on your saved card.</p>",
             "<p>You consent to a recurring <strong>purchase</strong> each week.</p>",
@@ -536,6 +544,7 @@ impl Scenario {
         for (notice, outcome) in [
             (payment_terms, "unavailable"),
             (recurring, "unavailable"),
+            (withdrawal, "unavailable"),
             (
                 "<p>Your saved card will be charged $24.95.</p>",
                 "unavailable",
@@ -749,6 +758,11 @@ impl Scenario {
             ("history", history_notice),
             ("records", ""),
             ("statements", ""),
+            (
+                "continue",
+                "<p>Sign in to view your past orders and charges.</p>",
+            ),
+            ("activity", ""),
         ] {
             *self.merchant.notice.lock().unwrap() = notice;
             let before = posts.lock().unwrap().len();
@@ -771,7 +785,7 @@ impl Scenario {
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
-        assert_eq!(posts.lock().unwrap().len(), 11);
+        assert_eq!(posts.lock().unwrap().len(), 13);
         self.assert_private();
     }
 }

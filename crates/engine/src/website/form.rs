@@ -231,29 +231,54 @@ fn price(text: &str) -> bool {
 }
 
 fn purchase_terms(text: &str) -> bool {
-    static HISTORY: LazyLock<regex::Regex> = LazyLock::new(|| {
-        let record =
-            r"(?:order|purchase|transaction|payment|charge|debit|bill|invoice|subscription)s?";
-        regex::Regex::new(&format!(
-            r"(?ix)\b(?:
-                {record}\s+history
-                | (?:view|see|show|read|browse|list|track|history\s+of)\s+
-                  (?:(?:my|your|our|the|all|past|prior|previous|recent|completed)\s+)*{record}
-            )\b"
-        ))
-        .unwrap()
-    });
-    static TRANSACTION: LazyLock<regex::Regex> = LazyLock::new(|| {
+    static ACTION: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
             r"(?x)\b(?:
-                (?:transaction|subscription)s? | (?:debit|bill)(?:s|ed|ing)?
-                | charged | charging | (?:use|using)\b.*\bmethods?
+                pay | buy | checkout | charged | charging | (?:debit|bill)(?:ed|ing)
+                | withdraw(?:s|ing|n)? | (?:use|using)\b.*\bmethods?
+                | (?:take|send|move|collect|deduct|transfer)\b.*\b(?:funds|money|cash)
             )\b",
         )
         .unwrap()
     });
-    let remaining = HISTORY.replace_all(text, " ");
-    payment(&remaining) || TRANSACTION.is_match(&words(&remaining))
+    static AUTHORITY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:authori[sz](?:e|ing|ation)|approv(?:e|ing|al)|schedul(?:e|ing))\b",
+        )
+        .unwrap()
+    });
+    static ACTIVITY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let record = r"(?:order|purchase|transaction|payment|charge|debit|bill|invoice|subscription|withdrawal|transfer)";
+        let separator = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*[&/]\s*)";
+        let records = format!(r"{record}s?(?:{separator}{record}s?)*");
+        let plural = format!(r"{record}s(?:{separator}{record}s)*");
+        regex::Regex::new(&format!(
+            r"(?ix)\b(?:
+                {records}\s+history
+                | history\s+of\s+(?:(?:my|your|our|the)\s+)?{records}
+                | (?:past|prior|previous|recent|completed)\s+(?:{plural}|{record})
+                | (?:view|see|show|read|browse|list|track)\s+(?:(?:my|your|our|the|all)\s+)*{plural}
+                | (?P<current>{record}s?)
+            )\b"
+        ))
+        .unwrap()
+    });
+    if ACTION.is_match(&words(text))
+        || text
+            .lines()
+            .any(|line| AUTHORITY.is_match(line) && ACTIVITY.is_match(line))
+    {
+        return true;
+    }
+    let mut start = 0;
+    for activity in ACTIVITY.captures_iter(text) {
+        let span = activity.get(0).unwrap();
+        if activity.name("current").is_some() || payment(&text[start..span.start()]) {
+            return true;
+        }
+        start = span.end();
+    }
+    payment(&text[start..])
 }
 
 fn labels(doc: &Document, form: &Selection<'_>, input: &Selection<'_>, name: &str) -> Vec<String> {
