@@ -292,12 +292,14 @@ impl Scenario {
             "4242424242424242",
             "privatecustomer",
             "signed&state",
-            "5550100",
+            "447700900123",
+            "123456789012",
+            "2222-2222-2222-2224",
             "846253",
             "752301",
             "634239",
             "localverifyphrase",
-            "loginPin=3578",
+            "357813",
             "ship_zip=87292",
         ] {
             assert!(!transcript.contains(value));
@@ -357,11 +359,11 @@ impl Scenario {
             self.click("website-save", cx).await;
             self.type_in("website-passphrase", "localphonephrase", cx)
                 .await;
-            self.type_in("website-field-0", "5550100", cx).await;
+            self.type_in("website-field-0", "+447700900123", cx).await;
             self.type_in("website-field-1", "87292", cx).await;
             self.click("website-send", cx).await;
             assert_eq!(contact.await.unwrap(), "submitted");
-            assert!(posts.lock().unwrap()[2] == "phone=5550100&ship_zip=87292");
+            assert!(posts.lock().unwrap()[2] == "phone=%2B447700900123&ship_zip=87292");
             self.assert_private();
             return;
         }
@@ -433,14 +435,23 @@ impl Scenario {
                 assert_eq!(result, "unsupported");
             }
         }
-        let ambiguous = self.open("shop.test", "fields", cx).await;
-        self.type_in("website-field-0", "4242424242424242", cx)
-            .await;
-        self.click("website-send", cx).await;
-        self.ready("website-error", cx).await;
-        assert!(!ambiguous.is_finished());
-        self.click("website-decline", cx).await;
-        assert_eq!(ambiguous.await.unwrap(), "cancelled");
+        for parts in [
+            &["4242424242424242"][..],
+            &["2222-2222-2222-2224"],
+            &["4242", "4242", "4242", "4242"],
+        ] {
+            let ambiguous = self.open("shop.test", "fields", cx).await;
+            for (index, part) in parts.iter().enumerate() {
+                self.type_in(&format!("website-field-{index}"), part, cx)
+                    .await;
+            }
+            self.click("website-send", cx).await;
+            self.ready("website-error", cx).await;
+            assert!(!ambiguous.is_finished());
+            assert_eq!(posts.lock().unwrap().len(), 1);
+            self.click("website-decline", cx).await;
+            assert_eq!(ambiguous.await.unwrap(), "cancelled");
+        }
         self.expiry(cx).await;
         let declined = self.review("checkout", cx).await;
         let client = Arc::new(coordinator::client(
@@ -534,17 +545,17 @@ impl Scenario {
         self.ready("website-field-0", cx).await;
         self.click("website-send", cx).await;
         assert_eq!(contact.await.unwrap(), "submitted");
-        assert!(posts.lock().unwrap()[3] == "ship_zip=87292&phone=5550100");
+        assert!(posts.lock().unwrap()[3] == "ship_zip=87292&phone=%2B447700900123");
         let verify = self.open("shop.test", "verify", cx).await;
         self.click("website-save", cx).await;
         self.type_in("website-passphrase", "localverifyphrase", cx)
             .await;
-        self.type_in("website-field-0", "gardener", cx).await;
+        self.type_in("website-field-0", "123456789012", cx).await;
         self.type_in("website-field-1", "634239", cx).await;
-        self.type_in("website-field-2", "3578", cx).await;
+        self.type_in("website-field-2", "357813", cx).await;
         self.click("website-send", cx).await;
         assert_eq!(verify.await.unwrap(), "submitted");
-        assert!(posts.lock().unwrap()[4] == "account=gardener&password=634239&loginPin=3578");
+        assert!(posts.lock().unwrap()[4] == "account=123456789012&password=634239&loginPin=357813");
         let fresh = self.open("shop.test", "verify", cx).await;
         self.type_in("website-passphrase", "localverifyphrase", cx)
             .await;

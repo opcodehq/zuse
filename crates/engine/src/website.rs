@@ -92,25 +92,68 @@ fn valid_passphrase(value: &str) -> bool {
     (12..=1024).contains(&value.graphemes(true).take(1025).count())
 }
 
-fn card_digits(fields: &[Field], values: &[Secret]) -> bool {
-    let mut digits = 0;
-    let mut previous = None;
-    for (field, value) in fields.iter().zip(values) {
-        if value.is_empty() {
+fn resembles_card(digits: &[u8]) -> bool {
+    if digits.len() < 12 {
+        return false;
+    }
+    if digits.len() > 19 {
+        return digits.windows(16).any(resembles_card);
+    }
+    if digits.contains(&u8::MAX)
+        || matches!(
+            (digits, digits.len()),
+            ([4, ..], 13 | 16 | 19)
+                | ([3, 4 | 7, ..], 15)
+                | ([5, 1..=5, ..] | [6, 0, 1, 1, ..] | [6, 5, ..], 16)
+        )
+    {
+        return true;
+    }
+    let checksum: u16 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, &digit)| {
+            let n = if i % 2 == 0 { digit } else { digit * 2 };
+            u16::from(if n > 9 { n - 9 } else { n })
+        })
+        .sum();
+    checksum.is_multiple_of(10)
+}
+
+fn numeric_digits(text: &str) -> impl Iterator<Item = u8> {
+    text.chars()
+        .filter(|ch| ch.is_numeric())
+        .map(|ch| ch.to_digit(10).map_or(u8::MAX, |digit| digit as u8))
+}
+
+fn contains_card_number(values: &[Secret]) -> bool {
+    for (index, value) in values.iter().enumerate() {
+        let mut digits = zeroize::Zeroizing::new(Vec::with_capacity(value.len().max(20)));
+        for run in value.split(char::is_alphabetic) {
+            digits.clear();
+            digits.extend(numeric_digits(run));
+            if resembles_card(&digits) {
+                return true;
+            }
+        }
+        if value.contains(char::is_alphabetic) || !matches!(digits.len(), 4 | 8) {
             continue;
         }
-        if field.reusable != previous {
-            digits = 0;
-        }
-        previous = field.reusable;
-        for ch in value.chars() {
-            if ch.is_numeric() {
-                digits += 1;
-                if digits >= 12 {
-                    return true;
-                }
-            } else if ch.is_alphabetic() {
-                digits = 0;
+        for next in values[index + 1..].iter().filter(|next| !next.is_empty()) {
+            if next.contains(char::is_alphabetic) {
+                break;
+            }
+            let before = digits.len();
+            digits.extend(numeric_digits(next).take(20 - before));
+            if !matches!(
+                (before, digits.len() - before),
+                (4, 4 | 6) | (8, 4 | 8) | (10, 4 | 5) | (12, 1..=4) | (16, 1..=3)
+            ) {
+                break;
+            }
+            if resembles_card(&digits) {
+                return true;
             }
         }
     }
@@ -216,7 +259,7 @@ impl Request {
         {
             return Err("Fill the required fields before continuing.");
         }
-        if self.order().is_none() && card_digits(self.fields(), &values) {
+        if self.order().is_none() && contains_card_number(&values) {
             return Err("This looks like a card number. Card details need a verified checkout.");
         }
         if let Some(passphrase) = &save {

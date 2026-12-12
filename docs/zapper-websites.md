@@ -22,7 +22,9 @@ On a later request, unlock the item to reuse matching fields. Zuse matches the s
 
 Zuse reads ordinary HTML directly from a public HTTPS page. The Zapper supplies the URL, purpose and kind (`login`, `fields` or `checkout`). It can also request fields by their actual HTML name, input type or autocomplete role, and a short label. Each request must match a real input. Zuse shows the other inputs too. A login needs a password input.
 
-Zuse checks the site’s action, controls, labels, order fields and submit button for signs of payment. A login or ordinary form request can’t override a checkout. Zuse also blocks card-like numbers in ordinary forms before saving or sending them. This includes runs of 12 or more digits, even with spaces or punctuation, and common groups split across inputs. Some long phone numbers and numeric identifiers may also be blocked.
+Zuse checks the site’s action, controls, labels, order fields and submit button for signs of payment. A login or ordinary form request can’t override a checkout. Before saving or sending an ordinary form, Zuse checks new and unlocked values locally. International phone numbers and numeric account IDs can contain 12 digits. Two six-digit codes stay separate.
+
+Zuse ignores spaces and punctuation when checking for card numbers. It checks individual values and common card groups across adjacent inputs, such as four groups of four digits. A matching card checksum or a familiar card prefix and length can stop a submission, even if the site calls the number a member ID. This can also block an unrelated number that looks like a card. Use a verified checkout for card details.
 
 The page must work without browser state. Zuse sends a URL-encoded POST to the same HTTPS origin, including the page’s hidden form fields. The action can be a different path. Zuse doesn’t run scripts, carry browser cookies, keep a signed-in session, follow redirects or open a payment frame. Sites that require these features, a challenge or a fresh token on each page load won’t work.
 

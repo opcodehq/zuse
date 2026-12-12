@@ -113,7 +113,10 @@ impl Merchant {
                               <input name=middle autocomplete=cc-additional-name aria-label="Middle name">
                               <button>Pay</button></form>"#)
                         }
-                        "/fields" => r#"<form method=post action="/membership"><input name=member aria-label="Member number" required><button>Continue</button></form>"#.into(),
+                        "/fields" => r#"<form method=post action="/membership">
+                            <input name=member aria-label="Member number" required>
+                            <input name=region><input name=district><input name=branch>
+                            <button>Continue</button></form>"#.into(),
                         "/contact" => {
                             let shipping = r#"<input name=ship_zip autocomplete="shipping postal-code" required>"#;
                             let phone = r#"<input type=tel name=phone autocomplete=tel required>"#;
