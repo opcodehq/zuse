@@ -235,7 +235,7 @@ fn purchase_terms(text: &str) -> bool {
         regex::Regex::new(
             r"(?x)\b(?:
                 pay | buy | checkout | charged | charging | (?:debit|bill)(?:ed|ing)
-                | withdraw(?:s|ing|n)? | (?:use|using)\b.*\bmethods?
+                | withdraw(?:s|ing|n)?
                 | (?:take|send|move|collect|deduct|transfer)\b.*\b(?:funds|money|cash)
             )\b",
         )
@@ -525,6 +525,15 @@ impl Form {
         }
         if kind != "checkout" {
             doc.select("button").remove();
+            for region in doc.select("nav, [role=navigation], header, footer").iter() {
+                let links = region.select("a");
+                let letters = |node: &Selection<'_>| {
+                    node.text().chars().filter(|c| c.is_alphanumeric()).count()
+                };
+                if letters(&region) == links.iter().map(|link| letters(&link)).sum::<usize>() {
+                    links.remove();
+                }
+            }
             if price(&form.text) || purchase_terms(&body.formatted_text()) {
                 return None;
             }

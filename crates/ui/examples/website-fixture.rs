@@ -522,10 +522,13 @@ impl Scenario {
         let payment_terms = "<p>By continuing, you authorize a one-time payment of NZD 24.95 on your saved card.</p>";
         let recurring = "<p>By continuing, you authorize Acme Inc. to take monthly payments from your saved card.</p>";
         let withdrawal = "<p>View past orders and charges and authorize recurring withdrawals.</p>";
+        let linked_terms =
+            "<footer>By continuing, you consent to <a href='/terms'>monthly payments</a>.</footer>";
         for notice in [
             payment_terms,
             recurring,
             withdrawal,
+            linked_terms,
             "<p>View past charges. You authorize <strong>Acme Inc.</strong> to collect monthly payments.</p>",
             "<p>By continuing, you authorize monthly purchases on your saved card.</p>",
             "<p>You consent to a recurring <strong>purchase</strong> each week.</p>",
@@ -545,6 +548,7 @@ impl Scenario {
             (payment_terms, "unavailable"),
             (recurring, "unavailable"),
             (withdrawal, "unavailable"),
+            (linked_terms, "unavailable"),
             (
                 "<p>Your saved card will be charged $24.95.</p>",
                 "unavailable",
@@ -764,6 +768,10 @@ impl Scenario {
                 "<p>Sign in to view your past orders and charges.</p>",
             ),
             ("activity", ""),
+            (
+                "continue",
+                "<nav><a href='/orders'>My orders</a> <a href='/gifts'>Gift cards</a></nav><a href='/options'>Use another sign-in method</a>",
+            ),
         ] {
             *self.merchant.notice.lock().unwrap() = notice;
             let before = posts.lock().unwrap().len();
@@ -786,7 +794,7 @@ impl Scenario {
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
-        assert_eq!(posts.lock().unwrap().len(), 14);
+        assert_eq!(posts.lock().unwrap().len(), 15);
         self.assert_private();
     }
 }
