@@ -36,7 +36,7 @@
 -          const found = yield* discoverResource(resource);
 +          const discovery = yield* discoverResource(resource);
 +          const found = discovery.metadata;
-@@ -889,7 +891 @@
+@@ -889,7 +891,6 @@
 -          const scopes = new Set(method.scopes ?? found?.scopes_supported ?? []);
 -          if (
 -            method.grant !== "client_credentials" &&
@@ -45,6 +45,11 @@
 -          )
 -            scopes.add("offline_access");
 +          const scopes = discoveredScopes(method.scopes, discovery.scopes, found?.scopes_supported, server.scopes_supported);
++          // Renewal consent is needed even when the resource challenge or
++          // metadata, rather than the issuer's scope list, selected permissions.
++          if (!method.scopes?.length && method.grant !== "client_credentials" &&
++              server.scopes_supported?.includes("offline_access") && !scopes.includes("offline_access"))
++            scopes.push("offline_access");
 --- /dev/null
 +++ b/packages/sdk/src/implementation/oauth-scopes.ts
 @@ -0,0 +1,21 @@

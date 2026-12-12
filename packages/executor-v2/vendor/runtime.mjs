@@ -73827,6 +73827,8 @@ var makeOAuthProtocol = (options4) => {
           Effect_exports.flatMap(requireIssuer)
         ) : discoverIssuer(issuerUrl).pipe(Effect_exports.flatMap(requireIssuer));
         const scopes = discoveredScopes(method.scopes, discovery.scopes, found?.scopes_supported, server.scopes_supported);
+        if (!method.scopes?.length && method.grant !== "client_credentials" && server.scopes_supported?.includes("offline_access") && !scopes.includes("offline_access"))
+          scopes.push("offline_access");
         const resourceIndicator = method.resource !== void 0 ? method.resource : audienceFromScopes ? void 0 : found?.resource;
         return {
           server,

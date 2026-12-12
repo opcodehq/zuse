@@ -73,9 +73,10 @@ test("large metadata catalogs select read and identity scopes, while explicit li
 	);
 });
 
-test("empty OAuth definition scopes reach the authorize URL through MCP metadata and challenge fallback", async () => {
+test("discovered scopes reach the authorize URL with offline consent only when supported and undeclared", async () => {
 	const original = globalThis.fetch;
 	let challenged: string | undefined;
+	let serverScopes = ["server:read"];
 	let resourceScopes: string[] | undefined = ["query:read", "dashboard:read"];
 	globalThis.fetch = async (input, init) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
@@ -99,12 +100,15 @@ test("empty OAuth definition scopes reach the authorize URL through MCP metadata
 			issuer: "https://auth.example.test",
 			authorization_endpoint: "https://auth.example.test/authorize",
 			token_endpoint: "https://auth.example.test/token",
-			scopes_supported: ["server:read"],
-			token_endpoint_auth_methods_supported: ["none"],
+			scopes_supported: serverScopes,
+			token_endpoint_auth_methods_supported: ["none", "client_secret_basic"],
 			code_challenge_methods_supported: ["S256"],
 		});
 	};
-	const authorize = () =>
+	const authorize = (
+		scopes: string[] | undefined,
+		grant?: "client_credentials",
+	) =>
 		Effect.runPromise(
 			Effect.gen(function* () {
 				const httpClient = yield* HttpClient.HttpClient;
@@ -113,12 +117,21 @@ test("empty OAuth definition scopes reach the authorize URL through MCP metadata
 					clientName: "Zuse",
 					urlPolicy: { allowLoopbackHttp: false, allowedHttpOrigins: [] },
 				});
-				const resolved = yield* protocol.discover({
-					type: "oauth2",
+				const method = {
+					type: "oauth2" as const,
 					discover: "https://mcp.example.test/mcp",
-					scopes: [],
+					...(scopes === undefined ? {} : { scopes }),
 					response: {},
-				});
+				};
+				const resolved = yield* protocol.discover(
+					grant === undefined
+						? method
+						: {
+								...method,
+								grant,
+								tokenEndpointAuthMethod: "client_secret_basic",
+							},
+				);
 				assert.ok(resolved.server.authorization_endpoint);
 				return yield* protocol.authorize({
 					server: {
@@ -133,19 +146,77 @@ test("empty OAuth definition scopes reach the authorize URL through MCP metadata
 		);
 	try {
 		assert.equal(
-			new URL((await authorize()).authorizationUrl).searchParams.get("scope"),
+			new URL((await authorize([])).authorizationUrl).searchParams.get("scope"),
 			"query:read dashboard:read",
 		);
 		challenged = "requested:write";
 		assert.equal(
-			new URL((await authorize()).authorizationUrl).searchParams.get("scope"),
+			new URL((await authorize([])).authorizationUrl).searchParams.get("scope"),
 			"requested:write",
 		);
 		challenged = undefined;
 		resourceScopes = undefined;
 		assert.equal(
-			new URL((await authorize()).authorizationUrl).searchParams.get("scope"),
+			new URL((await authorize([])).authorizationUrl).searchParams.get("scope"),
 			"server:read",
+		);
+
+		// Renewal consent applies to every discovery source, including large
+		// product permission catalogs, and is never appended twice.
+		serverScopes = ["server:read", "offline_access"];
+		assert.equal(
+			new URL((await authorize([])).authorizationUrl).searchParams.get("scope"),
+			"server:read offline_access",
+		);
+		resourceScopes = ["query:read"];
+		assert.equal(
+			new URL((await authorize([])).authorizationUrl).searchParams.get("scope"),
+			"query:read offline_access",
+		);
+		challenged = "requested:write";
+		assert.equal(
+			new URL((await authorize([])).authorizationUrl).searchParams.get("scope"),
+			"requested:write offline_access",
+		);
+		assert.equal(
+			new URL(
+				(await authorize(["declared:read"])).authorizationUrl,
+			).searchParams.get("scope"),
+			"declared:read",
+		);
+		assert.equal(
+			new URL(
+				(await authorize([], "client_credentials")).authorizationUrl,
+			).searchParams.get("scope"),
+			"requested:write",
+		);
+		challenged = "query:read offline_access";
+		assert.equal(
+			new URL((await authorize([])).authorizationUrl).searchParams.get("scope"),
+			"query:read offline_access",
+		);
+		challenged = undefined;
+		resourceScopes = [
+			"query:read",
+			"offline_access",
+			...Array.from({ length: 40 }, (_, i) => `product${i}:write`),
+		];
+		assert.equal(
+			new URL((await authorize([])).authorizationUrl).searchParams.get("scope"),
+			"query:read offline_access",
+		);
+		// Match a definition with omitted scopes as well as explicit [].
+		assert.equal(
+			new URL((await authorize(undefined)).authorizationUrl).searchParams.get(
+				"scope",
+			),
+			"query:read offline_access",
+		);
+		serverScopes = ["server:read"];
+		resourceScopes = ["query:read"];
+		assert.equal(
+			new URL((await authorize([])).authorizationUrl).searchParams.get("scope"),
+			"query:read",
 		);
 	} finally {
 		globalThis.fetch = original;
