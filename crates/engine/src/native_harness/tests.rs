@@ -941,6 +941,9 @@ impl Models for Inventory {
         unreachable!("selection never calls the model")
     }
     fn remove_root(&self, _: &str) {}
+    fn supports_managed_inference(&self) -> bool {
+        true
+    }
 }
 
 #[tokio::test]
@@ -968,6 +971,20 @@ async fn credit_billed_models_are_never_picked_automatically() {
         paid.options(&picked, &cancel).await.unwrap().model,
         "managed/glm"
     );
+}
+
+#[tokio::test]
+async fn a_retained_local_credit_model_directs_the_user_to_cloud() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = harness(root.path(), ModelFixture::new(vec![]));
+    let mut request = request(root.path());
+    request.model = Some("managed/fixture".into());
+    let error = harness
+        .options(&request, &CancellationToken::new())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("Start a Cloud chat"));
 }
 
 #[tokio::test]

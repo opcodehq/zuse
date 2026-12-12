@@ -33,10 +33,10 @@ pub(super) fn available(context: &Value) -> Vec<Provider> {
             .ok()
             .is_some_and(|catalog| {
                 !catalog.providers.is_empty()
-                    && catalog.providers.iter().all(|agent| {
-                        !agent.models.is_empty()
-                            && agent.resolve_model(&agent.default_model).is_some()
-                    })
+                    && catalog
+                        .providers
+                        .iter()
+                        .all(|agent| agent.has_models_and_valid_default())
             });
             let ready = serde_json::from_value::<
                 zuse_protocol::cloud_computers::ProviderCapabilities,

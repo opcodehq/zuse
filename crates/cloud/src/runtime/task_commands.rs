@@ -25,8 +25,10 @@ pub const MIGRATION: &str = include_str!("../../migrations/0026_task_command_adm
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Policy {
     pub agent: String,
-    pub connection_id: String,
-    pub connection_owner_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_owner_id: Option<String>,
     pub runtime_mode: zuse_protocol::cloud::CloudRuntimeMode,
     pub initial_model: String,
     pub reasoning: Option<zuse_protocol::ReasoningLevel>,

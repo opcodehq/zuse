@@ -2,10 +2,12 @@
 mod catalog;
 mod ledger;
 mod lifecycle;
+pub(crate) mod relay;
 mod stream;
 #[cfg(test)]
-mod tests;
-use crate::{access::AccessKind, error::ApiError, routes::AppState, store::Store};
+pub(crate) mod tests;
+use crate::runtime::workload_secrets::InferenceGrant;
+use crate::{error::ApiError, routes::AppState, store::Store};
 use axum::{
     Json,
     body::Body,
@@ -39,7 +41,7 @@ struct AdmittedRequest {
 pub struct Inference {
     key: Zeroizing<String>,
     models: Vec<Model>,
-    accounts: std::collections::BTreeSet<String>,
+    accounts: Option<std::collections::BTreeSet<String>>,
     endpoint: String,
     http: reqwest::Client,
     slots: Arc<Semaphore>,
@@ -58,19 +60,24 @@ impl Inference {
         })?;
         let models: Vec<Model> = serde_json::from_str(&raw)
             .map_err(|_| anyhow::anyhow!("Invalid ZUSE_INFERENCE_MODELS"))?;
-        let accounts = std::env::var("ZUSE_INFERENCE_ACCOUNTS")
-            .unwrap_or_default()
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let accounts = match std::env::var("ZUSE_INFERENCE_ACCOUNTS") {
+            Ok(value) => Some(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|owner| !owner.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            ),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(error) => return Err(error.into()),
+        };
         Self::new(key, models, accounts).map(Some)
     }
-    fn new(
+    pub(crate) fn new(
         key: String,
         models: Vec<Model>,
-        accounts: std::collections::BTreeSet<String>,
+        accounts: Option<std::collections::BTreeSet<String>>,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
             !key.is_empty() && !models.is_empty() && models.len() <= 512,
@@ -94,12 +101,42 @@ impl Inference {
             slots: Arc::new(Semaphore::new(32)),
         })
     }
-    fn authorize(&self, owner: &str) -> Result<(), ApiError> {
-        if self.accounts.contains(owner) {
+    pub(crate) fn authorize(&self, owner: &str) -> Result<(), ApiError> {
+        if self
+            .accounts
+            .as_ref()
+            .is_none_or(|accounts| accounts.contains(owner))
+        {
             Ok(())
         } else {
             Err(ApiError::forbidden("managed_inference_not_enabled"))
         }
+    }
+    pub(crate) async fn launch_catalog(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        owner: &str,
+    ) -> Result<Option<zuse_protocol::cloud_catalog::CloudAgentModels>, ApiError> {
+        if self.authorize(owner).is_err()
+            || !paid_subscription(connection, owner, chrono::Utc::now().timestamp_millis()).await?
+        {
+            return Ok(None);
+        }
+        let allowed = workspace_allowed_models(connection, owner).await?;
+        let models: Vec<_> = self
+            .models
+            .iter()
+            .filter(|model| managed_model_allowed(&allowed, &model.id))
+            .map(Model::launch_model)
+            .collect();
+        Ok(
+            (!models.is_empty()).then_some(zuse_protocol::cloud_catalog::CloudAgentModels {
+                id: zuse_protocol::HarnessId::Zuse,
+                name: "Zuse".into(),
+                default_model: String::new(),
+                models,
+            }),
+        )
     }
     async fn execute(
         self: Arc<Self>,
@@ -108,6 +145,7 @@ impl Inference {
         id: String,
         chat: String,
         body: Value,
+        workload: Option<&InferenceGrant>,
     ) -> Result<Response, ApiError> {
         self.authorize(&owner)?;
         let permit = self.slots.clone().try_acquire_owned().map_err(|_| {
@@ -123,6 +161,7 @@ impl Inference {
                 chat: &chat,
                 model: &model,
                 estimate,
+                workload,
             })
             .await?;
         let (sender, receiver) = mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(8);
@@ -285,28 +324,122 @@ impl Inference {
     }
 }
 
-async fn workspace_allowed_models(store: &Store, owner: &str) -> Result<Vec<String>, ApiError> {
+/// The native billing projection distinguishes a paid service period from a
+/// trial even when they refer to the same checkout offer and subscription.
+pub(crate) async fn paid_subscription(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<bool, ApiError> {
+    use zuse_protocol::cloud_billing::plans::{CLOUD_OFFERS, PlanId};
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM api_entitlements e
+           JOIN api_cloud_billing_periods p
+             ON p.account_id=e.account_id AND p.provider_subscription_id=e.provider_subscription_id
+            AND p.billing_provider=e.provider
+           WHERE e.account_id=$1 AND e.kind='cloud-workspace' AND e.offer_id=ANY($2)
+             AND e.status IN ('active','ended') AND e.period_start<=$3 AND e.paid_through>$3
+             AND p.plan_id=ANY($4) AND p.period_start<=$3 AND p.period_end>$3
+        )",
+    )
+    .bind(owner)
+    .bind(&CLOUD_OFFERS[..])
+    .bind(now)
+    .bind([PlanId::Cloud.as_str(), PlanId::CloudMax.as_str()])
+    .fetch_one(connection)
+    .await?)
+}
+
+pub(crate) async fn require_paid_subscription(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+    now: i64,
+) -> Result<(), ApiError> {
+    if paid_subscription(connection, owner, now).await? {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(
+            "managed_inference_subscription_required",
+        ))
+    }
+}
+
+async fn workspace_allowed_models(
+    connection: &mut sqlx::PgConnection,
+    owner: &str,
+) -> Result<Vec<String>, ApiError> {
     let Some(org) = owner.strip_prefix("organization:") else {
         return Ok(vec![]);
     };
-    let policy = crate::routes::workspace_model_controls::policy(&store.pool, org).await?;
+    let policy = crate::routes::workspace_model_controls::policy_in(connection, org).await?;
     Ok(serde_json::from_value(policy["allowedModels"].clone()).unwrap_or_default())
 }
 fn managed_model_allowed(allowed: &[String], model: &str) -> bool {
-    allowed.is_empty() || allowed.iter().any(|id| id == model)
+    allowed.is_empty()
+        || allowed
+            .iter()
+            .any(|id| id == model || id.strip_prefix("managed/") == Some(model))
+}
+async fn principal(
+    runtime: Option<&crate::runtime::RuntimeControl>,
+    headers: &HeaderMap,
+    computer: Option<&str>,
+) -> Result<InferenceGrant, ApiError> {
+    let workload = headers
+        .get("authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, token)| {
+            scheme.eq_ignore_ascii_case("bearer")
+                && token.starts_with(crate::tickets::INFERENCE_GRANT_PREFIX)
+        });
+    let Some((_, token)) = workload else {
+        return Err(ApiError::unauthorized(
+            "managed_inference_cloud_computer_required",
+        ));
+    };
+    if headers.get_all("authorization").iter().count() != 1
+        || headers.get_all("x-zuse-workspace").iter().count() > 1
+    {
+        return Err(ApiError::bad_request("invalid_inference_header"));
+    }
+    let runtime =
+        runtime.ok_or_else(|| ApiError::unauthorized("inference_workload_grant_rejected"))?;
+    let computer = computer.ok_or_else(|| ApiError::forbidden("inference_gateway_required"))?;
+    let grant = runtime.inference_grant_access(token).await?;
+    if grant.computer != computer {
+        return Err(ApiError::forbidden("inference_gateway_computer_mismatch"));
+    }
+    if headers.contains_key("x-zuse-workspace")
+        && headers
+            .get("x-zuse-workspace")
+            .and_then(|scope| scope.to_str().ok())
+            != Some(grant.owner.as_str())
+    {
+        return Err(ApiError::forbidden("inference_workload_scope_mismatch"));
+    }
+    Ok(grant)
 }
 pub async fn models(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let access = state.access(&headers, AccessKind::Content).await?;
-    let Some(inference) = &state.store.inference else {
+    models_relay(state.store, state.runtime.as_deref(), headers, None).await
+}
+pub(crate) async fn models_relay(
+    store: Store,
+    runtime: Option<&crate::runtime::RuntimeControl>,
+    headers: HeaderMap,
+    computer: Option<&str>,
+) -> Result<Json<Value>, ApiError> {
+    let grant = principal(runtime, &headers, computer).await?;
+    let owner = grant.owner;
+    let Some(inference) = &store.inference else {
         return Ok(Json(json!({"data":[]})));
     };
-    if inference.authorize(&access.owner_id).is_err() {
-        return Ok(Json(json!({"data":[]})));
-    }
-    let allowed = workspace_allowed_models(&state.store, &access.owner_id).await?;
+    inference.authorize(&owner)?;
+    let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
     let models: Vec<_> = inference
         .models
         .iter()
@@ -319,13 +452,22 @@ pub async fn responses(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
-    let access = state.access(&headers, AccessKind::Content).await?;
-    let inference = state
-        .store
+    responses_relay(state.store, state.runtime.as_deref(), headers, body, None).await
+}
+pub(crate) async fn responses_relay(
+    store: Store,
+    runtime: Option<&crate::runtime::RuntimeControl>,
+    headers: HeaderMap,
+    body: Value,
+    computer: Option<&str>,
+) -> Result<Response, ApiError> {
+    let grant = principal(runtime, &headers, computer).await?;
+    let owner = grant.owner.clone();
+    let inference = store
         .inference
         .clone()
         .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?;
-    let allowed = workspace_allowed_models(&state.store, &access.owner_id).await?;
+    let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
     if let Some(model) = body["model"].as_str() {
         if !managed_model_allowed(&allowed, model) {
             return Err(ApiError::new(
@@ -339,15 +481,16 @@ pub async fn responses(
     let chat = header(&headers, "x-zuse-chat-id")?.unwrap_or_else(|| id.clone());
     inference
         .execute(
-            Arc::new(ledger::Database(state.store)),
-            access.owner_id,
+            Arc::new(ledger::Database(store)),
+            owner,
             id,
             chat,
             body,
+            Some(&grant),
         )
         .await
 }
-/// The team workspace's catalog. Requests are billed to the workspace.
+/// A workspace-scoped alias checks that the grant belongs to the named workspace.
 pub async fn workspace_models(
     State(state): State<AppState>,
     Path(organization): Path<String>,
@@ -359,7 +502,7 @@ pub async fn workspace_models(
     )
     .await
 }
-/// Inference billed to the team workspace's pooled credits.
+/// A workspace-scoped alias checks that the grant belongs to the named workspace.
 pub async fn workspace_responses(
     State(state): State<AppState>,
     Path(organization): Path<String>,
