@@ -437,22 +437,32 @@ fn resolve_model_id<'a>(
     if c.is_cloud() {
         // The cloud catalogue resolves aliases and offers its own default.
         let provider = c.cloud_provider(harness?)?;
-        return [
-            s.draft.model.as_deref(),
-            saved(provider.id),
-            remembered(provider.id),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|id| provider.resolve_model(id))
-        .map(|model| model.id.as_str())
-        .or(Some(provider.default_model.as_str()));
+        return s
+            .draft
+            .model
+            .as_deref()
+            .and_then(|id| provider.resolve_model(id))
+            .or_else(|| {
+                [
+                    saved(provider.id),
+                    remembered(provider.id),
+                    Some(provider.default_model.as_str()),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|id| !super::is_billed_by_zuse(id))
+                .find_map(|id| provider.resolve_model(id))
+            })
+            .map(|model| model.id.as_str());
     }
     // An explicit or remembered id is kept as-is, listed or not.
-    s.draft
-        .model
-        .as_deref()
-        .or_else(|| harness.and_then(|h| saved(h).or_else(|| remembered(h))))
+    s.draft.model.as_deref().or_else(|| {
+        harness.and_then(|h| {
+            saved(h)
+                .filter(|id| !super::is_billed_by_zuse(id))
+                .or_else(|| remembered(h).filter(|id| !super::is_billed_by_zuse(id)))
+        })
+    })
 }
 
 impl<'a> Selection<'a> {
@@ -946,6 +956,26 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn cloud_credits_require_an_explicit_model_choice() {
+        let mut world = World::cloud(Some(cloud_catalog(&[(
+            HarnessId::Zuse,
+            "",
+            &["managed/fixture"],
+        )])));
+        world.saved_default = Some(saved_default(HarnessId::Zuse, "managed/fixture", "Fixture"));
+        world
+            .sticky
+            .remember_model(HarnessId::Zuse, "managed/fixture".into(), "Fixture".into());
+        assert_eq!(world.new_chat().resolved().model, None);
+        world.draft.harness = Some(HarnessId::Zuse);
+        world.draft.model = Some("managed/fixture".into());
+        assert_eq!(
+            world.new_chat().resolved().model.as_deref(),
+            Some("managed/fixture")
+        );
     }
 
     /// The copy-pasted cloud-binding check once missed a getter, so the chip

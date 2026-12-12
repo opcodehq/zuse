@@ -87,3 +87,5 @@ pub mod preview_startup;
 pub mod previews;
 #[cfg(feature = "engine")]
 pub mod publications;
+
+pub mod inference_relay;

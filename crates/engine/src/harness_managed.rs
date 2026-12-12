@@ -1,8 +1,12 @@
-//! Account-backed models billed by Zuse. Upstream credentials stay in the cloud.
-use crate::{account::Account, harness_models::HarnessModel};
+//! Managed inference transport for hosted runtimes.
+use crate::harness_models::{HarnessModel, ManagedInferenceCredentials};
 use serde::Deserialize;
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use zuse_harness::{
     Error,
     transport::{Authentication, Capabilities, Credential, Protocol, Route},
@@ -20,20 +24,24 @@ struct Model {
     output_micros_per_million: u64,
 }
 struct Cached {
-    subject: String,
-    workspace: Option<String>,
     at: Instant,
     models: Vec<Model>,
 }
 pub(crate) struct ManagedModels {
-    account: Account,
+    computer: String,
+    credentials: Arc<dyn ManagedInferenceCredentials>,
+    cancel: CancellationToken,
     origin: String,
-    workspace: Option<String>,
     http: reqwest::Client,
     cached: Mutex<Option<Cached>>,
 }
 impl ManagedModels {
-    pub fn new(account: Account, origin: String, workspace: Option<String>) -> Result<Self, Error> {
+    pub(crate) fn new(
+        computer: String,
+        origin: String,
+        credentials: Arc<dyn ManagedInferenceCredentials>,
+        cancel: CancellationToken,
+    ) -> Result<Self, Error> {
         let url = reqwest::Url::parse(&origin)
             .map_err(|_| Error::paused("Invalid managed inference origin."))?;
         let loopback = url.host_str().is_some_and(|host| {
@@ -53,8 +61,9 @@ impl ManagedModels {
             return Err(Error::paused("Managed inference requires an HTTPS origin."));
         }
         Ok(Self {
-            account,
-            workspace,
+            computer,
+            credentials,
+            cancel,
             origin: origin.trim_end_matches('/').into(),
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -64,36 +73,24 @@ impl ManagedModels {
             cached: Mutex::new(None),
         })
     }
-    /// Billing follows the retained execution profile, including personal scope.
-    fn endpoint(&self, operation: &str) -> Result<String, Error> {
-        let mut url = reqwest::Url::parse(&self.origin).map_err(|_| Error::AccountsUnavailable)?;
-        {
-            let mut path = url
-                .path_segments_mut()
-                .map_err(|_| Error::AccountsUnavailable)?;
-            path.clear().push("v1");
-            if let Some(workspace) = self.workspace.clone() {
-                path.push("workspaces").push(&workspace);
-            }
-            path.push("inference").push(operation);
+    fn endpoint(&self, operation: &str) -> String {
+        format!("{}/v1/inference/{operation}", self.origin)
+    }
+    async fn token(&self) -> Result<zeroize::Zeroizing<String>, Error> {
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(Error::Interrupted),
+            token = self.credentials.token() => token.ok_or(Error::AccountsUnavailable),
         }
-        Ok(url.into())
     }
     async fn inventory(&self, force: bool) -> Result<Vec<Model>, Error> {
-        let session = self.account.session_cancellation();
-        let credential = self
-            .account
-            .credential()
-            .await
-            .map_err(|_| Error::AccountsUnavailable)?;
+        let token = self.token().await?;
         let mut cached = self.cached.lock().await;
-        if session.is_cancelled() {
+        if self.cancel.is_cancelled() {
             return Err(Error::Interrupted);
         }
         if !force
             && let Some(cached) = cached.as_ref()
-            && cached.subject == credential.subject
-            && cached.workspace == self.workspace.clone()
             && cached.at.elapsed() < Duration::from_secs(60)
         {
             return Ok(cached.models.clone());
@@ -102,8 +99,8 @@ impl ManagedModels {
             use futures::StreamExt;
             let response = self
                 .http
-                .get(self.endpoint("models")?)
-                .bearer_auth(&credential.access_token)
+                .get(self.endpoint("models"))
+                .bearer_auth(token.as_str())
                 .send()
                 .await
                 .map_err(|_| Error::AccountsUnavailable)?;
@@ -125,7 +122,7 @@ impl ManagedModels {
             }
             let catalog: Catalog =
                 serde_json::from_slice(&bytes).map_err(|_| Error::AccountsUnavailable)?;
-            if catalog.data.len() > 128
+            if catalog.data.len() > 512
                 || catalog.data.iter().any(|m| {
                     m.id.is_empty() || m.context_window_tokens == 0 || m.max_output_tokens == 0
                 })
@@ -134,10 +131,8 @@ impl ManagedModels {
             }
             Ok(catalog.data)
         };
-        let models = tokio::select! { biased; _=session.cancelled()=>return Err(Error::Interrupted), result=request=>result? };
+        let models = tokio::select! { biased; _=self.cancel.cancelled()=>return Err(Error::Interrupted), result=request=>result? };
         *cached = Some(Cached {
-            subject: credential.subject,
-            workspace: self.workspace.clone(),
             at: Instant::now(),
             models: models.clone(),
         });
@@ -178,13 +173,9 @@ impl ManagedModels {
             .into_iter()
             .find(|m| m.id == slug)
             .ok_or(Error::AccountsUnavailable)?;
-        let credential = self
-            .account
-            .credential()
-            .await
-            .map_err(|_| Error::AccountsUnavailable)?;
+        let token = self.token().await?;
         let route = Route {
-            endpoint: self.endpoint("responses")?,
+            endpoint: self.endpoint("responses"),
             protocol: Protocol::Responses,
             subscription: false,
             authentication: Authentication::ManagedInference,
@@ -208,11 +199,8 @@ impl ManagedModels {
             slug.into(),
             Credential {
                 // Broker affinity is scoped to the retained execution profile.
-                connection_id: match self.workspace.clone() {
-                    Some(workspace) => format!("managed/{}/{workspace}", credential.subject),
-                    None => format!("managed/{}", credential.subject),
-                },
-                access_token: credential.access_token,
+                connection_id: format!("managed/{}", self.computer),
+                access_token: token.to_string(),
                 authorization_generation: 0,
                 route,
             },
@@ -225,7 +213,6 @@ impl ManagedModels {
         wire: &dyn crate::harness_models::Wire,
     ) -> Result<zuse_harness::ModelOutput, Error> {
         use crate::harness_models::AccountCredential;
-        let session = self.account.session_cancellation();
         let (model, credential) = self.credential(&input.model).await?;
         if credential.connection_id != connection_id {
             return Err(Error::AccountsUnavailable);
@@ -241,8 +228,7 @@ impl ManagedModels {
                 route: Some(credential.route),
             },
         );
-        let result = tokio::select! { biased; _=session.cancelled()=>Err(Error::Interrupted), result=request=>result };
-        // Authentication is refreshed by Account on the next explicit request.
+        let result = tokio::select! { biased; _=self.cancel.cancelled()=>Err(Error::Interrupted), result=request=>result };
         // Do not persist broker health for managed credentials.
         // A gateway failure can follow an admitted billable request. Surface it
         // without the subscription broker's automatic generation retry.
@@ -268,21 +254,34 @@ fn dollars(micros: u64) -> String {
 }
 
 #[cfg(test)]
+pub(crate) struct FixtureGrant;
+
+#[cfg(test)]
+#[async_trait::async_trait]
+impl ManagedInferenceCredentials for FixtureGrant {
+    async fn token(&self) -> Option<zeroize::Zeroizing<String>> {
+        Some(zeroize::Zeroizing::new("zuse-inference.fixture".into()))
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use axum::{Json, Router, routing::get};
     use serde_json::json;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
 
     #[tokio::test]
-    async fn a_team_workspace_bills_inference_to_its_pooled_credits() {
+    async fn hosted_catalog_has_all_models_and_uses_workload_auth() {
         let router = Router::new().route(
-            "/v1/workspaces/org-1/inference/models",
-            get(|| async {
-                Json(json!({"data":[{"id":"fixture/model","label":"Fixture","contextWindowTokens":10000,"maxOutputTokens":100,"reasoning":[],"inputMicrosPerMillion":1000000,"outputMicrosPerMillion":2000000}]}))
+            "/v1/inference/models",
+            get(|headers: axum::http::HeaderMap| async move {
+                assert_eq!(headers["authorization"], "Bearer zuse-inference.fixture");
+                let data: Vec<_> = (0..191).map(|index| json!({
+                "id": format!("fixture/{index}"), "label": "Fixture",
+                "contextWindowTokens": 10000, "maxOutputTokens": 100, "reasoning": ["max"],
+                "inputMicrosPerMillion": 1000000, "outputMicrosPerMillion": 2000000
+            })).collect();
+                Json(json!({"data":data}))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -290,86 +289,49 @@ mod tests {
         let task = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
-        let directory = tempfile::tempdir().unwrap();
-        let account = Account::fixture_signed_in(directory.path(), origin.clone(), "user-fixture")
-            .for_workspace("org-1".into(), "membership-1".into());
-        let managed = ManagedModels::new(account, origin.clone(), Some("org-1".into())).unwrap();
-        assert_eq!(managed.models(false).await[0].id, "managed/fixture/model");
-        let (_, credential) = managed.credential("managed/fixture/model").await.unwrap();
+        let cancel = CancellationToken::new();
+        let managed = ManagedModels::new(
+            "computer".into(),
+            origin.clone(),
+            Arc::new(FixtureGrant),
+            cancel.clone(),
+        )
+        .unwrap();
+        assert_eq!(managed.models(false).await.len(), 191);
+        let (slug, credential) = managed.credential("managed/fixture/190").await.unwrap();
+        assert_eq!(slug, "fixture/190");
+        assert_eq!(credential.connection_id, "managed/computer");
+        assert_eq!(credential.access_token, "zuse-inference.fixture");
         assert_eq!(
             credential.route.endpoint,
-            format!("{origin}/v1/workspaces/org-1/inference/responses")
-        );
-        assert_eq!(credential.connection_id, "managed/user-fixture/org-1");
-        task.abort();
-    }
-
-    #[tokio::test]
-    async fn inventory_uses_account_auth_caches_and_signout_retires_credentials() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        let router=Router::new().route("/v1/inference/models",get(move |headers: axum::http::HeaderMap| {
-            let seen=seen.clone(); async move {
-                assert!(headers["authorization"].to_str().unwrap().starts_with("Bearer fixture."));
-                seen.fetch_add(1,Ordering::SeqCst);
-                Json(json!({"data":[{"id":"fixture/model","label":"Fixture","contextWindowTokens":10000,"maxOutputTokens":100,"reasoning":["max"],"inputMicrosPerMillion":1000000,"outputMicrosPerMillion":2000000}]}))
-            }
-        }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            axum::serve(listener, router).await.unwrap();
-        });
-        let directory = tempfile::tempdir().unwrap();
-        let account = Account::fixture_signed_in(directory.path(), origin.clone(), "user-fixture");
-        let managed = ManagedModels::new(account.clone(), origin.clone(), None).unwrap();
-        account
-            .publish_workspace_membership("user-fixture", "org-later", "member-later")
-            .unwrap();
-        assert_eq!(
-            managed.endpoint("responses").unwrap(),
             format!("{origin}/v1/inference/responses")
         );
-        let models = managed.models(false).await;
-        assert_eq!(models[0].id, "managed/fixture/model");
-        assert_eq!(
-            models[0].reasoning_levels,
-            Some(vec![zuse_protocol::ReasoningLevel::Max])
-        );
-        assert!(
-            models[0]
-                .description
-                .as_ref()
-                .unwrap()
-                .starts_with("$1.00 in · ")
-        );
-        let (slug, credential) = managed.credential("managed/fixture/model").await.unwrap();
-        assert_eq!(slug, "fixture/model");
         assert_eq!(
             credential.route.authentication,
             Authentication::ManagedInference
         );
-        assert_eq!(credential.connection_id, "managed/user-fixture");
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        managed.models(true).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        account.sign_out().unwrap();
-        assert!(managed.models(false).await.is_empty());
-        assert!(managed.credential("managed/fixture/model").await.is_err());
+        cancel.cancel();
+        assert!(managed.credential("managed/fixture/190").await.is_err());
         task.abort();
     }
+
     #[test]
     fn remote_insecure_and_credentialed_origins_are_refused() {
-        let directory = tempfile::tempdir().unwrap();
-        let account =
-            Account::fixture_signed_in(directory.path(), "https://example.test".into(), "fixture");
         for origin in [
             "http://example.test",
             "https://key@example.test",
             "https://example.test/path",
             "https://example.test?key=fixture",
         ] {
-            assert!(ManagedModels::new(account.clone(), origin.into(), None).is_err());
+            assert!(
+                ManagedModels::new(
+                    "computer".into(),
+                    origin.into(),
+                    Arc::new(FixtureGrant),
+                    CancellationToken::new()
+                )
+                .is_err()
+            );
         }
     }
 

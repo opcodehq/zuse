@@ -251,6 +251,8 @@ impl Composer {
                 target.clone(),
                 config["providerId"].as_str().unwrap_or("boxd").to_owned(),
                 config["agentConnectionId"].as_str().map(str::to_owned),
+                serde_json::from_value(config["managedInferenceModelIds"].clone())
+                    .unwrap_or_default(),
                 seed,
                 cx,
             )
@@ -1801,10 +1803,13 @@ impl Composer {
                     return true;
                 }
             };
-            let Some(connection) = self.pickers.read(cx).cloud_connection_for(agent) else {
+            let connection = self.pickers.read(cx).cloud_connection_for(agent);
+            if connection.is_none()
+                && !(agent == HarnessId::Zuse && crate::pickers::is_billed_by_zuse(&model))
+            {
                 self.refuse(Refusal::ConnectionMissing, cx);
                 return true;
-            };
+            }
             let runtime_mode = match config.sandbox {
                 SandboxLevel::WorkspaceWrite => "approval-required",
                 SandboxLevel::Auto => "auto",

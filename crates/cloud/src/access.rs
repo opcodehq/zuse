@@ -99,6 +99,9 @@ pub async fn authorize(
         .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && !token.is_empty())
         .ok_or_else(|| ApiError::unauthorized("missing_bearer"))?;
     let _ = scheme;
+    if token.starts_with(crate::tickets::INFERENCE_GRANT_PREFIX) {
+        return Err(ApiError::unauthorized("inference_workload_grant_rejected"));
+    }
     let actor = identity.verify(token).await?;
     if headers.get_all("x-zuse-workspace").iter().count() > 1 {
         return Err(ApiError::bad_request("invalid_workspace_scope"));

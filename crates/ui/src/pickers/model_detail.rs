@@ -510,16 +510,6 @@ impl Pickers {
                 body = body.child(line("Price", price.into()));
             }
             body = body.child(line("Billing", "Zuse cloud credits".into()));
-            // Credits stand in for a plan the user could connect instead.
-            let maker = super::ModelMaker::of(&detail.row.model.id, &detail.row.model.label);
-            if let Some(plan) = maker.subscription() {
-                body = body.child(
-                    div()
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted)
-                        .child(format!("Connect {plan} to use your own plan instead.")),
-                );
-            }
         }
         if let Some(effort) = detail.effort.as_ref() {
             let current = effort

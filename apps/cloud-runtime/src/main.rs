@@ -616,11 +616,13 @@ async fn run() -> Result<()> {
         .and_then(|h| h.executable(provider_id(selected_agent)));
     #[cfg(not(unix))]
     let selected_executable = None;
-    if !args.test_harness {
+    if !args.test_harness && selected_agent != "zuse" {
         agent_warmup::spawn(selected_agent, &directory, selected_executable);
     }
     let default_harness = if args.test_harness {
         HarnessId::Mock
+    } else if selected_agent == "zuse" {
+        HarnessId::Zuse
     } else if selected_agent == "codex" {
         HarnessId::Codex
     } else if selected_agent == "grok" {
@@ -748,7 +750,7 @@ async fn run() -> Result<()> {
             serde_json::json!({})
         } else { authority.preparation_ingress(&bootstrap).await? };
         let credential_reports = zuse_cloud_runtime::preparation::credential_reports_supported(&ingress);
-        let selected_broker = if !args.test_harness && (
+        let selected_broker = if !args.test_harness && selected_agent != "zuse" && (
             bootstrap.extra.get("providerAuthMode") == Some(&serde_json::json!("broker-v1"))
             || bootstrap.extra.get("codexAuthMode") == Some(&serde_json::json!("broker-v1"))
         ) {
@@ -1053,6 +1055,11 @@ async fn run() -> Result<()> {
         workload_bindings,
     )?;
     workload.set_secret_filter(secret_filter.clone())?;
+    if !args.test_harness && bootstrap.extra.get("rustManagedInferenceVersion") == Some(&serde_json::json!(1)) {
+        core.harness_models.set_hosted_managed_inference(
+            bootstrap.workspace_id.clone(), zuse_cloud_runtime::inference_relay::start(bootstrap.workspace_id.clone(), cancel.clone()).await?, workload.clone(), cancel.clone(),
+        )?;
+    }
     if bootstrap.extra.get("rustGithubCliVersion")==Some(&serde_json::json!(1)) {
         if let Some(auth)=&git_auth {workload.set_command_path(auth.cli_directory())?;}
     }
@@ -1283,7 +1290,7 @@ async fn run() -> Result<()> {
         || bootstrap.extra.get("codexAuthMode") == Some(&serde_json::json!("broker-v1"))
     {
         let registry = zuse_engine::HarnessRegistry::new();
-        ensure!(matches!(selected_agent, "claude" | "claude-code" | "codex" | "grok" | "antigravity"), "runtime_agent_unsupported");
+        ensure!(matches!(selected_agent, "claude" | "claude-code" | "codex" | "grok" | "antigravity" | "zuse"), "runtime_agent_unsupported");
         let managed_catalogs: std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels> = bootstrap.extra.get("managedAgentCatalogs")
             .map(|value| serde_json::from_value(value.clone())).transpose()?.unwrap_or_default();
         let mut brokers = Vec::new();
@@ -1613,6 +1620,7 @@ async fn run() -> Result<()> {
             &credentials,
             &updates,
             resume_brokers.as_ref(),
+            &workload,
             task_progress.as_ref(),
             runtime_updates.as_ref(),
             previews,
