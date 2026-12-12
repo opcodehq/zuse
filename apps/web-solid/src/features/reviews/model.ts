@@ -18,6 +18,7 @@ export interface Run {
   head: string | null;
   summary: string | null;
   findings: number;
+  unresolved?: number;
   error: string | null;
   activity?: string[];
   reviewUrl?: string | null;
@@ -55,8 +56,8 @@ export function statusLine(run: Run | undefined, head?: string): string {
       return "The last review didn't finish";
     case "complete":
       if (head && run.head && run.head !== head) return "New commits since the last review";
-      if (!run.findings) return run.reviewUrl ? "No issues found · posted to GitHub" : "No issues found";
-      return run.reviewUrl ? `${issues(run.findings)} · posted to GitHub` : issues(run.findings);
+      const found = run.unresolved ? `${run.findings} inline · ${run.unresolved} unverified` : run.findings ? issues(run.findings) : "No inline findings";
+      return run.reviewUrl ? `${found} · posted to GitHub` : found;
   }
 }
 

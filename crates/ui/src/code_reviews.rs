@@ -124,8 +124,10 @@ pub(crate) fn status_line(run: Option<&ReviewRun>, head: Option<&str>) -> String
             if head.is_some() && run.head.is_some() && run.head.as_deref() != head {
                 return "New commits since the last review".into();
             }
-            let found = if run.findings == 0 {
-                "No issues found".to_owned()
+            let found = if run.unresolved > 0 {
+                format!("{} inline · {} unverified", run.findings, run.unresolved)
+            } else if run.findings == 0 {
+                "No inline findings".to_owned()
             } else {
                 issues(run.findings)
             };
@@ -240,12 +242,18 @@ impl PullRequestReview {
     }
 
     fn refresh_loop(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            return;
-        };
+        self.installed = None;
         let params = self.params();
         let executor = cx.background_executor().clone();
         self.poll = Some(cx.spawn(async move |this, cx| {
+            // The PR pane can mount before the device engine connects.
+            let engine = loop {
+                match this.update(cx, |page, cx| page.state.read(cx).engine().cloned()) {
+                    Ok(Some(engine)) => break engine,
+                    Ok(None) => executor.timer(std::time::Duration::from_secs(1)).await,
+                    Err(_) => return,
+                }
+            };
             let setup = engine
                 .client()
                 .call(methods::GET_CODE_REVIEW_SETUP, params.clone())
@@ -259,7 +267,7 @@ impl PullRequestReview {
                     Err(_) => {
                         page.installed = Some(false);
                         page.setup_message =
-                            Some("Update Zuse on this device to run reviews.".into());
+                            Some("Couldn't check Zuse Review. Check the device connection.".into());
                     }
                 }
                 cx.notify();
@@ -455,8 +463,11 @@ impl Render for PullRequestReview {
         let running = self.running();
         let latest = self.latest().cloned();
         let review_url = latest.as_ref().and_then(|r| r.review_url.clone());
-        let choice = self.choice();
-        let disabled = self.starting || running || self.installed != Some(true);
+        let choice = match latest.as_ref().filter(|r| r.stage.active()) {
+            Some(run) => (run.request.backend, run.request.account_id.clone()),
+            None => self.choice(),
+        };
+        let disabled = self.starting || self.installed.is_none();
         let error = self
             .notice
             .clone()
@@ -509,6 +520,25 @@ impl Render for PullRequestReview {
                     })),
             )
             .child(div().flex_1())
+            .children(latest.as_ref().filter(|r| r.stage.active()).map(|run| {
+                let now = chrono::Utc::now().timestamp_millis();
+                let seconds = now.saturating_sub(run.created_at).max(0) / 1000;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(8.0))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(crate::loaders::mini_mono_spinner(
+                        "pr-review-live",
+                        2.0,
+                        theme.text,
+                        cx.entity_id(),
+                        cx,
+                    ))
+                    .child(format!("{}:{:02}", seconds / 60, seconds % 60))
+            }))
             .children(review_url.clone().map(|url| {
                 div()
                     .id("pr-review-open")
@@ -547,25 +577,29 @@ impl Render for PullRequestReview {
             div()
                 .id("pr-review-log")
                 .mx(px(8.0))
-                .px(px(14.0))
-                .py(px(12.0))
+                .pl(px(10.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
-                .border_1()
+                .gap(px(4.0))
+                .border_l_1()
                 .border_color(theme.border)
-                .rounded(px(8.0))
                 .text_size(crate::typography::text_xs())
-                .children(lines.into_iter().enumerate().map(|(i, line)| {
-                    div()
-                        .truncate()
-                        .text_color(if i == last {
-                            theme.text
-                        } else {
-                            theme.text_faint
-                        })
-                        .child(line)
-                }))
+                .children(
+                    lines
+                        .into_iter()
+                        .enumerate()
+                        .skip(last.saturating_sub(2))
+                        .map(|(i, line)| {
+                            div()
+                                .truncate()
+                                .text_color(if i == last {
+                                    theme.text
+                                } else {
+                                    theme.text_faint
+                                })
+                                .child(line)
+                        }),
+                )
         });
 
         let stale = self.head.is_some()
@@ -677,10 +711,16 @@ impl Render for PullRequestReview {
                 )
                 .child(rows)
         });
-        let label = if running {
-            "Reviewing"
-        } else if self.starting {
+        let label = if self.starting {
             "Starting"
+        } else if self.installed.is_none() {
+            if self.state.read(cx).engine().is_none() {
+                "Waiting for connection"
+            } else {
+                "Checking Zuse Review"
+            }
+        } else if self.installed == Some(false) {
+            "Retry setup"
         } else if latest.is_some() {
             "Review again"
         } else {
@@ -704,7 +744,7 @@ impl Render for PullRequestReview {
             } else {
                 theme.text
             })
-            .child(if running || self.starting {
+            .child(if disabled {
                 crate::loaders::mini_mono_spinner(
                     "pr-review-spinner",
                     1.5,
@@ -723,7 +763,14 @@ impl Render for PullRequestReview {
             .when(!disabled, |el| {
                 el.cursor_pointer()
                     .hover(|style| style.bg(theme.glass_hover()))
-                    .on_click(cx.listener(|page, _, _, cx| page.start(cx)))
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        if page.installed == Some(false) {
+                            page.refresh_loop(cx);
+                            cx.notify();
+                        } else {
+                            page.start(cx);
+                        }
+                    }))
             });
         let more = div()
             .id("pr-review-more")
@@ -763,7 +810,7 @@ impl Render for PullRequestReview {
             .child(go)
             .child(more);
 
-        let menu = self.menu_open.then(|| {
+        let menu = (self.menu_open && !running).then(|| {
             let row = |id: SharedString, icon: &'static str, text: String, tint| {
                 div()
                     .id(id)
@@ -828,17 +875,6 @@ impl Render for PullRequestReview {
                     .on_click(move |_, _, cx| cx.open_url(&url)),
                 );
             }
-            if running {
-                list = list.child(
-                    row(
-                        "pr-review-cancel".into(),
-                        crate::icons::STOP,
-                        "Cancel review".into(),
-                        theme.danger,
-                    )
-                    .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
-                );
-            }
             list
         });
 
@@ -854,18 +890,53 @@ impl Render for PullRequestReview {
                     div()
                         .px(px(8.0))
                         .text_size(crate::typography::text_sm())
-                        .text_color(theme.text_muted)
-                        .child(status_line(latest.as_ref(), self.head.as_deref())),
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_color(if running {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(status_line(latest.as_ref(), self.head.as_deref())),
+                        )
+                        .when(running, |row| {
+                            row.child(
+                                div()
+                                    .id("pr-review-cancel")
+                                    .role(gpui::Role::Button)
+                                    .tab_index(0)
+                                    .aria_label("Cancel review")
+                                    .cursor_pointer()
+                                    .flex_none()
+                                    .text_size(crate::typography::text_xs())
+                                    .text_color(theme.text_muted)
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.glass())
+                                    .hover(|s| s.bg(theme.glass_hover()).text_color(theme.danger))
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|page, _, _, cx| page.cancel(cx))),
+                            )
+                        }),
                 )
             })
             .children(result)
             .children(log)
-            .child(button)
+            .when(!running, |el| el.child(button))
             .children(menu)
             .child(
                 div()
                     .flex()
-                    .justify_center()
+                    .when(!running, |el| el.justify_center())
+                    .px(px(8.0))
+                    .truncate()
                     .text_size(crate::typography::text_xs())
                     .text_color(theme.text_faint)
                     .child(format!(

@@ -302,6 +302,7 @@ impl CodeReviews {
             head: None,
             summary: None,
             findings: 0,
+            unresolved: 0,
             error: None,
             activity: vec![],
             review_url: None,
@@ -538,6 +539,9 @@ impl CodeReviews {
                 .pointer("/snapshot/head")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            r.unresolved = output["scorecard"]["unresolved"]
+                .as_u64()
+                .unwrap_or_default() as usize;
             r.summary = output["summary"].as_str().map(str::to_owned);
             if !complete {
                 // An incomplete review posts nothing.
@@ -771,6 +775,7 @@ mod tests {
             head: None,
             summary: None,
             findings: 0,
+            unresolved: 0,
             error: None,
             activity: vec![],
             review_url: None,
