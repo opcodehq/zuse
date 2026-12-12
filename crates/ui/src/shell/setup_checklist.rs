@@ -56,7 +56,6 @@ type CloudKey = (String, String, Option<String>, u64);
 pub(super) struct CloudState {
     key: CloudKey,
     github_connected: bool,
-    has_computer: bool,
     _watch: Task<()>,
 }
 
@@ -80,14 +79,21 @@ fn github_connected(
     )
 }
 
-fn enrolled_computer(value: serde_json::Value) -> Option<bool> {
-    let computers: Vec<crate::composer::computers::Computer> =
-        serde_json::from_value(value).ok()?;
-    Some(
-        computers
-            .iter()
-            .any(|computer| !computer.device_id.is_empty()),
-    )
+/// The account/workspace-scoped CLOUD_WORKSPACES catalog contains managed
+/// runtimes. A queued request has not established a computer yet; ready and
+/// paused records have. Device enrollment is unrelated to this catalog.
+fn managed_cloud_computer(workspaces: &[serde_json::Value]) -> bool {
+    workspaces.iter().any(|workspace| {
+        workspace["providerId"] == "boxd"
+            && workspace["workspaceId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+            && matches!(workspace["state"].as_str(), Some("ready" | "paused"))
+            && !matches!(
+                workspace["desiredState"].as_str(),
+                Some("deleted" | "archived")
+            )
+    })
 }
 
 impl Shell {
@@ -154,20 +160,13 @@ impl Shell {
                     "expectedAccountId": account,
                     "expectedOrganizationId": organization,
                 });
-                let (github, computers) = futures::join!(
-                    engine
-                        .client()
-                        .call_scoped(methods::CLOUD_GITHUB, params.clone()),
-                    engine.client().call("CloudComputerControl", {
-                        let mut request = params;
-                        request["action"] = serde_json::json!("list");
-                        request
-                    }),
-                );
+                let github = engine
+                    .client()
+                    .call_scoped(methods::CLOUD_GITHUB, params)
+                    .await;
                 let connected = github
                     .ok()
                     .and_then(|value| github_connected(value, &account, organization.as_deref()));
-                let has_computer = computers.ok().and_then(enrolled_computer);
                 if !this
                     .update(cx, |this, cx| {
                         let state = this.state.read(cx);
@@ -184,14 +183,11 @@ impl Shell {
                         else {
                             return false;
                         };
-                        let before = (cloud.github_connected, cloud.has_computer);
+                        let before = cloud.github_connected;
                         if let Some(connected) = connected {
                             cloud.github_connected = connected;
                         }
-                        if let Some(has_computer) = has_computer {
-                            cloud.has_computer = has_computer;
-                        }
-                        if before != (cloud.github_connected, cloud.has_computer) {
+                        if before != cloud.github_connected {
                             cx.notify();
                         }
                         true
@@ -208,7 +204,6 @@ impl Shell {
         self.setup_cloud = Some(CloudState {
             key,
             github_connected: false,
-            has_computer: false,
             _watch: watch,
         });
     }
@@ -223,13 +218,7 @@ impl Shell {
                 self.focus_composer(cx);
             }
             SetupTask::Github => self.open_cloud_onboarding(Some("repositories"), window, cx),
-            SetupTask::CloudComputer => {
-                if self.state.read(cx).cloud_access().subscribed() {
-                    self.open_settings(SettingsSection::CloudComputers, cx);
-                } else {
-                    self.open_cloud_onboarding(None, window, cx);
-                }
-            }
+            SetupTask::CloudComputer => self.open_cloud_onboarding(None, window, cx),
             SetupTask::Plugin => self.open_plugins_page(cx),
         }
     }
@@ -271,11 +260,8 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|github| github.github_connected)
         });
-        let has_computer = cloud.then(|| {
-            self.setup_cloud
-                .as_ref()
-                .is_some_and(|cloud| cloud.has_computer)
-        });
+        let has_computer =
+            cloud.then(|| managed_cloud_computer(&state.cloud_sidebar_workspaces(cx)));
         let tasks = tasks(has_project, has_chat, has_plugin, has_github, has_computer);
         if !visible(enrolled, &tasks) {
             return None;
@@ -536,15 +522,28 @@ mod tests {
     }
 
     #[test]
-    fn computer_completion_uses_enrollment_even_when_offline() {
-        assert_eq!(enrolled_computer(serde_json::json!([])), Some(false));
-        assert_eq!(
-            enrolled_computer(serde_json::json!([{"deviceId": "desktop", "connected": false}])),
-            Some(true)
-        );
-        assert_eq!(
-            enrolled_computer(serde_json::json!({"error": "unavailable"})),
-            None
-        );
+    fn computer_completion_requires_a_managed_runtime() {
+        use serde_json::json;
+        let machine = |state: &str| {
+            json!({
+                "workspaceId": "managed-task", "providerId": "boxd", "state": state,
+                "desiredState": "ready"
+            })
+        };
+        assert!(!managed_cloud_computer(&[]));
+        assert!(!managed_cloud_computer(&[
+            json!({"deviceId": "desktop", "connected": true})
+        ]));
+        assert!(managed_cloud_computer(&[machine("ready")]));
+        assert!(managed_cloud_computer(&[machine("paused")]));
+        for state in ["queued", "setup", "failed", "deleted", "archived"] {
+            assert!(!managed_cloud_computer(&[machine(state)]), "{state}");
+        }
+        let mut archived = machine("ready");
+        archived["desiredState"] = json!("archived");
+        assert!(!managed_cloud_computer(&[archived]));
+        let mut local = machine("ready");
+        local["providerId"] = json!("local");
+        assert!(!managed_cloud_computer(&[local]));
     }
 }
