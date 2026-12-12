@@ -6,6 +6,7 @@ import {
   attentionSupported, changeAttention, chatTarget, openSnoozeDialog, policyFor, quietTarget, tomorrowMorning,
 } from "./attention";
 import { navigate } from "@/core/view";
+import { exportChat } from "@/features/export";
 import { Icon } from "@/ui/Icon";
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { type JSX } from "@solidjs/web";
@@ -203,6 +204,20 @@ export function chatEntries(chatId: string): Entry[] {
       ...(chat.cwd ? [{ kind: "item", label: "Path", icon: "copy", onSelect: () => void copyText(chat.cwd!, "Path") } as Entry] : []),
       { kind: "item", label: "Chat ID", icon: "copy", onSelect: () => void copyText(chat.id, "Chat ID") },
       ...(sessionId ? [{ kind: "item", label: "Harness session ID", icon: "copy", onSelect: () => void copyText(sessionId, "Harness session ID") } as Entry] : []),
+    ],
+  });
+  entries.push({
+    kind: "sub",
+    label: "Export",
+    icon: "arrow-down",
+    entries: () => [
+      { kind: "item", label: "Markdown", onSelect: () => void exportChat(chatId, "markdown") },
+      { kind: "item", label: "JSON", onSelect: () => void exportChat(chatId, "json") },
+      { kind: "item", label: "HTML", onSelect: () => void exportChat(chatId, "html") },
+      { kind: "item", label: "PDF (brief)", onSelect: () => void exportChat(chatId, "pdf") },
+      { kind: "item", label: "PDF (detailed)", onSelect: () => void exportChat(chatId, "pdf-detailed") },
+      { kind: "separator" },
+      { kind: "item", label: "Zip with attachments", onSelect: () => void exportChat(chatId, "zip") },
     ],
   });
   entries.push({ kind: "separator" });

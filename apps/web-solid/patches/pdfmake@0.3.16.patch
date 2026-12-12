@@ -1,0 +1,53 @@
+diff --git a/build/pdfmake.js b/build/pdfmake.js
+index 1d1184d6ed574f761408e9cc20ee8e1692f990e1..f8bffabf1b4f3312ff47dc0a02ddcc584fb5ee3a 100644
+--- a/build/pdfmake.js
++++ b/build/pdfmake.js
+@@ -59606,19 +59606,33 @@ class Renderer {
+     const textDecorator = new src_TextDecorator(this.pdfDocument);
+     textDecorator.drawBackground(line, x, y);
+ 
+-    //TODO: line.optimizeInlines();
+-    //TODO: lines without differently styled inlines should be written to pdf as one stream
+-    for (let i = 0, l = line.inlines.length; i < l; i++) {
+-      let inline = line.inlines[i];
++    // zuse patch: pdfmake makes one inline per word and wrote each as its own text operation, so a viewer saw one
++    // text object per word, with gaps between them: slow to select, and the spaces were not part of the selection.
++    // Inlines that touch and share every drawing property are written as one run instead.
++    const runs = [];
++    for (const inline of line.inlines) {
++      const last = runs[runs.length - 1];
++      const a = last && last.inline;
++      if (a && !a._pageNodeRef && !inline._pageNodeRef && !a.linkToPage && !inline.linkToPage && !a.fontFeatures && !inline.fontFeatures && a.font === inline.font && a.fontSize === inline.fontSize && a.color === inline.color && a.opacity === inline.opacity && a.characterSpacing === inline.characterSpacing && a.link === inline.link && a.linkToDestination === inline.linkToDestination && !a.sup === !inline.sup && !a.sub === !inline.sub && Math.abs(a.x + last.width - inline.x) < 0.001) {
++        last.text += inline.text;
++        last.width += inline.width;
++        last.words++;
++      } else {
++        runs.push({ inline, text: inline.text, width: inline.width, words: 1 });
++      }
++    }
++    for (let i = 0, l = runs.length; i < l; i++) {
++      let run = runs[i];
++      let inline = run.inline;
+       let shiftToBaseline = lineHeight - inline.font.ascender / 1000 * inline.fontSize - descent;
+       if (inline._pageNodeRef) {
+         preparePageNodeRefLine(inline._pageNodeRef, inline);
+       }
+       let options = {
+         lineBreak: false,
+-        textWidth: inline.width,
++        textWidth: run.width,
+         characterSpacing: inline.characterSpacing,
+-        wordCount: 1,
++        wordCount: run.words,
+         link: inline.link
+       };
+       if (inline.linkToDestination) {
+@@ -59636,7 +59650,7 @@ class Renderer {
+       this.pdfDocument._font = inline.font;
+       this.pdfDocument.fontSize(inline.fontSize);
+       let shiftedY = offsetText(y + shiftToBaseline, inline);
+-      this.pdfDocument.text(inline.text, x + inline.x, shiftedY, options);
++      this.pdfDocument.text(run.text, x + inline.x, shiftedY, options);
+       if (inline.linkToPage) {
+         this.pdfDocument.ref({
+           Type: 'Action',
