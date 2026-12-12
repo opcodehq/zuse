@@ -528,6 +528,8 @@ impl Form {
             doc.select("button").remove();
             let navigation = doc.select("nav, [role=navigation], header, footer");
             navigation.select("br").replace_with_html(" ");
+            navigation.before_html("<br>");
+            navigation.after_html("<br>");
             for link in navigation.select("a").iter() {
                 let label = link.formatted_text().replace(['\r', '\n'], " ");
                 link.set_text(format!("{LINK_BOUNDARY}{label}{LINK_BOUNDARY}").as_str());
