@@ -515,7 +515,18 @@ button.cmp-pill-body { cursor: pointer; }
 .cmp-detail-context button { background: transparent; color: var(--text-muted); font-size: 11px; border: 0; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
 .cmp-detail-context button[aria-checked="true"] { color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .cmp-model-detail .cmp-models-tray { margin: 0; padding: 0; border: 0; background: transparent; }
-@media (max-width: 620px) { .cmp-models-frame { flex-direction: column; } .cmp-model-list-card { width: 100%; flex: auto; } .cmp-model-detail { width: 100%; } .cmp-models-body { max-height: 40vh; } .cmp-models-list { min-height: 100px; } }
+@media (max-width: 620px) {
+  .cmp-models-frame {
+    flex-direction: column;
+    max-height: min(calc(100dvh - 24px), var(--kb-popper-content-available-height, calc(100dvh - 24px)));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .cmp-model-list-card { width: 100%; flex: none; }
+  .cmp-model-detail { width: 100%; }
+  .cmp-models-body { max-height: 40dvh; }
+  .cmp-models-list { min-height: 100px; }
+}
 
 .cmp-model-list-card .cmp-kbd, .cmp-model-list-card .cmp-rail-live { display: none; }
 .cmp-model-list-card .cmp-models-group-name { font-size: 11px; color: var(--text-muted); font-weight: 400; }

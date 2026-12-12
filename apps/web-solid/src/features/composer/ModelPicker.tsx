@@ -259,8 +259,14 @@ function PickerBody(props: { close: () => void }) {
 
   createEffect(rows, (list) => { void (setActive(Math.max(0, list.findIndex(isSelected)))); });
   createEffect(active, (index) => { void (keyboard() && listEl?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" })); });
-  focusModelSearch = () => search?.focus();
-  queueMicrotask(() => search?.focus());
+  focusModelSearch = () => {
+    if (window.matchMedia("(hover: none), (pointer: coarse)").matches) {
+      search?.closest<HTMLElement>(".cmp-models-frame")?.focus({ preventScroll: true });
+    } else {
+      search?.focus({ preventScroll: true });
+    }
+  };
+  queueMicrotask(() => focusModelSearch());
 
   const pick = (row: Row | undefined) => {
     if (!row || row.selectedOnly) return;
@@ -273,7 +279,7 @@ function PickerBody(props: { close: () => void }) {
   const chooseScope = (next: string | null) => {
     setScope(next);
     setKeyboard(false);
-    search?.focus();
+    focusModelSearch();
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -309,7 +315,7 @@ function PickerBody(props: { close: () => void }) {
     return () => window.removeEventListener("keydown", recover);
   });
   return (
-    <div class="cmp-models-frame" onKeyDown={onKeyDown}>
+    <div class="cmp-models-frame" tabindex={-1} onKeyDown={onKeyDown}>
       <div class="cmp-model-list-card"><Show
         when={list().status !== "error"}
         fallback={
@@ -364,7 +370,7 @@ function PickerBody(props: { close: () => void }) {
               <label class="cmp-models-field">
                 <Icon name="magnifer" size={14} />
                 <input
-                  ref={element => { search = element; queueMicrotask(() => element.focus()); }}
+                  ref={element => { search = element; queueMicrotask(() => focusModelSearch()); }}
                   value={query()}
                   placeholder="Search models…"
                   aria-label="Search models"
