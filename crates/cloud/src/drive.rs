@@ -293,6 +293,36 @@ impl<'a> Drive<'a> {
         Ok(())
     }
 
+    async fn authorize_subtree_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        item: &str,
+    ) -> Result<(), ApiError> {
+        // The root is already authorized. Every inherited policy therefore
+        // belongs to the root or to one of these explicit descendant policies.
+        let policies: Vec<serde_json::Value> = sqlx::query_scalar(
+            "WITH RECURSIVE down(item_id) AS (
+                SELECT $2::text UNION
+                SELECT c.item_id FROM zuse_drive_items c JOIN down
+                  ON c.owner_id=$1 AND c.parent_id=down.item_id
+                WHERE c.deleted_at IS NULL
+            ) SELECT i.sharing FROM down JOIN zuse_drive_items i
+                ON i.owner_id=$1 AND i.item_id=down.item_id
+              WHERE i.item_id<>$2 AND i.sharing IS NOT NULL",
+        )
+        .bind(&access.owner_id)
+        .bind(item)
+        .fetch_all(&mut **tx)
+        .await?;
+        for policy in &policies {
+            if Self::permission_under(access, &access.owner_id, Some(policy))? != Permission::Edit {
+                return Err(ApiError::forbidden("drive_edit_denied"));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn folder_snapshot_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -304,11 +334,11 @@ impl<'a> Drive<'a> {
         if chain[0].kind != "folder" {
             return Err(ApiError::conflict("drive_parent_not_folder"));
         }
+        self.authorize_subtree_tx(tx, access, item).await?;
         let rows: Vec<(String,String,i64)> = sqlx::query_as("WITH RECURSIVE down(item_id,path,seen) AS (SELECT $2::text,''::text,ARRAY[$2::text] UNION ALL SELECT c.item_id,CASE WHEN down.path='' THEN c.name ELSE down.path||'/'||c.name END,down.seen||c.item_id FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL AND NOT c.item_id=ANY(down.seen)) SELECT i.item_id,down.path,CASE WHEN i.kind='folder' THEN 0 ELSE i.current_version END FROM down JOIN zuse_drive_items i ON i.owner_id=$1 AND i.item_id=down.item_id WHERE i.item_id<>$2 ORDER BY down.path")
             .bind(&access.owner_id).bind(item).fetch_all(&mut **tx).await?;
         let mut files = vec![];
         for (id, path, version) in rows {
-            self.authorized(tx, access, &id, true).await?;
             files.push(zuse_protocol::zappers::ZapperFileVersion {
                 path,
                 item_id: Some(id),
@@ -544,36 +574,7 @@ impl<'a> Drive<'a> {
         expected_version: Option<u64>,
         now: i64,
     ) -> Result<wire::Item, ApiError> {
-        let mut tx = self.pool.begin().await?;
-        let result = self
-            .put_bytes_tx(
-                &mut tx,
-                access,
-                upload_id,
-                parent,
-                item,
-                name,
-                bytes,
-                expected_version,
-                now,
-            )
-            .await?;
-        tx.commit().await?;
-        Ok(result)
-    }
-
-    pub(crate) async fn put_bytes_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        access: &Access,
-        upload_id: &str,
-        parent: Option<&str>,
-        item: Option<&str>,
-        name: &str,
-        bytes: &[u8],
-        expected_version: Option<u64>,
-        now: i64,
-    ) -> Result<wire::Item, ApiError> {
+        let clock = uploads::UploadClock::from(now);
         let upload = self
             .start_upload(
                 access,
@@ -589,16 +590,42 @@ impl<'a> Drive<'a> {
             )
             .await?;
         let sha256 = self.put_upload_bytes(access, &upload, bytes).await?;
-        self.commit_upload_tx(
-            tx,
-            access,
-            wire::Commit {
-                upload_id: upload_id.into(),
-                sha256,
-            },
-            now,
+        let mut tx = self.pool.begin().await?;
+        let item = self
+            .commit_upload_tx(
+                &mut tx,
+                access,
+                wire::Commit {
+                    upload_id: upload_id.into(),
+                    sha256,
+                },
+                clock,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(item)
+    }
+
+    async fn admit_staged_part(
+        &self,
+        access: &Access,
+        upload: &wire::Upload,
+    ) -> Result<tokio::time::Instant, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        self.admit_personal_tx(&mut tx, access).await?;
+        let started = tokio::time::Instant::now();
+        let remaining = sqlx::query_scalar::<_, i64>(
+            "SELECT expires_at-ceil(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint FROM zuse_drive_uploads WHERE owner_id=$1 AND upload_id=$2 AND object_id=$3 AND committed_version IS NULL",
         )
-        .await
+        .bind(&access.owner_id)
+        .bind(&upload.upload_id)
+        .bind(&upload.object_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .filter(|ms| *ms > 0)
+        .ok_or_else(|| ApiError::conflict("drive_upload_not_pending"))?;
+        tx.commit().await?;
+        Ok(started + std::time::Duration::from_millis(remaining.min(60_000) as u64))
     }
 
     /// Upload to an already committed staging row without holding a database connection.
@@ -619,12 +646,19 @@ impl<'a> Drive<'a> {
                 bytes.len(),
                 &bytes[start..end],
             );
-            self.objects
-                .put(
+            let deadline = self.admit_staged_part(access, upload).await?;
+            if tokio::time::Instant::now() >= deadline {
+                return Err(failed());
+            }
+            tokio::time::timeout_at(
+                deadline,
+                self.objects.put(
                     &self.part_key(&access.owner_id, &upload.object_id, seq),
                     &sealed,
-                )
-                .await?;
+                ),
+            )
+            .await
+            .map_err(|_| failed())??;
         }
         use base64::Engine as _;
         use sha2::Digest as _;
@@ -748,6 +782,9 @@ impl<'a> Drive<'a> {
         parent: Option<&str>,
         name: &str,
     ) -> Result<Option<wire::Item>, ApiError> {
+        if let Some(parent) = parent {
+            self.authorized(tx, access, parent, false).await?;
+        }
         let id: Option<String> = sqlx::query_scalar("SELECT item_id FROM zuse_drive_items WHERE owner_id=$1 AND parent_id IS NOT DISTINCT FROM $2 AND name=$3 AND deleted_at IS NULL")
             .bind(&access.owner_id).bind(parent).bind(name).fetch_optional(&mut **tx).await?;
         match id {
@@ -888,11 +925,7 @@ impl<'a> Drive<'a> {
     ) -> Result<(), ApiError> {
         self.lock_tree_tx(tx, access).await?;
         self.authorized(tx, access, item, true).await?;
-        let descendants: Vec<String> = sqlx::query_scalar("WITH RECURSIVE down(item_id) AS (SELECT $2::text UNION SELECT c.item_id FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL) SELECT item_id FROM down")
-            .bind(&access.owner_id).bind(item).fetch_all(&mut **tx).await?;
-        for descendant in descendants {
-            self.authorized(tx, access, &descendant, true).await?;
-        }
+        self.authorize_subtree_tx(tx, access, item).await?;
         sqlx::query("WITH RECURSIVE down(item_id) AS (SELECT $2::text UNION SELECT c.item_id FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL) UPDATE zuse_drive_items SET deleted_at=$3,updated_at=$3 WHERE owner_id=$1 AND item_id IN (SELECT item_id FROM down) AND deleted_at IS NULL")
             .bind(&access.owner_id)
             .bind(item)

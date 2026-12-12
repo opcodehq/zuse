@@ -506,9 +506,33 @@ async fn items_are_private_to_their_creator_until_shared_and_children_inherit() 
     }))
     .unwrap();
     drive
+        .share(&alice, &file.id, Some(policy.clone()), 4)
+        .await
+        .unwrap();
+    assert!(drive.content(&bob, &file.id, None, 4).await.is_ok());
+    assert_eq!(
+        drive
+            .child(&bob, Some(&folder.id), "launch.md")
+            .await
+            .unwrap_err()
+            .code,
+        "drive_item_not_found"
+    );
+    assert!(drive.child(&bob, None, "plans").await.unwrap().is_none());
+    drive
         .share(&alice, &folder.id, Some(policy), 4)
         .await
         .unwrap();
+    assert_eq!(
+        drive
+            .child(&bob, Some(&folder.id), "launch.md")
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        file.id
+    );
+    drive.share(&alice, &file.id, None, 4).await.unwrap();
     let listed = drive.list(&bob, Some(&folder.id)).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].access, wire::Access::View);
@@ -849,6 +873,14 @@ async fn tree_mutations_preserve_private_descendants_versions_and_depth_limits()
         .await
         .unwrap();
     assert!(drive.delete(&bob, &folder.id, 4).await.is_err());
+    let mut tx = f.pool.begin().await.unwrap();
+    assert!(
+        drive
+            .folder_snapshot_tx(&mut tx, &bob, &folder.id)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
     assert!(drive.content(&alice, &child.id, None, 4).await.is_ok());
     // Reject self-revocation before the policy commits.
     assert!(
@@ -1033,6 +1065,13 @@ async fn concurrent_folder_moves_cannot_make_a_cycle_and_upload_slots_are_atomic
     }))
     .await;
     assert_eq!(starts.iter().filter(|result| result.is_ok()).count(), 64);
+    for upload in starts.iter().flatten() {
+        f.objects.upload(upload, b"x").await;
+    }
+    let expired = UPLOAD_EXPIRES_MS + 4;
+    assert_eq!(drive.sweep_uploads(expired).await.unwrap(), 0);
+    assert_eq!(drive.sweep_uploads(expired + 60_001).await.unwrap(), 16);
+    assert_eq!(f.objects.0.lock().unwrap().len(), 16);
     f.drop().await;
 }
 
@@ -1214,6 +1253,52 @@ async fn retry_and_commit_recheck_expiry_after_row_wait_and_storage_verification
             100,
         )
         .await;
+    assert_eq!(commit.unwrap_err().code, "drive_upload_expired");
+    assert!(drive.list(&alice, None).await.unwrap().is_empty());
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn connection_wait_counts_against_retry_and_commit_deadlines() {
+    let f = Fixture::new().await;
+    let alice = personal("alice");
+    let drive = f.drive();
+    let request = wire::StartUpload {
+        upload_id: "pool-wait".into(),
+        parent_id: None,
+        item_id: None,
+        name: "wait".into(),
+        size_bytes: 1,
+        expected_version: None,
+    };
+    let upload = drive
+        .start_upload(&alice, request.clone(), 1)
+        .await
+        .unwrap();
+    f.objects.upload(&upload, b"x").await;
+    let mut held = vec![];
+    for _ in 0..f.pool.options().get_max_connections() {
+        held.push(f.pool.acquire().await.unwrap());
+    }
+    let release = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        drop(held);
+    };
+    let near_expiry = UPLOAD_EXPIRES_MS - 150;
+    let (retry, commit, ()) = tokio::join!(
+        drive.start_upload(&alice, request, near_expiry),
+        drive.commit_upload(
+            &alice,
+            wire::Commit {
+                upload_id: upload.upload_id,
+                sha256: sha()
+            },
+            near_expiry
+        ),
+        release
+    );
+    assert_eq!(retry.err().unwrap().code, "drive_upload_expired");
     assert_eq!(commit.unwrap_err().code, "drive_upload_expired");
     assert!(drive.list(&alice, None).await.unwrap().is_empty());
     f.drop().await;

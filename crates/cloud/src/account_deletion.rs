@@ -454,7 +454,7 @@ impl AccountDeletions {
                 step,
                 "cloud-computers" | "cloud-phones" | "images" | "publications" | "drive"
             );
-            if external && claimed.done.iter().any(|d| d == step) {
+            if (external || step == "drive") && claimed.done.iter().any(|d| d == step) {
                 continue;
             }
             // Nobody is left without a sign-in while still being charged.

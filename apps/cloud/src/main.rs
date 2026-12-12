@@ -2113,19 +2113,22 @@ async fn main() -> Result<()> {
                 });
             }
             let identity = WorkosIdentity::new(&config)?;
-            store.account_deletions =
+            if let Some(deletions) =
                 zuse_cloud::account_deletion::AccountDeletions::open(db.pool.clone())
                     .await
-                    .map_err(|error| anyhow::anyhow!("{}", error.code))?;
-            if let Some(deletions) = &store.account_deletions {
+                    .map_err(|error| anyhow::anyhow!("{}", error.code))?
+            {
                 use zuse_cloud::auth::Identity as _;
-                deletions.require_drive_cleanup(runtime.as_deref()).await.map_err(|error| anyhow::anyhow!("{}: account deletion with Drive requires runtime writes and purge-capable transcript R2 storage", error.code))?;
                 for account in deletions
                     .refused(now_ms())
                     .await
                     .map_err(|error| anyhow::anyhow!("{}", error.code))?
                 {
                     identity.refuse(&account);
+                }
+                if runtime_enabled {
+                    deletions.require_drive_cleanup(runtime.as_deref()).await.map_err(|error| anyhow::anyhow!("{}: account deletion with Drive requires purge-capable transcript R2 storage", error.code))?;
+                    store.account_deletions = Some(deletions);
                 }
             }
             if let Some(runtime) = &runtime {

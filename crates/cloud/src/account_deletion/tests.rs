@@ -46,10 +46,16 @@ impl Identity for People {
     }
 }
 
+struct PausedPut {
+    started: tokio::sync::oneshot::Sender<()>,
+    resume: tokio::sync::oneshot::Receiver<()>,
+}
+
 #[derive(Default)]
 struct MemoryObjects {
     keys: Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
     purged: Mutex<Vec<String>>,
+    pause_put: Mutex<Option<PausedPut>>,
 }
 #[async_trait::async_trait]
 impl crate::objects::Objects for MemoryObjects {
@@ -57,8 +63,16 @@ impl crate::objects::Objects for MemoryObjects {
         Ok(self.keys.lock().unwrap().get(key).cloned())
     }
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        let pause = self.pause_put.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.started.send(()).unwrap();
+            pause.resume.await.unwrap();
+        }
         self.keys.lock().unwrap().insert(key.into(), bytes.into());
         Ok(())
+    }
+    fn presign(&self, _: crate::objects::Presign, key: &str, _: i64) -> Result<String, ApiError> {
+        Ok(format!("https://objects.test/{key}"))
     }
     fn supports_purge(&self) -> bool {
         true
@@ -632,6 +646,9 @@ async fn a_paying_account_keeps_its_sign_in_until_the_subscription_ends() {
         Some("billing_provider_unavailable")
     );
     assert!(f.people.deleted.lock().unwrap().is_empty());
+    assert_eq!(f.transcript_objects.purged.lock().unwrap().len(), 1);
+    f.pass(SETTLE_MS).await;
+    assert_eq!(f.transcript_objects.purged.lock().unwrap().len(), 1);
     f.close().await;
 }
 
@@ -1126,11 +1143,112 @@ async fn account_deletion_waits_for_drive_grants_and_preserves_other_scopes() {
 
 #[tokio::test]
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn expired_or_removed_staging_cannot_start_another_part() {
+    let f = Fixture::new().await;
+    let drive = f.state.runtime.as_ref().unwrap().drive().unwrap();
+    let alice = personal("user-alice");
+    let upload = drive
+        .start_upload(
+            &alice,
+            zuse_protocol::drive::StartUpload {
+                upload_id: "staged".into(),
+                name: "file".into(),
+                parent_id: None,
+                item_id: None,
+                size_bytes: 1,
+                expected_version: None,
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+    for sql in [
+        "UPDATE zuse_drive_uploads SET expires_at=0",
+        "DELETE FROM zuse_drive_uploads",
+    ] {
+        f.run(sql).await;
+        assert_eq!(
+            drive
+                .put_upload_bytes(&alice, &upload, b"x")
+                .await
+                .unwrap_err()
+                .code,
+            "drive_upload_not_pending"
+        );
+    }
+    assert!(f.transcript_objects.keys.lock().unwrap().is_empty());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn deletion_revokes_the_next_staged_part_and_purges_the_one_in_flight() {
+    let f = Fixture::new().await;
+    let drive = f.state.runtime.as_ref().unwrap().drive().unwrap();
+    let alice = personal("user-alice");
+    let bytes = vec![1; zuse_protocol::cloud_assets::PART_BYTES + 1];
+    let upload = drive
+        .start_upload(
+            &alice,
+            zuse_protocol::drive::StartUpload {
+                upload_id: "staged".into(),
+                name: "file".into(),
+                parent_id: None,
+                item_id: None,
+                size_bytes: bytes.len(),
+                expected_version: None,
+            },
+            now(),
+        )
+        .await
+        .unwrap();
+    let (started, writing) = tokio::sync::oneshot::channel();
+    let (resume, pause) = tokio::sync::oneshot::channel();
+    *f.transcript_objects.pause_put.lock().unwrap() = Some(PausedPut {
+        started,
+        resume: pause,
+    });
+    let mut writing_parts = Box::pin(drive.put_upload_bytes(&alice, &upload, &bytes));
+    tokio::select! {
+        result = &mut writing_parts => panic!("part writer exited before first PUT: {result:?}"),
+        result = writing => result.unwrap(),
+    }
+    assert_eq!(f.delete("alice").await.0, StatusCode::ACCEPTED);
+    resume.send(()).unwrap();
+    assert_eq!(writing_parts.await.unwrap_err().code, DELETED);
+    assert_eq!(f.transcript_objects.keys.lock().unwrap().len(), 1);
+    assert!(
+        !f.deletions
+            .remove_drive(&f.state, "user-alice")
+            .await
+            .unwrap()
+    );
+    f.expire_drive_grants().await;
+    assert!(
+        !f.deletions
+            .remove_drive(&f.state, "user-alice")
+            .await
+            .unwrap()
+    );
+    assert!(
+        f.deletions
+            .remove_drive(&f.state, "user-alice")
+            .await
+            .unwrap()
+    );
+    assert!(f.transcript_objects.keys.lock().unwrap().is_empty());
+    f.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn drive_cleanup_purges_the_account_prefix_even_after_upload_rows_are_gone() {
     let f = Fixture::new().await;
     let t = now();
     sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES('user-alice',$1,$1)")
         .bind(t).execute(&f.pool).await.unwrap();
+    f.run("UPDATE zuse_rust_account_deletions SET drive_cleanup_after=NULL")
+        .await;
     let master = MasterKey::parse(&URL_SAFE_NO_PAD.encode([72; 32])).unwrap();
     let prefix = format!(
         "drive/{}/",
@@ -1143,6 +1261,7 @@ async fn drive_cleanup_purges_the_account_prefix_even_after_upload_rows_are_gone
             .unwrap()
     );
     assert!(f.transcript_objects.purged.lock().unwrap().is_empty());
+    assert_eq!(f.count("SELECT count(*) FROM zuse_rust_account_deletions WHERE drive_cleanup_after > EXTRACT(EPOCH FROM clock_timestamp())*1000").await, 1);
     // A part can finish after the upload sweep removed its row. The account
     // tombstone still delays final cleanup and the prefix is always inspected.
     f.transcript_objects

@@ -3,7 +3,7 @@
 //! register those chats with the server, so people can read and message them
 //! like any other conversation here, and publish a read-only copy of every
 //! Zapper after each change, so people can read it while the computer sleeps.
-use crate::authority::Authority;
+use crate::authority::{Authority, DRIVE_REJECTIONS, Failure};
 use anyhow::{Context as _, Result};
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -213,17 +213,15 @@ impl DriveFiles {
         })
     }
     fn migration_call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
-        self.request(zapper, &body)
-            .map_err(|error| match error.to_string().as_str() {
-                "zapper_folder_already_exists"
-                | "drive_name_taken"
-                | "zapper_file_not_found"
-                | "zapper_file_version_conflict"
-                | "zapper_file_identity_conflict"
-                | "zapper_folder_version_conflict"
-                | "zapper_file_parent_not_folder" => error.context(MigrationRejected),
-                _ => error,
-            })
+        self.request(zapper, &body).map_err(|error| {
+            if error.downcast_ref::<Failure>().is_some_and(|failure| {
+                !failure.retryable && DRIVE_REJECTIONS.contains(&failure.code)
+            }) {
+                error.context(MigrationRejected)
+            } else {
+                error
+            }
+        })
     }
     fn call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
         self.request(zapper, &body).map_err(|error| match error.to_string().as_str() {
@@ -462,6 +460,15 @@ mod tests {
             Json(body): Json<serde_json::Value>,
         ) -> (StatusCode, Json<serde_json::Value>) {
             assert_eq!(zapper, "release");
+            if body["commandId"] == "unavailable" {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error":"drive_upload_expired"})),
+                );
+            }
+            if body["op"] == "createFolder" {
+                return (StatusCode::CONFLICT, Json(json!({"error":body["path"]})));
+            }
             match body["op"].as_str() {
                 Some("list") => (
                     StatusCode::OK,
@@ -514,13 +521,25 @@ mod tests {
             .write("release", "c2", "NOTES.md", "stale", 1)
             .unwrap_err();
         assert!(conflict.to_string().contains("re-read it"), "{conflict}");
-        assert!(
-            drive
-                .migration_create_folder("release", "c3", "reports")
-                .unwrap_err()
-                .is::<MigrationRejected>()
-        );
+        for code in DRIVE_REJECTIONS {
+            let error = drive
+                .migration_create_folder("release", "c3", code)
+                .unwrap_err();
+            assert!(error.is::<MigrationRejected>(), "{code}");
+            assert_eq!(error.downcast_ref::<Failure>().unwrap().code, *code);
+        }
+        for command in ["unknown", "unavailable"] {
+            let error = drive
+                .migration_create_folder("release", command, "reports")
+                .unwrap_err();
+            assert!(!error.is::<MigrationRejected>());
+        }
         server.abort();
+        let _ = server.await;
+        let error = drive
+            .migration_create_folder("release", "lost", "reports")
+            .unwrap_err();
+        assert!(!error.is::<MigrationRejected>());
     }
 
     #[tokio::test(flavor = "multi_thread")]

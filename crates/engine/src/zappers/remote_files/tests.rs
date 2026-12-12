@@ -15,13 +15,15 @@ enum FolderOp {
 pub(crate) struct MemoryDrive {
     files: Mutex<BTreeMap<(String, String), Vec<String>>>,
     folders: Mutex<Vec<(String, String)>>,
-    changes: Mutex<Vec<String>>,
+    changes: Mutex<BTreeMap<String, u32>>,
     fail_zapper: Mutex<Option<String>>,
     identities: Mutex<BTreeMap<(String, String), String>>,
     migration_results: Mutex<BTreeMap<String, RemoteFile>>,
     migration_deleted: Mutex<std::collections::HashSet<String>>,
     drop_migration_reply: Mutex<bool>,
     race_folder: Mutex<Option<String>>,
+    lost_depth_rejection: Mutex<Option<String>>,
+    after_list: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     edit_on_latest_read: Mutex<Option<String>>,
     list_count: std::sync::atomic::AtomicUsize,
     delete_earlier_file: Mutex<Option<(String, String)>>,
@@ -63,10 +65,10 @@ impl MemoryDrive {
     }
     fn once(&self, change: &str) -> bool {
         let mut changes = self.changes.lock().unwrap();
-        if changes.iter().any(|c| c == change) {
+        if changes.contains_key(change) {
             return false;
         }
-        changes.push(change.into());
+        changes.insert(change.into(), 0);
         true
     }
 }
@@ -118,6 +120,15 @@ impl RemoteFiles for MemoryDrive {
     fn migration_create_folder(&self, zapper: &str, change: &str, path: &str) -> Result<String> {
         if let Some(result) = self.migration_results.lock().unwrap().get(change) {
             return result.item_id.clone().context("missing folder identity");
+        }
+        if path.matches('/').count() > 64 {
+            let mut lost = self.lost_depth_rejection.lock().unwrap();
+            if let Some(original) = lost.as_deref() {
+                assert_eq!(change, original);
+                return Err(anyhow::anyhow!("drive_tree_too_deep").context(MigrationRejected));
+            }
+            *lost = Some(change.into());
+            bail!("lost depth rejection");
         }
         if self
             .race_folder
@@ -225,7 +236,7 @@ impl RemoteFiles for MemoryDrive {
             .map(|(_, f)| f.clone())
             .collect();
         folders.sort();
-        Ok(RemoteListing {
+        let listing = RemoteListing {
             files: files
                 .iter()
                 .filter(|((z, _), _)| z == zapper)
@@ -252,7 +263,13 @@ impl RemoteFiles for MemoryDrive {
                 })
                 .collect(),
             folders,
-        })
+        };
+        drop(files);
+        let hook = self.after_list.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        Ok(listing)
     }
     fn read(&self, zapper: &str, path: &str, version: Option<u32>) -> Result<ZapperFile> {
         if version.is_none()
@@ -300,23 +317,30 @@ impl RemoteFiles for MemoryDrive {
         content: &str,
         expected: u32,
     ) -> Result<u32> {
+        let mut files = self.files.lock().unwrap();
+        let mut changes = self.changes.lock().unwrap();
+        if let Some(version) = changes.get(change) {
+            return Ok(*version);
+        }
         ensure!(
             self.fail_zapper.lock().unwrap().as_deref() != Some(zapper),
             "injected upload failure"
         );
-        let mut files = self.files.lock().unwrap();
-        let versions = files.entry((zapper.into(), path.into())).or_default();
-        if !self.once(change) {
-            return Ok(versions.len() as u32);
-        }
-        ensure!(versions.len() as u32 == expected, "version conflict");
+        let key = (zapper.into(), path.into());
+        ensure!(
+            files.get(&key).map_or(0, Vec::len) == expected as usize,
+            "version conflict"
+        );
+        let versions = files.entry(key).or_default();
         self.identities
             .lock()
             .unwrap()
             .entry((zapper.into(), path.into()))
             .or_insert_with(|| uuid::Uuid::new_v4().to_string());
         versions.push(content.into());
-        Ok(versions.len() as u32)
+        let version = versions.len() as u32;
+        changes.insert(change.into(), version);
+        Ok(version)
     }
     fn delete(&self, zapper: &str, change: &str, path: &str, _expected: Option<u32>) -> Result<()> {
         if self.once(change) {
@@ -409,6 +433,86 @@ fn local_rows(store: &Zappers) -> i64 {
         .unwrap()
         .query_row("SELECT COUNT(*) FROM zapper_files", [], |r| r.get(0))
         .unwrap()
+}
+
+#[test]
+fn rejected_test_writes_never_acquire_success_receipts() {
+    let drive = MemoryDrive::default();
+    let write = |change, text, expected| drive.write("z", change, "a.md", text, expected);
+    assert_eq!(write("first", "one", 0).unwrap(), 1);
+    for _ in 0..2 {
+        assert_eq!(
+            write("rejected", "no", 0).unwrap_err().to_string(),
+            "version conflict"
+        );
+    }
+    assert_eq!(write("second", "two", 1).unwrap(), 2);
+    assert_eq!(write("first", "one", 0).unwrap(), 1);
+    assert_eq!(drive.read("z", "a.md", None).unwrap().content, "two");
+    assert!(drive.write("z", "missing", "missing.md", "no", 2).is_err());
+    assert_eq!(drive.list("z").unwrap().files.len(), 1);
+}
+
+#[test]
+fn listings_compare_with_stored_metadata_not_the_captured_zapper() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    let drive = Arc::new(MemoryDrive::default());
+    store.use_remote_files(drive.clone()).unwrap();
+    create(&store, "release");
+    let captured = store.get("release").unwrap();
+    drive.create_folder("release", "new", "x").unwrap();
+    store.files("release", false).unwrap();
+    assert!(store.get("release").unwrap().folders.contains(&"x".into()));
+    let changes = store.watch();
+    drive.delete("release", "remove", "x", None).unwrap();
+    store
+        .remote_listing_files(drive.as_ref(), &captured, false)
+        .unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert_eq!(
+        store.get("release").unwrap().folder_ids,
+        captured.folder_ids
+    );
+    let unchanged = store.watch();
+    store.files("release", false).unwrap();
+    assert!(!unchanged.has_changed().unwrap());
+}
+
+#[test]
+fn listing_and_cache_are_ordered_per_zapper_without_holding_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    let drive = Arc::new(MemoryDrive::default());
+    store.use_remote_files(drive.clone()).unwrap();
+    create(&store, "release");
+    let (listed, snapshot) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    *drive.after_list.lock().unwrap() = Some(Box::new(move || {
+        listed.send(()).unwrap();
+        paused.recv().unwrap();
+    }));
+    let first = store.clone();
+    let request = std::thread::spawn(move || first.files("release", false));
+    snapshot
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    assert!(store.inner.db.try_lock().is_ok());
+    assert!(store.listing_gate("release").try_lock().is_err());
+    assert!(store.listing_gate("other").try_lock().is_ok());
+    drive.delete("release", "remove", "reports", None).unwrap();
+    drive
+        .create_folder("release", "replace", "reports")
+        .unwrap();
+    let second = store.clone();
+    let replacement = std::thread::spawn(move || second.files("release", false));
+    resume.send(()).unwrap();
+    request.join().unwrap().unwrap();
+    replacement.join().unwrap().unwrap();
+    assert_eq!(
+        store.get("release").unwrap().folder_ids,
+        Some(drive.list("release").unwrap().folder_ids)
+    );
 }
 
 #[test]
@@ -574,7 +678,7 @@ fn failed_migration_preserves_all_local_files_and_reconciles_retry_changes() {
             .changes
             .lock()
             .unwrap()
-            .iter()
+            .keys()
             .all(|id| id.len() <= 256)
     );
 }
@@ -727,7 +831,8 @@ fn files_kept_on_this_computer_move_to_the_drive_once() {
             },
         ))
         .unwrap();
-    assert!(local_rows(&store) > 0);
+    let before = local_rows(&store);
+    assert!(before > 0);
     let drive = Arc::new(MemoryDrive::default());
     assert_eq!(store.use_remote_files(drive.clone()).unwrap(), 5);
     assert_eq!(local_rows(&store), 0);
@@ -752,7 +857,65 @@ fn files_kept_on_this_computer_move_to_the_drive_once() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(recovered, 0);
+    assert_eq!(recovered, before);
+}
+
+#[test]
+fn deleting_a_zapper_purges_only_its_cutover_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    create(&store, "before");
+    store
+        .command(command("before", "before-delete", ZapperAction::Delete))
+        .unwrap();
+    for id in ["keep", "remove"] {
+        create(&store, id);
+        store
+            .command(command(
+                id,
+                &format!("write-{id}"),
+                ZapperAction::WriteFile {
+                    path: "draft.md".into(),
+                    expected_version: 0,
+                    content: "private".into(),
+                },
+            ))
+            .unwrap();
+        store
+            .command(command(
+                id,
+                &format!("delete-{id}"),
+                ZapperAction::DeleteFile {
+                    path: "draft.md".into(),
+                    expected_version: 1,
+                },
+            ))
+            .unwrap();
+    }
+    store
+        .use_remote_files(Arc::new(MemoryDrive::default()))
+        .unwrap();
+    let retained = |table: &str| -> Vec<String> {
+        let db = store.inner.db.lock().unwrap();
+        let mut stmt = db
+            .prepare(&format!(
+                "SELECT DISTINCT zapper FROM {table}_cutover_recovery ORDER BY zapper"
+            ))
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    for table in CUTOVER_TABLES {
+        assert_eq!(retained(table), ["keep", "remove"]);
+    }
+    store
+        .command(command("remove", "forget", ZapperAction::Delete))
+        .unwrap();
+    for table in CUTOVER_TABLES {
+        assert_eq!(retained(table), ["keep"]);
+    }
 }
 
 #[test]
@@ -977,6 +1140,46 @@ fn confirmed_folder_move_preserves_nested_file_identity() {
 }
 
 #[test]
+fn a_lost_depth_rejection_replays_once_then_reconciles_the_corrected_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Zappers::open(dir.path(), "local").unwrap();
+    create(&store, "release");
+    let path = ["x"; 66].join("/");
+    store
+        .command(command(
+            "release",
+            "deep",
+            ZapperAction::CreateFolder { path: path.clone() },
+        ))
+        .unwrap();
+    let drive = Arc::new(MemoryDrive::default());
+    assert_eq!(
+        store
+            .use_remote_files(drive.clone())
+            .unwrap_err()
+            .to_string(),
+        "lost depth rejection"
+    );
+    assert!(!store.files_are_remote());
+    store
+        .command(command(
+            "release",
+            "fix",
+            ZapperAction::DeleteFolder {
+                path,
+                files: vec![],
+            },
+        ))
+        .unwrap();
+    store.use_remote_files(drive.clone()).unwrap();
+    assert_eq!(
+        drive.list("release").unwrap().folders,
+        ["handoffs", "reports"]
+    );
+    assert_eq!(local_rows(&store), 0);
+}
+
+#[test]
 fn migration_reconciles_after_a_rejected_folder_create() {
     let dir = tempfile::tempdir().unwrap();
     let store = Zappers::open(dir.path(), "local").unwrap();
@@ -984,13 +1187,7 @@ fn migration_reconciles_after_a_rejected_folder_create() {
     let drive = Arc::new(MemoryDrive::default());
     *drive.race_folder.lock().unwrap() = Some("reports".into());
     store.use_remote_files(drive.clone()).unwrap();
-    assert!(
-        drive
-            .changes
-            .lock()
-            .unwrap()
-            .contains(&"foreign-create".into())
-    );
+    assert!(drive.changes.lock().unwrap().contains_key("foreign-create"));
     assert_eq!(local_rows(&store), 0);
 }
 

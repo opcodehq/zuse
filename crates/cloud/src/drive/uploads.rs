@@ -3,9 +3,33 @@ use super::*;
 use futures::{StreamExt as _, TryStreamExt as _};
 use std::time::Instant;
 
-fn upload_clock(now: i64) -> impl Fn() -> i64 {
-    let started = Instant::now();
-    move || now.saturating_add(started.elapsed().as_millis() as i64)
+pub(crate) struct UploadClock {
+    sampled_at: i64,
+    started: Instant,
+}
+
+impl From<i64> for UploadClock {
+    fn from(sampled_at: i64) -> Self {
+        Self {
+            sampled_at,
+            started: Instant::now(),
+        }
+    }
+}
+
+impl UploadClock {
+    fn now(&self) -> i64 {
+        self.sampled_at
+            .saturating_add(self.started.elapsed().as_millis() as i64)
+    }
+
+    fn before(&self, deadline: i64) -> Result<i64, ApiError> {
+        let now = self.now();
+        if now >= deadline {
+            return Err(ApiError::conflict("drive_upload_expired"));
+        }
+        Ok(now)
+    }
 }
 
 impl Drive<'_> {
@@ -16,8 +40,11 @@ impl Drive<'_> {
         request: wire::StartUpload,
         now: i64,
     ) -> Result<wire::Upload, ApiError> {
+        let clock = UploadClock::from(now);
         let mut tx = self.pool.begin().await?;
-        let upload = self.start_upload_tx(&mut tx, access, request, now).await?;
+        let upload = self
+            .start_upload_tx(&mut tx, access, request, clock)
+            .await?;
         tx.commit().await?;
         Ok(upload)
     }
@@ -43,8 +70,9 @@ impl Drive<'_> {
         tx: &mut Transaction<'_, Postgres>,
         access: &Access,
         request: wire::StartUpload,
-        now: i64,
+        clock: impl Into<UploadClock>,
     ) -> Result<wire::Upload, ApiError> {
+        let clock = clock.into();
         if !valid_id(&request.upload_id)
             || !valid_name(&request.name)
             || request.size_bytes > wire::MAX_BYTES
@@ -52,7 +80,6 @@ impl Drive<'_> {
         {
             return Err(invalid());
         }
-        let clock = upload_clock(now);
         self.admit_personal_tx(tx, access).await?;
         let mut existing = self.upload_tx(tx, access, &request.upload_id).await?;
         if existing.is_none() {
@@ -69,9 +96,7 @@ impl Drive<'_> {
                 if upload.created_by != access.actor.account_id {
                     return Err(missing());
                 }
-                if clock() >= upload.expires_at {
-                    return Err(ApiError::conflict("drive_upload_expired"));
-                }
+                clock.before(upload.expires_at)?;
                 if upload.committed_version.is_some() {
                     return Err(ApiError::conflict("drive_upload_committed"));
                 }
@@ -128,6 +153,7 @@ impl Drive<'_> {
                     .master
                     .seal_api(&key_context(&access.owner_id, &object), &key)
                     .map_err(|_| failed())?;
+                let expires_at = clock.sampled_at.saturating_add(UPLOAD_EXPIRES_MS);
                 sqlx::query("INSERT INTO zuse_drive_uploads(owner_id,upload_id,object_id,item_id,parent_id,name,size_bytes,expected_version,sealed_key,created_by,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
                     .bind(&access.owner_id)
                     .bind(&request.upload_id)
@@ -139,16 +165,13 @@ impl Drive<'_> {
                     .bind(request.expected_version.map(|v| v as i64))
                     .bind(sealed)
                     .bind(&access.actor.account_id)
-                    .bind(now + UPLOAD_EXPIRES_MS)
+                    .bind(expires_at)
                     .execute(&mut **tx)
                     .await?;
-                (object, key, now + UPLOAD_EXPIRES_MS)
+                (object, key, expires_at)
             }
         };
-        let now = clock();
-        if now >= expires_at {
-            return Err(ApiError::conflict("drive_upload_expired"));
-        }
+        let now = clock.before(expires_at)?;
         let parts = (0..parts::part_count(request.size_bytes))
             .map(|seq| {
                 let length = parts::part_len(request.size_bytes, seq) + parts::PART_TAG_BYTES;
@@ -162,6 +185,7 @@ impl Drive<'_> {
                 })
             })
             .collect::<Result<_, ApiError>>()?;
+        clock.before(expires_at)?;
         Ok(wire::Upload {
             upload_id: request.upload_id,
             object_id: object,
@@ -187,8 +211,11 @@ impl Drive<'_> {
         request: wire::Commit,
         now: i64,
     ) -> Result<wire::Item, ApiError> {
+        let clock = UploadClock::from(now);
         let mut tx = self.pool.begin().await?;
-        let result = self.commit_upload_tx(&mut tx, access, request, now).await?;
+        let result = self
+            .commit_upload_tx(&mut tx, access, request, clock)
+            .await?;
         tx.commit().await?;
         Ok(result)
     }
@@ -198,8 +225,9 @@ impl Drive<'_> {
         tx: &mut Transaction<'_, Postgres>,
         access: &Access,
         request: wire::Commit,
-        now: i64,
+        clock: impl Into<UploadClock>,
     ) -> Result<wire::Item, ApiError> {
+        let clock = clock.into();
         let sha_ok = request.sha256.len() == 43
             && request
                 .sha256
@@ -208,7 +236,6 @@ impl Drive<'_> {
         if !valid_id(&request.upload_id) || !sha_ok {
             return Err(invalid());
         }
-        let clock = upload_clock(now);
         self.lock_tree_tx(tx, access).await?;
         let upload: UploadRow = sqlx::query_as::<_, UploadColumns>(&format!("{UPLOAD} FOR UPDATE"))
             .bind(&access.owner_id)
@@ -223,9 +250,7 @@ impl Drive<'_> {
         if upload.committed_version.is_some() {
             return self.read_in(tx, access, &upload.item_id).await;
         }
-        if clock() >= upload.expires_at {
-            return Err(ApiError::conflict("drive_upload_expired"));
-        }
+        clock.before(upload.expires_at)?;
         let size = upload.size_bytes as usize;
         let object = upload.object_id.as_str();
         let checks = futures::stream::iter(0..parts::part_count(size))
@@ -240,10 +265,7 @@ impl Drive<'_> {
         if checks.contains(&false) {
             return Err(ApiError::conflict("drive_upload_incomplete"));
         }
-        let now = clock();
-        if now >= upload.expires_at {
-            return Err(ApiError::conflict("drive_upload_expired"));
-        }
+        let now = clock.before(upload.expires_at)?;
         let version = match upload.expected_version {
             None => {
                 self.require_folder(tx, access, upload.parent_id.as_deref())
@@ -304,17 +326,20 @@ impl Drive<'_> {
         .bind(version)
         .execute(&mut **tx)
         .await?;
-        self.read_in(tx, access, &upload.item_id).await
+        let item = self.read_in(tx, access, &upload.item_id).await?;
+        clock.before(upload.expires_at)?;
+        Ok(item)
     }
 
     /// Purge the parts of expired uncommitted uploads, a bounded batch at a
     /// time. Returns how many were removed.
     pub async fn sweep_uploads(&self, now: i64) -> Result<usize, ApiError> {
         let mut removed = 0;
-        for _ in 0..32 {
+        for slot in 0..32 {
             let mut tx = self.pool.begin().await?;
-            let expired: Option<(String, String, String)> = sqlx::query_as("SELECT owner_id,upload_id,object_id FROM zuse_drive_uploads WHERE committed_version IS NULL AND expires_at<$1 AND (purge_attempt_at IS NULL OR purge_attempt_at<$1-60000) ORDER BY purge_attempt_at NULLS FIRST,expires_at LIMIT 1 FOR UPDATE SKIP LOCKED")
-                .bind(now).fetch_optional(&mut *tx).await?;
+            // Alternate new work with due confirmations, borrowing unused slots.
+            let expired: Option<(String, String, String)> = sqlx::query_as("SELECT owner_id,upload_id,object_id FROM zuse_drive_uploads WHERE committed_version IS NULL AND expires_at<$1 AND (purge_attempt_at IS NULL OR purge_attempt_at<$1-60000) ORDER BY ((purge_attempt_at IS NULL) = $2) DESC,purge_attempt_at,expires_at LIMIT 1 FOR UPDATE SKIP LOCKED")
+                .bind(now).bind(slot % 2 == 0).fetch_optional(&mut *tx).await?;
             let Some((owner, upload, object)) = expired else {
                 break;
             };

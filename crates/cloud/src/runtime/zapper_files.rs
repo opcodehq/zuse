@@ -661,11 +661,6 @@ impl RuntimeControl {
                 ..
             } => {
                 let parts = segments(&to)?;
-                let folder = self
-                    .folder_of(&mut tx, &access, &root, &parts, true, now)
-                    .await?
-                    .ok_or_else(invalid)?;
-                drive.lock_tree_tx(&mut tx, &access).await?;
                 let (_, item) = self
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
@@ -676,6 +671,10 @@ impl RuntimeControl {
                 drive
                     .check_version_tx(&mut tx, &access, &item.id, expected_version)
                     .await?;
+                let folder = self
+                    .folder_of(&mut tx, &access, &root, &parts, true, now)
+                    .await?
+                    .ok_or_else(invalid)?;
                 drive
                     .change_tx(
                         &mut tx,
@@ -721,11 +720,6 @@ impl RuntimeControl {
                 path, to, files, ..
             } => {
                 let parts = segments(&to)?;
-                let folder = self
-                    .folder_of(&mut tx, &access, &root, &parts, true, now)
-                    .await?
-                    .ok_or_else(invalid)?;
-                drive.lock_tree_tx(&mut tx, &access).await?;
                 let (_, item) = self
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
@@ -734,6 +728,10 @@ impl RuntimeControl {
                     &drive, &mut tx, &access, &item.id, &path, files, false,
                 )
                 .await?;
+                let folder = self
+                    .folder_of(&mut tx, &access, &root, &parts, true, now)
+                    .await?
+                    .ok_or_else(invalid)?;
                 drive
                     .change_tx(
                         &mut tx,

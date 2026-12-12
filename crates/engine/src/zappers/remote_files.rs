@@ -1,8 +1,8 @@
 //! A cloud Zapper's files live on its scope Drive, not on its computer's
 //! disk. The cloud runtime installs a [`RemoteFiles`] client; from then on
-//! every file action, list and read goes through it. A cutover interrupted
-//! before verification retains isolated recovery rows, never live inputs
-//! for another migration. Local Zappers keep their files here.
+//! every file action, list and read goes through it. Cutover keeps isolated
+//! recovery rows, never live inputs for another migration. Local Zappers
+//! keep their files here.
 //!
 //! Each change carries an id derived from the Zapper command, so retrying a
 //! command whose result was lost never applies the change twice.
@@ -118,12 +118,57 @@ fn reserved(path: &str) -> bool {
 
 mod migration;
 
+const CUTOVER_TABLES: [&str; 4] = [
+    "zapper_files",
+    "zapper_file_deletions",
+    "zapper_folders",
+    "zapper_file_migration_journal",
+];
+
 impl Zappers {
+    pub(super) fn forget_cutover_recovery(tx: &rusqlite::Transaction<'_>, id: &str) -> Result<()> {
+        let exists = |name: &str| {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [name],
+                |row| row.get::<_, bool>(0),
+            )
+        };
+        for table in CUTOVER_TABLES {
+            let recovery = format!("{table}_cutover_recovery");
+            if exists(&recovery)? {
+                tx.execute(&format!("DELETE FROM {recovery} WHERE zapper=?1"), [id])?;
+            }
+        }
+        if exists("zapper_file_migration_journal")? {
+            tx.execute(
+                "DELETE FROM zapper_file_migration_journal WHERE zapper=?1",
+                [id],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn listing_gate(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut gates = self
+            .inner
+            .listing_gates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(gate) = gates.get(id).and_then(std::sync::Weak::upgrade) {
+            return gate;
+        }
+        gates.retain(|_, gate| gate.strong_count() > 0);
+        let gate = Arc::new(Mutex::new(()));
+        gates.insert(id.to_owned(), Arc::downgrade(&gate));
+        gate
+    }
+
     /// Keep this Zapper store's files on the Drive from now on: first move
     /// the files kept on this computer there, then switch. Local commands
     /// wait. Before the switch, failure leaves the live files retryable.
-    /// Afterward, any conflicting Drive edit leaves the original data in
-    /// recovery tables without replaying it over the editor's changes.
+    /// Without a Drive fence, even successful confirmations cannot authorize
+    /// discarding the original data in the recovery tables.
     pub fn use_remote_files(&self, remote: Arc<dyn RemoteFiles>) -> Result<usize> {
         let _admission = self
             .inner
@@ -144,20 +189,14 @@ impl Zappers {
         for snapshot in &verified {
             snapshot.cache_folders(&tx)?;
         }
-        let tables = [
-            "zapper_files",
-            "zapper_file_deletions",
-            "zapper_folders",
-            "zapper_file_migration_journal",
-        ];
-        for table in tables {
+        for table in CUTOVER_TABLES {
             if !verified.is_empty() {
                 tx.execute_batch(&format!(
                     "CREATE TABLE IF NOT EXISTS {table}_cutover_recovery AS
                      SELECT '' AS generation, * FROM {table} WHERE 0;"
                 ))?;
                 tx.execute(
-                    &format!("INSERT INTO {table}_cutover_recovery SELECT ?1, * FROM {table}"),
+                    &format!("INSERT INTO {table}_cutover_recovery SELECT ?1, * FROM {table} WHERE zapper IN (SELECT id FROM zappers)"),
                     [&generation],
                 )?;
             }
@@ -167,28 +206,9 @@ impl Zappers {
         let _ = self.inner.remote_files.set(remote.clone());
         drop(db);
         self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
-        if !verified.is_empty() {
-            let cleanup = (|| -> Result<()> {
-                for snapshot in verified {
-                    snapshot.confirm(remote.as_ref())?;
-                }
-                let mut db = self
-                    .inner
-                    .db
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
-                let tx = db.transaction()?;
-                for table in tables {
-                    tx.execute(
-                        &format!("DELETE FROM {table}_cutover_recovery WHERE generation=?1"),
-                        [&generation],
-                    )?;
-                }
-                tx.commit()?;
-                Ok(())
-            })();
-            if let Err(error) = cleanup {
-                tracing::warn!(%error, %generation, "Drive active; retaining Zapper cutover recovery rows");
+        for snapshot in verified {
+            if let Err(error) = snapshot.confirm(remote.as_ref()) {
+                tracing::warn!(%error, %generation, "Drive changed or unavailable at cutover; Zapper recovery rows retained");
             }
         }
         Ok(moved)
@@ -327,10 +347,12 @@ impl Zappers {
         history: bool,
     ) -> Result<Vec<ZapperFile>> {
         let id = &zapper.id;
-        let listing = remote.list(id)?;
-        if zapper.folders != listing.folders
-            || zapper.folder_ids.as_ref() != Some(&listing.folder_ids)
-        {
+        let listing = {
+            let gate = self.listing_gate(id);
+            let _listing = gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let listing = remote.list(id)?;
             let db = self
                 .inner
                 .db
@@ -339,7 +361,8 @@ impl Zappers {
             if listing.cache_folders(&db, id, zapper.revision)? {
                 self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
             }
-        }
+            listing
+        };
         let mut out = vec![];
         for file in listing.files {
             if history {

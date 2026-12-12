@@ -48,6 +48,7 @@ struct Inner {
     token: String,
     grants: Mutex<std::collections::HashMap<String, String>>,
     admission: Mutex<()>,
+    listing_gates: Mutex<std::collections::HashMap<String, std::sync::Weak<Mutex<()>>>>,
     /// Weak leases exist only for admitted runs/steers; dead leases are swept on pruning.
     turn_leases: Mutex<Vec<std::sync::Weak<str>>>,
     peers: Mutex<Option<Arc<zuse_rpc::LinkCache>>>,
@@ -379,6 +380,7 @@ impl Zappers {
                 token,
                 grants: Mutex::new(Default::default()),
                 admission: Mutex::new(()),
+                listing_gates: Mutex::new(Default::default()),
                 turn_leases: Mutex::new(Vec::new()),
                 peers: Mutex::new(None),
                 hosted_thread: std::sync::OnceLock::new(),
@@ -739,16 +741,19 @@ impl Zappers {
         coordinator: bool,
     ) -> Result<Option<Zapper>> {
         let input = serde_json::to_string(&command)?;
-        self.command_received(&input, command, actor, coordinator, None)
+        self.command_received(&input, command, actor, coordinator, |_, _| Ok(None))
     }
 
     pub(crate) fn command_received(
         &self,
         input: &str,
-        command: ZapperCommand,
+        mut command: ZapperCommand,
         actor: Option<&str>,
         coordinator: bool,
-        chat_config: Option<&zuse_protocol::ChatConfig>,
+        prepare_configure: impl FnOnce(
+            &Zapper,
+            &mut ZapperModel,
+        ) -> Result<Option<zuse_protocol::ChatConfig>>,
     ) -> Result<Option<Zapper>> {
         let _admission = self
             .inner
@@ -820,6 +825,12 @@ impl Zappers {
             );
         }
         check_revision(&tx, &zapper, &command)?;
+        let chat_config = match &mut command.action {
+            ZapperAction::Configure { config } => {
+                prepare_configure(&zapper, &mut config.coordinator_model)?
+            }
+            _ => None,
+        };
         issues::apply(&mut zapper, &command, &tx, actor, coordinator)?;
         match &command.action {
             ZapperAction::CreateIssue { .. }
@@ -1170,6 +1181,7 @@ impl Zappers {
                     "DELETE FROM zapper_coordinator_turns WHERE zapper=?1",
                     [&zapper.id],
                 )?;
+                Self::forget_cutover_recovery(&tx, &zapper.id)?;
                 tx.execute("DELETE FROM zappers WHERE id=?1", [&zapper.id])?;
             }
         }
@@ -1219,7 +1231,7 @@ impl Zappers {
         ) {
             tx.execute(
                 "INSERT INTO zapper_pending_repairs(id,zapper,apply_model,expected_config) VALUES(?1,?2,?3,?4)",
-                params![command.command_id, zapper.id, apply_model, chat_config.filter(|_| apply_model).map(serde_json::to_string).transpose()?],
+                params![command.command_id, zapper.id, apply_model, chat_config.as_ref().filter(|_| apply_model).map(serde_json::to_string).transpose()?],
             )?;
         }
         let result = if matches!(command.action, ZapperAction::Delete) {
@@ -2146,6 +2158,52 @@ pub(crate) mod tests {
             followups: 0,
             queue_position: None,
         }
+    }
+
+    #[test]
+    fn configure_captures_its_repair_baseline_under_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let mut updated = config();
+        updated.coordinator_model.model = Some("next".into());
+        let configure = command(
+            "release",
+            "configure",
+            ZapperAction::Configure { config: updated },
+        );
+        let baseline = zuse_protocol::ChatConfig {
+            harness: zuse_protocol::HarnessId::Mock,
+            model: Some("last-repair".into()),
+            reasoning: None,
+            model_options: Default::default(),
+            sandbox: zuse_protocol::SandboxLevel::Auto,
+            plan: false,
+        };
+        store
+            .command_received(
+                &serde_json::to_string(&configure).unwrap(),
+                configure,
+                None,
+                false,
+                |_, _| {
+                    assert!(matches!(
+                        store.inner.admission.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    Ok(Some(baseline.clone()))
+                },
+            )
+            .unwrap();
+        let mut repaired = false;
+        store
+            .repair_receipt("configure", |_, apply, expected| {
+                assert_eq!(expected.as_ref(), Some(&baseline));
+                repaired = apply;
+                Ok(())
+            })
+            .unwrap();
+        assert!(repaired);
     }
 
     #[test]

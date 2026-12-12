@@ -1022,6 +1022,31 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
         let result = call("atomic", request()).await.unwrap();
         assert_eq!(call("atomic", request()).await.unwrap(), result);
     }
+    sqlx::raw_sql("CREATE TRIGGER reject_drive_receipt BEFORE INSERT ON zuse_rust_zapper_drive_writes FOR EACH ROW EXECUTE FUNCTION reject_drive_receipt()")
+        .execute(&f.control.pool).await.unwrap();
+    let attempt = |id| write(id, "staging.md", "preserved", 0);
+    assert!(call("atomic", attempt("expired")).await.is_err());
+    sqlx::raw_sql("DROP TRIGGER reject_drive_receipt ON zuse_rust_zapper_drive_writes")
+        .execute(&f.control.pool)
+        .await
+        .unwrap();
+    let abandoned: String = sqlx::query_scalar("UPDATE zuse_drive_uploads SET expires_at=1 WHERE name='staging.md' AND committed_version IS NULL RETURNING object_id")
+        .fetch_one(&f.control.pool).await.unwrap();
+    assert_eq!(
+        call("atomic", attempt("expired")).await.unwrap_err().code,
+        "drive_upload_expired"
+    );
+    let retry = call("atomic", attempt("fresh")).await.unwrap();
+    assert_eq!(call("atomic", attempt("fresh")).await.unwrap(), retry);
+    let committed: String = sqlx::query_scalar(
+        "SELECT object_id FROM zuse_drive_uploads WHERE name='staging.md' AND committed_version=1",
+    )
+    .fetch_one(&f.control.pool)
+    .await
+    .unwrap();
+    assert_ne!(committed, abandoned);
+    assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM zuse_drive_uploads WHERE object_id=$1 AND committed_version IS NULL)")
+        .bind(abandoned).fetch_one(&f.control.pool).await.unwrap());
     // IDs accepted by the engine must also fit the remote folder mapping.
     let longest = "z".repeat(160);
     f.control
@@ -1150,6 +1175,22 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     let listed = call("release", Request::List).await.unwrap();
     assert_eq!(listed["files"], json!([]));
     assert_eq!(listed["folders"], json!(["reports"]));
+    assert_eq!(
+        call(
+            "release",
+            Request::Move {
+                expected_item_id: None,
+                command_id: "missing-move".into(),
+                path: "absent".into(),
+                to: "absent/child".into(),
+                expected_version: None,
+            }
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "zapper_file_not_found"
+    );
     // Each Zapper has its own folder; paths can't climb out of it.
     assert_eq!(
         call("other", Request::List).await.unwrap()["files"],

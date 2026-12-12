@@ -34,12 +34,19 @@ $triggers$;
 -- reading its row. Delete those rows under their row locks before recording
 -- the final link/late-PUT deadline. The account prefix remains the cleanup key.
 ALTER TABLE IF EXISTS zuse_rust_account_deletions ADD COLUMN IF NOT EXISTS drive_cleanup_after bigint;
+CREATE OR REPLACE FUNCTION zuse_personal_drive_deadline(account text) RETURNS bigint
+LANGUAGE plpgsql AS $function$
+BEGIN
+ PERFORM pg_advisory_xact_lock(hashtextextended(account,65001));
+ DELETE FROM zuse_drive_uploads WHERE owner_id=account AND committed_version IS NULL;
+ RETURN (EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint + 720000;
+END
+$function$;
+
 CREATE OR REPLACE FUNCTION zuse_revoke_personal_drive_uploads() RETURNS trigger
 LANGUAGE plpgsql AS $function$
 BEGIN
- PERFORM pg_advisory_xact_lock(hashtextextended(NEW.account_id,65001));
- DELETE FROM zuse_drive_uploads WHERE owner_id=NEW.account_id AND committed_version IS NULL;
- NEW.drive_cleanup_after := (EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint + 720000;
+ NEW.drive_cleanup_after := zuse_personal_drive_deadline(NEW.account_id);
  RETURN NEW;
 END
 $function$;
@@ -55,7 +62,6 @@ END
 $function$;
 
 DO $revocation$
-DECLARE account text;
 BEGIN
  IF to_regclass('zuse_rust_account_deletions') IS NULL THEN RETURN; END IF;
  DROP TRIGGER IF EXISTS zuse_require_personal_drive_cleanup ON zuse_rust_account_deletions;
@@ -64,10 +70,5 @@ BEGIN
  DROP TRIGGER IF EXISTS zuse_revoke_personal_drive_uploads ON zuse_rust_account_deletions;
  CREATE TRIGGER zuse_revoke_personal_drive_uploads BEFORE INSERT ON zuse_rust_account_deletions
   FOR EACH ROW EXECUTE FUNCTION zuse_revoke_personal_drive_uploads();
- FOR account IN SELECT account_id FROM zuse_rust_account_deletions WHERE completed_at IS NULL AND drive_cleanup_after IS NULL LOOP
-  PERFORM pg_advisory_xact_lock(hashtextextended(account,65001));
-  DELETE FROM zuse_drive_uploads WHERE owner_id=account AND committed_version IS NULL;
-  UPDATE zuse_rust_account_deletions SET drive_cleanup_after=(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint+720000 WHERE account_id=account;
- END LOOP;
 END
 $revocation$;

@@ -19,6 +19,16 @@ impl RuntimeControl {
             .bind(account)
             .execute(&mut *tx)
             .await?;
+        let backfill = sqlx::query(
+            "UPDATE zuse_rust_account_deletions SET drive_cleanup_after=zuse_personal_drive_deadline(account_id) WHERE account_id=$1 AND completed_at IS NULL AND drive_cleanup_after IS NULL",
+        )
+        .bind(account)
+        .execute(&mut *tx)
+        .await?;
+        if backfill.rows_affected() != 0 {
+            tx.commit().await?;
+            return Ok(false);
+        }
         let due: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM zuse_rust_account_deletions WHERE account_id=$1 AND drive_cleanup_after <= EXTRACT(EPOCH FROM clock_timestamp()) * 1000)",
         )

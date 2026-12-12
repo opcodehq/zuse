@@ -38,10 +38,9 @@ impl EngineRpc {
             return RpcReply::value(&result);
         }
         let input = serde_json::to_string(&command).map_err(|e| failed(e.into()))?;
-        let coordinator = zappers
-            .get(&command.zapper_id)
-            .ok()
-            .and_then(|zapper| self.workspace.chat_config(&zapper.coordinator_chat_id));
+        if let ZapperAction::Create { config } = &mut command.action {
+            claude_model(&mut config.coordinator_model, None)?;
+        }
         match &mut command.action {
             ZapperAction::Create { config } | ZapperAction::Configure { config } => {
                 for repository in &mut config.repositories {
@@ -49,7 +48,6 @@ impl EngineRpc {
                         repository.device_id = self.doc_host.device_id().to_owned();
                     }
                 }
-                claude_model(&mut config.coordinator_model, coordinator.as_ref())?
             }
             ZapperAction::Delegate { model, .. } => claude_model(model, None)?,
             _ => {}
@@ -133,7 +131,17 @@ impl EngineRpc {
                 command.clone(),
                 actor.as_deref(),
                 from_coordinator,
-                coordinator.as_ref(),
+                |zapper, model| {
+                    let chat = self.workspace.chat(&zapper.coordinator_chat_id)?;
+                    anyhow::ensure!(
+                        chat.as_ref()
+                            .is_none_or(|chat| chat.device_id == zapper.config.home_device_id),
+                        "Move the coordinator chat back to its Zapper home before configuring it"
+                    );
+                    let baseline = chat.and_then(|chat| chat.config);
+                    claude_model(model, baseline.as_ref())?;
+                    Ok(baseline)
+                },
             )
             .map_err(failed)?;
         match (&command.action, &old) {
@@ -240,6 +248,64 @@ mod tests {
     use super::*;
     use crate::{EngineCore, EngineProfile};
     use zuse_protocol::zappers::*;
+
+    #[tokio::test]
+    async fn configure_rejects_a_moved_coordinator_before_committing() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = EngineCore::assemble_with_profile(
+            EngineProfile::local(dir.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let service = core.rpc_service();
+        let mut config = crate::zappers::tests::config();
+        config.home_device_id = core.device_id.clone();
+        config.worker_device_id = core.device_id.clone();
+        config.repositories.clear();
+        let create =
+            crate::zappers::tests::command("release", "create", ZapperAction::Create { config });
+        value(
+            &service,
+            "ZapperCommand",
+            serde_json::to_value(create).unwrap(),
+        )
+        .await;
+        let before = core.zappers.get("release").unwrap();
+        let chat = &before.coordinator_chat_id;
+        let mut updated = before.config.clone();
+        updated.coordinator_model.model = Some("new-model".into());
+        let configure = crate::zappers::tests::command(
+            "release",
+            "configure",
+            ZapperAction::Configure { config: updated },
+        );
+        assert!(core.workspace.set_chat_host(chat, "other").unwrap());
+        assert!(
+            service
+                .handle("ZapperCommand", serde_json::to_value(&configure).unwrap())
+                .await
+                .is_err()
+        );
+        assert!(core.zappers.receipt(&configure).unwrap().is_none());
+        assert_eq!(
+            core.zappers.get("release").unwrap().revision,
+            before.revision
+        );
+        assert!(core.workspace.set_chat_host(chat, &core.device_id).unwrap());
+        value(
+            &service,
+            "ZapperCommand",
+            serde_json::to_value(configure).unwrap(),
+        )
+        .await;
+        assert_eq!(
+            core.workspace.chat_config(chat).unwrap().model.as_deref(),
+            Some("new-model")
+        );
+        core.shutdown().await;
+    }
 
     #[tokio::test]
     async fn worker_issue_commands_are_limited_to_linked_issues() {
