@@ -80,10 +80,41 @@ impl Saved {
     }
 }
 
-struct Submission {
+pub struct Submission {
+    request: uuid::Uuid,
     reusing: bool,
     values: Vec<Secret>,
     save: Option<Secret>,
+}
+
+fn valid_passphrase(value: &str) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    (12..=1024).contains(&value.graphemes(true).take(1025).count())
+}
+
+fn card_digits(fields: &[Field], values: &[Secret]) -> bool {
+    let mut digits = 0;
+    let mut previous = None;
+    for (field, value) in fields.iter().zip(values) {
+        if value.is_empty() {
+            continue;
+        }
+        if field.reusable != previous {
+            digits = 0;
+        }
+        previous = field.reusable;
+        for ch in value.chars() {
+            if ch.is_numeric() {
+                digits += 1;
+                if digits >= 12 {
+                    return true;
+                }
+            } else if ch.is_alphabetic() {
+                digits = 0;
+            }
+        }
+    }
+    false
 }
 
 static PENDING: LazyLock<watch::Sender<Vec<Arc<Request>>>> =
@@ -158,23 +189,22 @@ impl Request {
                 .is_some_and(|item| self.vault.forget(item))
     }
 
-    pub fn submit(
+    pub fn prepare(
         &self,
         mut values: Vec<Secret>,
-        saved: Option<Saved>,
+        saved: Option<&Saved>,
         save: Option<Secret>,
-    ) -> bool {
+    ) -> Result<Submission, &'static str> {
         if !self.live() || values.len() != self.fields().len() {
-            return false;
+            return Err("This request has ended.");
         }
-        let reusing = saved.is_some();
         if let Some(saved) = saved {
             if saved.request != self.id || save.is_some() || !self.has_saved() {
-                return false;
+                return Err("This saved item is no longer available.");
             }
-            for (slot, stored) in values.iter_mut().zip(saved.values) {
+            for (slot, stored) in values.iter_mut().zip(&saved.values) {
                 if let Some(value) = stored {
-                    *slot = value;
+                    *slot = value.clone();
                 }
             }
         }
@@ -183,9 +213,38 @@ impl Request {
             .zip(self.fields())
             .any(|(value, field)| (field.required && value.is_empty()) || value.len() > 4096)
             || values.iter().all(|v| v.is_empty())
-            || save
-                .as_ref()
-                .is_some_and(|p| !(12..=1024).contains(&p.len()))
+        {
+            return Err("Fill the required fields before continuing.");
+        }
+        if self.order().is_none() && card_digits(self.fields(), &values) {
+            return Err("This looks like a card number. Card details need a verified checkout.");
+        }
+        if let Some(passphrase) = &save {
+            if !self
+                .fields()
+                .iter()
+                .zip(&values)
+                .any(|(field, value)| field.reusable.is_some() && !value.is_empty())
+            {
+                return Err("Fill a reusable field or choose Use once instead.");
+            }
+            if !valid_passphrase(passphrase) {
+                return Err("Choose a local passphrase of 12 to 1,024 characters.");
+            }
+        }
+        Ok(Submission {
+            request: self.id,
+            reusing: saved.is_some(),
+            values,
+            save,
+        })
+    }
+
+    pub fn submit(&self, entry: Submission, confirmed: bool) -> bool {
+        if !self.live()
+            || entry.request != self.id
+            || confirmed != self.order().is_some()
+            || (entry.reusing && !self.has_saved())
         {
             return false;
         }
@@ -193,14 +252,7 @@ impl Request {
             .lock()
             .ok()
             .and_then(|mut answer| answer.take())
-            .is_some_and(|tx| {
-                tx.send(Submission {
-                    reusing,
-                    values,
-                    save,
-                })
-                .is_ok()
-            })
+            .is_some_and(|tx| tx.send(entry).is_ok())
     }
 }
 
@@ -325,7 +377,8 @@ impl Request {
         else {
             return "unavailable";
         };
-        if fresh.action != self.form.action
+        if fresh.fields != self.form.fields
+            || fresh.action != self.form.action
             || fresh.etag != self.form.etag
             || fresh.digest != self.form.digest
         {

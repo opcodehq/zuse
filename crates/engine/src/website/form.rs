@@ -13,7 +13,10 @@ pub(crate) struct Requested {
     label: String,
 }
 
+#[derive(PartialEq, Eq)]
 pub struct Field {
+    autocomplete: String,
+    card_number: bool,
     pub name: String,
     pub label: String,
     pub reusable: Option<&'static str>,
@@ -99,8 +102,152 @@ impl Order {
     }
 }
 
+fn words(text: &str) -> String {
+    let mut words = String::new();
+    let mut lower = false;
+    for ch in text.chars() {
+        if !ch.is_alphanumeric() || (lower && ch.is_uppercase()) {
+            words.push(' ');
+        }
+        if ch.is_alphanumeric() {
+            words.push(ch.to_ascii_lowercase());
+        }
+        lower = ch.is_lowercase();
+    }
+    words
+}
+
+fn one_use(text: &str) -> bool {
+    let words = words(text);
+    let joined = words.split_whitespace().collect::<String>();
+    words.split_whitespace().any(|word| {
+        matches!(
+            word,
+            "pin"
+                | "otp"
+                | "csc"
+                | "cvv"
+                | "cvv2"
+                | "cvc"
+                | "cvc2"
+                | "verification"
+                | "passcode"
+                | "totp"
+                | "2fa"
+                | "mfa"
+        )
+    }) || joined.ends_with("pin")
+        || joined.ends_with("otp")
+        || [
+            "onetime",
+            "oneuse",
+            "singleuse",
+            "temporarypassword",
+            "securitycode",
+            "verificationcode",
+            "authcode",
+            "accesscode",
+            "passcode",
+            "pincode",
+            "pinentry",
+            "otpcode",
+            "twofactor",
+            "secondfactor",
+        ]
+        .iter()
+        .any(|part| joined.contains(*part))
+}
+
+fn payment(text: &str) -> bool {
+    let words = words(text);
+    words.split_whitespace().any(|word| {
+        matches!(
+            word,
+            "card"
+                | "cc"
+                | "pan"
+                | "cvv"
+                | "cvc"
+                | "csc"
+                | "pay"
+                | "payment"
+                | "checkout"
+                | "charge"
+                | "purchase"
+                | "buy"
+                | "order"
+                | "amount"
+                | "total"
+                | "price"
+                | "invoice"
+                | "currency"
+        )
+    }) || [
+        "cardnumber",
+        "cardcode",
+        "creditcard",
+        "debitcard",
+        "cardholder",
+        "ccnum",
+        "orderid",
+        "ordernumber",
+        "payment",
+        "checkout",
+        "placeorder",
+        "paynow",
+    ]
+    .iter()
+    .any(|part| words.contains(*part))
+}
+
+fn labels(doc: &Document, form: &Selection<'_>, input: &Selection<'_>, name: &str) -> Vec<String> {
+    let mut labels = Vec::new();
+    if let Some(label) = attr(input, "aria-label") {
+        labels.push(label);
+    }
+    if let Some(ids) = input.attr("aria-labelledby") {
+        for node in doc.select("[id]").iter() {
+            if node
+                .attr("id")
+                .is_some_and(|id| ids.split_whitespace().any(|part| part == &*id))
+            {
+                labels.push(node.text().to_string());
+            }
+        }
+    }
+    if let Some(id) = input.attr("id") {
+        for label in doc.select("label[for]").iter() {
+            if label.attr("for").as_ref() == Some(&id) {
+                labels.push(label.text().to_string());
+            }
+        }
+    }
+    for label in form.select("label:not([for])").iter() {
+        if label
+            .select("input, textarea")
+            .iter()
+            .any(|control| control.attr("name").as_deref() == Some(name))
+        {
+            labels.push(label.text().to_string());
+        }
+    }
+    labels.extend(attr(input, "placeholder"));
+    labels.extend(attr(input, "title"));
+    labels
+        .into_iter()
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 impl Field {
+    pub(super) fn storage_key(&self) -> Option<String> {
+        self.reusable
+            .map(|_| format!("{}/{}", self.autocomplete, self.name))
+    }
+
     fn parse(
+        doc: &Document,
         input: &Selection<'_>,
         form: &Selection<'_>,
         kind: &str,
@@ -108,27 +255,50 @@ impl Field {
         ty: &str,
         asked: Option<&Requested>,
     ) -> Option<Self> {
-        let autocomplete = input.attr_or("autocomplete", "").to_ascii_lowercase();
+        let autocomplete = input
+            .attr_or("autocomplete", "")
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_lowercase();
         let role = autocomplete
             .split_ascii_whitespace()
-            .last()
+            .next_back()
             .unwrap_or_default();
-        let key = name.to_ascii_lowercase();
-        let card = role.starts_with("cc-")
-            || key.starts_with("cc-")
-            || matches!(
-                key.as_str(),
-                "card_number"
-                    | "cardnumber"
-                    | "card[number]"
-                    | "ccnum"
-                    | "cvv"
-                    | "cvc"
-                    | "security_code"
-            );
-        if card && kind != "checkout" || asked.is_some_and(|f| f.kind != ty && f.kind != role) {
+        if asked.is_some_and(|f| f.kind != ty && f.kind != role) {
             return None;
         }
+        let labels = labels(doc, form, input, &name);
+        let id = attr(input, "id").unwrap_or_default();
+        let descriptors = [&name, &id].into_iter().chain(labels.iter());
+        let card_number = role == "cc-number"
+            || descriptors.clone().any(|s| {
+                let key = words(s).split_whitespace().collect::<String>();
+                key.contains("cardnumber") || matches!(key.as_str(), "ccnum" | "ccnumber" | "pan")
+            });
+        let card =
+            card_number || role.starts_with("cc-") || descriptors.clone().any(|s| payment(s));
+        if kind != "checkout" && (card || asked.is_some_and(|f| payment(&f.label))) {
+            return None;
+        }
+        let payment_credential = card_number
+            || descriptors.clone().any(|s| {
+                let key = words(s).split_whitespace().collect::<String>();
+                matches!(
+                    key.as_str(),
+                    "cvv"
+                        | "cvc"
+                        | "csc"
+                        | "securitycode"
+                        | "cardcode"
+                        | "expirationdate"
+                        | "expiry"
+                )
+            });
+        let transient = one_use(&autocomplete)
+            || descriptors
+                .chain(asked.map(|f| &f.label))
+                .any(|text| one_use(text));
         let reusable = match (kind, role, ty) {
             ("login", "username", "text" | "email" | "tel") => Some("username"),
             ("login", "current-password", "password") => Some("current-password"),
@@ -142,60 +312,11 @@ impl Field {
             ("checkout" | "fields", "postal-code", "text") => Some("postal-code"),
             _ => None,
         };
-        let id = input.attr("id");
-        let label = attr(input, "aria-label")
-            .or_else(|| {
-                form.select("label[for]")
-                    .iter()
-                    .find(|label| id.is_some() && label.attr("for") == id)
-                    .map(|label| {
-                        label
-                            .text()
-                            .split_whitespace()
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    })
-            })
-            .or_else(|| attr(input, "placeholder"))
-            .unwrap_or_else(|| name.clone());
+        let label = labels.into_iter().next().unwrap_or_else(|| name.clone());
         if !display(&label, 96) {
             return None;
         }
-        let transient = [&name, &label]
-            .into_iter()
-            .chain(asked.map(|field| &field.label))
-            .any(|text| {
-                let text = text.to_ascii_lowercase();
-                text.split(|c: char| !c.is_ascii_alphanumeric())
-                    .any(|word| {
-                        matches!(
-                            word,
-                            "pin"
-                                | "otp"
-                                | "csc"
-                                | "cvv"
-                                | "cvv2"
-                                | "cvc"
-                                | "cvc2"
-                                | "verification"
-                                | "passcode"
-                                | "totp"
-                                | "2fa"
-                                | "mfa"
-                        )
-                    })
-                    || [
-                        "securitycode",
-                        "onetime",
-                        "verificationcode",
-                        "cardpin",
-                        "pincode",
-                        "securitypin",
-                    ]
-                    .iter()
-                    .any(|part| text.contains(*part))
-            });
-        let reusable = reusable.filter(|_| !transient);
+        let reusable = reusable.filter(|_| !transient && (!card || role.starts_with("cc-")));
         let mut label = if label == name {
             label
         } else {
@@ -208,10 +329,13 @@ impl Field {
         }
         let required = input.has_attr("required")
             || asked.is_some()
-            || card
+            || payment_credential
+            || matches!(role, "cc-csc" | "cc-exp" | "cc-exp-month" | "cc-exp-year")
             || ty == "password"
             || matches!(role, "username" | "one-time-code");
         Some(Self {
+            autocomplete,
+            card_number,
             name,
             label,
             reusable,
@@ -292,12 +416,13 @@ impl Form {
         let forms = doc.select("form");
         let mut matches = forms
             .iter()
-            .filter_map(|form| Self::candidate(form, url, kind, requested, etag.as_deref()));
+            .filter_map(|form| Self::candidate(&doc, form, url, kind, requested, etag.as_deref()));
         let form = matches.next()?;
         matches.next().is_none().then_some(form)
     }
 
     fn candidate(
+        doc: &Document,
         form: Selection<'_>,
         url: &Url,
         kind: &str,
@@ -318,12 +443,13 @@ impl Form {
         if action.origin() != url.origin() || super::Site::parse_url(action.as_str()).is_none() {
             return None;
         }
+        if kind != "checkout" && (payment(action.path()) || payment(&form.text())) {
+            return None;
+        }
         let mut fields = Vec::new();
         let mut state = Vec::new();
         let mut names = HashSet::new();
-        let mut roles = HashSet::new();
         let mut password = false;
-        let mut card = false;
         let mut submits = 0;
         for input in form.select("input, button, textarea").iter() {
             if input.has_attr("disabled") {
@@ -336,6 +462,11 @@ impl Form {
                 continue;
             }
             if ty == "submit" {
+                if kind != "checkout"
+                    && (payment(&input.text()) || input.attr("value").is_some_and(|v| payment(&v)))
+                {
+                    return None;
+                }
                 submits += 1;
                 if submits > 1 {
                     return None;
@@ -345,6 +476,9 @@ impl Form {
                 continue;
             };
             if !identifier(&name) || !names.insert(name.to_ascii_lowercase()) {
+                return None;
+            }
+            if kind != "checkout" && payment(&name) {
                 return None;
             }
             if matches!(ty.as_str(), "hidden" | "submit") {
@@ -386,30 +520,16 @@ impl Form {
                 return None;
             }
             let request = requested.iter().find(|r| r.name == name);
-            let field = Field::parse(&input, &form, kind, name, &ty, request)?;
-            if let Some(role) = field.reusable
-                && !roles.insert(role)
-            {
-                return None;
-            }
+            let field = Field::parse(doc, &input, &form, kind, name, &ty, request)?;
             password |= ty == "password";
-            card |= field.reusable == Some("cc-number")
-                || matches!(
-                    field.name.as_str(),
-                    "cc-number" | "card_number" | "cardnumber" | "card[number]" | "ccnum"
-                );
             fields.push(field);
         }
         if fields.is_empty()
             || (kind == "login" && !password)
-            || (kind == "checkout" && !card)
+            || (kind == "checkout" && !fields.iter().any(|field| field.card_number))
             || requested
                 .iter()
                 .any(|r| !fields.iter().any(|f| f.name == r.name))
-            || (kind != "checkout"
-                && state
-                    .iter()
-                    .any(|(name, _)| matches!(name.as_str(), "amount" | "total" | "currency_code")))
         {
             return None;
         }

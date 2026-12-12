@@ -85,6 +85,20 @@ impl Merchant {
                             let extra = if reopen { r#"<input name="nickname" placeholder="Nickname">"# } else { "" };
                             format!(r#"<form method="POST" action="session"><input type=hidden name=csrf value="signed&amp;state">{login}<input name=otp autocomplete=one-time-code aria-label="Verification code" required>{extra}<button>Sign in</button></form>"#)
                         }
+                        "/verify" => r#"<label for=challenge>One-time password</label>
+                            <form method=post action="/session">
+                            <input name=account autocomplete=username required>
+                            <input id=challenge type=password name=password autocomplete=current-password>
+                            <label>PIN <input name=loginPin type=password autocomplete=current-password></label>
+                            <button>Sign in</button></form>"#.into(),
+                        "/register" => r#"<form method=post action="/submit">
+                            <span>24.95 USD</span><input type=hidden name=order_id value=order99>
+                            <label>Card number <input name=creditCardNumber></label>
+                            <label>Expiration date <input name=expirationDate></label>
+                            <label>Security code <input type=password name=cardCode></label>
+                            <button>Pay</button></form>"#.into(),
+                        "/details" => r#"<label for=x>Credit card number</label><form method=post action="/submit">
+                            <input id=x name=account><input type=password name=pass><button>Continue</button></form>"#.into(),
                         "/checkout" | "/unclear" => {
                             let action = if target == "/checkout" { "/pay" } else { "/lost" };
                             format!(r#"<form method=post action="{action}">
@@ -96,10 +110,18 @@ impl Merchant {
                               <label for=pan>Card number</label>
                               <input id=pan name=card_number autocomplete=cc-number required>
                               <input name=cvv autocomplete=cc-csc aria-label="Security code" required>
+                              <input name=middle autocomplete=cc-additional-name aria-label="Middle name">
                               <button>Pay</button></form>"#)
                         }
                         "/fields" => r#"<form method=post action="/membership"><input name=member aria-label="Member number" required><button>Continue</button></form>"#.into(),
-                        "/contact" => r#"<form method=post action="/contact"><input type=tel name=phone autocomplete=tel required><button>Save</button></form>"#.into(),
+                        "/contact" => {
+                            let shipping = r#"<input name=ship_zip autocomplete="shipping postal-code" required>"#;
+                            let phone = r#"<input type=tel name=phone autocomplete=tel required>"#;
+                            let fields = if reopen {
+                                format!(r#"<input name=bill_zip autocomplete="billing postal-code">{shipping}{phone}"#)
+                            } else { format!("{phone}{shipping}") };
+                            format!(r#"<form method=post action="/contact">{fields}<button>Save</button></form>"#)
+                        }
                         _ => r#"<form method=post><input name=card_number autocomplete=cc-number></form>"#.into(),
                     };
                     (

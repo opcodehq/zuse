@@ -3,7 +3,7 @@
 Open the requesting Zapper’s chat in the desktop app on its home device. Check the Zapper’s name, its reason for asking and the HTTPS address that will receive the form. A field shows the website’s name or label. If the Zapper suggested a different label, you’ll see that too.
 
 - Choose **Send once** to submit the masked fields without saving them. **Decline** closes the request. Leaving the chat cancels a pending review. Requests expire after ten minutes.
-- To save an item, choose **Remember reusable fields…**, check which fields are marked to save, and enter a passphrase of at least 12 characters. Choose **Save and send**. Saving happens when you send, so the item can remain even if the website rejects the form.
+- To save an item, choose **Remember reusable fields…**, check which fields are marked to save, and enter a passphrase of 12 to 1,024 characters. Choose **Save and send**. Saving happens when you send, so the item can remain even if the website rejects the form.
 - For cards and purchases, use **Private checkout** only. Select **Review purchase** and check the website, merchant, order, currency and total. **CONFIRM** sends the payment details once and saves the marked fields if you chose to remember them. Enter won’t confirm a payment.
 
 The website receives what you send. Use a site you trust. The Zapper receives only an outcome. It can’t read your entries, see the website’s reply, use a login session or open your vault.
@@ -16,21 +16,23 @@ Choose **Saved items** above the composer in the Zapper’s chat to see logins, 
 
 There’s one item per category, HTTPS origin (including the port), Zapper, account, profile and device. Each item is encrypted with a key derived from its own passphrase. Zuse keeps no copy of the passphrase or key. If you lose the passphrase, you can still forget the item. The local database keeps the site and category visible so you can manage locked items. Saved items don’t sync. Use the desktop with its local embedded engine.
 
-On a later request, unlock the item to reuse matching fields. Zuse matches the site’s exact field name and autocomplete role, even when the site reorders inputs or adds optional fields. Check the marked fields before sending. You’ll need to enter any new required fields. Supported roles include username and current password, card number, name and expiration, and contact name, email, phone, street address and postal code. Custom fields, security codes, PINs and one-time codes are for one use.
+On a later request, unlock the item to reuse matching fields. Zuse matches the site’s exact field name, autocomplete role and section. If a site adds a billing postal code before your saved shipping postal code, the billing field stays blank. Check the marked fields before sending. You’ll need to enter any new required fields. Supported roles include username and current password, card number, name and expiration, and contact name, email, phone, street address and postal code. Custom fields, security codes, PINs and one-time passwords are for one use. Zuse checks names and associated labels again on each request. A password input relabeled as a verification code won’t receive your saved password.
 
 ## Supported sites
 
 Zuse reads ordinary HTML directly from a public HTTPS page. The Zapper supplies the URL, purpose and kind (`login`, `fields` or `checkout`). It can also request fields by their actual HTML name, input type or autocomplete role, and a short label. Each request must match a real input. Zuse shows the other inputs too. A login needs a password input.
 
+Zuse checks the site’s action, controls, labels, order fields and submit button for signs of payment. A login or ordinary form request can’t override a checkout. Zuse also blocks card-like numbers in ordinary forms before saving or sending them. This includes runs of 12 or more digits, even with spaces or punctuation, and common groups split across inputs. Some long phone numbers and numeric identifiers may also be blocked.
+
 The page must work without browser state. Zuse sends a URL-encoded POST to the same HTTPS origin, including the page’s hidden form fields. The action can be a different path. Zuse doesn’t run scripts, carry browser cookies, keep a signed-in session, follow redirects or open a payment frame. Sites that require these features, a challenge or a fresh token on each page load won’t work.
 
 - The page and action need canonical HTTPS URLs up to 200 characters long, with a public hostname and a simple path using letters, digits or `/-._~`. Credentials, queries and fragments are excluded.
 - The page must return HTTP 200 and up to 512 KiB of UTF-8 HTML with exactly one matching POST form. Use up to 12 named text, password, email, telephone, number, month, search, URL or textarea controls, up to 64 hidden or submit values and at most one submit button. Names must be unique. An unchecked optional checkbox is ignored. File inputs, selects, required or checked checkboxes, controls outside the form, a base URL and submit buttons that override the action are unsupported.
-- Zuse reads the form again before sending. A change to the form, action, hidden values or strong ETag stops the submission. When the form posts to its own address with a strong ETag, Zuse also sends `If-Match`.
+- Zuse reads the form again before sending. A change to the form, field labels, action, hidden values or strong ETag stops the submission. When the form posts to its own address with a strong ETag, Zuse also sends `If-Match`.
 
 ## Checkout example
 
-The merchant supplies the terms in the form. The Zapper can’t set the price. This example uses a separate payment path and standard HTML.
+The merchant supplies the terms in the form. The Zapper can’t set the price. A price printed on the page or an order ID alone is insufficient. Leave optional fields such as a cardholder’s middle name blank if they don’t apply. This example uses a separate payment path and standard HTML.
 
 ```html
 <form method="post" action="/pay">

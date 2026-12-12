@@ -84,6 +84,9 @@ pub fn local_vault(
 }
 
 fn key(passphrase: &str, salt: &[u8]) -> Option<aead::LessSafeKey> {
+    if !super::valid_passphrase(passphrase) {
+        return None;
+    }
     let mut bytes = Zeroizing::new([0u8; 32]);
     pbkdf2::derive(
         pbkdf2::PBKDF2_HMAC_SHA256,
@@ -196,12 +199,12 @@ impl Vault {
             .zip(values)
             .filter_map(|(field, value)| {
                 field
-                    .reusable
+                    .storage_key()
                     .filter(|_| !value.is_empty())
-                    .map(|role| (format!("{role}/{}", field.name), value.as_str()))
+                    .map(|key| (key, value.as_str()))
             })
             .collect();
-        if !(12..=1024).contains(&passphrase.len()) || reusable.is_empty() {
+        if reusable.is_empty() {
             return None;
         }
         let item = Item {
@@ -257,11 +260,7 @@ impl Vault {
             .collect();
         let found: Vec<_> = fields
             .iter()
-            .map(|field| {
-                field
-                    .reusable
-                    .and_then(|role| values.remove(&format!("{role}/{}", field.name)))
-            })
+            .map(|field| field.storage_key().and_then(|key| values.remove(&key)))
             .collect();
         (self.current() && found.iter().any(Option::is_some)).then_some(found)
     }

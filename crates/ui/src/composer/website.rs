@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::Arc;
-use zuse_engine::website::{Item, Request, Saved, Secret, Vault, local_vault, watch_requests};
+use zuse_engine::website::{
+    Item, Request, Saved, Secret, Submission, Vault, local_vault, watch_requests,
+};
 use zuse_viewport::input::TextInput;
 
 #[cfg(feature = "appshots-fixture")]
@@ -48,7 +50,7 @@ pub(super) struct Panel {
     available: bool,
     remember: bool,
     unlocking: bool,
-    review: bool,
+    review: Option<Submission>,
     submitted: bool,
     error: Option<&'static str>,
     focus: FocusHandle,
@@ -305,7 +307,7 @@ impl Panel {
             available,
             remember: false,
             unlocking: false,
-            review: false,
+            review: None,
             submitted: false,
             error: None,
             focus: cx.focus_handle(),
@@ -348,53 +350,42 @@ impl Panel {
     ) {
         if event.is_keyboard()
             || event.click_count() != 1
-            || self.review != review
+            || self.review.is_some() != review
             || self.unlocking
             || self.submitted
             || !visible(self.state.read(cx), &self.request)
         {
             return;
         }
-        let values: Vec<_> = self
-            .inputs
-            .iter()
-            .map(|input| Secret::new(input.read(cx).value(cx)))
-            .collect();
-        let save = self
-            .remember
-            .then(|| Secret::new(self.password.read(cx).value(cx)));
         self.error = None;
-        if self
-            .request
-            .fields()
-            .iter()
-            .zip(&values)
-            .enumerate()
-            .any(|(index, (field, value))| {
-                !self.saved.as_ref().is_some_and(|saved| saved.fills(index))
-                    && ((field.required && value.is_empty()) || value.len() > 4096)
-            })
-            || (self.saved.is_none() && values.iter().all(|v| v.is_empty()))
-        {
-            self.error = Some("Fill the required fields before continuing.");
-        } else if self.remember
-            && !self
-                .request
-                .fields()
+        let entry = if let Some(entry) = self.review.take() {
+            entry
+        } else {
+            let values = self
+                .inputs
                 .iter()
-                .zip(&values)
-                .any(|(field, value)| field.reusable.is_some() && !value.is_empty())
-        {
-            self.error = Some("Fill a reusable field or choose Use once instead.");
-        } else if save
-            .as_ref()
-            .is_some_and(|p| !(12..=1024).contains(&p.len()))
-        {
-            self.error = Some("Choose a local passphrase of at least 12 characters.");
-        } else if self.request.order().is_some() && !review {
-            self.review = true;
-            window.focus(&self.focus, cx);
-        } else if self.request.submit(values, self.saved.take(), save) {
+                .map(|input| Secret::new(input.read(cx).value(cx)))
+                .collect();
+            let save = self
+                .remember
+                .then(|| Secret::new(self.password.read(cx).value(cx)));
+            match self.request.prepare(values, self.saved.as_ref(), save) {
+                Err(message) => {
+                    self.error = Some(message);
+                    cx.notify();
+                    return;
+                }
+                Ok(entry) if self.request.order().is_some() => {
+                    self.review = Some(entry);
+                    window.focus(&self.focus, cx);
+                    cx.notify();
+                    return;
+                }
+                Ok(entry) => entry,
+            }
+        };
+        if self.request.submit(entry, review) {
+            self.saved = None;
             self.submitted = true;
             self.inputs.clear();
             self.password
@@ -433,7 +424,7 @@ impl Render for Panel {
         TARGETS.with(|targets| targets.borrow_mut().clear());
         let theme = Theme::of(cx).clone();
         let site = &self.request.site;
-        let review = self.review;
+        let review = self.review.is_some();
         let mut body = div()
             .id(if review {
                 "website-order"
@@ -522,7 +513,7 @@ impl Render for Panel {
                 body = body.child(Self::field(
                     &self.password,
                     if self.remember {
-                        "New passphrase · at least 12 characters"
+                        "New passphrase · 12 to 1,024 characters"
                     } else {
                         "Unlock saved fields for this site"
                     }
@@ -630,7 +621,7 @@ impl Render for Panel {
                 crate::popover::btn_ghost(&theme, "Back", "website-back")
                     .id("website-back")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.review = false;
+                        this.review = None;
                         cx.notify();
                     })),
             ));
@@ -689,7 +680,10 @@ impl Render for Panel {
                 )
             })
             .when_some(self.error, |el, message| {
-                el.child(div().px(px(14.)).pb(px(8.)).child(message))
+                el.child(target(
+                    "website-error",
+                    div().px(px(14.)).pb(px(8.)).child(message),
+                ))
             })
             .when(!self.submitted, |el| el.child(footer));
         crate::frost::floating_glass(COMPOSER_RADIUS, 20., panel)

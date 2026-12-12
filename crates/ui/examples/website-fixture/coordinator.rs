@@ -115,23 +115,8 @@ pub async fn start(
             .create_chat(chat, None, Some(&core.device_id), None, None)?;
     }
     let _document = core.doc_host.open(chat)?;
-    let mut service = core.rpc_service();
-    Arc::get_mut(&mut service)
-        .unwrap()
-        .set_website_connector(Arc::new(merchant.clone()));
-    let tools = |coordinator| {
-        let origin = Origin {
-            chat_id: Some(chat.clone()),
-            device_id: Some(core.device_id.clone()),
-        };
-        Tools::new(Arc::new(
-            Zuse::with_client(zuse_rpc::memory_client(service.clone()), origin)
-                .with_control_context(Some(core.zappers.grant(chat)), coordinator)
-                .with_worker_context(!coordinator),
-        ))
-    };
-    let coordinator = Arc::new(tools(true));
-    let worker = tools(false);
+    let coordinator = Arc::new(client(&core, chat, merchant, true));
+    let worker = client(&core, chat, merchant, false);
     assert!(coordinator.has("zapper_website"));
     assert!(!worker.has("zapper_website"));
     let args = serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order",
@@ -172,4 +157,20 @@ pub async fn start(
     swapped["zapperId"] = "another".into();
     assert!(coordinator.call("zapper_website", swapped).await.is_err());
     Ok((core, zapper, coordinator))
+}
+
+pub fn client(core: &EngineCore, chat: &str, merchant: &Merchant, coordinator: bool) -> Tools {
+    let mut service = core.rpc_service();
+    Arc::get_mut(&mut service)
+        .unwrap()
+        .set_website_connector(Arc::new(merchant.clone()));
+    let origin = Origin {
+        chat_id: Some(chat.to_owned()),
+        device_id: Some(core.device_id.clone()),
+    };
+    Tools::new(Arc::new(
+        Zuse::with_client(zuse_rpc::memory_client(service), origin)
+            .with_control_context(Some(core.zappers.grant(chat)), coordinator)
+            .with_worker_context(!coordinator),
+    ))
 }
