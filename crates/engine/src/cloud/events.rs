@@ -231,7 +231,7 @@ async fn run(
             }
             Err(Failure::Reset) => {
                 cursor = None;
-                apply_cache_effect(&api, CacheEffect::Catalog).await;
+                apply_cache_effect(&api, &scope, CacheEffect::Catalog).await;
                 publish(
                     &feed,
                     &scope,
@@ -241,7 +241,7 @@ async fn run(
             }
             Err(Failure::Denied) => {
                 cursor = None;
-                apply_cache_effect(&api, CacheEffect::ClearAll).await;
+                apply_cache_effect(&api, &scope, CacheEffect::Denied).await;
                 publish(
                     &feed,
                     &scope,
@@ -458,7 +458,7 @@ async fn connect(
                         if value["type"] == "ready" {
                             value["type"] = json!("connected");
                         }
-                        apply_cache_effect(api, frame_cache_effect(&value)).await;
+                        apply_cache_effect(api, scope, frame_cache_effect(&value)).await;
                         publish(feed, scope, value);
                         tokio::time::timeout(
                             Duration::from_secs(10),
@@ -551,7 +551,7 @@ fn validate(frame: &Value) -> Result<()> {
 /// What a feed frame or failure means for saved chat history on disk. Saved
 /// history only ever paints provisionally: every open still makes a fresh,
 /// authorized read, and that read forgets a workspace it is denied (403) or
-/// finds deleted (404). So only a confirmed account-wide denial wipes it all.
+/// finds deleted (404). A confirmed scope denial forgets that scope's history.
 #[derive(Debug, PartialEq, Eq)]
 enum CacheEffect {
     Keep,
@@ -560,8 +560,8 @@ enum CacheEffect {
     Catalog,
     /// These workspaces were withdrawn; keep every other chat.
     Forget(Vec<String>),
-    /// Access to the account's cloud was denied (403, or signed out).
-    ClearAll,
+    /// Access to this feed's scope was denied.
+    Denied,
 }
 fn frame_cache_effect(frame: &Value) -> CacheEffect {
     let revoked: Vec<String> = frame["revokedWorkspaceIds"]
@@ -578,25 +578,35 @@ fn frame_cache_effect(frame: &Value) -> CacheEffect {
     }
     CacheEffect::Keep
 }
-async fn apply_cache_effect(api: &CloudApi, effect: CacheEffect) {
-    if api.hosted || effect == CacheEffect::Keep {
+async fn apply_cache_effect(api: &CloudApi, scope: &Scope, effect: CacheEffect) {
+    if effect == CacheEffect::Keep {
         return;
     }
+    let cache_scope = api.cache_scope(&scope.actor, scope.organization.as_deref());
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = tokio::task::spawn_blocking(move || match effect {
-        CacheEffect::Keep => {}
-        CacheEffect::Catalog => super::sidebar_cache::clear_all(),
-        CacheEffect::Forget(ids) => {
-            super::sidebar_cache::clear_all();
-            for id in ids {
-                super::forget_native_workspace_history(&id);
-            }
-        }
-        CacheEffect::ClearAll => {
-            let _ = super::clear_native_history_cache();
-        }
-    })
-    .await;
+    if !api.hosted {
+        let origin = cache_scope.origin.to_owned();
+        let scope = scope.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let cache_scope = super::CacheScope {
+                origin: &origin,
+                account: &scope.actor,
+                organization: scope.organization.as_deref(),
+                hosted: false,
+            };
+            super::invalidate_catalog(cache_scope, || match &effect {
+                CacheEffect::Denied => super::invalidate_native_history(cache_scope, None),
+                CacheEffect::Forget(ids) => {
+                    let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+                    super::invalidate_native_history(cache_scope, Some(&ids));
+                }
+                _ => {}
+            });
+        })
+        .await;
+        return;
+    }
+    super::invalidate_catalog(cache_scope, || {});
 }
 
 #[cfg(test)]

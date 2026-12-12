@@ -158,6 +158,7 @@ pub(super) struct Feed {
     /// The API this computer's lists come from. With its account, it names
     /// the catalog the computer reads.
     origin: Option<String>,
+    controller_origin: Option<String>,
     /// A refusal can arrive before a reply identifies the catalog's API.
     pending_denials: [Option<(Read, &'static str)>; 2],
     pending_revocations: HashMap<String, Read>,
@@ -405,8 +406,8 @@ impl CloudCatalogs {
         }
         true
     }
-    /// The read of `part` at `read` failed. A failure older than the list
-    /// already shown changes nothing.
+    /// For a refusal, the cutoff is the latest read issued when it arrived.
+    /// A pending refusal may be applied later, after its origin is known.
     fn fail(&mut self, scope: &CloudSidebarScope, part: Part, denial: Option<&str>, read: Read) {
         let catalog = self.catalog_mut(scope);
         if read < catalog.applied[part.index()]
@@ -422,10 +423,11 @@ impl CloudCatalogs {
         if denial.is_some() {
             catalog.projects.clear();
             catalog.workspaces.clear();
-            catalog.changes.drop_created(|_| true);
+            catalog.changes.clear();
             catalog.denied_through = catalog.denied_through.max(Some(read));
             catalog.projects_fresh = false;
             catalog.workspaces_fresh = false;
+            catalog.bump();
         }
     }
     fn revoke(&mut self, scope: &CloudSidebarScope, revoked: HashMap<String, Read>) {
@@ -440,7 +442,11 @@ impl CloudCatalogs {
     }
     fn note_created(&mut self, scope: &CloudSidebarScope, row: Value) {
         let catalog = self.catalog_mut(scope);
-        if !catalog.revoked_through.contains_key(row.key()) {
+        if !catalog.revoked_through.contains_key(row.key())
+            && catalog
+                .denied_through
+                .is_none_or(|denied| catalog.applied[Part::Workspaces.index()] > denied)
+        {
             catalog.changes.create(&mut catalog.workspaces, row);
         }
     }
@@ -852,6 +858,7 @@ impl AppState {
     /// again. The catalog itself stays for other computers in its scope.
     pub(super) fn clear_cloud_sidebar(&mut self) {
         self.cloud_feed.origin = None;
+        self.cloud_feed.controller_origin = None;
         self.cloud_feed.pending_denials = [None; 2];
         self.cloud_feed.pending_revocations.clear();
         self.cloud_feed.loading = false;
@@ -861,6 +868,12 @@ impl AppState {
     }
     fn sidebar_error(&mut self, part: Part, error: &RpcError, read: Read, cx: &mut Context<Self>) {
         let denial = refusal(error);
+        let read = if denial.is_some() {
+            // Even reads from another controller were already in flight.
+            self.update_cloud_catalogs(cx, |catalogs, _| Read(catalogs.reads))
+        } else {
+            read
+        };
         if self.cloud_feed.origin.is_none() {
             let pending = &mut self.cloud_feed.pending_denials[part.index()];
             if let Some(label) = denial
@@ -904,6 +917,14 @@ impl AppState {
         let Some(origin) = value["apiOrigin"].as_str().filter(|v| !v.is_empty()) else {
             return false;
         };
+        if self
+            .cloud_feed
+            .controller_origin
+            .as_deref()
+            .is_some_and(|expected| expected != origin)
+        {
+            return false;
+        }
         // A saved list from another API must not replace the fresh catalog
         // this computer shows.
         if value["provisional"] == true
@@ -1018,6 +1039,12 @@ fn open_events(
     })
 }
 
+fn account_api_origin(value: &Value) -> Option<&str> {
+    value["apiOrigin"]
+        .as_str()
+        .filter(|origin| !origin.is_empty())
+}
+
 pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()> {
     // Cloud computers are a beta; without it there is nothing to list.
     if !crate::cloud_beta() {
@@ -1043,8 +1070,14 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                     };
                     backoff.received_frame();
                     let scope = Scope::from_value(&value);
+                    let origin = account_api_origin(&value).map(str::to_owned);
                     if this.update(cx, |state, cx| {
                         state.apply_cloud_account(value);
+                        if state.cloud_feed.controller_origin != origin {
+                            state.clear_cloud_sidebar();
+                            state.cloud_feed.origin = origin.clone();
+                            state.cloud_feed.controller_origin = origin.clone();
+                        }
                         cx.notify();
                     }).is_err() {
                         return;
@@ -1131,7 +1164,9 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                             tokio::select! { biased;
                                 value = auth.recv() => {
                                     let Some(value) = value else { break 'account; };
-                                    if Scope::from_value(&value).as_ref() != Some(&scope) {
+                                    if Scope::from_value(&value).as_ref() != Some(&scope)
+                                        || account_api_origin(&value) != origin.as_deref()
+                                    {
                                         pending = Some(value);
                                         continue 'account;
                                     }
@@ -1160,7 +1195,7 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                     }
                                     let revoked = data["revokedWorkspaceIds"].as_array().filter(|ids| !ids.is_empty());
                                     if this.update(cx, |state, cx| {
-                                        if !scope.matches(state) {
+                                        if !scope.matches(state) || state.cloud_feed.controller_origin != origin {
                                             return;
                                         }
                                         if let Some(revoked) = revoked {
@@ -1227,7 +1262,7 @@ pub(super) fn spawn(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<()
                                         retry_projects |= part == Part::Projects || refusal(error).is_some();
                                     }
                                     if this.update(cx, |state, cx| {
-                                        if !scope.matches(state) {
+                                        if !scope.matches(state) || state.cloud_feed.controller_origin != origin {
                                             return;
                                         }
                                         match result {
@@ -1496,6 +1531,75 @@ mod tests {
                 assert!(state.cloud_sidebar_workspaces(cx).is_empty());
             });
         }
+    }
+
+    #[gpui::test]
+    fn a_list_refusal_fences_later_reads_already_in_flight(cx: &mut TestAppContext) {
+        let runtime = runtime();
+        let _entered = runtime.enter();
+        let (mut first, first_client) = ScriptedRpc::new();
+        let (mut second, second_client) = ScriptedRpc::new();
+
+        let seed = |cx: &mut TestAppContext, origin: &str| {
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, cx| {
+                state.apply_cloud_account(json!({"user":{"id":"owner"}}));
+                let mut projects = sidebar_reply(Part::Projects, false);
+                let mut workspaces = sidebar_reply(Part::Workspaces, false);
+                projects["apiOrigin"] = json!(origin);
+                workspaces["apiOrigin"] = json!(origin);
+                assert!(state.apply_cloud_sidebar_catalog(&projects, &workspaces, cx));
+            });
+            state
+        };
+        let saved = seed(cx, "https://cloud.test");
+        let elsewhere = seed(cx, "https://other.test");
+        let sign_in = |rpc: &mut ScriptedRpc, cx: &mut TestAppContext| {
+            pump(&runtime, cx);
+            let auth = sidebar_request(&rpc.requests(), methods::CLOUD_ACCOUNT_STATUS, false).id;
+            rpc.reply(ServerFrame {
+                id: auth,
+                item: Some(json!({"user":{"id":"owner"},"apiOrigin":"https://cloud.test"})),
+                ..Default::default()
+            });
+            pump(&runtime, cx);
+        };
+        let first_state = start_sidebar(cx, first_client);
+        sign_in(&mut first, cx);
+        let first_reads = first.requests();
+        let second_state = start_sidebar(cx, second_client);
+        sign_in(&mut second, cx);
+        let second_reads = second.requests();
+
+        // Neither reader has received a list that identifies its origin yet.
+        fail(
+            &first,
+            sidebar_request(&first_reads, methods::CLOUD_PROJECTS, false),
+            &format!("capability error: {CATALOG_SCOPE_REFUSED}"),
+        );
+        pump(&runtime, cx);
+        reply_to_sidebar_reads(&second, &second_reads, true);
+        pump(&runtime, cx);
+        for state in [&saved, &first_state, &second_state] {
+            state.read_with(cx, |state, cx| {
+                assert!(state.cloud_sidebar_projects(cx).is_empty());
+                assert!(state.cloud_sidebar_workspaces(cx).is_empty());
+            });
+        }
+        elsewhere.read_with(cx, |state, cx| {
+            assert_eq!(state.cloud_sidebar_projects(cx).len(), 1);
+            assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1);
+        });
+
+        second_state.update(cx, |state, cx| state.retry_cloud_sidebar(cx));
+        pump(&runtime, cx);
+        let recovery = second.requests();
+        reply_to_sidebar_reads(&second, &recovery, false);
+        pump(&runtime, cx);
+        saved.read_with(cx, |state, cx| {
+            assert_eq!(state.cloud_sidebar_projects(cx).len(), 1);
+            assert_eq!(state.cloud_sidebar_workspaces(cx).len(), 1);
+        });
     }
 
     #[gpui::test]
@@ -2037,16 +2141,43 @@ mod tests {
     #[test]
     fn a_denial_drops_reads_in_flight_but_not_later_ones() {
         let mut catalogs = CloudCatalogs::default();
-        let (other, denied) = (catalogs.begin_read(), catalogs.begin_read());
+        let (denied, other) = (catalogs.begin_read(), catalogs.begin_read());
         catalogs.apply(&owner(), Part::Projects, &projects(true, "cached"), denied);
         catalogs.apply(&owner(), Part::Workspaces, &workspaces(true), denied);
-        catalogs.fail(&owner(), Part::Projects, Some(ACCESS_CHANGED_LABEL), denied);
+        catalogs.fail(&owner(), Part::Projects, Some(ACCESS_CHANGED_LABEL), other);
         let catalog = catalogs.catalog(&owner()).unwrap();
         assert!(catalog.projects.is_empty() && catalog.workspaces().is_empty());
         assert!(!catalogs.apply(&owner(), Part::Projects, &projects(true, "late"), denied));
         assert!(!catalogs.apply(&owner(), Part::Workspaces, &workspaces(false), other));
         let later = catalogs.begin_read();
         assert!(catalogs.apply(&owner(), Part::Projects, &projects(false, "back"), later));
+    }
+
+    #[test]
+    fn an_archive_rollback_cannot_restore_a_row_after_a_scope_refusal() {
+        let mut catalogs = CloudCatalogs::default();
+        let scope = owner();
+        let read = catalogs.begin_read();
+        catalogs.apply(
+            &scope,
+            Part::Workspaces,
+            &listed(false, active(&["saved"])),
+            read,
+        );
+        let archive = catalogs.begin_archive(&scope, "saved").unwrap();
+        let refusal = catalogs.begin_read();
+        catalogs.fail(
+            &scope,
+            Part::Workspaces,
+            Some(ACCESS_CHANGED_LABEL),
+            refusal,
+        );
+        catalogs.settle_archive(&scope, "saved", archive, false);
+        catalogs.note_created(
+            &scope,
+            json!({"workspaceId":"late-create","state":"paused"}),
+        );
+        assert!(ids(&catalogs, &scope).is_empty());
     }
 
     /// A read that failed because the computer it went through is asleep,

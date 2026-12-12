@@ -1,5 +1,6 @@
 //! Host-authorized control plane access. No access token crosses the viewport RPC boundary.
 mod allocation_retry;
+mod cache_scope;
 #[cfg(unix)]
 pub mod checkout_sync;
 pub mod environment;
@@ -27,6 +28,7 @@ mod unknown_outcome;
 mod workspace_missing_tests;
 // The cloud modules share this account authority, independently of workspace login.
 use anyhow::{Result, ensure};
+use cache_scope::CacheScope;
 use identity::CloudIdentity as Auth;
 use serde_json::{Value, json};
 use std::{
@@ -386,6 +388,12 @@ pub fn configured_api_origin() -> String {
     canonical_origin(&crate::api_origins::from_env().cloud)
 }
 
+pub(crate) fn shared_api_origin() -> Option<String> {
+    CloudApi::shared()
+        .ok()
+        .map(|api| api.origin.as_str().to_owned())
+}
+
 fn canonical_origin(origin: &str) -> String {
     reqwest::Url::parse(origin)
         .map(|url| url.as_str().to_owned())
@@ -445,25 +453,40 @@ pub(crate) fn native_history_cache_root() -> Option<std::path::PathBuf> {
             var("HOME").map(|home| std::path::PathBuf::from(home).join(".zuse/cache/cloud-history"))
         })
 }
-static CLEAR_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const MAX_ETAG_CACHE_ENTRIES: usize = 64;
 
-/// Sign-out, and confirmed loss of access to the whole account feed.
+/// Explicit native sign-out clears the profile cache.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn clear_native_history_cache() -> Result<()> {
-    CLEAR_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     sidebar_cache::clear_all();
     if let Some(root) = native_history_cache_root() {
         zuse_cloud_projection::reader::Reader::clear_native_cache(&root)?;
     }
     Ok(())
 }
-/// Confirmed deletion of, or loss of access to, one workspace: forget only
-/// its saved history and keep every other chat's.
+fn invalidate_catalog(scope: CacheScope<'_>, clear_history: impl FnOnce()) {
+    scope.invalidate(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !scope.hosted {
+            sidebar_cache::clear_scope(scope);
+        }
+        clear_history();
+    });
+}
+/// Invalidate saved history only for this API, actor and organization.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn forget_native_workspace_history(workspace: &str) {
-    if let Some(root) = native_history_cache_root() {
-        let _ = zuse_cloud_projection::reader::Reader::forget_native_workspace(&root, workspace);
+fn invalidate_native_history(scope: CacheScope<'_>, workspaces: Option<&[&str]>) {
+    if !scope.hosted
+        && let Some(root) = native_history_cache_root()
+    {
+        let organization = scope.organization.map(|org| format!("organization:{org}"));
+        let _ = zuse_cloud_projection::reader::Reader::invalidate_native_scope(
+            &root,
+            scope.origin,
+            organization.as_deref(),
+            scope.account,
+            workspaces,
+        );
     }
 }
 pub const CLEANUP_MIRROR: &str = zuse_protocol::methods::CLOUD_CLEANUP_MIRROR;
@@ -663,79 +686,60 @@ impl CloudApi {
         }
         Ok((status, etag, bytes))
     }
-    fn clear_etag_cache(&self) {
-        self.etag_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+    fn cache_scope<'a>(
+        &'a self,
+        account: &'a str,
+        organization: Option<&'a str>,
+    ) -> CacheScope<'a> {
+        CacheScope {
+            origin: self.origin.as_str(),
+            account,
+            organization,
+            hosted: self.hosted,
+        }
     }
     fn etag_cached(
         &self,
-        account: &str,
-        organization: Option<&str>,
+        scope: CacheScope<'_>,
+        revision: u64,
         route_key: &'static str,
     ) -> Option<(String, Value)> {
-        let epoch = CLEAR_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
-        let mut cache = self
-            .etag_cache
+        self.etag_cache
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.retain(|_, (entry_epoch, _, _)| *entry_epoch == epoch);
-        cache
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&(
-                account.to_owned(),
-                organization.map(str::to_owned),
+                scope.account.to_owned(),
+                scope.organization.map(str::to_owned),
                 route_key,
             ))
+            .filter(|(entry_revision, _, _)| *entry_revision == revision)
             .map(|(_, etag, value)| (etag.clone(), value.clone()))
     }
     fn etag_store(
         &self,
-        account: &str,
-        organization: Option<&str>,
+        scope: CacheScope<'_>,
+        revision: u64,
         route_key: &'static str,
         etag: String,
         value: Value,
     ) {
-        let epoch = CLEAR_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
-        let mut cache = self
-            .etag_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.retain(|_, (entry_epoch, _, _)| *entry_epoch == epoch);
-        let key = (
-            account.to_owned(),
-            organization.map(str::to_owned),
-            route_key,
-        );
-        if !cache.contains_key(&key) && cache.len() >= MAX_ETAG_CACHE_ENTRIES {
-            if let Some(evict) = cache.keys().next().cloned() {
-                cache.remove(&evict);
+        scope.if_current(revision, || {
+            let mut cache = self
+                .etag_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let key = (
+                scope.account.to_owned(),
+                scope.organization.map(str::to_owned),
+                route_key,
+            );
+            if !cache.contains_key(&key) && cache.len() >= MAX_ETAG_CACHE_ENTRIES {
+                if let Some(evict) = cache.keys().next().cloned() {
+                    cache.remove(&evict);
+                }
             }
-        }
-        cache.insert(key, (epoch, etag, value));
-    }
-    fn catalog_list_error(&self, failure: CloudHttpFailure) -> anyhow::Error {
-        use zuse_protocol::cloud::{CATALOG_SCOPE_REFUSED, CATALOG_SESSION_REFUSED};
-        let code = if withdraws_access(&failure) {
-            CATALOG_SCOPE_REFUSED
-        } else if matches!(
-            (failure.status(), failure.code()),
-            (
-                401,
-                Some("missing_bearer" | "invalid_workos_token" | "account_deleted")
-            )
-        ) {
-            CATALOG_SESSION_REFUSED
-        } else {
-            return failure.into();
-        };
-        self.clear_etag_cache();
-        #[cfg(not(target_arch = "wasm32"))]
-        if !self.hosted {
-            sidebar_cache::clear_all();
-        }
-        zuse_rpc::RpcError::Capability(code.into()).into()
+            cache.insert(key, (revision, etag, value));
+        });
     }
     async fn request_conditional_json(
         &self,
@@ -745,8 +749,10 @@ impl CloudApi {
         route_key: &'static str,
         path: &[&str],
     ) -> Result<Value> {
-        let cached = self.etag_cached(account, organization, route_key);
-        let (status, etag, bytes) = self
+        let scope = self.cache_scope(account, organization);
+        let revision = scope.revision();
+        let cached = self.etag_cached(scope, revision, route_key);
+        let (mut status, mut etag, mut bytes) = self
             .exchange_conditional(
                 token,
                 path,
@@ -759,30 +765,55 @@ impl CloudApi {
             .await?;
         if status == reqwest::StatusCode::NOT_MODIFIED {
             if let Some((_, cached_value)) = cached {
-                return Ok(cached_value);
+                return scope
+                    .if_current(revision, || cached_value)
+                    .ok_or_else(|| anyhow::anyhow!("Cloud access changed. Refresh the catalog."));
             }
-            // Fallback if evicted concurrently: re-fetch unconditionally.
-            return self
-                .request_scoped_verb(token, path, None, organization, &[], reqwest::Method::GET)
-                .await;
+            (status, etag, bytes) = self
+                .exchange_conditional(
+                    token,
+                    path,
+                    None,
+                    organization,
+                    &[],
+                    reqwest::Method::GET,
+                    None,
+                )
+                .await?;
         }
         if !status.is_success() {
             let failure = CloudHttpFailure::from_body(status, &bytes);
-            if is_catalog_list(path) {
-                return Err(self.catalog_list_error(failure));
-            }
-            if status.as_u16() == 401 || withdraws_access(&failure) {
-                self.clear_etag_cache();
-                #[cfg(not(target_arch = "wasm32"))]
-                if !self.hosted {
-                    sidebar_cache::clear_all();
+            let refusal = if withdraws_access(&failure) {
+                Some(zuse_protocol::cloud::CATALOG_SCOPE_REFUSED)
+            } else if matches!(
+                (failure.status(), failure.code()),
+                (
+                    401,
+                    Some("missing_bearer" | "invalid_workos_token" | "account_deleted")
+                )
+            ) {
+                Some(zuse_protocol::cloud::CATALOG_SESSION_REFUSED)
+            } else {
+                None
+            };
+            if let Some(code) = refusal {
+                invalidate_catalog(scope, || {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    invalidate_native_history(scope, None);
+                });
+                if is_catalog_list(path) {
+                    return Err(zuse_rpc::RpcError::Capability(code.into()).into());
                 }
             }
             return Err(failure.into());
         }
         let value: Value = serde_json::from_slice(&bytes)?;
+        ensure!(
+            scope.revision() == revision,
+            "Cloud access changed. Refresh the catalog."
+        );
         if let Some(etag) = etag {
-            self.etag_store(account, organization, route_key, etag, value.clone());
+            self.etag_store(scope, revision, route_key, etag, value.clone());
         }
         Ok(value)
     }
@@ -819,14 +850,10 @@ impl CloudApi {
     ) -> Result<Value> {
         let creating_workspace =
             verb == reqwest::Method::POST && path.len() == 3 && path[2] == "workspaces";
-        let reading_catalog = verb == reqwest::Method::GET && is_catalog_list(path);
         let (status, bytes) = self
             .exchange(token, path, body, organization, query, verb)
             .await?;
         if !status.is_success() {
-            if reading_catalog {
-                return Err(self.catalog_list_error(CloudHttpFailure::from_body(status, &bytes)));
-            }
             // Sharing outcomes are stable codes the client acts on (refresh on a
             // stale revision, hide controls when not the creator).
             if path.len() == 5 && path[2] == "workspaces" && path[4] == "sharing" {
@@ -854,30 +881,6 @@ impl CloudApi {
                         zuse_rpc::RpcError::Capability("cloud_phones_missing".into()).into(),
                     );
                 }
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if !self.hosted && matches!(status.as_u16(), 401 | 403) && is_catalog_list(path) {
-                // A 401 is an expired bearer that the next refresh replaces;
-                // only a 403 that means lost access withdraws the account's
-                // catalog (an ended plan refusing a new chat does not).
-                let failure = CloudHttpFailure::from_body(status, &bytes);
-                if withdraws_access(&failure) {
-                    sidebar_cache::clear_all();
-                }
-                // Keep authority failures distinct from repository editing
-                // errors; the refusal's code still names its reason.
-                return Err(failure.into());
-            }
-            // Same here: a 403 withdraws this one workspace, so forget its
-            // saved history and keep every other chat's.
-            #[cfg(not(target_arch = "wasm32"))]
-            if !self.hosted
-                && status.as_u16() == 403
-                && path.starts_with(&["v1", "cloud", "workspaces"])
-                && path.len() >= 4
-                && withdraws_access(&CloudHttpFailure::from_body(status, &bytes))
-            {
-                forget_native_workspace_history(path[3]);
             }
             if path.last() == Some(&"tool-output") {
                 let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -1299,9 +1302,9 @@ impl CloudApi {
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"provisional":true,"cacheMiss":true}),
             );
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let catalog_revision =
-            (!self.hosted && sidebar_cache::supports(method)).then(sidebar_cache::revision);
+        let cache_scope = self.cache_scope(&account, organization.as_deref());
+        let catalog_revision = matches!(method, zuse_protocol::methods::CLOUD_PROJECTS | LIST)
+            .then(|| cache_scope.revision());
         // This branch only decrypts a platform-protected local snapshot. It does
         // not refresh authorization or create an execution connection. The UI
         // always sends a distinct fresh read to validate access and current data.
@@ -2572,12 +2575,12 @@ impl CloudApi {
                         .await?
                     }
                     _ => {
-                        self.request_scoped(
+                        self.request_conditional_json(
                             &token,
-                            &["v1", "cloud", "projects"],
-                            None,
+                            &account,
                             org.as_deref(),
-                            &[],
+                            "projects",
+                            &["v1", "cloud", "projects"],
                         )
                         .await?
                     }
@@ -2681,7 +2684,7 @@ impl CloudApi {
                     "The account changed. Select the workspace again."
                 );
                 #[cfg(not(target_arch = "wasm32"))]
-                let catalog_revision = (!self.hosted).then(sidebar_cache::revision);
+                let catalog_revision = (!self.hosted).then(|| cache_scope.revision());
                 let value = match self
                     .request_scoped(
                         &token,
@@ -2695,17 +2698,15 @@ impl CloudApi {
                     Ok(value) => value,
                     Err(error) => {
                         #[cfg(not(target_arch = "wasm32"))]
-                        if !self.hosted
-                            && error
-                                .downcast_ref::<CloudHttpFailure>()
-                                .is_some_and(|failure| failure.0 == reqwest::StatusCode::NOT_FOUND)
+                        if let Some(revision) = catalog_revision
+                            && let Some(failure) = error.downcast_ref::<CloudHttpFailure>()
+                            && (failure.0 == reqwest::StatusCode::NOT_FOUND
+                                || withdraws_access(failure))
                         {
-                            sidebar_cache::remove_workspace(
-                                self.origin.as_str(),
-                                &account,
-                                organization.as_deref(),
-                                id,
-                            );
+                            sidebar_cache::remove_workspace(cache_scope, revision, id);
+                            cache_scope.if_current(revision, || {
+                                invalidate_native_history(cache_scope, Some(&[id]))
+                            });
                         }
                         return Err(error);
                     }
@@ -2725,13 +2726,7 @@ impl CloudApi {
                 let workspace_row = value.get("workspace").unwrap_or(&value);
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(revision) = catalog_revision {
-                    sidebar_cache::upsert_workspace(
-                        revision,
-                        self.origin.as_str(),
-                        &account,
-                        organization.as_deref(),
-                        workspace_row,
-                    );
+                    sidebar_cache::upsert_workspace(cache_scope, revision, workspace_row);
                 }
                 json!({"accountId":account,"organizationId":organization,"workspace":workspace_row,"preparationLogs":logs})
             }
@@ -2746,130 +2741,120 @@ impl CloudApi {
                 );
                 let requested_session = params["sessionId"].as_str().filter(|s| !s.is_empty());
 
-                let (workspace_value, saved_override, history_preloaded, viewport_has_head) =
-                    if params["toolBlobRef"].as_str().is_some() || requested_session.is_none() {
-                        let value = self
-                            .fetch_workspace_for_read(&token, id, organization.as_deref())
-                            .await?;
-                        (value, None, None, false)
-                    } else {
-                        let session_param = requested_session.expect("checked Some");
-                        let history =
-                            self.scoped_history_reader(&account, organization.as_deref())?;
-                        let viewport_known = if before.is_none() {
-                            let cursor = &params["knownCursor"];
-                            match (
-                                cursor["runtimeGeneration"].as_i64(),
-                                cursor["epoch"].as_str().filter(|s| !s.is_empty()),
-                                cursor["version"].as_i64(),
-                            ) {
-                                (Some(generation), Some(epoch), Some(version)) => {
-                                    Some((generation, epoch.to_owned(), version))
-                                }
-                                _ => None,
+                let history = self.scoped_history_reader(&account, organization.as_deref())?;
+                let (workspace_value, saved_override, viewport_has_head) = if params["toolBlobRef"]
+                    .as_str()
+                    .is_some()
+                    || requested_session.is_none()
+                {
+                    let value = self
+                        .fetch_workspace_for_read(&token, id, cache_scope)
+                        .await?;
+                    (value, None, false)
+                } else {
+                    let session_param = requested_session.expect("checked Some");
+                    let viewport_known = if before.is_none() {
+                        let cursor = &params["knownCursor"];
+                        match (
+                            cursor["runtimeGeneration"].as_i64(),
+                            cursor["epoch"].as_str().filter(|s| !s.is_empty()),
+                            cursor["version"].as_i64(),
+                        ) {
+                            (Some(generation), Some(epoch), Some(version)) => {
+                                Some((generation, epoch.to_owned(), version))
                             }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let (known_cursor, viewport_has_head) = if let Some(known) = viewport_known {
+                        (Some(known), true)
+                    } else {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        // Only incremental callers accept a head-only reply, so a
+                        // full-history read must not send the engine's own validator.
+                        let cached = if before.is_none()
+                            && !self.hosted
+                            && params["incremental"] == true
+                        {
+                            history
+                                .cached_head(&token, id, session_param)
+                                .ok()
+                                .flatten()
+                                .or_else(|| {
+                                    history
+                                        .provisional_head(id, Some(session_param))
+                                        .ok()
+                                        .flatten()
+                                })
+                                .map(|h| (h.runtime_generation, h.cursor.epoch, h.cursor.version))
                         } else {
                             None
                         };
-                        let (known_cursor, viewport_has_head) = if let Some(known) = viewport_known
-                        {
-                            (Some(known), true)
-                        } else {
-                            #[cfg(not(target_arch = "wasm32"))]
-                            // Only incremental callers accept a head-only reply, so a
-                            // full-history read must not send the engine's own validator.
-                            let cached = if before.is_none()
-                                && !self.hosted
-                                && params["incremental"] == true
-                            {
-                                history
-                                    .cached_head(&token, id, session_param)
-                                    .ok()
-                                    .flatten()
-                                    .or_else(|| {
-                                        history
-                                            .provisional_head(id, Some(session_param))
-                                            .ok()
-                                            .flatten()
-                                    })
-                                    .map(|h| {
-                                        (h.runtime_generation, h.cursor.epoch, h.cursor.version)
-                                    })
-                            } else {
-                                None
-                            };
-                            #[cfg(target_arch = "wasm32")]
-                            let cached = None;
-                            (cached, false)
-                        };
-                        let mut query = task_history_query(before, !cfg!(target_arch = "wasm32"));
-                        query.push(("includeWorkspace".into(), "true".into()));
-                        if before.is_none() {
-                            if let Some((generation, epoch, version)) = &known_cursor {
-                                query.push(("knownGeneration".into(), generation.to_string()));
-                                query.push(("knownEpoch".into(), epoch.clone()));
-                                query.push(("knownVersion".into(), version.to_string()));
-                            }
-                        }
-                        match self
-                            .request_scoped(
-                                &token,
-                                &[
-                                    "v1",
-                                    "cloud",
-                                    "workspaces",
-                                    id,
-                                    "sessions",
-                                    session_param,
-                                    "task-history",
-                                ],
-                                None,
-                                organization.as_deref(),
-                                &query,
-                            )
-                            .await
-                        {
-                            Ok(saved) => {
-                                if saved["workspace"].is_object() {
-                                    (
-                                        saved["workspace"].clone(),
-                                        Some(Ok(saved)),
-                                        Some(history),
-                                        viewport_has_head,
-                                    )
-                                } else {
-                                    let value = self
-                                        .fetch_workspace_for_read(
-                                            &token,
-                                            id,
-                                            organization.as_deref(),
-                                        )
-                                        .await?;
-                                    (value, Some(Ok(saved)), Some(history), viewport_has_head)
-                                }
-                            }
-                            Err(error) => {
-                                if error.downcast_ref::<CloudHttpFailure>().is_some_and(|f| {
-                                    f.0 == reqwest::StatusCode::NOT_FOUND
-                                        && f.1.as_deref() == Some("cloud_workspace_not_found")
-                                }) {
-                                    #[cfg(not(target_arch = "wasm32"))]
-                                    if !self.hosted {
-                                        forget_native_workspace_history(id);
-                                    }
-                                    return Err(anyhow::Error::new(
-                                        zuse_rpc::RpcError::Capability(
-                                            "workspace_not_found".into(),
-                                        ),
-                                    ));
-                                }
-                                let value = self
-                                    .fetch_workspace_for_read(&token, id, organization.as_deref())
-                                    .await?;
-                                (value, Some(Err(error)), Some(history), viewport_has_head)
-                            }
-                        }
+                        #[cfg(target_arch = "wasm32")]
+                        let cached = None;
+                        (cached, false)
                     };
+                    let mut query = task_history_query(before, !cfg!(target_arch = "wasm32"));
+                    query.push(("includeWorkspace".into(), "true".into()));
+                    if before.is_none() {
+                        if let Some((generation, epoch, version)) = &known_cursor {
+                            query.push(("knownGeneration".into(), generation.to_string()));
+                            query.push(("knownEpoch".into(), epoch.clone()));
+                            query.push(("knownVersion".into(), version.to_string()));
+                        }
+                    }
+                    match self
+                        .request_scoped(
+                            &token,
+                            &[
+                                "v1",
+                                "cloud",
+                                "workspaces",
+                                id,
+                                "sessions",
+                                session_param,
+                                "task-history",
+                            ],
+                            None,
+                            organization.as_deref(),
+                            &query,
+                        )
+                        .await
+                    {
+                        Ok(saved) => {
+                            if saved["workspace"].is_object() {
+                                (
+                                    saved["workspace"].clone(),
+                                    Some(Ok(saved)),
+                                    viewport_has_head,
+                                )
+                            } else {
+                                let value = self
+                                    .fetch_workspace_for_read(&token, id, cache_scope)
+                                    .await?;
+                                (value, Some(Ok(saved)), viewport_has_head)
+                            }
+                        }
+                        Err(error) => {
+                            if error.downcast_ref::<CloudHttpFailure>().is_some_and(|f| {
+                                f.0 == reqwest::StatusCode::NOT_FOUND
+                                    && f.1.as_deref() == Some("cloud_workspace_not_found")
+                            }) {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                invalidate_native_history(cache_scope, Some(&[id]));
+                                return Err(anyhow::Error::new(zuse_rpc::RpcError::Capability(
+                                    "workspace_not_found".into(),
+                                )));
+                            }
+                            let value = self
+                                .fetch_workspace_for_read(&token, id, cache_scope)
+                                .await?;
+                            (value, Some(Err(error)), viewport_has_head)
+                        }
+                    }
+                };
                 let mut command_metadata = workspace_value
                     .get("workspace")
                     .unwrap_or(&workspace_value)
@@ -2909,10 +2894,6 @@ impl CloudApi {
                     .unwrap_or(&workspace.initial_session_id)
                     .to_owned();
                 let session = session.as_str();
-                let history = match history_preloaded {
-                    Some(history) => history,
-                    None => self.scoped_history_reader(&account, organization.as_deref())?,
-                };
                 // This read has no provider dependency. An admitted command is
                 // explicitly different from a guest transcript/cursor.
                 let query = task_history_query(before, !cfg!(target_arch = "wasm32"));
@@ -3217,6 +3198,8 @@ impl CloudApi {
                     ARCHIVE => "archive",
                     _ => "unarchive",
                 };
+                #[cfg(not(target_arch = "wasm32"))]
+                let revision = cache_scope.revision();
                 let value = self
                     .request_scoped(
                         &token,
@@ -3231,14 +3214,9 @@ impl CloudApi {
                 #[cfg(not(target_arch = "wasm32"))]
                 if !self.hosted {
                     if method == UNARCHIVE {
-                        sidebar_cache::unarchived(id);
+                        sidebar_cache::unarchived(cache_scope, revision, id);
                     } else {
-                        sidebar_cache::archived(
-                            self.origin.as_str(),
-                            &account,
-                            organization.as_deref(),
-                            id,
-                        );
+                        sidebar_cache::archived(cache_scope, revision, id);
                     }
                 }
                 let mut value = value;
@@ -3260,16 +3238,15 @@ impl CloudApi {
             result.insert("organizationId".into(), json!(organization));
             result.insert("apiOrigin".into(), json!(self.origin.as_str()));
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(revision) = catalog_revision {
-            sidebar_cache::store(
-                revision,
-                self.origin.as_str(),
-                &account,
-                organization.as_deref(),
-                method,
-                &result,
+            ensure!(
+                cache_scope.revision() == revision,
+                "Cloud access changed. Refresh the catalog."
             );
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.hosted {
+                sidebar_cache::store(cache_scope, revision, method, &result);
+            }
         }
         Ok(result)
     }
@@ -3343,29 +3320,28 @@ impl CloudApi {
         &self,
         token: &str,
         id: &str,
-        organization: Option<&str>,
+        scope: CacheScope<'_>,
     ) -> Result<Value> {
         self.request_scoped(
             token,
             &["v1", "cloud", "workspaces", id],
             None,
-            organization,
+            scope.organization,
             &[],
         )
         .await
         .map_err(|error| {
-            if error
-                .downcast_ref::<CloudHttpFailure>()
-                .is_some_and(|failure| failure.0 == reqwest::StatusCode::NOT_FOUND)
-            {
+            if let Some(failure) = error.downcast_ref::<CloudHttpFailure>() {
+                let missing = failure.0 == reqwest::StatusCode::NOT_FOUND;
                 #[cfg(not(target_arch = "wasm32"))]
-                if !self.hosted {
-                    forget_native_workspace_history(id);
+                if missing || withdraws_access(failure) {
+                    invalidate_native_history(scope, Some(&[id]));
                 }
-                anyhow::Error::new(zuse_rpc::RpcError::Capability("workspace_not_found".into()))
-            } else {
-                error
+                if missing {
+                    return zuse_rpc::RpcError::Capability("workspace_not_found".into()).into();
+                }
             }
+            error
         })
     }
 }
@@ -4229,7 +4205,7 @@ mod etag_cache_tests {
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    struct Controller(CloudApi, Auth);
+    struct Controller(Arc<CloudApi>, Auth);
 
     #[async_trait::async_trait]
     impl zuse_rpc::RpcService for Controller {
@@ -4238,6 +4214,9 @@ mod etag_cache_tests {
             method: &str,
             params: Value,
         ) -> std::result::Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            if method == zuse_protocol::methods::CLOUD_EVENTS {
+                return events::handle_with_api(&self.1, params, self.0.clone()).await;
+            }
             let result = self
                 .0
                 .handle(&self.1, method, params)
@@ -4251,9 +4230,11 @@ mod etag_cache_tests {
         const CHILD: &str = "ZUSE_TEST_CATALOG_CHILD";
         if std::env::var(CHILD).as_deref() != Ok(name) {
             let keys = tempfile::tempdir().unwrap();
+            let history = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .env(CHILD, name)
                 .env("ZUSE_SECURE_CACHE_DIR", keys.path())
+                .env("ZUSE_CLOUD_HISTORY_CACHE_ROOT", history.path())
                 .args(["--exact", name, "--nocapture"])
                 .output()
                 .unwrap();
@@ -4342,6 +4323,7 @@ mod etag_cache_tests {
         let app = Router::new()
             .route("/v1/cloud/workspaces", get(list))
             .route("/v1/cloud/projects", get(list))
+            .route("/v1/cloud/events/ticket", axum::routing::post(list))
             .with_state(response.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = CloudApi::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
@@ -4356,10 +4338,58 @@ mod etag_cache_tests {
         .for_workspace("team".into(), "member".into());
         let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
             .with_account(Some(account));
-        let client = zuse_rpc::memory_client(Arc::new(Controller(api, auth)));
+        let client = zuse_rpc::memory_client(Arc::new(Controller(Arc::new(api), auth)));
         let params = json!({"expectedAccountId":"owner","expectedOrganizationId":"team"});
         let saved =
             json!({"expectedAccountId":"owner","expectedOrganizationId":"team","cacheOnly":true});
+
+        let cache_scope = CacheScope {
+            origin: &origin,
+            account: "owner",
+            organization: Some("team"),
+            hosted: false,
+        };
+        let neighbors = [
+            CacheScope {
+                organization: None,
+                ..cache_scope
+            },
+            CacheScope {
+                organization: Some("other-team"),
+                ..cache_scope
+            },
+            CacheScope {
+                account: "someone-else",
+                ..cache_scope
+            },
+            CacheScope {
+                origin: "https://other.test/",
+                ..cache_scope
+            },
+        ];
+        let revisions = neighbors.map(CacheScope::revision);
+        for scope in neighbors {
+            for method in [CLOUD_PROJECTS, LIST] {
+                let rows = json!({"data":{"projects":[{"projectId":"saved"}]},"workspaces":[{"workspaceId":"saved"}]});
+                sidebar_cache::store(scope, scope.revision(), method, &rows);
+            }
+        }
+
+        let check_neighbors = || {
+            for (scope, revision) in neighbors.into_iter().zip(revisions) {
+                assert_eq!(scope.revision(), revision);
+                let projects = sidebar_cache::read(
+                    scope.origin,
+                    scope.account,
+                    scope.organization,
+                    CLOUD_PROJECTS,
+                );
+                let workspaces =
+                    sidebar_cache::read(scope.origin, scope.account, scope.organization, LIST);
+                assert_eq!(projects["data"]["projects"][0]["projectId"], "saved");
+                assert_eq!(workspaces["workspaces"][0]["workspaceId"], "saved");
+            }
+        };
 
         for method in [CLOUD_PROJECTS, LIST] {
             for (case, &(_, _, refusal)) in REFUSALS.iter().enumerate() {
@@ -4369,7 +4399,7 @@ mod etag_cache_tests {
                     let cached = client.call(part, saved.clone()).await.unwrap();
                     assert_ne!(cached["cacheMiss"], true, "{part} should be saved");
                 }
-                let revision = sidebar_cache::revision();
+                let revision = cache_scope.revision();
                 response.store(case + 1, Ordering::SeqCst);
                 let error = client.call(method, params.clone()).await.unwrap_err();
                 match refusal {
@@ -4383,20 +4413,60 @@ mod etag_cache_tests {
                 // An older success reaching the store after invalidation cannot
                 // repopulate the saved catalog.
                 if refusal.is_some() {
-                    sidebar_cache::store(
-                        revision,
-                        &origin,
-                        "owner",
-                        Some("team"),
-                        LIST,
-                        &json!({"workspaces":[]}),
-                    );
+                    sidebar_cache::store(cache_scope, revision, LIST, &json!({"workspaces":[]}));
                 }
                 for part in [CLOUD_PROJECTS, LIST] {
                     let cached = client.call(part, saved.clone()).await.unwrap();
                     assert_eq!(cached["cacheMiss"] == true, refusal.is_some(), "{part}");
                 }
             }
+        }
+        check_neighbors();
+        // A denial on the event ticket must have the same scope as a list denial.
+        response.store(0, Ordering::SeqCst);
+        for part in [CLOUD_PROJECTS, LIST] {
+            client.call(part, params.clone()).await.unwrap();
+        }
+        let stale = cache_scope.revision();
+        response.store(2, Ordering::SeqCst);
+        let mut feed = client
+            .subscribe_scoped(zuse_protocol::methods::CLOUD_EVENTS, params)
+            .await
+            .unwrap();
+        let denial = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = feed.recv().await.unwrap();
+                if frame["data"]["type"] == "error" {
+                    break frame;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(denial["data"]["code"], "cloud_event_access_denied");
+        sidebar_cache::store(
+            cache_scope,
+            stale,
+            LIST,
+            &json!({"workspaces":[{"workspaceId":"stale"}]}),
+        );
+        for part in [CLOUD_PROJECTS, LIST] {
+            assert_eq!(
+                client.call(part, saved.clone()).await.unwrap()["cacheMiss"],
+                true
+            );
+        }
+        check_neighbors();
+        for (scope, revision) in neighbors.into_iter().zip(revisions) {
+            sidebar_cache::store(
+                scope,
+                revision,
+                LIST,
+                &json!({"workspaces":[{"workspaceId":"updated"}]}),
+            );
+            let updated =
+                sidebar_cache::read(scope.origin, scope.account, scope.organization, LIST);
+            assert_eq!(updated["workspaces"][0]["workspaceId"], "updated");
         }
         task.abort();
     }
@@ -4473,7 +4543,8 @@ mod etag_cache_tests {
         let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
             .with_account(Some(account));
         let api = CloudApi::new(&origin).unwrap();
-        let client = zuse_rpc::memory_client(Arc::new(Controller(api, auth)));
+        let origin = api.origin.as_str().to_owned();
+        let client = zuse_rpc::memory_client(Arc::new(Controller(Arc::new(api), auth)));
         let scope = json!({"expectedAccountId":"owner","expectedOrganizationId":"team"});
         let mut saved = scope.clone();
         saved["cacheOnly"] = json!(true);
@@ -4494,7 +4565,13 @@ mod etag_cache_tests {
                     .unwrap();
                 server.revoked.store(true, Ordering::SeqCst);
                 // Same disk invalidation as an account-event workspace revocation.
-                sidebar_cache::clear_all();
+                let cache_scope = CacheScope {
+                    origin: &origin,
+                    account: "owner",
+                    organization: Some("team"),
+                    hosted: false,
+                };
+                invalidate_catalog(cache_scope, || {});
                 client.call(LIST, scope.clone()).await.unwrap();
                 let clean = client.call(LIST, saved.clone()).await.unwrap();
                 assert_eq!(clean["workspaces"].as_array().unwrap().len(), 1);
@@ -4513,6 +4590,59 @@ mod etag_cache_tests {
             .unwrap();
         let after = client.call(LIST, saved).await.unwrap();
         assert_eq!(after["workspaces"][0]["title"], "Refreshed detail");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_late_not_modified_reply_cannot_reuse_an_invalidated_catalog() {
+        use axum::extract::State;
+        use tokio::sync::Notify;
+
+        let requested = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = CloudApi::hosted(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces",
+                get(
+                    |State((requested, release)): State<(Arc<Notify>, Arc<Notify>)>,
+                     headers: HeaderMap| async move {
+                        if headers.contains_key(header::IF_NONE_MATCH) {
+                            requested.notify_one();
+                            release.notified().await;
+                            return StatusCode::NOT_MODIFIED.into_response();
+                        }
+                        (
+                            [(header::ETAG, "\"saved\"")],
+                            axum::Json(json!({"workspaces":[]})),
+                        )
+                            .into_response()
+                    },
+                ),
+            )
+            .with_state((requested.clone(), release.clone()));
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let query = || {
+            api.request_conditional_json(
+                "token",
+                "owner",
+                Some("team"),
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+        };
+        query().await.unwrap();
+        let (late, ()) = tokio::join!(query(), async {
+            tokio::time::timeout(Duration::from_secs(5), requested.notified())
+                .await
+                .unwrap();
+            let scope = api.cache_scope("owner", Some("team"));
+            invalidate_catalog(scope, || {});
+            release.notify_one();
+        });
+        assert!(late.is_err());
+        query().await.unwrap();
         task.abort();
     }
 
@@ -4683,7 +4813,18 @@ mod etag_cache_tests {
             .await
             .is_err()
         );
-        assert!(api.etag_cached("acc-a", None, "workspaces").is_none());
+        let refused = api.cache_scope("acc-a", None);
+        assert!(
+            api.etag_cached(refused, refused.revision(), "workspaces")
+                .is_none()
+        );
+        for (account, organization) in [("acc-a", Some("org-1")), ("acc-b", None)] {
+            let other = api.cache_scope(account, organization);
+            assert!(
+                api.etag_cached(other, other.revision(), "workspaces")
+                    .is_some()
+            );
+        }
 
         task.abort();
     }

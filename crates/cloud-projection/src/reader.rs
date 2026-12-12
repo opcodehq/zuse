@@ -80,10 +80,15 @@ impl Reader {
     pub fn clear_native_cache(root: &std::path::Path) -> Result<()> {
         crate::cache::PageCache::purge_root(root)
     }
-    /// Forget one workspace's cached history, keeping every other chat.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn forget_native_workspace(root: &std::path::Path, workspace: &str) -> Result<()> {
-        crate::cache::PageCache::forget_workspace(root, workspace)
+    pub fn invalidate_native_scope(
+        root: &std::path::Path,
+        origin: &str,
+        scope: Option<&str>,
+        account: &str,
+        workspaces: Option<&[&str]>,
+    ) -> Result<()> {
+        crate::cache::PageCache::invalidate_scope(root, origin, scope, account, workspaces)
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub fn cached_head(&self, token: &str, workspace: &str, session: &str) -> Result<Option<Head>> {
@@ -252,7 +257,7 @@ impl Reader {
         if response.status().as_u16() == 403
             && let Some(cache) = &self.cache
         {
-            let _ = crate::cache::PageCache::forget_workspace(cache.root(), workspace);
+            let _ = cache.forget_workspace(workspace);
         }
         ensure!(
             response.status().is_success(),
@@ -466,6 +471,74 @@ mod cache_tests {
             .unwrap();
         let page = json!({"page":{"payloadFormat":FORMAT,"beforeSequence":1,"ciphertext":upload.ciphertext,"ciphertextSha256":upload.ciphertext_sha256,"transcriptKey":encoded}});
         (head, checkpoint, page)
+    }
+
+    #[test]
+    fn scoped_history_invalidation_preserves_neighbors_and_retires_in_flight_readers() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = "organization:team";
+        let origin = "https://staging.example";
+        let reader = |origin: &str, account: &str, scope: &str| {
+            Reader::new(origin)
+                .unwrap()
+                .with_scope(scope)
+                .unwrap()
+                .with_page_cache(root.path(), account)
+                .unwrap()
+        };
+        let refused = reader(origin, "account", scope);
+        let neighbors = [
+            reader(origin, "account", "personal"),
+            reader(origin, "someone-else", scope),
+            reader("https://production.example", "account", scope),
+        ];
+        let (head, checkpoint, _) = fixtures();
+        let projection = json!({
+            "workspaceId":"workspace","sessionId":"session","cursor":head.cursor,
+            "beforeSequence":null,"ciphertext":checkpoint["checkpoint"]["ciphertext"],
+            "transcriptKey":checkpoint["checkpoint"]["transcriptKey"],
+        });
+        for cached in std::iter::once(&refused).chain(&neighbors) {
+            cached.cache_projection("token", &projection).unwrap();
+            assert!(
+                cached
+                    .provisional_head("workspace", Some("session"))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+
+        Reader::invalidate_native_scope(
+            root.path(),
+            "https://staging.example/",
+            Some(scope),
+            "account",
+            None,
+        )
+        .unwrap();
+        refused.cache_projection("token", &projection).unwrap();
+        assert!(
+            reader(origin, "account", scope)
+                .provisional_head("workspace", Some("session"))
+                .unwrap()
+                .is_none()
+        );
+        for neighbor in neighbors {
+            assert!(
+                neighbor
+                    .provisional_head("workspace", Some("session"))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let reauthorized = reader(origin, "account", scope);
+        reauthorized.cache_projection("token", &projection).unwrap();
+        assert!(
+            reauthorized
+                .provisional_head("workspace", Some("session"))
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

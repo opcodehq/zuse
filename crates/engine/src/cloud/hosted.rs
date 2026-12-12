@@ -300,7 +300,13 @@ impl RpcService for Controller {
         let reply = match method {
             methods::LOCAL_DEVICE | methods::ENGINE_INFO => RpcReply::value(&json!({"deviceId":self.controller_id,"workspaceScope":"local","capabilities":["cloud-controller-v1"]}))?,
             methods::AUTH_STATUS => RpcReply::value(&self.auth.state())?,
-            methods::CLOUD_ACCOUNT_STATUS => RpcReply::Stream(self.auth.status_stream()),
+            methods::CLOUD_ACCOUNT_STATUS => {
+                let origin = self.api.origin.as_str().to_owned();
+                RpcReply::Stream(self.auth.status_stream().map(move |mut value| {
+                    value["apiOrigin"] = json!(origin);
+                    value
+                }).boxed())
+            },
             methods::CLOUD_ACCOUNT_SIGN_IN => {
                 if before.0.is_some() { return Err(RpcError::BadParams("Sign out before signing in with another account.".into())); }
                 if let (Some(code), Some(state)) = (params["code"].as_str(), params["state"].as_str()) {
