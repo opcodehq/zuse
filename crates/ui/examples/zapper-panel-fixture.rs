@@ -1,6 +1,6 @@
 //! Native visual evidence for the Zapper panel inside the production shell,
 //! with an isolated engine and seeded offline data. No agent messages are
-//! sent. Usage: `zapper-panel-fixture <capture directory>` (X11 display).
+//! sent. Usage: `zapper-panel-fixture <capture directory> chat working question approval experimental`.
 use gpui::{AppContext, AsyncApp, Bounds, WindowBounds, WindowOptions, px, size};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use zuse_protocol::zappers::*;
@@ -23,6 +23,14 @@ async fn capture(
         w.draw(cx).clear();
     })?;
     pause(cx, 400).await;
+    if cfg!(target_os = "macos") {
+        return window.update(cx, |_, w, cx| {
+            w.draw(cx).clear();
+            w.render_to_image()?
+                .save(directory.join(format!("{name}.png")))?;
+            Ok(())
+        })?;
+    }
     let status = std::process::Command::new("python3")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -420,13 +428,57 @@ fn files() -> Vec<ZapperFile> {
     ]
 }
 
+fn conversation_frame(device: &str, step: &str) -> anyhow::Result<zuse_doc::TranscriptFrame> {
+    use serde_json::json;
+    use zuse_protocol::ToolCall;
+    let at = chrono::Utc::now().timestamp_millis();
+    let mut entries = vec![
+        json!({"id":"question","role":"user","createdAt":at - 180000,"deviceId":device,
+            "parts":[{"id":"message","kind":"text","text":"How did the staging checks go?"}]}),
+        json!({"id":"report","role":"assistant","createdAt":at - 120000,"deviceId":device,"status":"complete",
+        "parts":[
+            {"id":"read","kind":"tool","call":ToolCall::ReadFile {path:"release.md".into()},"resolved":true,"isError":false,"output":"Run the staging smoke tests before release."},
+            {"id":"test","kind":"tool","call":ToolCall::Exec {command:"bun test staging".into()},"resolved":true,"isError":false,"output":"24 passed, 0 failed"},
+            {"id":"text","kind":"text","text":"All 24 checks passed. **Staging is ready** for the next release."},
+            {"id":"summary","kind":"uiBlock","spec":r#"root = BarChart("Passing checks", [{label: "API", value: 12}, {label: "Web", value: 8}, {label: "Desktop", value: 4}], "")"#}
+        ]}),
+    ];
+    if step == "approval" {
+        entries.push(json!({"id":"approval","role":"assistant","createdAt":at - 5000,"deviceId":device,"status":"streaming",
+            "parts":[{"id":"request","kind":"input","requestId":"build","resolved":false,
+                "questions":[{"id":"build","header":"Build","question":"Run the release build?",
+                    "options":["Allow once","Deny"],"multiSelect":false,"multiline":false,
+                    "approvalPrompt":{"action":{"kind":"command","command":"cargo build --release"},"allowLabel":"Allow once","denyLabel":"Deny"}}]}]}));
+    }
+    if step == "question" {
+        entries.push(json!({"id":"release","role":"assistant","createdAt":at - 5000,"deviceId":device,"status":"streaming",
+            "parts":[{"id":"rollout","kind":"input","requestId":"release-plan","resolved":false,
+                "questions":[{"id":"rollout","header":"Rollout","question":"How should we roll out the release?",
+                    "options":["Start with the beta group","Roll out to everyone","Hold until Monday"],"multiSelect":false,"multiline":false}]}]}));
+    }
+    if step == "working" {
+        entries.push(
+            json!({"id":"follow-up","role":"user","createdAt":at - 10000,"deviceId":device,
+            "parts":[{"id":"message","kind":"text","text":"Please check the release build too."}]}),
+        );
+        entries.push(json!({"id":"building","role":"assistant","createdAt":at - 5000,"deviceId":device,"status":"streaming",
+            "parts":[{"id":"build","kind":"tool","call":ToolCall::Exec {command:"cargo build --release".into()},"resolved":false,"isError":false}]}));
+    }
+    Ok(zuse_doc::TranscriptFrame::Reset {
+        reset: serde_json::from_value(json!(entries))?,
+    })
+}
+
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt().with_env_filter("warn").init();
     let output = PathBuf::from(std::env::args().nth(1).expect("output directory"));
     let steps: Vec<String> = std::env::args().skip(2).collect();
     std::fs::create_dir_all(&output)?;
     let temp = tempfile::tempdir()?;
-    let runtime = tokio::runtime::Runtime::new()?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(16 * 1024 * 1024)
+        .build()?;
     let core = runtime.block_on(async {
         zuse_engine::EngineCore::assemble(
             &temp.path().join("engine"),
@@ -475,7 +527,11 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx| {
             gpui_tokio::init(cx);
             gpui_base::init(cx);
-            let settings = settings::UiSettings::default();
+            let mut settings = settings::UiSettings::default();
+            settings.onboarding_completed = true;
+            if steps.first().is_none_or(|step| step != "experimental") {
+                settings.experimental_zappers.insert(format!("device:{device}"));
+            }
             settings::init(settings.clone(), data.clone(), cx);
             let fonts = typography::register_fonts(cx);
             typography::init(
@@ -515,6 +571,7 @@ fn main() -> anyhow::Result<()> {
             let state = cx.new(|_| {
                 let mut s = state::AppState::new();
                 s.fixture_attachment_engine(handle);
+                s.auth = Some(zuse_protocol::AuthState::SignedOut);
                 s.connection = zuse_protocol::view::ConnectionStatus::Ready;
                 s.workspace_scope = Some(zuse_protocol::WorkspaceScope::Development);
                 s.local_device_id = Some(device.clone());
@@ -578,6 +635,24 @@ fn main() -> anyhow::Result<()> {
                 let run: anyhow::Result<()> = async {
                     pause(cx, 1500).await;
                     for step in &steps {
+                        if matches!(step.as_str(), "chat" | "working" | "question" | "approval") {
+                            let working = step == "working";
+                            let frame = conversation_frame(&device, step)?;
+                            state.update(cx, |s, cx| {
+                                s.zappers = vec![sample_zapper(&device)];
+                                s.sessions.retain(|session| session.chat_id != COORDINATOR);
+                                if working {
+                                    s.zappers[0].decisions.clear();
+                                    let now = chrono::Utc::now().to_rfc3339();
+                                    s.sessions.push(serde_json::from_value(serde_json::json!({
+                                        "chatId":COORDINATOR, "deviceId":device, "status":"working",
+                                        "startedAt":now, "updatedAt":now, "runningSubagents":0, "backgroundTasks":[]
+                                    })).unwrap());
+                                }
+                                s.receive_transcript_frame(frame, cx).unwrap();
+                                cx.notify();
+                            });
+                        }
                         window.update(cx, |s, _, cx| s.fixture_zapper_panel(files(), step, cx))?;
                         pause(cx, 900).await;
                         window.update(cx, |s, _, cx| s.fixture_zapper_settle(step, cx))?;

@@ -43,7 +43,9 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx| {
             gpui_tokio::init(cx);
             gpui_base::init(cx);
-            let settings = settings::UiSettings::default();
+            let mut settings = settings::UiSettings::default();
+            settings.onboarding_completed = true;
+            settings.experimental_zappers.insert("device:local".into());
             settings.save(&data).unwrap();
             settings::init(settings.clone(), data.clone(), cx);
             let fonts = typography::register_fonts(cx);

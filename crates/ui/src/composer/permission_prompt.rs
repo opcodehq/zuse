@@ -11,12 +11,13 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let question = self
+        let inline = self.wizard.is_none();
+        let wizard = self
             .wizard
             .as_ref()
-            .and_then(|wizard| wizard.current())
-            .unwrap()
-            .clone();
+            .or(self.zapper_prompt.wizard.as_ref())
+            .unwrap();
+        let question = wizard.current().unwrap().clone();
         let prompt = question.approval_prompt.as_ref().unwrap();
         let theme = Theme::of(cx).clone();
         let (headline, detail) = if matches!(prompt.action, PermissionAction::Other { .. }) {
@@ -24,7 +25,7 @@ impl Composer {
         } else {
             (prompt.action.headline(), prompt.action.detail().to_owned())
         };
-        if self.input.focus_handle(cx).is_focused(window) {
+        if !inline && self.input.focus_handle(cx).is_focused(window) {
             window.focus(&self.permission_focus, cx);
         }
         let allow = prompt.allow_label.clone();
@@ -33,9 +34,7 @@ impl Composer {
             prompt.persistent_allowed && question.options.iter().any(|label| label == ALLOW_CHAT);
         let can_project = prompt.persistent_allowed
             && question.options.iter().any(|label| label == ALLOW_PROJECT);
-        let queue = self.wizard.as_ref().map_or(1, |wizard| {
-            wizard.questions.len().saturating_sub(wizard.page)
-        });
+        let queue = wizard.questions.len().saturating_sub(wizard.page);
         let mut card = div()
             .id("tool-approval-card")
             .role(Role::Group)
@@ -49,10 +48,20 @@ impl Composer {
             .border_1()
             .border_color(theme.border.opacity(0.7))
             .bg(theme.surface_card)
+            .when(inline, |card| {
+                card.rounded(px(20.)).p(px(16.)).child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.text_muted)
+                        .mb(px(6.))
+                        .child("Needs your OK"),
+                )
+            })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let prompt = this
                     .wizard
                     .as_ref()
+                    .or(this.zapper_prompt.wizard.as_ref())
                     .and_then(|wizard| wizard.current())
                     .and_then(|question| question.approval_prompt.as_ref());
                 let answer = match prompt {
@@ -118,7 +127,7 @@ impl Composer {
                     .text_color(theme.text)
                     .child(detail),
             );
-        if !can_chat && !can_project {
+        if !inline && !can_chat && !can_project {
             card = card.child(
                 div()
                     .mt(px(6.))
@@ -138,6 +147,7 @@ impl Composer {
                 .flex_wrap()
                 .items_center()
                 .justify_end()
+                .when(inline, |row| row.justify_start())
                 .gap(px(4.))
                 .child(
                     popover::btn_ghost(
@@ -154,63 +164,82 @@ impl Composer {
                     .py(px(4.))
                     .rounded(px(6.))
                     .text_size(px(11.))
+                    .when(inline, |button| {
+                        button
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.border)
+                            .h(px(34.))
+                            .px(px(14.))
+                            .text_size(px(13.))
+                            .text_color(theme.text)
+                    })
                     .tip("Escape".to_owned())
                     .on_click(cx.listener(move |this, _, _, cx| this.answer_permission(&deny, cx))),
                 )
-                .child(
-                    popover::btn_ghost(
-                        &theme,
-                        &tr(cx, msg::native::allow_for_this_chat),
-                        "permission-allow-chat",
-                    )
-                    .id("permission-allow-chat")
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .h(px(28.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .text_size(px(11.))
-                    .when(!can_chat, |view| view.opacity(0.4))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if can_chat {
-                            this.answer_permission(ALLOW_CHAT, cx);
-                        }
-                    })),
-                )
-                .child(
-                    popover::btn_ghost(
-                        &theme,
-                        &tr(cx, msg::chat::permission_card_always_allow),
-                        "permission-allow-project",
-                    )
-                    .id("permission-allow-project")
-                    .role(Role::Button)
-                    .aria_label(tr(cx, msg::native::always_allow_in_this_project))
-                    .tab_index(0)
-                    .h(px(28.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .text_size(px(11.))
-                    .when(!can_project, |view| view.opacity(0.4))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if can_project {
-                            this.answer_permission(ALLOW_PROJECT, cx);
-                        }
-                    })),
-                )
-                .child(
-                    popover::btn_primary(&theme, "Allow once")
-                        .id("permission-allow-once")
+                .when(!inline || can_chat, |row| {
+                    row.child(
+                        popover::btn_ghost(
+                            &theme,
+                            &tr(cx, msg::native::allow_for_this_chat),
+                            "permission-allow-chat",
+                        )
+                        .id("permission-allow-chat")
                         .role(Role::Button)
                         .tab_index(0)
-                        .ml(px(4.))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(6.))
                         .text_size(px(11.))
-                        .tip("⌘ / Ctrl + Enter".to_owned())
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.answer_permission(&allow, cx)),
-                        ),
+                        .when(!can_chat, |view| view.opacity(0.4))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if can_chat {
+                                this.answer_permission(ALLOW_CHAT, cx);
+                            }
+                        })),
+                    )
+                })
+                .when(!inline || can_project, |row| {
+                    row.child(
+                        popover::btn_ghost(
+                            &theme,
+                            &tr(cx, msg::chat::permission_card_always_allow),
+                            "permission-allow-project",
+                        )
+                        .id("permission-allow-project")
+                        .role(Role::Button)
+                        .aria_label(tr(cx, msg::native::always_allow_in_this_project))
+                        .tab_index(0)
+                        .h(px(28.))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .text_size(px(11.))
+                        .when(!can_project, |view| view.opacity(0.4))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if can_project {
+                                this.answer_permission(ALLOW_PROJECT, cx);
+                            }
+                        })),
+                    )
+                })
+                .child(
+                    (if inline {
+                        zapper_prompt::send_button(&theme, "Allow once")
+                    } else {
+                        popover::btn_primary(&theme, "Allow once")
+                    })
+                    .id("permission-allow-once")
+                    .role(Role::Button)
+                    .tab_index(0)
+                    .ml(px(4.))
+                    .text_size(px(11.))
+                    .when(inline, |button| button.text_size(px(13.)))
+                    .tip("⌘ / Ctrl + Enter".to_owned())
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.answer_permission(&allow, cx)),
+                    ),
                 ),
         )
         .into_any_element()
@@ -219,11 +248,16 @@ impl Composer {
         let index = self
             .wizard
             .as_ref()
+            .or(self.zapper_prompt.wizard.as_ref())
             .and_then(|wizard| wizard.current())
             .and_then(|question| question.options.iter().position(|option| option == label));
         let Some(index) = index else {
             return;
         };
+        if self.wizard.is_none() {
+            self.pick_zapper_option(index, cx);
+            return;
+        }
         self.advance_task = None;
         self.input.update(cx, |input, cx| input.set_text("", cx));
         if let Some(wizard) = self.wizard.as_mut() {
