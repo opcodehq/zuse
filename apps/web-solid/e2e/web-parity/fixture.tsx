@@ -101,6 +101,7 @@ Object.assign(rpc, {
 setState(draft => {
   draft.connection = { kind: "connected" };
   draft.account = { user: null };
+  draft.accountEpoch = draft.epoch;
   draft.chats.parent = { id: "parent", deviceId: "remote", archived: false, createdAt: "", config: { harness: "codex", sandbox: "auto" } };
   draft.transcript = { chatId: "parent", ready: true, messages: [{ ...message, role: "assistant", parts: [{ kind: "tool", id: "spawn", call: { kind: "unknown", name: "Agent: Inspect web" }, subagentRef: "parent--sub--worker", subagentStatus: "running" }] }], contextUsage: null, notice: null };
 });

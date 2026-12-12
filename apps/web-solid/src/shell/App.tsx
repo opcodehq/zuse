@@ -1,4 +1,6 @@
 import { Seam } from "./Seam";
+import { zappersEnabled } from "@/core/experiments";
+import { hiddenZapperChat } from "@/core/zappers";
 import { inComputerFrame, multiMode } from "@/features/connection/multi/model";
 // The window frame: sidebar, main pane and optional right panel, matching desktop's layout.
 import { narrowLayout, setSidebarVisible, setView, sidebarVisible, view } from "@/core/view";
@@ -235,15 +237,15 @@ function Frame() {
           <Errored fallback={(error, reset) => <Fatal error={error()} reset={reset} />}>
             <Switch>
               <Match when={!location.hash.startsWith("#cloud=") && view.route.kind === "cloudTask"}><CloudTask /></Match>
-              <Match when={view.route.kind === "zappers"}><Zappers /></Match>
-              <Match when={view.route.kind === "newZapper"}><ZapperConfig /></Match>
+              <Match when={view.route.kind === "zappers" && zappersEnabled()}><Zappers /></Match>
+              <Match when={view.route.kind === "newZapper" && zappersEnabled()}><ZapperConfig /></Match>
               <Match when={view.route.kind === "settings"}><Settings /></Match>
               <Match when={view.route.kind === "usage"}><Usage /></Match>
               <Match when={view.route.kind === "pullRequests"}><PullRequests /></Match>
               <Match when={view.route.kind === "plugins"}><Plugins /></Match>
               <Match when={view.route.kind === "newProject"}><NewProject /></Match>
               <Match when={view.route.kind === "archive"}><ProjectArchive /></Match>
-              <Match when={view.route.kind === "chat"}>
+              <Match when={view.route.kind === "chat" && !hiddenZapperChat(view.selectedChatId)}>
                 <TopBar />
                 <div class="app-chat">
                   <Transcript showTabs={false} />
