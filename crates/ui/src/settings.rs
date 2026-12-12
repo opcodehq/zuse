@@ -1114,8 +1114,10 @@ pub struct UiSettings {
     pub plugins_moved_dismissed: bool,
     pub desktop_import_pending: Option<serde_json::Value>,
     pub desktop_import_applied: Vec<String>,
-    /// First-run onboarding finished, was skipped, or wasn't needed because
-    /// this workspace already had chats.
+    /// The workspace onboarding was finished or skipped on this computer.
+    /// Stored under a new key so people who finished the earlier setup see
+    /// the new one once; steps they already did are walked past.
+    #[serde(rename = "workspaceOnboardingCompleted")]
     pub onboarding_completed: bool,
     pub display_name: String,
     pub dictation_enabled: bool,
