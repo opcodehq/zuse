@@ -4700,6 +4700,10 @@ impl AppState {
                     .is_some_and(|engine| !engine.connection_stopped()))
     }
 
+    pub(crate) fn remote_computer_connecting(&self) -> bool {
+        self.boot_attempt.remote.is_some() && self.connection == ConnectionStatus::Connecting
+    }
+
     /// A connection attempt (or a sleeping computer's wake) is running
     /// right now.
     pub(crate) fn connecting_now(&self) -> bool {

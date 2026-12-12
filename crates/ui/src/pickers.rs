@@ -640,6 +640,8 @@ enum ModelRail {
 /// list's CONTENT (not its highlight/selection, which render per-row).
 #[derive(Clone, PartialEq, Eq)]
 struct ModelRowsKey {
+    compact: bool,
+    cloud: bool,
     query: String,
     rail: ModelRail,
     scope: Option<HarnessId>,
@@ -664,6 +666,14 @@ struct ModelRowData {
     /// Another listed row of the same harness shares this label, so the
     /// row shows its description to tell them apart.
     ambiguous: bool,
+}
+
+impl ModelRowData {
+    fn same_choice(&self, other: &Self) -> bool {
+        self.harness == other.harness
+            && self.model.id == other.model.id
+            && self.account_id == other.account_id
+    }
 }
 
 /// Flag rows whose label another listed row of the same harness shares.
@@ -988,6 +998,7 @@ pub struct Pickers {
     model_rows_cache: std::cell::RefCell<Option<(ModelRowsKey, std::sync::Arc<Vec<ModelRowData>>)>>,
     /// Bumped on every catalog/favorites mutation; invalidates the cache.
     catalog_rev: u64,
+    last_menu_refresh: Option<std::time::Instant>,
     /// Hover/drag state of the floating menu scrollbar. One instance serves
     /// every picker list like `menu_scroll` does — the popups are mutually
     /// exclusive, so only one list mounts at a time.
@@ -1164,6 +1175,7 @@ impl Pickers {
                 this.stale_models = this.models.keys().copied().collect();
                 this.revalidating.clear();
                 this.model_refresh_errors.clear();
+                this.last_menu_refresh = None;
                 this.catalog_rev += 1;
             }
             cx.notify();
@@ -1290,6 +1302,7 @@ impl Pickers {
             model_scroll: gpui::UniformListScrollHandle::new(),
             model_rows_cache: std::cell::RefCell::new(None),
             catalog_rev: 0,
+            last_menu_refresh: None,
             menu_bar: popover::MenuScrollbarState::default(),
             menu_scroll: gpui::ScrollHandle::new(),
             search,
@@ -1794,10 +1807,20 @@ impl Pickers {
                 // possibly from another viewer) — every open revalidates,
                 // keeping current rows visible until the fresh catalog lands.
                 self.ensure_harnesses(true, cx);
-                // Model discovery can recover after a slow/plugin-heavy ACP
-                // cold start. Revalidate on every open instead of pinning a
-                // timeout/fallback result until the application restarts.
-                self.prefetch_models(true, cx);
+                // Reopen on the rows already in memory. Revalidate once the
+                // catalog cache has aged, or immediately through Retry.
+                let refresh = self
+                    .last_menu_refresh
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+                if refresh && self.engine(cx).is_some() && !self.state.read(cx).computer_offline() {
+                    self.last_menu_refresh = Some(std::time::Instant::now());
+                }
+                let retry = self
+                    .models
+                    .values()
+                    .any(|slot| matches!(slot, Loadable::Error(_)))
+                    || !self.model_refresh_errors.is_empty();
+                self.prefetch_models(refresh || retry, cx);
             }
             // Reopening retries stale Cloud metadata without clearing visible rows.
             // A failed earlier read must not stay latched until app restart.
@@ -1812,7 +1835,6 @@ impl Pickers {
     // ---- loads ----
 
     fn ensure_harnesses(&mut self, force: bool, cx: &mut Context<Self>) {
-        self.ensure_accounts(force, cx);
         if self.cloud_models_active(cx) {
             if force {
                 self.cloud.refresh();
@@ -1820,6 +1842,10 @@ impl Pickers {
             self.ensure_cloud(cx);
             return;
         }
+        if self.state.read(cx).computer_offline() {
+            return;
+        }
+        self.ensure_accounts(force, cx);
         // Non-forced (the render loop's eager kick) only loads from Idle: an
         // Error that could re-trigger a load would flip back to Loading
         // before the retry row ever painted (and spam the engine); Retry
@@ -1894,6 +1920,9 @@ impl Pickers {
             self.ensure_cloud(cx);
             return;
         }
+        if self.state.read(cx).computer_offline() {
+            return;
+        }
         let mut targets: Vec<HarnessId> = if self.open_kind() == Some(PickerKind::HarnessModel) {
             self.harnesses
                 .ready()
@@ -1925,13 +1954,14 @@ impl Pickers {
         // Normal prefetches load absent/Idle slots once. Picker-open refreshes
         // also retry Ready/Error slots, while an in-flight load is always
         // reused. Ready rows stay visible until the replacement lands.
+        if self.revalidating.contains(&harness) {
+            return;
+        }
         let reload = match self.models.get(&harness) {
             None | Some(Loadable::Idle) => true,
             Some(Loadable::Loading) => false,
             Some(Loadable::Ready(_)) | Some(Loadable::Error(_)) => {
-                force
-                    || (self.stale_models.contains(&harness)
-                        && !self.revalidating.contains(&harness))
+                force || self.stale_models.contains(&harness)
             }
         };
         if !reload {
@@ -1940,9 +1970,7 @@ impl Pickers {
         let Some(engine) = self.engine(cx) else {
             return;
         };
-        if self.stale_models.contains(&harness) {
-            self.revalidating.insert(harness);
-        }
+        self.revalidating.insert(harness);
         let target = self.space_target(cx);
         let generation = self.target_generation;
         if !matches!(self.models.get(&harness), Some(Loadable::Ready(_))) {
@@ -1988,20 +2016,22 @@ impl Pickers {
             if let Some(delay) = slow_catalog_delay() {
                 cx.background_executor().timer(delay).await;
             }
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    match result {
+                        Ok(value) => match serde_json::from_value::<Vec<Model>>(value) {
+                            Ok(models) => Loadable::Ready(normalize_model_rows(harness, models)),
+                            Err(err) => Loadable::Error(err.to_string()),
+                        },
+                        Err(err) => Loadable::Error(err.to_string()),
+                    }
+                })
+                .await;
             this.update(cx, |pickers, cx| {
                 if pickers.target_generation != generation {
                     return;
                 }
-                let loaded = match result {
-                    Ok(value) => match serde_json::from_value::<Vec<Model>>(value) {
-                        // Display hygiene for catalogs from older engines
-                        // (`default` alias rows, orphan `[1m]` variants,
-                        // version-less alias labels).
-                        Ok(models) => Loadable::Ready(normalize_model_rows(harness, models)),
-                        Err(err) => Loadable::Error(err.to_string()),
-                    },
-                    Err(err) => Loadable::Error(err.to_string()),
-                };
                 pickers.land_model_reload(harness, loaded, cx);
             })
             .ok();
@@ -2019,8 +2049,12 @@ impl Pickers {
         cx: &mut Context<Self>,
     ) {
         self.revalidating.remove(&harness);
-        if self.stale_models.remove(&harness) && matches!(loaded, Loadable::Error(_)) {
-            self.models.remove(&harness);
+        if self.stale_models.remove(&harness) {
+            if matches!(loaded, Loadable::Error(_)) {
+                self.models.remove(&harness);
+            }
+            self.catalog_rev += 1;
+            cx.notify();
         }
         self.apply_model_catalog(harness, loaded, cx);
     }
@@ -2031,12 +2065,24 @@ impl Pickers {
         loaded: Loadable<Vec<Model>>,
         cx: &mut Context<Self>,
     ) {
-        // Rows may move under a pending hover; it must not land elsewhere.
-        self.model_menu.hover.cancel();
         if let Loadable::Error(error) = &loaded {
+            if self.model_refresh_errors.get(&harness) == Some(error)
+                && matches!(
+                    self.models.get(&harness),
+                    Some(Loadable::Ready(_) | Loadable::Error(_))
+                )
+            {
+                return;
+            }
             self.model_refresh_errors.insert(harness, error.clone());
         } else {
-            self.model_refresh_errors.remove(&harness);
+            let resolved_error = self.model_refresh_errors.remove(&harness).is_some();
+            if self.models.get(&harness) == Some(&loaded) {
+                if resolved_error {
+                    cx.notify();
+                }
+                return;
+            }
         }
         if let Loadable::Error(error) = &loaded
             && matches!(self.models.get(&harness), Some(Loadable::Ready(_)))
@@ -2045,6 +2091,8 @@ impl Pickers {
             cx.notify();
             return;
         }
+        let previous = self.highlighted_model(cx);
+        self.model_menu.hover.cancel();
         if let Loadable::Ready(models) = &loaded {
             remember_model_labels(models.iter());
             let fresh = self
@@ -2056,14 +2104,7 @@ impl Pickers {
         }
         self.models.insert(harness, loaded);
         self.catalog_rev += 1;
-        // A list that landed while its popover is open re-anchors the
-        // keyboard highlight onto the selected row (it sat at 0 while
-        // loading).
-        if self.open_kind() == Some(PickerKind::HarnessModel)
-            && self.selection(cx).harness == Some(harness)
-        {
-            self.active = self.selected_model_index(cx);
-        }
+        self.restore_model_highlight(previous, cx);
         self.refresh_compact_placeholder(cx);
         cx.notify();
     }
@@ -2073,6 +2114,9 @@ impl Pickers {
     /// Rows carry checkout state (`current`, `worktreePath`) so the picker can
     /// tag refs and the checkout-kind selector can offer worktree reuse.
     fn ensure_refs(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.state.read(cx).computer_offline() {
+            return;
+        }
         let Some(space) = self.state.read(cx).selected_space_row().cloned() else {
             return;
         };
@@ -2565,18 +2609,25 @@ impl Pickers {
     /// restricts every view to its own harness.
     /// Cached [`Self::visible_model_rows`]: selection/highlight changes and
     /// re-renders share one flattened list until an input actually changes.
-    fn model_rows(&self, cx: &App) -> std::sync::Arc<Vec<ModelRowData>> {
-        let key = ModelRowsKey {
-            query: self.search.read(cx).text().trim().to_string(),
+    fn model_rows_key(&self, cx: &App) -> ModelRowsKey {
+        let selection = self.selection(cx);
+        ModelRowsKey {
+            compact: self.compact_model_picker(cx),
+            cloud: self.cloud_models_active(cx),
+            query: self.search.read(cx).text().trim().to_lowercase(),
             rail: self.model_rail,
             scope: self.model_scope,
             account: self.model_account.clone(),
             maker: self.model_maker,
-            effective: self.selection(cx).harness,
+            effective: selection.harness,
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
-            selected: self.selection(cx).model_id.map(str::to_owned),
-        };
+            selected: selection.model_id.map(str::to_owned),
+        }
+    }
+
+    fn model_rows(&self, cx: &App) -> std::sync::Arc<Vec<ModelRowData>> {
+        let key = self.model_rows_key(cx);
         if let Some((cached_key, rows)) = self.model_rows_cache.borrow().as_ref()
             && *cached_key == key
         {
@@ -2684,10 +2735,37 @@ impl Pickers {
     /// model's index in the VISIBLE rows (the favorites/search views may not
     /// contain it — then 0), 0 while the list is loading.
     fn selected_model_index(&self, cx: &App) -> usize {
+        self.selected_model(cx).unwrap_or(0)
+    }
+
+    fn selected_model(&self, cx: &App) -> Option<usize> {
+        let selection = self.selection(cx);
+        let account = selection
+            .harness
+            .and_then(|h| self.effective_account_id(h, cx));
         self.model_rows(cx)
             .iter()
-            .position(|row| self.row_is_selected(row, cx))
-            .unwrap_or(0)
+            .position(|row| Self::matches_selection(row, &selection, account.as_deref()))
+    }
+
+    fn highlighted_model(&self, cx: &App) -> Option<ModelRowData> {
+        if self.open_kind() != Some(PickerKind::HarnessModel) {
+            return None;
+        }
+        self.model_rows(cx).get(self.active).cloned()
+    }
+
+    fn restore_model_highlight(&mut self, previous: Option<ModelRowData>, cx: &App) {
+        if self.open_kind() != Some(PickerKind::HarnessModel) {
+            return;
+        }
+        self.active = previous
+            .and_then(|previous| {
+                self.model_rows(cx)
+                    .iter()
+                    .position(|row| row.same_choice(&previous))
+            })
+            .unwrap_or_else(|| self.selected_model_index(cx));
     }
 
     /// The picker's visible row count (keyboard nav bounds).
@@ -3046,13 +3124,7 @@ impl Pickers {
     /// heavy lifting: branch draft, ref cache, and the per-device
     /// harness/model catalogs all invalidate on the project change.
     fn pick_space(&mut self, space_id: String, cx: &mut Context<Self>) {
-        self.leave_cloud(cx);
-        self.state.update(cx, |s, cx| {
-            s.auto_selected = true;
-            s.select_space(Some(space_id), cx);
-        });
-        self.remember_target(cx);
-        self.close(cx);
+        self.apply_canvas_project(Some(space_id), None, cx);
         // The project's chats run where it was last used, even offline.
         if let Some(computer) = self.default_computer_elsewhere(cx) {
             cx.emit(ComputerPicked(computer, None));
@@ -3060,12 +3132,23 @@ impl Pickers {
     }
 
     fn pick_no_project(&mut self, cx: &mut Context<Self>) {
+        self.apply_canvas_project(None, None, cx);
+    }
+
+    fn apply_canvas_project(
+        &mut self,
+        space: Option<String>,
+        device: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_cloud(cx);
         self.state.update(cx, |s, cx| {
-            // A late opening chats frame must not auto-open an old session
-            // after the user has explicitly chosen the new-session target.
+            // A late chats frame must keep the explicit new-chat target.
             s.auto_selected = true;
-            s.select_space(None, cx);
+            s.select_space(space, cx);
+            if let Some(device) = device {
+                s.select_device(device, cx);
+            }
         });
         self.remember_target(cx);
         self.close(cx);
@@ -3346,6 +3429,7 @@ impl Pickers {
     fn render_device_popover(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).for_popup();
         let rows = self.filtered_device_rows(cx);
+        let computer_count = rows.len();
         let state = self.state.read(cx);
         let selected_space = state.selected_space_row().map(|s| s.id.clone());
         let effective = state.effective_device_id();
@@ -3385,7 +3469,8 @@ impl Pickers {
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_device_row(row.clone(), cx))),
             );
         }
-        body.child(self.cloud_rows(cx)).into_any_element()
+        body.child(self.cloud_rows(computer_count, cx))
+            .into_any_element()
     }
 
     /// The project popover: search + one row per project across devices
@@ -4120,6 +4205,13 @@ impl Pickers {
         };
         if let Some(device) = self.state.read(cx).effective_device_id() {
             device_label = self.computer_label(&device, &device_label, cx).into();
+            if let Some(computer) = self
+                .computers
+                .iter()
+                .find(|computer| computer.device_id == device)
+            {
+                offline = !computer.online;
+            }
         }
         if let Some(project) = &self.state.read(cx).cloud_project {
             device_label = SharedString::from("Cloud");
@@ -5343,11 +5435,22 @@ impl Pickers {
 
     fn row_is_selected(&self, row: &ModelRowData, cx: &App) -> bool {
         let selection = self.selection(cx);
+        let account = selection
+            .harness
+            .and_then(|h| self.effective_account_id(h, cx));
+        Self::matches_selection(row, &selection, account.as_deref())
+    }
+
+    fn matches_selection(
+        row: &ModelRowData,
+        selection: &run_selection::Selection<'_>,
+        account: Option<&str>,
+    ) -> bool {
         Some(row.harness) == selection.harness
             && row
                 .account_id
                 .as_deref()
-                .is_none_or(|id| self.effective_account_id(row.harness, cx).as_deref() == Some(id))
+                .is_none_or(|id| account == Some(id))
             && selection
                 .model_id
                 .or_else(|| selection.model.map(|m| m.id.as_str()))

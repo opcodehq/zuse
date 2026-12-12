@@ -12,6 +12,18 @@ const PAD: f32 = 12.;
 const HEADER: f32 = 40.;
 /// Option rows and toggle chips share one height.
 const ROW: f32 = 30.;
+/// The detail card's fixed-size dither wash. Cache its painted quads while
+/// the list scrolls or the pointer moves between models.
+pub(super) struct DetailCorner(gpui::Hsla);
+
+impl Render for DetailCorner {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(zuse_viewport::dither::corner(self.0, popover::CARD_RADIUS))
+    }
+}
+
 /// Everything the card shows for one row.
 pub(super) struct Detail {
     pub row: ModelRowData,
@@ -392,7 +404,18 @@ impl Pickers {
     pub(super) fn render_model_detail(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let detail = self.model_detail(cx)?;
         let theme = Theme::of(cx).for_popup();
-        let ink = popover::dither_ink(&theme);
+        let ink = popover::dither_ink(&theme).opacity(0.55);
+        let corner = self
+            .model_menu
+            .detail_corner
+            .get_or_insert_with(|| cx.new(|_| DetailCorner(ink)))
+            .clone();
+        corner.update(cx, |corner, cx| {
+            if corner.0 != ink {
+                corner.0 = ink;
+                cx.notify();
+            }
+        });
         let harness = detail.row.harness;
         let model_id: SharedString = detail.row.model.id.clone().into();
         let label: SharedString = detail.row.model.label.clone().into();
@@ -418,10 +441,7 @@ impl Pickers {
                     .right_0()
                     .w(px(130.))
                     .h(px(HEADER))
-                    .child(zuse_viewport::dither::corner(
-                        ink.opacity(0.55),
-                        popover::CARD_RADIUS,
-                    )),
+                    .child(corner.cached(gpui::StyleRefinement::default().size_full())),
             )
             .child(
                 div()

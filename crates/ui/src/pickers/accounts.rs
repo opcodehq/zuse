@@ -181,11 +181,15 @@ impl Pickers {
     }
 
     pub(super) fn apply_account_rows(&mut self, rows: Vec<AgentAccount>, cx: &mut Context<Self>) {
+        if self.accounts.rows == rows {
+            return;
+        }
+        let previous = self.highlighted_model(cx);
         self.accounts.rows = rows;
         self.catalog_rev += 1;
-        self.model_menu.hover.reset();
+        self.model_menu.hover.cancel();
         self.config_row = None;
-        self.active = self.selected_model_index(cx);
+        self.restore_model_highlight(previous, cx);
     }
 
     /// Every account the picker can run models on. Saved accounts live on
