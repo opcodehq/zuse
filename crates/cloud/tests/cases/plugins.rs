@@ -555,6 +555,70 @@ async fn credentials_execute_and_isolate(listen: bool) {
         StatusCode::UNAUTHORIZED
     );
 
+    // Schema can succeed while the next Call fails during fresh MCP setup.
+    // Keep the safe evaluation details in the executor log, without a mutation.
+    let address = format!(
+        "tools.{}.user.{oauth_connection}.echo",
+        oauth["pluginId"].as_str().unwrap()
+    );
+    let calls = p.calls.load(Ordering::SeqCst);
+    let (status, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"schema","address":address}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    p.invalid_init.store(true, Ordering::SeqCst);
+    let (_, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"call","address":address,"arguments":{"n":1}}),
+    )
+    .await;
+    assert_eq!(result["error"], "plugin_app_evaluation_failed", "{result}");
+    assert_eq!(p.calls.load(Ordering::SeqCst), calls);
+    p.invalid_init.store(false, Ordering::SeqCst);
+    // Output validation failures instead map to ToolCallFailed in this SDK.
+    p.invalid_output_schema.store(true, Ordering::SeqCst);
+    let (status, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"schema","address":address}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (_, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"call","address":address,"arguments":{"n":1}}),
+    )
+    .await;
+    assert_eq!(result["error"], "plugin_tool_execution_failed", "{result}");
+    assert_eq!(p.calls.load(Ordering::SeqCst), calls);
+    p.invalid_output_schema.store(false, Ordering::SeqCst);
+    // A valid schema with an invalid response fails after the provider ran.
+    p.invalid_output.store(2, Ordering::SeqCst);
+    let (_, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"call","address":address,"arguments":{"n":1}}),
+    )
+    .await;
+    assert_eq!(result["error"], "plugin_tool_execution_failed", "{result}");
+    assert_eq!(p.calls.load(Ordering::SeqCst), calls + 1);
+    p.invalid_output.store(0, Ordering::SeqCst);
+
     // A failure after the provider receives a mutation must not replay the call.
     p.fail_calls.store(true, Ordering::SeqCst);
     let calls = p.calls.load(Ordering::SeqCst);
