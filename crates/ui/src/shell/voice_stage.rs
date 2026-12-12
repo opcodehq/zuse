@@ -312,27 +312,30 @@ impl Shell {
             .items_center()
             .child(orb_block)
             .child(
-                div()
-                    .relative()
-                    .mt(px(10.0))
-                    .w(px(560.0))
-                    .max_w(px((width - 48.0).max(200.0)))
-                    .h(px(48.0))
-                    .overflow_hidden()
-                    .text_center()
-                    .text_size(crate::typography::text_md())
-                    .line_height(px(22.0))
-                    .text_color(theme.text_muted)
-                    .child(veiled_caption(caption.text, &caption.spans, &theme, window))
-                    .children(caption.previous.map(|(previous, opacity)| {
+                wallpaper_content(&theme, ui_settings.new_thread_composer_background.is_some())
+                    .child(
                         div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .opacity(opacity)
-                            .child(previous)
-                    })),
+                            .relative()
+                            .mt(px(10.0))
+                            .w(px(560.0))
+                            .max_w(px((width - 48.0).max(200.0)))
+                            .h(px(48.0))
+                            .overflow_hidden()
+                            .text_center()
+                            .text_size(crate::typography::text_md())
+                            .line_height(px(22.0))
+                            .text_color(theme.text_muted)
+                            .child(veiled_caption(caption.text, &caption.spans, &theme, window))
+                            .children(caption.previous.map(|(previous, opacity)| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .opacity(opacity)
+                                    .child(previous)
+                            })),
+                    ),
             );
 
         let controls = self.render_voice_call_bar(&theme, awaiting, chat_id, cx);

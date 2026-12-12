@@ -1078,6 +1078,12 @@ impl PluginsCard {
         );
     }
 
+    pub(crate) fn has_installed_plugin(&self) -> bool {
+        self.plugins.snapshot["connections"]
+            .as_array()
+            .is_some_and(|connections| !connections.is_empty())
+    }
+
     fn connections(&self) -> Vec<Connection> {
         let catalog = zuse_viewport::plugin_catalog::catalog(&self.plugins.snapshot, "", false);
         self.plugins.snapshot["connections"]

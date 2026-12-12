@@ -96,6 +96,7 @@ mod project_setup;
 mod pull_request_links;
 mod remote_conversation;
 mod remote_workspaces;
+mod setup_checklist;
 mod sidebar_undo;
 mod ssh_open;
 mod update_notes;
@@ -1761,6 +1762,19 @@ fn bottom_stack_measurement_matches(
     measured_has_composer == expected_has_composer
 }
 
+fn wallpaper_content(theme: &Theme, over_wallpaper: bool) -> gpui::Div {
+    let mut fill = theme.bg;
+    fill.a = 1.0;
+    div().when(over_wallpaper, |content| {
+        content
+            .bg(fill)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(16.))
+            .p(px(24.))
+    })
+}
+
 pub(crate) fn new_thread_background_opacity(is_frost: bool) -> f32 {
     if is_frost {
         NEW_THREAD_BACKGROUND_FROSTED_OPACITY
@@ -2598,6 +2612,8 @@ pub struct Shell {
     /// next subscribed answer is a fresh purchase (see `follow_cloud_access`).
     cloud_seen_unsubscribed: bool,
     devices_page: Option<Entity<DevicesPage>>,
+    setup_cloud: Option<setup_checklist::CloudState>,
+    setup_plugins_observation: Option<(Entity<settings::plugins::PluginsCard>, Subscription)>,
     cloud_computers_page: Option<Entity<settings::cloud_chat_computers::CloudChatComputers>>,
     archived_page: Option<Entity<ArchivedPage>>,
     archive_project: Option<String>,
@@ -3390,6 +3406,10 @@ impl Shell {
         let tab_row_pane = cx.new(|_| TabRowPane {
             shell: shell.downgrade(),
         });
+        let setup_shell = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = setup_shell.update(cx, |this, cx| this.sync_setup_checklist(cx));
+        });
         let sidebar_controls = Self::create_sidebar_controls(state.clone(), cx);
         Self {
             state: state.clone(),
@@ -3448,6 +3468,8 @@ impl Shell {
             cloud_first_chat: None,
             cloud_seen_unsubscribed: false,
             devices_page: None,
+            setup_cloud: None,
+            setup_plugins_observation: None,
             cloud_computers_page: None,
             archived_page: None,
             archive_project: None,
@@ -3831,6 +3853,7 @@ impl Shell {
         self.refresh_harness_update_watch(cx);
         self.sync_search_warm(cx);
         self.follow_cloud_access(cx);
+        self.sync_setup_checklist(cx);
         if state.read(cx).engine().is_none() {
             self.chat_surface
                 .update(cx, |chat, _| chat.chat.side_chats.clear());
@@ -11891,6 +11914,7 @@ impl Shell {
         )
         .fade_overflow_y(&self.sidebar_scroll);
 
+        let setup_checklist = self.render_setup_checklist(theme, cx);
         let github_star_banner = self.render_github_star_banner(theme, cx);
         let whats_new_card = self.render_whats_new_card(theme, cx);
 
@@ -11916,6 +11940,7 @@ impl Shell {
             .when_some(github_star_banner, |el, banner| el.child(banner))
             // The running release's notes, until dismissed (persisted per version).
             .when_some(whats_new_card, |el, card| el.child(card))
+            .children(setup_checklist)
             .child(
                 div()
                     .px(px(8.))
@@ -13820,8 +13845,6 @@ impl ChatSurface {
         let theme_owned = Theme::of(cx).clone();
         let theme = &theme_owned;
         let (border, text, faint) = (theme.border, theme.text, theme.text_faint);
-        // Cloud setup is offered to Cloud subscribers.
-        let cloud_subscribed = self.source().read(cx).cloud_access().subscribed();
         if let Some(conversation) = self.chat.front.cloud().cloned() {
             // The environment summary toggle works for cloud chats too.
             let reveal = self.session_info_reveal(true);
@@ -13927,29 +13950,6 @@ impl ChatSurface {
             self.workspace_gutter(),
             canvas_squircle(theme),
         );
-        // The heading uses the same prepared layers and animation frames as
-        // the painter, including the plain fallback and visible crossfade.
-        let hero_ink = artwork_frame
-            .backdrop_is_dark(
-                hero.bounds(self.sidebar_now()),
-                self.chat.composer().read(cx).surface_bounds().get(),
-                wallpaper_look,
-                theme.bg,
-                new_thread_background_opacity(theme.is_frost())
-                    * (1.0 - dock_frame.dissolve())
-                    * f32::from(wallpaper_look.opacity)
-                    / 100.0,
-                previous_frame,
-                current_frame,
-            )
-            .map(|dark| {
-                let ink = if dark {
-                    gpui::white()
-                } else {
-                    gpui::hsla(0.0, 0.0, 0.08, 1.0)
-                };
-                (ink, ink.opacity(0.72))
-            });
         if dock_frame.active {
             self.motion_active.set(true);
         }
@@ -14115,7 +14115,7 @@ impl ChatSurface {
                 .justify_center()
                 .child(motion::fade_in(
                     "no-spaces-canvas",
-                    div()
+                    wallpaper_content(theme, new_thread_background_setting.is_some())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -14139,29 +14139,17 @@ impl ChatSurface {
                                 .max_w(px(360.))
                                 .text_center()
                                 .text_size(crate::typography::text_sm())
-                                .text_color(theme.text_muted.opacity(0.7))
-                                .child(SharedString::from(
-                                    "Add a folder from one of your devices, or run agents on a cloud computer with a GitHub repository.",
-                                )),
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from("Add a project to get started.")),
                         )
                         .child(
-                            div()
-                                .mt(px(20.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    popover::btn_primary(&theme_owned, "Add a project")
-                                        .id("onboarding-add-space")
-                                        .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
-                                )
-                                .when(cloud_subscribed, |row| row.child(
-                                    popover::btn_ghost(&theme_owned, "Set up Cloud", "onboarding-cloud")
-                                        .id("onboarding-cloud")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_cloud_onboarding(None, window, cx)
-                                        })),
-                                )),
+                            div().mt(px(20.0)).flex().items_center().gap(px(8.)).child(
+                                popover::btn_primary(&theme_owned, "Add a project")
+                                    .id("onboarding-add-space")
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_add_space(cx)),
+                                    ),
+                            ),
                         )
                         .child(
                             div()
@@ -14209,50 +14197,60 @@ impl ChatSurface {
                     .unwrap_or(106.)
                     + 132.))
                 .child(
-                    div()
-                        .text_size(crate::typography::text_2xl())
-                        .line_height(crate::typography::ui_rems(32.))
-                        .relative()
-                        .top(px(-1.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(hero_ink.map_or(theme.text_strong, |ink| ink.0))
+                    wallpaper_content(theme, new_thread_background_setting.is_some())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.))
                         .child(
-                            if self
-                                .source()
-                                .read(cx)
-                                .cloud_project
-                                .as_ref()
-                                .is_some_and(|project| project[SETUP_PROJECT_FLAG] == true)
-                            {
-                                "What should every cloud computer have?".to_owned()
-                            } else {
-                                project.as_ref().map_or_else(
-                                    || "What should we build today?".to_owned(),
-                                    |name| format!("What should we build in {name}?"),
-                                )
-                            },
-                        ),
+                            div()
+                                .text_size(crate::typography::text_2xl())
+                                .line_height(crate::typography::ui_rems(32.))
+                                .relative()
+                                .top(px(-1.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme.text_strong)
+                                .child(
+                                    if self
+                                        .source()
+                                        .read(cx)
+                                        .cloud_project
+                                        .as_ref()
+                                        .is_some_and(|project| project[SETUP_PROJECT_FLAG] == true)
+                                    {
+                                        "What should every cloud computer have?".to_owned()
+                                    } else {
+                                        project.as_ref().map_or_else(
+                                            || "What should we build today?".to_owned(),
+                                            |name| format!("What should we build in {name}?"),
+                                        )
+                                    },
+                                ),
+                        )
+                        .children(self.first_cloud_chat_guide(&theme, cx))
+                        .when(project.is_some(), |view| {
+                            view.child(
+                                div()
+                                    .id("landing-without-project")
+                                    .role(gpui::Role::Button)
+                                    // Sit closer to the heading than the stack's gap.
+                                    .mt(px(-4.))
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .text_color(theme.text_muted)
+                                    .hover(move |d| d.text_color(theme.text))
+                                    .child(tr(cx, msg::chat::start_without_project))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let pickers =
+                                            this.chat.composer().read(cx).pickers().clone();
+                                        pickers.update(cx, |pickers, cx| {
+                                            pickers.start_without_project(cx)
+                                        });
+                                        this.focus_composer(cx);
+                                    })),
+                            )
+                        }),
                 )
-                .children(self.first_cloud_chat_guide(&theme, cx))
-                .when(project.is_some(), |view| {
-                    view.child(
-                        div()
-                            .id("landing-without-project")
-                            .role(gpui::Role::Button)
-                            // Sit closer to the heading than the stack's gap.
-                            .mt(px(-4.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(hero_ink.map_or(theme.text_muted, |ink| ink.1))
-                            .hover(move |d| d.text_color(hero_ink.map_or(theme.text, |ink| ink.0)))
-                            .child(tr(cx, msg::chat::start_without_project))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let pickers = this.chat.composer().read(cx).pickers().clone();
-                                pickers.update(cx, |pickers, cx| pickers.start_without_project(cx));
-                                this.focus_composer(cx);
-                            })),
-                    )
-                })
                 .into_any_element()
         };
 
