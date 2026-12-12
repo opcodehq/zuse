@@ -3487,4 +3487,32 @@ mod tests {
         assert!(!human.has("desktop_status"));
         assert!(human.call("desktop_status", json!({})).await.is_err());
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn desktop_instructions_follow_advertised_tools() {
+        for enabled in [false, true] {
+            for cloud in [false, true] {
+                let agent = tools(
+                    Arc::new(World::default()),
+                    Origin {
+                        chat_id: Some("origin".into()),
+                        device_id: Some("host".into()),
+                    },
+                )
+                .with_computer_use(enabled)
+                .with_cloud_computers(cloud);
+                let initialized = crate::jsonrpc::handle_request(
+                    &agent,
+                    json!(1),
+                    "initialize",
+                    json!({"protocolVersion":"2025-03-26"}),
+                )
+                .await;
+                let instructions = initialized["result"]["instructions"].as_str().unwrap();
+                assert_eq!(agent.has("desktop_status"), enabled);
+                assert_eq!(instructions.contains("desktop_apps"), enabled);
+                assert_eq!(instructions.contains("run_on_computer"), cloud);
+            }
+        }
+    }
 }
