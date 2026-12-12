@@ -3253,7 +3253,10 @@ mod tests {
             .build()
             .unwrap();
         let _entered = runtime.enter();
-        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
+        cx.update(|cx| {
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            cx.set_reduce_motion(true);
+        });
         let (dir, root, server, cx) = composer_menu_fixture(cx);
         let (mut requests, _unanswered) = hold_engine(&server, cx);
         let local = root.read_with(cx, |root, _| root.state.clone());
@@ -3297,7 +3300,6 @@ mod tests {
             state.remote_reconnecting = true;
             cx.notify();
         });
-        cx.update(|_, cx| cx.set_reduce_motion(true));
         let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
         set_prompt(&composer, "Carry this prompt", cx);
         settings_redraw(cx);
@@ -3305,6 +3307,12 @@ mod tests {
         let picker = cx.debug_bounds("picker-device").expect("Run on picker");
         cx.simulate_click(picker.center(), gpui::Modifiers::default());
         settings_redraw(cx);
+        // GPUI's test window does not deliver display ticks during setup.
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear();
+        });
+        cx.run_until_parked();
         let row = cx
             .debug_bounds("creation-computer-server")
             .expect("offline server destination");
