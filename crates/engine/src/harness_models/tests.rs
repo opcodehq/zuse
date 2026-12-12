@@ -407,7 +407,7 @@ async fn cli_credentials_reuse_provider_discovery_and_forward_model_ids() {
 
 #[test]
 fn api_inventory_only_lists_chat_models() {
-    let ids = "gpt-future o3 text-embedding-3-small whisper-1 tts-1 gpt-image-1 omni-moderation-latest gpt-audio gpt-transcribe gpt-realtime davinci-002";
+    let ids = "gpt-future o3 text-embedding-3-small whisper-1 tts-1 gpt-image-1 omni-moderation-latest gpt-audio gpt-transcribe gpt-realtime gpt-3.5-turbo-instruct davinci-002";
     let models = inventory(
         Provider::Chatgpt,
         json!({"data":ids.split_whitespace().map(|id| json!({"id":id})).collect::<Vec<_>>()}),

@@ -5,7 +5,6 @@ use zuse_protocol::{HarnessId, RunRequest, cloud::CloudRuntimeBootstrap};
 
 fn agent_key(harness: HarnessId) -> Option<&'static str> {
     match harness {
-        HarnessId::Zuse => Some("zuse"),
         HarnessId::ClaudeCode => Some("claude"),
         HarnessId::Codex => Some("codex"),
         HarnessId::Grok => Some("grok"),
@@ -63,12 +62,12 @@ pub(super) fn resolve(
         // A legacy guest/task with no sealed catalogue remains single-agent.
         require(selected == initial, "cloud_command_agent_changed")?;
     }
-    if selected == HarnessId::Zuse {
-        let provider = request
-            .model
-            .as_deref()
-            .and_then(zuse_protocol::cloud_catalog::native_provider)
-            .ok_or_else(|| reject("cloud_command_model_changed"))?;
+    if let Some(provider) = request
+        .model
+        .as_deref()
+        .filter(|_| selected == HarnessId::Zuse)
+        .and_then(zuse_protocol::cloud_catalog::native_provider)
+    {
         require(
             boot.extra
                 .get("managedAgentCatalogs")

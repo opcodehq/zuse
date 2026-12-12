@@ -342,7 +342,12 @@ impl crate::store::Store {
                     false
                 });
                 if let Some(native) = native {
-                    catalog.providers.push(native);
+                    if let Some(existing) = catalog.providers.iter_mut().find(|p| p.id == native.id)
+                    {
+                        existing.merge_live(native.models);
+                    } else {
+                        catalog.providers.push(native);
+                    }
                 }
             }
         }

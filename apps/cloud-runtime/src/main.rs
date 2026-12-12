@@ -608,7 +608,16 @@ async fn run() -> Result<()> {
         .extra
         .get("managedAgentCatalogs")
         .and_then(|c| c.get("zuse"))
-        .is_some();
+        .is_some_and(|c| {
+            c["models"].as_array().is_some_and(|models| {
+                models.iter().any(|m| {
+                    m["id"]
+                        .as_str()
+                        .and_then(zuse_protocol::cloud_catalog::native_provider)
+                        .is_some()
+                })
+            })
+        });
     // Agent CLIs installed from harness bundles, adopted independently of
     // the image. Opening adopts anything staged: no harness process exists yet.
     #[cfg(unix)]

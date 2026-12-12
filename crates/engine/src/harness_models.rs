@@ -184,7 +184,7 @@ pub(crate) fn inventory(provider: Provider, body: Value) -> Result<Vec<HarnessMo
             continue;
         };
         let lower = id.to_ascii_lowercase();
-        if "image video imagine embed voice audio tts whisper transcrib moderation realtime dall-e"
+        if "image video imagine embed voice audio tts whisper transcrib moderation realtime dall-e instruct"
             .split_whitespace()
             .any(|term| lower.contains(term))
             || (provider == Provider::Chatgpt
@@ -460,7 +460,9 @@ impl HarnessModels {
         }
     }
     pub async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error> {
-        if let Some(hosted) = self.transport.hosted.get() {
+        if !input.model.starts_with("managed/")
+            && let Some(hosted) = self.transport.hosted.get()
+        {
             return Box::pin(hosted.request(input)).await;
         }
         if input.model.starts_with("managed/") && !self.supports_managed_inference() {

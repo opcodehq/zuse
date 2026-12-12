@@ -1366,17 +1366,13 @@ pub(crate) fn runtime_bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
 pub(crate) fn merged_launch_catalog(
     catalogs: &std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
 ) -> zuse_protocol::cloud_catalog::CloudAgentCatalog {
-    let mut providers = Vec::new();
-    for catalog in catalogs.values() {
-        for provider in &catalog.providers {
-            if !providers
-                .iter()
-                .any(|p: &zuse_protocol::cloud_catalog::CloudAgentModels| p.id == provider.id)
-            {
-                providers.push(provider.clone());
-            }
-        }
-    }
+    let mut seen = std::collections::HashSet::new();
+    let providers = catalogs
+        .values()
+        .flat_map(|c| &c.providers)
+        .filter(|p| seen.insert(p.id))
+        .cloned()
+        .collect();
     zuse_protocol::cloud_catalog::CloudAgentCatalog { providers }
 }
 async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {

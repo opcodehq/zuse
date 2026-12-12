@@ -838,6 +838,13 @@ impl RuntimeControl {
                 zuse_protocol::cloud_catalog::native_provider(
                     request.model.as_deref().unwrap_or(""),
                 )
+                .or_else(|| {
+                    zuse_protocol::cloud_catalog::is_managed_inference(
+                        "zuse",
+                        request.model.as_deref().unwrap_or(""),
+                    )
+                    .then_some("zuse")
+                })
                 .ok_or_else(|| error("cloud_task_agent_not_installed"))?
             } else {
                 agents::agent(harness).ok_or_else(|| error("cloud_task_agent_not_installed"))?

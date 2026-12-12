@@ -2627,10 +2627,11 @@ impl CloudApi {
                                     && e.code() == Some("cloud_task_command_not_found")
                             }) =>
                         {
-                            json!({"catalog":value["agentCatalog"]})
+                            json!({"catalog":value["agentCatalog"],"legacy":true})
                         }
                         Err(error) => return Err(error),
                     };
+                    context["taskLegacyCatalog"] = task["legacy"].clone();
                     context["taskWorkspaceId"] = json!(workspace);
                     context["taskAgentCatalog"] = task["catalog"].clone();
                     context["taskModelCatalogRevision"] = task["policyRevision"].clone();
@@ -3521,7 +3522,7 @@ mod tests {
         assert!(CloudApi::new("http://127.0.0.1:27655").is_ok());
     }
     #[tokio::test]
-    async fn general_account_authorizes_cloud_and_retires_after_sign_out() {
+    async fn legacy_context_keeps_picker_and_retires_after_sign_out() {
         let dir = tempfile::tempdir().unwrap();
         let account = crate::account::Account::fixture_signed_in(
             dir.path(),
@@ -3545,7 +3546,7 @@ mod tests {
             );
             match request.uri().path() {
                 "/v1/cloud/context" => {
-                    axum::Json(json!({"projects":[],"agentCatalog":{"providers":[]}}))
+                    axum::Json(json!({"projects":[],"agentCatalog":{"providers":[{"id":"codex","models":[{"id":"legacy-model"}]}]}}))
                         .into_response()
                 }
                 "/v1/cloud/workspaces/legacy/model-catalog" => (
@@ -3566,6 +3567,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value["taskAgentCatalog"], value["agentCatalog"]);
+        assert_eq!(
+            value["taskAgentCatalog"]["providers"][0]["models"][0]["id"],
+            "legacy-model"
+        );
         assert_eq!(value["taskWorkspaceId"], "legacy");
         assert_eq!(value["accountId"], "general-account");
         assert!(value["organizationId"].is_null());

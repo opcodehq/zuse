@@ -194,7 +194,7 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
             .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
             .map(|c| crate::routes::merged_launch_catalog(&c))
-            .unwrap()["boxd"]
+            .unwrap()
             .providers
             .is_empty()
     );
@@ -226,7 +226,7 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
                 .provider_launch_catalogs_for("owner", &[connection.clone()])
                 .await
                 .map(|c| crate::routes::merged_launch_catalog(&c))
-                .unwrap()["boxd"]
+                .unwrap()
                 .providers
                 .is_empty()
         );

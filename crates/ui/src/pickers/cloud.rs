@@ -646,19 +646,22 @@ impl Pickers {
                 }
             });
         }
-        let catalog = if let Some(binding) = &self.cloud.task_binding {
-            // An account-wide cache/newer base must never seed an existing computer.
-            if value["taskWorkspaceId"] != binding.target.workspace
-                || !value["taskAgentCatalog"].is_object()
-            {
-                return;
-            }
-            value["taskAgentCatalog"].clone()
-        } else if value["providerAgentCatalogs"].is_object() {
-            value["providerAgentCatalogs"][provider].clone()
-        } else {
-            value["agentCatalog"].clone()
-        };
+        let catalog =
+            if value["taskLegacyCatalog"] == true && value["providerAgentCatalogs"].is_object() {
+                value["providerAgentCatalogs"][&provider].clone()
+            } else if let Some(binding) = &self.cloud.task_binding {
+                // An account-wide cache/newer base must never seed an existing computer.
+                if value["taskWorkspaceId"] != binding.target.workspace
+                    || !value["taskAgentCatalog"].is_object()
+                {
+                    return;
+                }
+                value["taskAgentCatalog"].clone()
+            } else if value["providerAgentCatalogs"].is_object() {
+                value["providerAgentCatalogs"][provider].clone()
+            } else {
+                value["agentCatalog"].clone()
+            };
         if self.cloud.task_binding.is_none() {
             self.cloud.catalog = None;
             self.cloud.models.clear();
@@ -844,7 +847,7 @@ impl Pickers {
                 .and_then(zuse_protocol::cloud_catalog::native_provider),
         ) {
             (HarnessId::Zuse, Some("grok")) => HarnessId::Grok,
-            (HarnessId::Zuse, _) => HarnessId::Codex,
+            (HarnessId::Zuse, Some("codex")) => HarnessId::Codex,
             _ => harness,
         }
     }
@@ -914,7 +917,8 @@ impl Pickers {
         let harness = if harness == HarnessId::Zuse {
             match zuse_protocol::cloud_catalog::native_provider(model) {
                 Some("grok") => HarnessId::Grok,
-                _ => HarnessId::Codex,
+                Some("codex") => HarnessId::Codex,
+                _ => harness,
             }
         } else {
             harness
