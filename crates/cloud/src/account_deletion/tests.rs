@@ -246,6 +246,9 @@ INSERT INTO zuse_rust_github_users(actor_id,updated_at) VALUES('{account}',1);
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
     }
+    async fn expire_drive_grants(&self) {
+        self.run("UPDATE zuse_rust_account_deletions SET drive_cleanup_after=floor(EXTRACT(EPOCH FROM clock_timestamp())*1000)::bigint WHERE account_id='user-alice'").await;
+    }
     /// The next pass, `after` milliseconds from now.
     async fn pass(&self, after: i64) {
         self.run("UPDATE zuse_rust_account_deletions SET next_attempt_at=0")
@@ -589,6 +592,7 @@ INSERT INTO api_cloud_workspace_usage(event_id,workspace_id,account_id,provider,
 
     f.run("UPDATE api_cloud_workspaces SET state='deleted'")
         .await;
+    f.expire_drive_grants().await;
     f.pass(SETTLE_MS + i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS) * 1000 + 1000)
         .await;
     assert_eq!(
@@ -637,6 +641,7 @@ async fn a_paying_account_keeps_its_sign_in_until_the_subscription_ends() {
     let f = Fixture::new().await;
     f.run("INSERT INTO api_stripe_customers(account_id,customer_id,created_at) VALUES('user-alice','cus_alice',1)").await;
     f.delete("alice").await;
+    f.expire_drive_grants().await;
     f.pass(SETTLE_MS + i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS) * 1000 + 1000)
         .await;
     assert_eq!(
@@ -837,6 +842,13 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
             .iter()
             .all(|prefix| prefix == &format!("publications/{publication}/"))
     );
+    f.expire_drive_grants().await;
+    assert!(
+        f.deletions
+            .remove_drive(&f.state, "user-alice")
+            .await
+            .unwrap()
+    );
     f.deletions.finish("user-alice", settled).await.unwrap();
     assert_eq!(
         f.count("SELECT count(*) FROM zuse_rust_account_deletions WHERE completed_at IS NOT NULL")
@@ -850,6 +862,18 @@ async fn publications_are_revoked_immediately_and_purged_after_upload_grants_exp
 #[ignore = "requires explicit isolated localhost PostgreSQL"]
 async fn account_deletion_waits_for_drive_grants_and_preserves_other_scopes() {
     let f = Fixture::new().await;
+    assert_eq!(
+        f.deletions
+            .require_drive_cleanup(None)
+            .await
+            .unwrap_err()
+            .code,
+        "drive_storage_unconfigured"
+    );
+    f.deletions
+        .require_drive_cleanup(f.state.runtime.as_deref())
+        .await
+        .unwrap();
     sqlx::raw_sql(include_str!("../../migrations/0091_drive.sql"))
         .execute(&f.pool)
         .await
@@ -873,21 +897,17 @@ async fn account_deletion_waits_for_drive_grants_and_preserves_other_scopes() {
     let requested = t - i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS) * 1000;
     sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES('user-alice',$1,$1)")
         .bind(requested).execute(&f.pool).await.unwrap();
-    let cleanup_at: i64 = sqlx::query_scalar(
-        "SELECT drive_cleanup_after FROM zuse_rust_account_deletions WHERE account_id='user-alice'",
-    )
-    .fetch_one(&f.pool)
-    .await
-    .unwrap();
     assert!(
         !f.deletions
-            .remove_drive(&f.state, "user-alice", cleanup_at - 1)
+            .remove_drive(&f.state, "user-alice")
             .await
             .unwrap()
     );
+    assert!(f.drive_objects.purged.lock().unwrap().is_empty());
+    f.expire_drive_grants().await;
     assert!(
         !f.deletions
-            .remove_drive(&f.state, "user-alice", cleanup_at)
+            .remove_drive(&f.state, "user-alice")
             .await
             .unwrap()
     );
@@ -898,7 +918,7 @@ async fn account_deletion_waits_for_drive_grants_and_preserves_other_scopes() {
     );
     assert!(
         f.deletions
-            .remove_drive(&f.state, "user-alice", cleanup_at)
+            .remove_drive(&f.state, "user-alice")
             .await
             .unwrap()
     );
@@ -946,15 +966,9 @@ async fn drive_cleanup_purges_the_account_prefix_even_after_upload_rows_are_gone
         "drive/{}/",
         &master.digest_api("drive-scope", "user-alice")[..32]
     );
-    let settled: i64 = sqlx::query_scalar(
-        "SELECT drive_cleanup_after FROM zuse_rust_account_deletions WHERE account_id='user-alice'",
-    )
-    .fetch_one(&f.pool)
-    .await
-    .unwrap();
     assert!(
         !f.deletions
-            .remove_drive(&f.state, "user-alice", settled - 1)
+            .remove_drive(&f.state, "user-alice")
             .await
             .unwrap()
     );
@@ -966,19 +980,31 @@ async fn drive_cleanup_purges_the_account_prefix_even_after_upload_rows_are_gone
         .lock()
         .unwrap()
         .insert(format!("{prefix}objects/late"), vec![1]);
+    f.expire_drive_grants().await;
     assert!(
         !f.deletions
-            .remove_drive(&f.state, "user-alice", settled)
+            .remove_drive(&f.state, "user-alice")
             .await
             .unwrap()
     );
+    let error = sqlx::query(
+        "UPDATE zuse_rust_account_deletions SET completed_at=1 WHERE account_id='user-alice'",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().message(),
+        "drive_cleanup_pending"
+    );
     assert!(
         f.deletions
-            .remove_drive(&f.state, "user-alice", settled)
+            .remove_drive(&f.state, "user-alice")
             .await
             .unwrap()
     );
     assert!(f.drive_objects.keys.lock().unwrap().is_empty());
+    f.deletions.finish("user-alice", t).await.unwrap();
     f.close().await;
 }
 
@@ -988,7 +1014,7 @@ async fn account_tombstone_drains_admitted_drive_writes_and_fences_old_api_proce
     let f = Fixture::new().await;
     let master = MasterKey::parse(&URL_SAFE_NO_PAD.encode([72; 32])).unwrap();
     let drive = crate::drive::Drive::new(&f.pool, &master, &*f.drive_objects);
-    let alice = personal("user-alice");
+    let alice = personal("user-drive-fence");
     let mut admitted = f.pool.begin().await.unwrap();
     drive
         .create_folder_tx(
@@ -1002,23 +1028,22 @@ async fn account_tombstone_drains_admitted_drive_writes_and_fences_old_api_proce
         )
         .await
         .unwrap();
-    let pool = f.pool.clone();
-    let (started, waiting) = tokio::sync::oneshot::channel();
-    let deleting = tokio::spawn(async move {
-        let mut tx = pool.begin().await.unwrap();
-        started.send(()).unwrap();
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('user-alice',65001))")
-            .execute(&mut *tx)
+    let mut deleting = f.pool.begin().await.unwrap();
+    let try_lock = || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT pg_try_advisory_xact_lock(hashtextextended($1,65001))",
+        )
+        .bind(&alice.owner_id)
+    };
+    assert!(!try_lock().fetch_one(&mut *deleting).await.unwrap());
+    admitted.commit().await.unwrap();
+    assert!(try_lock().fetch_one(&mut *deleting).await.unwrap());
+    sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES($1,1,1)")
+            .bind(&alice.owner_id)
+            .execute(&mut *deleting)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES('user-alice',1,1)").execute(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-    });
-    waiting.await.unwrap();
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(!deleting.is_finished());
-    admitted.commit().await.unwrap();
-    deleting.await.unwrap();
+    deleting.commit().await.unwrap();
     assert_eq!(
         drive
             .create_folder(
@@ -1034,7 +1059,7 @@ async fn account_tombstone_drains_admitted_drive_writes_and_fences_old_api_proce
             .code,
         DELETED
     );
-    assert!(
+    assert_eq!(
         drive
             .start_upload(
                 &alice,
@@ -1049,11 +1074,23 @@ async fn account_tombstone_drains_admitted_drive_writes_and_fences_old_api_proce
                 2
             )
             .await
-            .is_err()
+            .map(|_| ())
+            .unwrap_err()
+            .code,
+        DELETED
     );
     // This raw SQL stands in for an old API build without the new Rust guard.
-    assert!(sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,name,kind,created_by,sharing,created_at,updated_at) VALUES('user-alice','old-process','late','folder','user-alice','{}',0,0)").execute(&f.pool).await.is_err());
-    assert!(sqlx::query("INSERT INTO zuse_drive_uploads(owner_id,upload_id,object_id,item_id,name,size_bytes,sealed_key,created_by,expires_at) VALUES('user-alice','old-process','object','item','late',1,'key','user-alice',100)").execute(&f.pool).await.is_err());
-    sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,name,kind,created_by,sharing,created_at,updated_at) VALUES('organization:team','kept','kept','folder','user-alice','{}',0,0)").execute(&f.pool).await.unwrap();
+    for statement in [
+        "INSERT INTO zuse_drive_items(owner_id,item_id,name,kind,created_by,sharing,created_at,updated_at) VALUES($1,'old-process','late','folder',$1,'{}',0,0)",
+        "INSERT INTO zuse_drive_uploads(owner_id,upload_id,object_id,item_id,name,size_bytes,sealed_key,created_by,expires_at) VALUES($1,'old-process','object','item','late',1,'key',$1,100)",
+    ] {
+        let error = sqlx::query(statement)
+            .bind(&alice.owner_id)
+            .execute(&f.pool)
+            .await
+            .unwrap_err();
+        assert_eq!(error.as_database_error().unwrap().message(), DELETED);
+    }
+    sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,name,kind,created_by,sharing,created_at,updated_at) VALUES('organization:team','kept','kept','folder',$1,'{}',0,0)").bind(&alice.owner_id).execute(&f.pool).await.unwrap();
     f.close().await;
 }

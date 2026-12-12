@@ -112,6 +112,7 @@ export interface Zapper {
   issues: ZapperIssue[];
   /** Created folders, empty ones included; engines before folders omit it. */
   folders?: string[];
+  folderIds?: Record<string, string>;
 }
 export interface ZapperFile {
   itemId?: string;

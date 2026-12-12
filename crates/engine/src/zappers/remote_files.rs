@@ -1,11 +1,17 @@
 //! A cloud Zapper's files live on its scope Drive, not on its computer's
 //! disk. The cloud runtime installs a [`RemoteFiles`] client; from then on
-//! every file action, list and read goes through it, and nothing about files
-//! is kept in this engine's SQLite. Local Zappers keep their files here.
+//! every file action, list and read goes through it. A cutover interrupted
+//! before verification retains isolated recovery rows, never live inputs
+//! for another migration. Local Zappers keep their files here.
 //!
 //! Each change carries an id derived from the Zapper command, so retrying a
 //! command whose result was lost never applies the change twice.
 use super::*;
+
+/// A server rejection that proves the migration command had no effect.
+#[derive(Debug, thiserror::Error)]
+#[error("Drive rejected the migration command")]
+pub struct MigrationRejected;
 
 /// A live file on the Drive: its path relative to the Zapper, and version.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -21,6 +27,22 @@ pub struct RemoteListing {
     pub files: Vec<RemoteFile>,
     pub folders: Vec<String>,
     pub folder_ids: std::collections::BTreeMap<String, String>,
+}
+
+impl RemoteListing {
+    pub(super) fn set_folders(self, zapper: &mut Zapper) {
+        zapper.folders = self.folders;
+        zapper.folder_ids = Some(self.folder_ids);
+    }
+
+    fn cache_folders(&self, db: &Connection, zapper: &str, revision: u32) -> Result<bool> {
+        Ok(db.execute(
+            "UPDATE zappers SET state=json_set(state,'$.folders',json(?3),'$.folderIds',json(?4))
+             WHERE id=?1 AND json_extract(state,'$.revision')=?2
+             AND (json_extract(state,'$.folders') IS NOT ?3 OR json_extract(state,'$.folderIds') IS NOT ?4)",
+            params![zapper, revision, serde_json::to_string(&self.folders)?, serde_json::to_string(&self.folder_ids)?],
+        )? != 0)
+    }
 }
 
 /// A Zapper's files on the scope Drive. Calls block until the server
@@ -98,9 +120,10 @@ mod migration;
 
 impl Zappers {
     /// Keep this Zapper store's files on the Drive from now on: first move
-    /// the files kept on this computer there, then switch. Commands wait
-    /// meanwhile, so no change lands between the copy and the switch. A
-    /// failure leaves everything here and can be retried.
+    /// the files kept on this computer there, then switch. Local commands
+    /// wait. Before the switch, failure leaves the live files retryable.
+    /// Afterward, any conflicting Drive edit leaves the original data in
+    /// recovery tables without replaying it over the editor's changes.
     pub fn use_remote_files(&self, remote: Arc<dyn RemoteFiles>) -> Result<usize> {
         let _admission = self
             .inner
@@ -110,24 +133,64 @@ impl Zappers {
         if self.files_are_remote() {
             return Ok(0);
         }
-        let moved = self.move_files_to(remote.as_ref())?;
+        let (moved, verified) = self.move_files_to(remote.as_ref())?;
+        let generation = uuid::Uuid::new_v4().to_string();
         let mut db = self
             .inner
             .db
             .lock()
             .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
         let tx = db.transaction()?;
-        for table in [
+        for snapshot in &verified {
+            snapshot.cache_folders(&tx)?;
+        }
+        let tables = [
             "zapper_files",
             "zapper_file_deletions",
             "zapper_folders",
             "zapper_file_migration_journal",
-        ] {
+        ];
+        for table in tables {
+            if !verified.is_empty() {
+                tx.execute_batch(&format!(
+                    "CREATE TABLE IF NOT EXISTS {table}_cutover_recovery AS
+                     SELECT '' AS generation, * FROM {table} WHERE 0;"
+                ))?;
+                tx.execute(
+                    &format!("INSERT INTO {table}_cutover_recovery SELECT ?1, * FROM {table}"),
+                    [&generation],
+                )?;
+            }
             tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
         tx.commit()?;
-        let _ = self.inner.remote_files.set(remote);
+        let _ = self.inner.remote_files.set(remote.clone());
+        drop(db);
         self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
+        if !verified.is_empty() {
+            let cleanup = (|| -> Result<()> {
+                for snapshot in verified {
+                    snapshot.confirm(remote.as_ref())?;
+                }
+                let mut db = self
+                    .inner
+                    .db
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+                let tx = db.transaction()?;
+                for table in tables {
+                    tx.execute(
+                        &format!("DELETE FROM {table}_cutover_recovery WHERE generation=?1"),
+                        [&generation],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })();
+            if let Err(error) = cleanup {
+                tracing::warn!(%error, %generation, "Drive active; retaining Zapper cutover recovery rows");
+            }
+        }
         Ok(moved)
     }
     pub(super) fn remote_files(&self) -> Option<&Arc<dyn RemoteFiles>> {
@@ -251,19 +314,34 @@ impl Zappers {
             }
             _ => bail!("not a file action"),
         }
-        zapper.folders = remote.list(&id)?.folders;
+        remote.list(&id)?.set_folders(zapper);
         Ok(())
     }
 
     /// The Drive's version of [`Zappers::files`]. History opens the newest
     /// [`HISTORY_VERSIONS`] versions of each file.
     pub(super) fn remote_listing_files(
+        &self,
         remote: &dyn RemoteFiles,
-        id: &str,
+        zapper: &Zapper,
         history: bool,
     ) -> Result<Vec<ZapperFile>> {
+        let id = &zapper.id;
+        let listing = remote.list(id)?;
+        if zapper.folders != listing.folders
+            || zapper.folder_ids.as_ref() != Some(&listing.folder_ids)
+        {
+            let db = self
+                .inner
+                .db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+            if listing.cache_folders(&db, id, zapper.revision)? {
+                self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
+            }
+        }
         let mut out = vec![];
-        for file in remote.list(id)?.files {
+        for file in listing.files {
             if history {
                 for version in remote
                     .history(id, &file.path)?

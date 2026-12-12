@@ -250,6 +250,20 @@ impl AccountDeletions {
         }))
     }
 
+    pub async fn require_drive_cleanup(
+        &self,
+        runtime: Option<&crate::runtime::RuntimeControl>,
+    ) -> Result<(), ApiError> {
+        if !runtime.is_some_and(crate::runtime::RuntimeControl::supports_drive_cleanup)
+            && sqlx::query_scalar::<_, bool>("SELECT to_regclass('zuse_drive_items') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?
+        {
+            return Err(ApiError::unavailable("drive_storage_unconfigured"));
+        }
+        Ok(())
+    }
+
     /// Accounts whose tokens must be refused, loaded when the API starts.
     pub async fn refused(&self, now: i64) -> Result<Vec<String>, ApiError> {
         Ok(sqlx::query_scalar("SELECT account_id FROM zuse_rust_account_deletions WHERE completed_at IS NULL OR completed_at>$1")
@@ -440,18 +454,14 @@ impl AccountDeletions {
                 "cloud-computers" => self.delete_computers(state, account, now).await,
                 "publications" => self.remove_publications(state, account, now).await,
                 "drive" if waiting.contains(&"cloud-computers") => Ok(false),
-                "drive" => self.remove_drive(state, account, now).await,
+                "drive" => self.remove_drive(state, account).await,
                 // A computer may still be using its image.
                 _ if waiting.contains(&"cloud-computers") => Ok(false),
                 _ => self.remove_images(state, account, now).await,
             };
             match result {
                 Ok(true) if external => {
-                    sqlx::query("UPDATE zuse_rust_account_deletions SET done=array_append(done,$2) WHERE account_id=$1 AND NOT $2=ANY(done)")
-                        .bind(account)
-                        .bind(step)
-                        .execute(&self.pool)
-                        .await?;
+                    self.record_done(account, step).await?;
                 }
                 Ok(true) => {}
                 Ok(false) => waiting.push(step),
@@ -693,12 +703,16 @@ impl AccountDeletions {
         Ok(!remains)
     }
 
-    async fn remove_drive(
-        &self,
-        state: &AppState,
-        account: &str,
-        now: i64,
-    ) -> Result<bool, ApiError> {
+    async fn record_done(&self, account: &str, step: &str) -> Result<(), ApiError> {
+        sqlx::query("UPDATE zuse_rust_account_deletions SET done=array_append(done,$2) WHERE account_id=$1 AND NOT $2=ANY(done)")
+            .bind(account)
+            .bind(step)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn remove_drive(&self, state: &AppState, account: &str) -> Result<bool, ApiError> {
         let mut tx = self.pool.begin().await?;
         if !present(&mut tx, "zuse_drive_items").await? {
             return Ok(true);
@@ -706,12 +720,17 @@ impl AccountDeletions {
         tx.rollback().await?;
         // Always inspect the scoped object prefix, including when a sweep has
         // removed the last upload row before a late part PUT completes.
-        state
+        if !state
             .runtime
             .as_ref()
             .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?
-            .purge_personal_drive(account, now)
-            .await
+            .purge_personal_drive(account)
+            .await?
+        {
+            return Ok(false);
+        }
+        self.record_done(account, "drive").await?;
+        Ok(true)
     }
 
     /// Removes the account's rows and marks the request complete, together.

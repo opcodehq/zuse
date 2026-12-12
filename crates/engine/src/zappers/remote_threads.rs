@@ -216,44 +216,59 @@ impl Zappers {
 
     /// The supervisor retries persisted reports even when their admitted
     /// coordinator command has already completed or was rejected.
-    pub(super) fn retry_remote_reports(&self) -> Result<()> {
+    pub(super) async fn retry_remote_reports(&self) -> Result<()> {
         if self.remote_threads().is_none() {
             return Ok(());
         }
-        let pending: Vec<(String, String, String, String)> = {
+        let pending: Vec<String> = {
             let db = self
                 .inner
                 .db
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
-            let mut stmt = db.prepare(
-                "SELECT id,zapper,sender,body FROM zapper_remote_reports ORDER BY rowid LIMIT 32",
-            )?;
-            stmt.query_map([], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?
+            let mut stmt =
+                db.prepare("SELECT id FROM zapper_remote_reports ORDER BY rowid LIMIT 32")?;
+            stmt.query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
         };
-        let zappers = self.list()?;
-        for (id, zapper, sender, body) in pending {
-            let Some(zapper) = zappers.iter().find(|z| z.id == zapper) else {
-                self.inner
-                    .db
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
-                    .execute("DELETE FROM zapper_remote_reports WHERE id=?1", [id])?;
-                continue;
-            };
-            let sender: zuse_protocol::presentation::zapper_message::ZapperSender =
-                serde_json::from_str(&sender)?;
-            let Some(thread) = self.remote_thread(&sender.chat_id)? else {
-                continue;
-            };
+        for id in pending {
+            let store = self.clone();
             if let Err(error) =
-                self.apply_remote_report(&zapper, &sender, &body, &thread, &id, false)
+                tokio::task::spawn_blocking(move || store.retry_remote_report(&id)).await?
             {
                 tracing::warn!(%error, "Worker report retry deferred");
             }
+        }
+        Ok(())
+    }
+
+    fn retry_remote_report(&self, id: &str) -> Result<()> {
+        let (state, sender, body): (String, String, String) = {
+            let db = self
+                .inner
+                .db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+            if db.execute(
+                "UPDATE zapper_remote_reports SET rowid=(SELECT MAX(rowid)+1 FROM zapper_remote_reports) WHERE id=?1",
+                [id],
+            )? == 0 {
+                return Ok(());
+            }
+            let Some(report) = db.query_row(
+                "SELECT z.state,r.sender,r.body FROM zapper_remote_reports r JOIN zappers z ON z.id=r.zapper WHERE r.id=?1",
+                [id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
+            ).optional()? else {
+                db.execute("DELETE FROM zapper_remote_reports WHERE id=?1", [id])?;
+                return Ok(());
+            };
+            report
+        };
+        let zapper = serde_json::from_str(&state)?;
+        let sender: zuse_protocol::presentation::zapper_message::ZapperSender =
+            serde_json::from_str(&sender)?;
+        if let Some(thread) = self.remote_thread(&sender.chat_id)? {
+            self.apply_remote_report(&zapper, &sender, &body, &thread, id, false)?;
         }
         Ok(())
     }
@@ -408,8 +423,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn worker_threads_start_on_their_own_computers_and_report_back() {
+    #[tokio::test]
+    async fn worker_threads_start_on_their_own_computers_and_report_back() {
         let dir = tempfile::tempdir().unwrap();
         let store = Zappers::open(dir.path(), "local").unwrap();
         let threads = Arc::new(MemoryThreads::default());
@@ -488,6 +503,23 @@ mod tests {
         for delivery in ["d1", "newer"] {
             store.inner.db.lock().unwrap().execute("INSERT INTO zapper_outbox(id,zapper,chat,action,phase) VALUES(?1,'release',?2,'{}','sent')", params![delivery, thread.chat_id]).unwrap();
         }
+        let mut deferred = sender.clone();
+        deferred.chat_id = "not-yet-registered".into();
+        for i in 0..32 {
+            store
+                .inner
+                .db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO zapper_remote_reports VALUES(?1,'release',?2,'Status: completed')",
+                    params![
+                        format!("deferred-{i}"),
+                        serde_json::to_string(&deferred).unwrap()
+                    ],
+                )
+                .unwrap();
+        }
         store.outbox_phase("d1", "sending", None).unwrap();
         let early = store
             .take_remote_report(
@@ -519,7 +551,21 @@ mod tests {
         // depending on replay of the already-consumed coordinator command.
         let restarted = Zappers::open(dir.path(), "local").unwrap();
         restarted.set_remote_threads(threads.clone());
-        restarted.retry_remote_reports().unwrap();
+        restarted.retry_remote_reports().await.unwrap();
+        assert!(store.events("release").unwrap().is_empty());
+        let restarted = Zappers::open(dir.path(), "local").unwrap();
+        restarted.set_remote_threads(threads.clone());
+        restarted.retry_remote_reports().await.unwrap();
+        let remaining: i64 = restarted
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM zapper_remote_reports", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 32);
         assert_eq!(store.events("release").unwrap().len(), 1);
         assert_eq!(store.active_dispatches("release").unwrap(), 1);
         let turn = store

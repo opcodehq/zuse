@@ -2103,6 +2103,7 @@ async fn main() -> Result<()> {
                     .map_err(|error| anyhow::anyhow!("{}", error.code))?;
             if let Some(deletions) = &store.account_deletions {
                 use zuse_cloud::auth::Identity as _;
+                deletions.require_drive_cleanup(runtime.as_deref()).await.map_err(|error| anyhow::anyhow!("{}: account deletion with Drive requires runtime writes and purge-capable transcript R2 storage", error.code))?;
                 for account in deletions
                     .refused(now_ms())
                     .await

@@ -376,6 +376,7 @@ fn sample_zapper(device: &str) -> Zapper {
                 issue(7, "Zapper panel: closable tabs", ZapperIssueStatus::Todo),
             ]
         },
+        folder_ids: None,
         folders: vec![
             "handoffs".into(),
             "handoffs/design-references".into(),

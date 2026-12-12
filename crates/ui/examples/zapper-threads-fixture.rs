@@ -146,6 +146,7 @@ fn sample_zapper() -> Zapper {
             ),
         ],
         folders: vec![],
+        folder_ids: None,
     }
 }
 

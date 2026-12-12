@@ -34,6 +34,14 @@ pub struct Drive<'a> {
     objects: &'a dyn Objects,
 }
 
+pub(crate) struct ResolvedVersion {
+    owner: String,
+    object: String,
+    size: usize,
+    sealed: String,
+    version: u64,
+}
+
 struct Row {
     owner_id: String,
     item_id: String,
@@ -288,7 +296,7 @@ impl<'a> Drive<'a> {
         if chain[0].kind != "folder" {
             return Err(ApiError::conflict("drive_parent_not_folder"));
         }
-        let rows: Vec<(String,String,i64)> = sqlx::query_as("WITH RECURSIVE down(item_id,path,seen) AS (SELECT $2::text,''::text,ARRAY[$2::text] UNION ALL SELECT c.item_id,CASE WHEN down.path='' THEN c.name ELSE down.path||'/'||c.name END,down.seen||c.item_id FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL AND NOT c.item_id=ANY(down.seen)) SELECT i.item_id,down.path,i.current_version FROM down JOIN zuse_drive_items i ON i.owner_id=$1 AND i.item_id=down.item_id WHERE i.kind='file' ORDER BY down.path")
+        let rows: Vec<(String,String,i64)> = sqlx::query_as("WITH RECURSIVE down(item_id,path,seen) AS (SELECT $2::text,''::text,ARRAY[$2::text] UNION ALL SELECT c.item_id,CASE WHEN down.path='' THEN c.name ELSE down.path||'/'||c.name END,down.seen||c.item_id FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL AND NOT c.item_id=ANY(down.seen)) SELECT i.item_id,down.path,CASE WHEN i.kind='folder' THEN 0 ELSE i.current_version END FROM down JOIN zuse_drive_items i ON i.owner_id=$1 AND i.item_id=down.item_id WHERE i.item_id<>$2 ORDER BY down.path")
             .bind(&access.owner_id).bind(item).fetch_all(&mut **tx).await?;
         let mut files = vec![];
         for (id, path, version) in rows {
@@ -301,17 +309,6 @@ impl<'a> Drive<'a> {
             });
         }
         Ok(files)
-    }
-
-    pub(crate) async fn is_descendant_tx(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        access: &Access,
-        root: &str,
-        item: &str,
-    ) -> Result<bool, ApiError> {
-        let (chain, _) = self.authorized(tx, access, item, false).await?;
-        Ok(chain.iter().any(|row| row.item_id == root))
     }
 
     /// A new top-level item gets a policy private to its creator. Personal
@@ -637,9 +634,25 @@ impl<'a> Drive<'a> {
         version: Option<u64>,
     ) -> Result<(Vec<u8>, u64), ApiError> {
         let mut connection = self.pool.acquire().await?;
-        let (chain, _) = self
-            .authorized(&mut connection, access, item, false)
+        let resolved = self
+            .resolve_version(&mut connection, access, None, item, version)
             .await?;
+        drop(connection);
+        self.read_resolved(resolved).await
+    }
+
+    pub(crate) async fn resolve_version(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        access: &Access,
+        root: Option<&str>,
+        item: &str,
+        version: Option<u64>,
+    ) -> Result<ResolvedVersion, ApiError> {
+        let (chain, _) = self.authorized(connection, access, item, false).await?;
+        if root.is_some_and(|root| !chain.iter().any(|row| row.item_id == root)) {
+            return Err(ApiError::not_found("zapper_file_not_found"));
+        }
         let version = version
             .map(|v| v as i64)
             .or(chain[0].current_version)
@@ -651,24 +664,42 @@ impl<'a> Drive<'a> {
             .fetch_optional(&mut *connection)
             .await?
             .ok_or_else(|| ApiError::not_found("drive_version_not_found"))?;
-        drop(connection);
+        Ok(ResolvedVersion {
+            owner: access.owner_id.clone(),
+            object,
+            size: size as usize,
+            sealed,
+            version: version as u64,
+        })
+    }
+
+    pub(crate) async fn read_resolved(
+        &self,
+        resolved: ResolvedVersion,
+    ) -> Result<(Vec<u8>, u64), ApiError> {
+        let ResolvedVersion {
+            owner,
+            object,
+            size,
+            sealed,
+            version,
+        } = resolved;
         let key = self
             .master
-            .open_api(&key_context(&access.owner_id, &object), &sealed)
+            .open_api(&key_context(&owner, &object), &sealed)
             .map_err(|_| failed())?;
         let key = String::from_utf8(key.to_vec()).map_err(|_| failed())?;
         let key = cipher::key(&key).ok_or_else(failed)?;
-        let size = size as usize;
         let mut bytes = Vec::with_capacity(size);
         for seq in 0..parts::part_count(size) {
             let sealed = self
                 .objects
-                .get(&self.part_key(&access.owner_id, &object, seq))
+                .get(&self.part_key(&owner, &object, seq))
                 .await?
                 .ok_or_else(failed)?;
             bytes.extend(cipher::open(&key, &object, seq, size, &sealed).ok_or_else(failed)?);
         }
-        Ok((bytes, version as u64))
+        Ok((bytes, version))
     }
 
     /// A file's versions, newest first: (version, size, created at).
@@ -758,23 +789,22 @@ impl<'a> Drive<'a> {
         } else {
             request.parent_id.clone().or(chain[0].parent_id.clone())
         };
-        if parent != chain[0].parent_id
-            && let Some(parent) = &parent
-        {
-            self.require_folder(tx, access, Some(parent)).await?;
-            let target = self.chain(tx, &access.owner_id, parent).await?;
-            if target.iter().any(|row| row.item_id == item) {
-                return Err(ApiError::conflict("drive_move_into_itself"));
+        if parent != chain[0].parent_id {
+            let parent_depth = if let Some(parent) = &parent {
+                self.require_folder(tx, access, Some(parent)).await?;
+                let target = self.chain(tx, &access.owner_id, parent).await?;
+                if target.iter().any(|row| row.item_id == item) {
+                    return Err(ApiError::conflict("drive_move_into_itself"));
+                }
+                target.len()
+            } else {
+                0
+            };
+            let height: i64 = sqlx::query_scalar("WITH RECURSIVE down(item_id,depth) AS (SELECT $2::text,0 UNION ALL SELECT c.item_id,down.depth+1 FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL AND down.depth<65) SELECT COALESCE(MAX(depth),0)::bigint FROM down")
+                .bind(&access.owner_id).bind(item).fetch_one(&mut **tx).await?;
+            if parent_depth + height as usize > 64 {
+                return Err(ApiError::conflict("drive_tree_too_deep"));
             }
-        }
-        let parent_depth = match &parent {
-            Some(parent) => self.chain(tx, &access.owner_id, parent).await?.len(),
-            None => 0,
-        };
-        let height: i64 = sqlx::query_scalar("WITH RECURSIVE down(item_id,depth) AS (SELECT $2::text,0 UNION ALL SELECT c.item_id,down.depth+1 FROM zuse_drive_items c JOIN down ON c.owner_id=$1 AND c.parent_id=down.item_id WHERE c.deleted_at IS NULL AND down.depth<65) SELECT COALESCE(MAX(depth),0)::bigint FROM down")
-            .bind(&access.owner_id).bind(item).fetch_one(&mut **tx).await?;
-        if parent_depth + height as usize > 64 {
-            return Err(ApiError::conflict("drive_tree_too_deep"));
         }
         let pinned = match (&parent, &chain[0].sharing) {
             (None, None) => chain.iter().find_map(|row| row.sharing.clone()),

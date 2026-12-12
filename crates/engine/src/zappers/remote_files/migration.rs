@@ -30,6 +30,200 @@ enum Action {
     },
 }
 
+struct Migration<'a> {
+    store: &'a Zappers,
+    remote: &'a dyn RemoteFiles,
+    zapper: &'a str,
+    journal: BTreeMap<String, Entry>,
+    items: BTreeMap<String, Owned>,
+}
+
+fn index(listing: RemoteListing) -> Result<BTreeMap<String, Owned>> {
+    let mut items = BTreeMap::new();
+    for path in &listing.folders {
+        let item = folder_item(&listing, path)?;
+        items.insert(path.clone(), Owned { item, folder: true });
+    }
+    for item in listing.files {
+        ensure!(item.item_id.is_some(), "Drive file identity missing");
+        ensure!(
+            items
+                .insert(
+                    item.path.clone(),
+                    Owned {
+                        item,
+                        folder: false
+                    }
+                )
+                .is_none(),
+            "duplicate Drive path"
+        );
+    }
+    Ok(items)
+}
+
+impl Migration<'_> {
+    fn apply(&mut self, path: &str, action: Action) -> Result<()> {
+        let entry = self.journal.entry(path.into()).or_default();
+        ensure!(
+            entry.pending.is_none(),
+            "migration intent must be recovered first"
+        );
+        entry.pending = Some(Pending {
+            command: format!("migration-{}", uuid::Uuid::new_v4()),
+            action,
+        });
+        self.store.save_migration_entry(self.zapper, path, entry)?;
+        self.store
+            .resume_migration_entry(self.remote, self.zapper, path, entry)?;
+        if let Some(owned) = &entry.owned {
+            self.items.insert(path.into(), owned.clone());
+        } else if self
+            .items
+            .remove(path)
+            .is_some_and(|removed| removed.folder)
+        {
+            let descendants: Vec<_> = self
+                .descendants(path)
+                .map(|item| item.item.path.clone())
+                .collect();
+            for child in descendants {
+                self.items.remove(&child);
+            }
+        }
+        Ok(())
+    }
+
+    fn descendants(&self, path: &str) -> impl Iterator<Item = &Owned> {
+        let prefix = format!("{path}/");
+        self.items
+            .range(prefix.clone()..)
+            .take_while(move |(path, _)| path.starts_with(&prefix))
+            .map(|(_, item)| item)
+    }
+
+    fn owned(&self, current: &Owned) -> bool {
+        self.journal
+            .get(&current.item.path)
+            .and_then(|entry| entry.owned.as_ref())
+            .is_some_and(|owned| owned.folder == current.folder && owned.item == current.item)
+    }
+
+    fn remove(&mut self, path: &str) -> Result<()> {
+        let owned = self.items[path].clone();
+        ensure!(
+            self.owned(&owned),
+            "Drive conflict: migration item was replaced, edited or created by another editor"
+        );
+        let mut files = vec![];
+        if owned.folder {
+            for child in self.descendants(path) {
+                ensure!(
+                    self.owned(child),
+                    "Drive conflict: folder contains an unowned item"
+                );
+                files.push(ZapperFileVersion {
+                    item_id: child.item.item_id.clone(),
+                    path: child.item.path.clone(),
+                    version: child.item.version,
+                });
+            }
+        }
+        self.apply(path, Action::Delete { owned, files })
+    }
+
+    fn reconcile(
+        &mut self,
+        local: &BTreeMap<String, String>,
+        folders: &std::collections::BTreeSet<String>,
+        moved: &mut usize,
+    ) -> Result<()> {
+        self.items = index(self.remote.list(self.zapper)?)?;
+        for path in folders {
+            if self.items.get(path).is_some_and(|item| !item.folder) {
+                self.remove(path)?;
+            }
+        }
+        for path in local.keys() {
+            if self.items.get(path).is_some_and(|item| item.folder) {
+                self.remove(path)?;
+            }
+        }
+        for path in folders {
+            if !self.items.contains_key(path) {
+                self.apply(path, Action::Folder)?;
+            }
+        }
+        for (path, content) in local {
+            let current = self.items.get(path);
+            if let Some(file) = current {
+                let existing = self.remote.read(self.zapper, path, None)?;
+                ensure!(
+                    existing.item_id == file.item.item_id && existing.version == file.item.version,
+                    "Drive file changed during migration"
+                );
+                if existing.content == *content {
+                    continue;
+                }
+                ensure!(
+                    self.owned(file),
+                    "Drive conflict: migration file was replaced, edited or created by another editor"
+                );
+            }
+            self.apply(
+                path,
+                Action::Write {
+                    content: content.clone(),
+                    expected: current.map(|file| file.item.clone()),
+                },
+            )?;
+            *moved += 1;
+        }
+        let obsolete: Vec<_> = self
+            .items
+            .iter()
+            .rev()
+            .filter(|(path, item)| {
+                !local.contains_key(*path) && !folders.contains(*path) && self.owned(item)
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in obsolete {
+            if self.descendants(&path).next().is_none() {
+                self.remove(&path)?;
+            }
+        }
+        Ok(())
+    }
+}
+pub(super) struct Verified {
+    zapper: String,
+    revision: u32,
+    folders: RemoteListing,
+    items: Vec<Owned>,
+}
+
+impl Verified {
+    pub(super) fn cache_folders(&self, db: &Connection) -> Result<()> {
+        self.folders
+            .cache_folders(db, &self.zapper, self.revision)?;
+        Ok(())
+    }
+
+    pub(super) fn confirm(self, remote: &dyn RemoteFiles) -> Result<()> {
+        let current = index(remote.list(&self.zapper)?)?;
+        for expected in self.items {
+            ensure!(
+                current.get(&expected.item.path).is_some_and(
+                    |item| item.folder == expected.folder && item.item == expected.item
+                ),
+                "Drive changed during Zapper cutover"
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Zappers {
     fn migration_entries(&self, zapper: &str) -> Result<BTreeMap<String, Entry>> {
         let db = self
@@ -65,139 +259,76 @@ impl Zappers {
         };
         // A pending command is reused only until its result is durable here.
         // A later create of the same path always gets a fresh identity and ID.
-        let owned = match &pending.action {
-            Action::Folder => Some(Owned {
-                item: RemoteFile {
-                    path: path.into(),
-                    item_id: Some(remote.migration_create_folder(
+        let result = (|| -> Result<Option<Owned>> {
+            Ok(match &pending.action {
+                Action::Folder => Some(Owned {
+                    item: RemoteFile {
+                        path: path.into(),
+                        item_id: Some(remote.migration_create_folder(
+                            zapper,
+                            &pending.command,
+                            path,
+                        )?),
+                        version: 0,
+                    },
+                    folder: true,
+                }),
+                Action::Write { content, expected } => {
+                    let item = remote.migration_write(
                         zapper,
                         &pending.command,
                         path,
-                    )?),
-                    version: 0,
-                },
-                folder: true,
-            }),
-            Action::Write { content, expected } => {
-                let item = remote.migration_write(
-                    zapper,
-                    &pending.command,
-                    path,
-                    content,
-                    expected.as_ref(),
-                )?;
-                ensure!(
-                    item.item_id.is_some(),
-                    "migration write omitted item identity"
-                );
-                Some(Owned {
-                    item,
-                    folder: false,
-                })
+                        content,
+                        expected.as_ref(),
+                    )?;
+                    ensure!(
+                        item.item_id.is_some(),
+                        "migration write omitted item identity"
+                    );
+                    Some(Owned {
+                        item,
+                        folder: false,
+                    })
+                }
+                Action::Delete { owned, files } => {
+                    remote.migration_delete(
+                        zapper,
+                        &pending.command,
+                        &owned.item,
+                        owned.folder,
+                        files,
+                    )?;
+                    None
+                }
+            })
+        })();
+        match result {
+            Ok(owned) => entry.owned = owned,
+            Err(error) if error.is::<MigrationRejected>() => {
+                entry.pending = None;
+                self.save_migration_entry(zapper, path, entry)?;
+                return Err(error);
             }
-            Action::Delete { owned, files } => {
-                remote.migration_delete(
-                    zapper,
-                    &pending.command,
-                    &owned.item,
-                    owned.folder,
-                    files,
-                )?;
-                None
-            }
-        };
-        entry.owned = owned;
+            Err(error) => return Err(error),
+        }
         entry.pending = None;
         self.save_migration_entry(zapper, path, entry)
     }
-    fn migrate_action(
-        &self,
-        remote: &dyn RemoteFiles,
-        zapper: &str,
-        path: &str,
-        action: Action,
-    ) -> Result<()> {
-        let mut entry = self
-            .migration_entries(zapper)?
-            .remove(path)
-            .unwrap_or_default();
-        ensure!(
-            entry.pending.is_none(),
-            "migration intent must be recovered first"
-        );
-        entry.pending = Some(Pending {
-            command: format!("migration-{}", uuid::Uuid::new_v4()),
-            action,
-        });
-        self.save_migration_entry(zapper, path, &entry)?;
-        self.resume_migration_entry(remote, zapper, path, &mut entry)
-    }
-    fn owned_migration_item(
-        &self,
-        zapper: &str,
-        current: &RemoteFile,
-        folder: bool,
-    ) -> Result<Owned> {
-        let owned = self
-            .migration_entries(zapper)?
-            .remove(&current.path)
-            .and_then(|e| e.owned)
-            .context("Drive conflict: this item was not created by migration")?;
-        ensure!(
-            owned.folder == folder && owned.item == *current,
-            "Drive conflict: migration item was replaced or edited"
-        );
-        Ok(owned)
-    }
-    fn remove_migration_item(
-        &self,
-        remote: &dyn RemoteFiles,
-        zapper: &str,
-        current: RemoteFile,
-        folder: bool,
-    ) -> Result<()> {
-        let owned = self.owned_migration_item(zapper, &current, folder)?;
-        let listing = remote.list(zapper)?;
-        let mut seen = vec![];
-        if folder {
-            for file in listing
-                .files
-                .iter()
-                .filter(|file| file.path.starts_with(&format!("{}/", current.path)))
-            {
-                self.owned_migration_item(zapper, file, false)?;
-                seen.push(ZapperFileVersion {
-                    item_id: file.item_id.clone(),
-                    path: file.path.clone(),
-                    version: file.version,
-                });
-            }
-            for path in listing
-                .folders
-                .iter()
-                .filter(|path| path.starts_with(&format!("{}/", current.path)))
-            {
-                let item = folder_item(&listing, path)?;
-                self.owned_migration_item(zapper, &item, true)?;
-            }
-        }
-        self.migrate_action(
-            remote,
-            zapper,
-            &current.path,
-            Action::Delete { owned, files: seen },
-        )
-    }
-
     /// Copy each local file, preserving foreign Drive items. Every operation
     /// has a durable intent and a receipt tied to the exact resulting item.
-    pub(super) fn move_files_to(&self, remote: &dyn RemoteFiles) -> Result<usize> {
+    pub(super) fn move_files_to(&self, remote: &dyn RemoteFiles) -> Result<(usize, Vec<Verified>)> {
         self.inner.db.lock().map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
             .execute_batch("CREATE TABLE IF NOT EXISTS zapper_file_migration_journal(zapper TEXT NOT NULL,path TEXT NOT NULL,state TEXT NOT NULL,PRIMARY KEY(zapper,path));")?;
         let mut moved = 0;
+        let mut verified = Vec::new();
         for zapper in self.list()? {
-            for (path, mut entry) in self.migration_entries(&zapper.id)? {
-                self.resume_migration_entry(remote, &zapper.id, &path, &mut entry)?;
+            let mut journal = self.migration_entries(&zapper.id)?;
+            for (path, entry) in &mut journal {
+                if let Err(error) = self.resume_migration_entry(remote, &zapper.id, path, entry)
+                    && !error.is::<MigrationRejected>()
+                {
+                    return Err(error);
+                }
             }
             let (local, folders) = {
                 let db = self
@@ -209,7 +340,7 @@ impl Zappers {
                     .map(|(path,version)| { let content = db.query_row("SELECT content FROM zapper_files WHERE zapper=?1 AND path=?2 AND version=?3",params![zapper.id,path,version],|r|r.get(0))?; Ok((path,content)) }).collect::<Result<_>>()?;
                 (local, files::folders(&db, &zapper.id)?)
             };
-            if local.is_empty() && folders.is_empty() {
+            if local.is_empty() && folders.is_empty() && journal.is_empty() {
                 continue;
             }
             let mut desired_folders = std::collections::BTreeSet::new();
@@ -219,107 +350,60 @@ impl Zappers {
                 }
             }
             desired_folders.extend(folders);
-            // Remove owned type conflicts before attempting either kind of create.
+            let mut migration = Migration {
+                store: self,
+                remote,
+                zapper: &zapper.id,
+                journal,
+                items: BTreeMap::new(),
+            };
+            if let Err(error) = migration.reconcile(&local, &desired_folders, &mut moved) {
+                if !error.is::<MigrationRejected>() {
+                    return Err(error);
+                }
+                migration.reconcile(&local, &desired_folders, &mut moved)?;
+            }
             let listing = remote.list(&zapper.id)?;
-            for file in &listing.files {
-                if desired_folders.contains(&file.path) {
-                    self.remove_migration_item(remote, &zapper.id, file.clone(), false)?;
-                }
-            }
-            for path in &listing.folders {
-                if local.contains_key(path) {
-                    self.remove_migration_item(
-                        remote,
-                        &zapper.id,
-                        folder_item(&listing, path)?,
-                        true,
-                    )?;
-                }
-            }
+            let folders = RemoteListing {
+                folders: listing.folders.clone(),
+                folder_ids: listing.folder_ids.clone(),
+                files: vec![],
+            };
+            let final_state = index(listing)?;
             for path in &desired_folders {
-                if !remote.list(&zapper.id)?.folders.contains(path) {
-                    self.migrate_action(remote, &zapper.id, path, Action::Folder)?;
-                }
+                ensure!(
+                    final_state.get(path).is_some_and(
+                        |folder| folder.folder && folder.item == migration.items[path].item
+                    ),
+                    "migration folder changed before backend switch"
+                );
             }
-            for (path, content) in &local {
-                let listing = remote.list(&zapper.id)?;
-                let current = listing.files.iter().find(|f| f.path == *path).cloned();
-                if let Some(file) = &current {
-                    let existing = remote.read(&zapper.id, path, Some(file.version))?;
-                    ensure!(
-                        existing.item_id == file.item_id,
-                        "Drive file changed during migration"
-                    );
-                    if existing.content == *content {
-                        continue;
-                    }
-                    self.owned_migration_item(&zapper.id, file, false)?;
-                }
-                self.migrate_action(
-                    remote,
-                    &zapper.id,
-                    path,
-                    Action::Write {
-                        content: content.clone(),
-                        expected: current,
-                    },
-                )?;
-                moved += 1;
-            }
-            let listing = remote.list(&zapper.id)?;
-            for file in &listing.files {
-                if !local.contains_key(&file.path)
-                    && self.owned_migration_item(&zapper.id, file, false).is_ok()
-                {
-                    self.remove_migration_item(remote, &zapper.id, file.clone(), false)?;
-                }
-            }
-            let mut obsolete: Vec<_> = listing
-                .folders
-                .iter()
-                .filter(|p| !desired_folders.contains(*p))
-                .collect();
-            obsolete.sort_by_key(|p| std::cmp::Reverse(p.len()));
-            for path in obsolete {
-                let item = folder_item(&listing, path)?;
-                // Unknown descendants belong to other editors. Keep their parent.
-                if self.owned_migration_item(&zapper.id, &item, true).is_ok() {
-                    let current = remote.list(&zapper.id)?;
-                    if current
-                        .files
-                        .iter()
-                        .all(|f| !f.path.starts_with(&format!("{path}/")))
-                        && current
-                            .folders
-                            .iter()
-                            .all(|p| !p.starts_with(&format!("{path}/")))
-                    {
-                        self.remove_migration_item(remote, &zapper.id, item, true)?;
-                    }
-                }
-            }
-            // Never discard SQLite based only on an old successful receipt.
-            let final_state = remote.list(&zapper.id)?;
-            ensure!(
-                desired_folders
-                    .iter()
-                    .all(|p| final_state.folders.contains(p)),
-                "migration folders missing after reconciliation"
-            );
             for (path, content) in &local {
                 let file = final_state
-                    .files
-                    .iter()
-                    .find(|f| f.path == *path)
+                    .get(path)
                     .context("migration file missing after reconciliation")?;
-                let actual = remote.read(&zapper.id, path, Some(file.version))?;
+                let actual = remote.read(&zapper.id, path, None)?;
                 ensure!(
-                    actual.item_id == file.item_id && actual.content == *content,
+                    !file.folder
+                        && file.item == migration.items[path].item
+                        && actual.item_id == file.item.item_id
+                        && actual.version == file.item.version
+                        && actual.content == *content,
                     "migration file changed before backend switch"
                 );
             }
+            verified.push(Verified {
+                zapper: zapper.id,
+                revision: zapper.revision,
+                folders,
+                items: final_state
+                    .into_iter()
+                    .filter(|(path, _)| local.contains_key(path) || desired_folders.contains(path))
+                    .map(|(_, item)| item)
+                    .collect(),
+            });
         }
-        Ok(moved)
+        Ok((moved, verified))
     }
 }
 fn folder_item(listing: &RemoteListing, path: &str) -> Result<RemoteFile> {

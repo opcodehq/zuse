@@ -44,10 +44,23 @@ BEGIN
 END
 $function$;
 
+CREATE OR REPLACE FUNCTION zuse_require_personal_drive_cleanup() RETURNS trigger
+LANGUAGE plpgsql AS $function$
+BEGIN
+ IF OLD.completed_at IS NULL AND NEW.completed_at IS NOT NULL AND array_position(OLD.done,'drive') IS NULL THEN
+  RAISE EXCEPTION 'drive_cleanup_pending' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END
+$function$;
+
 DO $revocation$
 DECLARE account text;
 BEGIN
  IF to_regclass('zuse_rust_account_deletions') IS NULL THEN RETURN; END IF;
+ DROP TRIGGER IF EXISTS zuse_require_personal_drive_cleanup ON zuse_rust_account_deletions;
+ CREATE TRIGGER zuse_require_personal_drive_cleanup BEFORE UPDATE OF completed_at ON zuse_rust_account_deletions
+  FOR EACH ROW EXECUTE FUNCTION zuse_require_personal_drive_cleanup();
  DROP TRIGGER IF EXISTS zuse_revoke_personal_drive_uploads ON zuse_rust_account_deletions;
  CREATE TRIGGER zuse_revoke_personal_drive_uploads BEFORE INSERT ON zuse_rust_account_deletions
   FOR EACH ROW EXECUTE FUNCTION zuse_revoke_personal_drive_uploads();

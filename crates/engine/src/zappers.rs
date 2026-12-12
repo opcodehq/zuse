@@ -18,7 +18,7 @@ mod supervision;
 mod turn_prompt;
 mod turns;
 
-pub use remote_files::{RemoteFile, RemoteFiles, RemoteListing};
+pub use remote_files::{MigrationRejected, RemoteFile, RemoteFiles, RemoteListing};
 pub use remote_threads::{RemoteThread, RemoteThreads};
 pub use supervision::ZapperSupervisor;
 
@@ -310,7 +310,7 @@ impl Zappers {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
             CREATE TABLE IF NOT EXISTS zappers(id TEXT PRIMARY KEY, state TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS zapper_receipts(id TEXT PRIMARY KEY, input TEXT NOT NULL, result TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS zapper_rpc_repairs(id TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS zapper_pending_repairs(id TEXT PRIMARY KEY,zapper TEXT NOT NULL,apply_model INTEGER NOT NULL,expected_config TEXT);
             CREATE TABLE IF NOT EXISTS zapper_workers(chat TEXT NOT NULL, device TEXT NOT NULL, zapper TEXT NOT NULL,
                 PRIMARY KEY(device,chat));
             CREATE TABLE IF NOT EXISTS zapper_files(zapper TEXT NOT NULL, path TEXT NOT NULL, version INTEGER NOT NULL,
@@ -479,6 +479,7 @@ impl Zappers {
             // A cloud Zapper's folders are on the Drive; its state keeps them.
             if self.remote_files().is_none() {
                 zapper.folders = files::folders(&db, &zapper.id)?;
+                zapper.folder_ids = None;
             }
             mark_queue(&db, &mut zapper)?;
             issues::mark_deliveries(&db, &mut zapper)?;
@@ -670,28 +671,41 @@ impl Zappers {
         Ok(())
     }
 
-    /// A retry returns its original result, even if later commands changed the Zapper.
-    pub(crate) fn receipt_repaired(&self, id: &str) -> Result<bool> {
-        Ok(self
+    pub(crate) fn repair_receipt(
+        &self,
+        id: &str,
+        repair: impl FnOnce(&Zapper, bool, Option<zuse_protocol::ChatConfig>) -> Result<()>,
+    ) -> Result<()> {
+        let _admission = self
             .inner
-            .db
+            .admission
             .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
+            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        let db = || {
+            self.inner
+                .db
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))
+        };
+        let pending: Option<(String, bool, Option<String>)> = db()?
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM zapper_rpc_repairs WHERE id=?1)",
+                "SELECT zapper,apply_model,expected_config FROM zapper_pending_repairs WHERE id=?1",
                 [id],
-                |row| row.get(0),
-            )?)
-    }
-    pub(crate) fn mark_receipt_repaired(&self, id: &str) -> Result<()> {
-        self.inner
-            .db
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?
-            .execute("INSERT OR IGNORE INTO zapper_rpc_repairs VALUES(?1)", [id])?;
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((zapper, apply_model, expected)) = pending {
+            repair(
+                &self.get(&zapper)?,
+                apply_model,
+                expected.as_deref().map(serde_json::from_str).transpose()?,
+            )?;
+            db()?.execute("DELETE FROM zapper_pending_repairs WHERE id=?1", [id])?;
+        }
         Ok(())
     }
 
+    /// A retry returns its original result, even if later commands changed the Zapper.
     pub fn receipt(&self, command: &ZapperCommand) -> Result<Option<Option<Zapper>>> {
         let db = self
             .inner
@@ -725,7 +739,7 @@ impl Zappers {
         coordinator: bool,
     ) -> Result<Option<Zapper>> {
         let input = serde_json::to_string(&command)?;
-        self.command_received(&input, command, actor, coordinator)
+        self.command_received(&input, command, actor, coordinator, None)
     }
 
     pub(crate) fn command_received(
@@ -734,6 +748,7 @@ impl Zappers {
         command: ZapperCommand,
         actor: Option<&str>,
         coordinator: bool,
+        chat_config: Option<&zuse_protocol::ChatConfig>,
     ) -> Result<Option<Zapper>> {
         let _admission = self
             .inner
@@ -788,6 +803,7 @@ impl Zappers {
                     decisions: vec![],
                     issues: vec![],
                     folders: vec![],
+                    folder_ids: None,
                 }
             }
             (ZapperAction::Create { .. }, Some(_)) => bail!("Zapper already exists"),
@@ -818,7 +834,7 @@ impl Zappers {
             ZapperAction::Create { .. } if self.remote_files().is_some() => {
                 let remote = self.remote_files().expect("checked");
                 Self::seed_remote(remote.as_ref(), &zapper, &command.command_id)?;
-                zapper.folders = remote.list(&zapper.id)?.folders;
+                remote.list(&zapper.id)?.set_folders(&mut zapper);
             }
             ZapperAction::Create { .. } => {
                 for (path, content) in [
@@ -1184,6 +1200,28 @@ impl Zappers {
                 )?;
             }
         }
+        let apply_model = before.config.coordinator_model != zapper.config.coordinator_model;
+        if matches!(
+            command.action,
+            ZapperAction::Delete | ZapperAction::FreshConversation
+        ) || apply_model
+        {
+            tx.execute(
+                "DELETE FROM zapper_pending_repairs WHERE zapper=?1",
+                [&zapper.id],
+            )?;
+        }
+        if matches!(
+            command.action,
+            ZapperAction::Create { .. }
+                | ZapperAction::Configure { .. }
+                | ZapperAction::FreshConversation
+        ) {
+            tx.execute(
+                "INSERT INTO zapper_pending_repairs(id,zapper,apply_model,expected_config) VALUES(?1,?2,?3,?4)",
+                params![command.command_id, zapper.id, apply_model, chat_config.filter(|_| apply_model).map(serde_json::to_string).transpose()?],
+            )?;
+        }
         let result = if matches!(command.action, ZapperAction::Delete) {
             None
         } else {
@@ -1194,6 +1232,7 @@ impl Zappers {
             record_changes(&tx, &before, &zapper)?;
             if self.remote_files().is_none() {
                 zapper.folders = files::folders(&tx, &zapper.id)?;
+                zapper.folder_ids = None;
             }
             tx.execute(
                 "INSERT OR REPLACE INTO zappers VALUES(?1,?2)",
@@ -1272,9 +1311,9 @@ impl Zappers {
     }
 
     pub fn files(&self, id: &str, history: bool) -> Result<Vec<ZapperFile>> {
-        self.get(id)?;
+        let zapper = self.get(id)?;
         if let Some(remote) = self.remote_files() {
-            return Self::remote_listing_files(remote.as_ref(), id, history);
+            return self.remote_listing_files(remote.as_ref(), &zapper, history);
         }
         let db = self
             .inner
@@ -1284,7 +1323,7 @@ impl Zappers {
         // A backend switch can finish while this reader waits for SQLite.
         if let Some(remote) = self.remote_files() {
             drop(db);
-            return Self::remote_listing_files(remote.as_ref(), id, history);
+            return self.remote_listing_files(remote.as_ref(), &zapper, history);
         }
         let deleted = "EXISTS(SELECT 1 FROM zapper_file_deletions d WHERE d.zapper=f.zapper AND d.path=f.path AND d.version=f.version)";
         let mut stmt = db.prepare(&if history {
@@ -2107,6 +2146,59 @@ pub(crate) mod tests {
             followups: 0,
             queue_position: None,
         }
+    }
+
+    #[test]
+    fn only_pending_model_repairs_survive_restart_and_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let configure = |name: &str| {
+            let mut config = config();
+            config.coordinator_model.model = Some(name.into());
+            command("release", name, ZapperAction::Configure { config })
+        };
+        store.command(configure("legacy")).unwrap();
+        store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE zapper_pending_repairs")
+            .unwrap();
+        drop(store);
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        assert!(store.receipt(&configure("legacy")).unwrap().is_some());
+        store
+            .repair_receipt("legacy", |_, _, _| panic!("legacy receipt replayed"))
+            .unwrap();
+        store.command(configure("first")).unwrap();
+        store.command(configure("second")).unwrap();
+        store
+            .repair_receipt("first", |_, _, _| panic!("superseded repair ran"))
+            .unwrap();
+        assert!(
+            store
+                .repair_receipt("second", |_, _, _| bail!("interrupted"))
+                .is_err()
+        );
+        drop(store);
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        let mut applied = false;
+        store
+            .repair_receipt("second", |zapper, apply_model, _| {
+                assert_eq!(
+                    zapper.config.coordinator_model.model.as_deref(),
+                    Some("second")
+                );
+                applied = apply_model;
+                Ok(())
+            })
+            .unwrap();
+        assert!(applied);
+        store
+            .repair_receipt("second", |_, _, _| panic!("completed repair ran"))
+            .unwrap();
     }
 
     #[test]

@@ -97,6 +97,17 @@ export function filesUnder(files: readonly ZapperFile[], folder: string): Zapper
 /** Created folders strictly under `folder`. */
 export const foldersUnder = (folders: readonly string[], folder: string) => folders.filter((path) => path.startsWith(folder + "/"));
 
+export function folderReview(files: readonly ZapperFile[], folders: readonly string[], ids: Record<string, string> | undefined, path: string, deleting: boolean) {
+  const shown = filesUnder(files, path);
+  const nested = foldersUnder(folders, path);
+  const confirmed = deleting ? [path, ...nested] : [path];
+  const snapshot = shown.concat(confirmed.flatMap((folder) => {
+    const itemId = ids?.[folder];
+    return typeof itemId === "string" ? [{ path: folder, version: 0, itemId }] : [];
+  }));
+  return { files: shown, folders: nested, snapshot };
+}
+
 export const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 
 /** The folders to open so `path` shows. */

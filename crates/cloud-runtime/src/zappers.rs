@@ -10,7 +10,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use zuse_engine::EngineCore;
-use zuse_engine::zappers::{RemoteFile, RemoteFiles, RemoteListing};
+use zuse_engine::zappers::{MigrationRejected, RemoteFile, RemoteFiles, RemoteListing};
 use zuse_protocol::cloud::CloudRuntimeBootstrap;
 use zuse_protocol::zappers::{SNAPSHOT_FILE_BYTES, ZapperSnapshot};
 
@@ -201,17 +201,32 @@ impl DriveFiles {
             handle: tokio::runtime::Handle::current(),
         }
     }
-    fn call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+    fn request(&self, zapper: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
         let boot = self.credentials.borrow().clone();
-        let result = tokio::task::block_in_place(|| {
+        tokio::task::block_in_place(|| {
             self.handle.block_on(self.authority.post(
                 &boot.workspace_id,
                 &["runtime", "zappers", zapper, "files"],
                 &boot.runtime_credential,
-                &body,
+                body,
             ))
-        });
-        result.map_err(|error| match error.to_string().as_str() {
+        })
+    }
+    fn migration_call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+        self.request(zapper, &body)
+            .map_err(|error| match error.to_string().as_str() {
+                "zapper_folder_already_exists"
+                | "drive_name_taken"
+                | "zapper_file_not_found"
+                | "zapper_file_version_conflict"
+                | "zapper_file_identity_conflict"
+                | "zapper_folder_version_conflict"
+                | "zapper_file_parent_not_folder" => error.context(MigrationRejected),
+                _ => error,
+            })
+    }
+    fn call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+        self.request(zapper, &body).map_err(|error| match error.to_string().as_str() {
             "zapper_file_version_conflict" => anyhow::anyhow!(
                 "file version conflict: re-read it with zapper_files and write with its current version"
             ),
@@ -238,7 +253,7 @@ impl RemoteFiles for DriveFiles {
         content: &str,
         expected: Option<&RemoteFile>,
     ) -> Result<RemoteFile> {
-        let reply = self.call(zapper,json!({"op":"write","commandId":change,"path":path,"content":content,
+        let reply = self.migration_call(zapper,json!({"op":"write","commandId":change,"path":path,"content":content,
             "expectedVersion":expected.map_or(0,|f|f.version),"expectedItemId":expected.and_then(|f|f.item_id.as_deref())}))?;
         Ok(RemoteFile {
             item_id: Some(
@@ -252,7 +267,7 @@ impl RemoteFiles for DriveFiles {
         })
     }
     fn migration_create_folder(&self, zapper: &str, change: &str, path: &str) -> Result<String> {
-        let reply = self.call(
+        let reply = self.migration_call(
             zapper,
             json!({"op":"createFolder","commandId":change,"path":path,"mustBeNew":true}),
         )?;
@@ -269,7 +284,7 @@ impl RemoteFiles for DriveFiles {
         folder: bool,
         files: &[zuse_protocol::zappers::ZapperFileVersion],
     ) -> Result<()> {
-        self.call(zapper,if folder {
+        self.migration_call(zapper,if folder {
             json!({"op":"deleteFolder","commandId":change,"path":item.path,"files":files,"expectedItemId":item.item_id})
         } else {
             json!({"op":"delete","commandId":change,"path":item.path,"expectedVersion":item.version,"expectedItemId":item.item_id})
@@ -499,6 +514,12 @@ mod tests {
             .write("release", "c2", "NOTES.md", "stale", 1)
             .unwrap_err();
         assert!(conflict.to_string().contains("re-read it"), "{conflict}");
+        assert!(
+            drive
+                .migration_create_folder("release", "c3", "reports")
+                .unwrap_err()
+                .is::<MigrationRejected>()
+        );
         server.abort();
     }
 

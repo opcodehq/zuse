@@ -250,6 +250,26 @@ pub fn folders_under(folders: &[String], folder: &str) -> Vec<String> {
         .collect()
 }
 
+pub fn folder_confirmation(
+    files: &[ZapperFileVersion],
+    root: &str,
+    deleted_folders: &[String],
+    ids: Option<&std::collections::BTreeMap<String, String>>,
+) -> Vec<ZapperFileVersion> {
+    let mut snapshot = files.to_vec();
+    if let Some(ids) = ids {
+        let paths = std::iter::once(root).chain(deleted_folders.iter().map(String::as_str));
+        snapshot.extend(paths.filter_map(|path| {
+            Some(ZapperFileVersion {
+                path: path.to_owned(),
+                item_id: Some(ids.get(path)?.clone()),
+                version: 0,
+            })
+        }));
+    }
+    snapshot
+}
+
 /// What a reserved root file is for, as Drive explains it.
 pub fn reserved_about(path: &str) -> Option<&'static str> {
     Some(match path {

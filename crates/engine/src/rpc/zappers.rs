@@ -34,21 +34,7 @@ impl EngineRpc {
         }
 
         if let Some(result) = zappers.receipt(&command).map_err(failed)? {
-            if !zappers
-                .receipt_repaired(&command.command_id)
-                .map_err(failed)?
-            {
-                if let Some(zapper) = result.as_ref().and_then(|z| zappers.get(&z.id).ok()) {
-                    let apply_model = matches!(command.action, ZapperAction::Configure { .. })
-                        && result
-                            .as_ref()
-                            .is_some_and(|saved| saved.revision == zapper.revision);
-                    self.repair_zapper_conversation(&zapper, None, apply_model)?;
-                }
-                zappers
-                    .mark_receipt_repaired(&command.command_id)
-                    .map_err(failed)?;
-            }
+            self.repair_zapper_conversation(&command.command_id)?;
             return RpcReply::value(&result);
         }
         let input = serde_json::to_string(&command).map_err(|e| failed(e.into()))?;
@@ -142,7 +128,13 @@ impl EngineRpc {
             ));
         }
         let result = zappers
-            .command_received(&input, command.clone(), actor.as_deref(), from_coordinator)
+            .command_received(
+                &input,
+                command.clone(),
+                actor.as_deref(),
+                from_coordinator,
+                coordinator.as_ref(),
+            )
             .map_err(failed)?;
         match (&command.action, &old) {
             // A deleted captain leaves no stored attention behind.
@@ -163,92 +155,59 @@ impl EngineRpc {
             }
             _ => {}
         }
-        let current = result.as_ref().and_then(|z| zappers.get(&z.id).ok());
-        if let Some(zapper) = &current {
-            let apply_model = matches!(command.action, ZapperAction::Configure { .. })
-                && old
-                    .as_ref()
-                    .is_some_and(|o| o.config.coordinator_model != zapper.config.coordinator_model);
-            self.repair_zapper_conversation(zapper, old.as_ref(), apply_model)?;
-        }
-        zappers
-            .mark_receipt_repaired(&command.command_id)
-            .map_err(failed)?;
+        self.repair_zapper_conversation(&command.command_id)?;
         RpcReply::value(&result)
     }
-    fn repair_zapper_conversation(
-        &self,
-        zapper: &zuse_protocol::zappers::Zapper,
-        old: Option<&zuse_protocol::zappers::Zapper>,
-        apply_model: bool,
-    ) -> Result<(), RpcError> {
+    fn repair_zapper_conversation(&self, id: &str) -> Result<(), RpcError> {
         let zappers = self
             .zappers
             .as_ref()
             .ok_or_else(|| RpcError::Capability("zappers.v1".into()))?;
-        let failed = |e: anyhow::Error| RpcError::Failed(e.to_string());
-        let options = zapper.config.coordinator_model.model_options.clone();
-        let options = options.unwrap_or_default();
-        let harness: HarnessId =
-            serde_json::from_value(serde_json::json!(zapper.config.coordinator_model.harness))
-                .map_err(|e| RpcError::BadParams(e.to_string()))?;
-        let cwd = zappers
-            .workspace(&zapper.id)
-            .map_err(failed)?
-            .to_string_lossy()
-            .into_owned();
-        let previous = old
-            .filter(|o| o.coordinator_chat_id != zapper.coordinator_chat_id)
-            .and_then(|o| self.workspace.chat_config(&o.coordinator_chat_id));
-        self.workspace
-            .create_chat_with_parent(
-                &zapper.coordinator_chat_id,
-                None,
-                Some(&zapper.config.home_device_id),
-                Some(zuse_protocol::ChatConfig {
-                    harness: previous.as_ref().map_or(harness, |c| c.harness),
-                    model: previous.as_ref().map_or_else(
-                        || zapper.config.coordinator_model.model.clone(),
-                        |c| c.model.clone(),
+        zappers
+            .repair_receipt(id, |zapper, apply_model, expected| {
+                let chat = &zapper.coordinator_chat_id;
+                let device = &zapper.config.home_device_id;
+                let initial = crate::zappers::Zappers::coordinator_config(zapper, &self.workspace)?;
+                self.workspace.create_chat_with_parent(
+                    chat,
+                    None,
+                    Some(device),
+                    Some(initial.clone()),
+                    Some(
+                        zappers
+                            .workspace(&zapper.id)?
+                            .to_string_lossy()
+                            .into_owned(),
                     ),
-                    reasoning: None,
-                    model_options: previous
-                        .as_ref()
-                        .map_or_else(|| options.clone(), |c| c.model_options.clone()),
-                    sandbox: zuse_protocol::SandboxLevel::Auto,
-                    plan: false,
-                }),
-                Some(cwd),
-                None,
-            )
-            .map_err(|e| RpcError::Failed(e.to_string()))?;
-        self.workspace
-            .rename_chat(&zapper.coordinator_chat_id, &zapper.config.name)
-            .map_err(|e| RpcError::Failed(e.to_string()))?;
-        let mut config = self
-            .workspace
-            .chat_config(&zapper.coordinator_chat_id)
-            .unwrap_or(zuse_protocol::ChatConfig {
-                harness,
-                model: None,
-                reasoning: None,
-                model_options: options.clone(),
-                sandbox: zuse_protocol::SandboxLevel::Auto,
-                plan: false,
-            });
-        // The conversation's own model picker chooses the model after
-        // creation; only an explicit model change through the API applies.
-        if apply_model {
-            config.harness = harness;
-            config.model = zapper.config.coordinator_model.model.clone();
-            config.model_options = options;
-        }
-        config.sandbox = zuse_protocol::SandboxLevel::Auto;
-        config.plan = false;
-        self.workspace
-            .set_chat_config(&zapper.coordinator_chat_id, &config)
-            .map_err(|e| RpcError::Failed(e.to_string()))?;
-        Ok(())
+                    None,
+                )?;
+                self.workspace.rename_chat(chat, &zapper.config.name)?;
+                let current = self.workspace.chat(chat)?.and_then(|chat| chat.config);
+                let mut config = current.clone().unwrap_or(initial);
+                if apply_model
+                    && expected.is_none_or(|previous| {
+                        previous.harness == config.harness
+                            && previous.model == config.model
+                            && previous.model_options == config.model_options
+                    })
+                {
+                    let model = &zapper.config.coordinator_model;
+                    config.harness = serde_json::from_value(serde_json::json!(model.harness))?;
+                    config.model = model.model.clone();
+                    config.model_options = model.model_options.clone().unwrap_or_default();
+                }
+                config.sandbox = zuse_protocol::SandboxLevel::Auto;
+                config.plan = false;
+                if current.as_ref() != Some(&config) {
+                    anyhow::ensure!(
+                        self.workspace
+                            .compare_set_chat_config(chat, device, &current, &config)?,
+                        "Coordinator chat configuration changed; retry the command"
+                    );
+                }
+                Ok(())
+            })
+            .map_err(|error| RpcError::Failed(error.to_string()))
     }
 }
 
@@ -342,6 +301,7 @@ mod tests {
             action: ZapperAction::Configure { config: wanted },
         };
         core.zappers.command(configure.clone()).unwrap();
+        value(&service,"ZapperCommand",serde_json::json!({"commandId":"after-configure","zapperId":"release","expectedRevision":null,"action":{"type":"createIssue","issueId":"another","details":{"title":"Another","description":"","dueDate":null}}})).await;
         let reply = value(
             &service,
             "ZapperCommand",
@@ -381,6 +341,53 @@ mod tests {
                 .as_deref(),
             Some("picked-later")
         );
+        let mut renamed = core.zappers.get("release").unwrap().config;
+        renamed.name = "Renamed".into();
+        let rename = ZapperCommand {
+            command_id: "rename-only".into(),
+            zapper_id: "release".into(),
+            expected_revision: None,
+            action: ZapperAction::Configure { config: renamed },
+        };
+        core.zappers.command(rename.clone()).unwrap();
+        value(
+            &service,
+            "ZapperCommand",
+            serde_json::to_value(&rename).unwrap(),
+        )
+        .await;
+        assert_eq!(
+            core.workspace.chat_config(&coordinator).unwrap().model,
+            selected.model
+        );
+        selected
+            .model_options
+            .insert("effort".into(), "high".into());
+        core.workspace
+            .set_chat_config(&coordinator, &selected)
+            .unwrap();
+        let fresh = ZapperCommand {
+            command_id: "fresh-after-crash".into(),
+            zapper_id: "release".into(),
+            expected_revision: None,
+            action: ZapperAction::FreshConversation,
+        };
+        let next = core
+            .zappers
+            .command(fresh.clone())
+            .unwrap()
+            .unwrap()
+            .coordinator_chat_id;
+        value(
+            &service,
+            "ZapperCommand",
+            serde_json::to_value(&fresh).unwrap(),
+        )
+        .await;
+        let restored = core.workspace.chat_config(&next).unwrap();
+        assert_eq!(restored.harness, selected.harness);
+        assert_eq!(restored.model, selected.model);
+        assert_eq!(restored.model_options, selected.model_options);
         core.shutdown().await;
     }
 

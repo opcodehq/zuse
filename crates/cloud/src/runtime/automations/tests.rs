@@ -1173,11 +1173,20 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     call("release", write("snapshot-a2", "batch/a.md", "two", 1))
         .await
         .unwrap();
-    let old = vec![zuse_protocol::zappers::ZapperFileVersion {
-        item_id: Some(first_id.clone()),
-        path: "batch/a.md".into(),
-        version: 1,
-    }];
+    let folder_entry = |listing: &Value, path: &str| zuse_protocol::zappers::ZapperFileVersion {
+        path: path.into(),
+        version: 0,
+        item_id: Some(listing["folderIds"][path].as_str().unwrap().into()),
+    };
+    let batch = folder_entry(&call("release", Request::List).await.unwrap(), "batch");
+    let old = vec![
+        batch.clone(),
+        zuse_protocol::zappers::ZapperFileVersion {
+            item_id: Some(first_id.clone()),
+            path: "batch/a.md".into(),
+            version: 1,
+        },
+    ];
     assert!(
         call(
             "release",
@@ -1197,8 +1206,33 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
             Request::MoveFolder {
                 command_id: "stale-move".into(),
                 path: "batch".into(),
-                to: "renamed".into(),
+                to: "new-parent/renamed".into(),
                 files: old
+            }
+        )
+        .await
+        .is_err()
+    );
+    let listing = call("release", Request::List).await.unwrap();
+    assert!(listing["folderIds"]["new-parent"].is_null());
+    let reviewed = vec![
+        batch.clone(),
+        zuse_protocol::zappers::ZapperFileVersion {
+            item_id: Some(first_id.clone()),
+            path: "batch/a.md".into(),
+            version: 2,
+        },
+    ];
+    let mut replaced = reviewed.clone();
+    replaced[0].item_id = Some("different-folder".into());
+    assert!(
+        call(
+            "release",
+            Request::MoveFolder {
+                command_id: "wrong-folder".into(),
+                path: "batch".into(),
+                to: "renamed".into(),
+                files: replaced,
             }
         )
         .await
@@ -1206,15 +1240,39 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
     );
     call(
         "release",
+        Request::CreateFolder {
+            command_id: "add-empty".into(),
+            path: "batch/empty".into(),
+            must_be_new: true,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        call(
+            "release",
+            Request::DeleteFolder {
+                expected_item_id: batch.item_id.clone(),
+                command_id: "migration-unseen-folder".into(),
+                path: "batch".into(),
+                files: reviewed[1..].to_vec(),
+            }
+        )
+        .await
+        .is_err()
+    );
+    let mut confirmed = reviewed;
+    confirmed.push(folder_entry(
+        &call("release", Request::List).await.unwrap(),
+        "batch/empty",
+    ));
+    call(
+        "release",
         Request::DeleteFolder {
             expected_item_id: None,
             command_id: "fresh-delete".into(),
             path: "batch".into(),
-            files: vec![zuse_protocol::zappers::ZapperFileVersion {
-                item_id: Some(first_id.clone()),
-                path: "batch/a.md".into(),
-                version: 2,
-            }],
+            files: confirmed,
         },
     )
     .await
@@ -1295,11 +1353,14 @@ async fn zapper_files_live_on_drive_and_retries_apply_once() {
                 command_id: "stale-replacement-folder".into(),
                 path: "replace".into(),
                 expected_item_id: None,
-                files: vec![zuse_protocol::zappers::ZapperFileVersion {
-                    path: "replace/a.md".into(),
-                    version: 1,
-                    item_id: Some(prior_id)
-                }]
+                files: vec![
+                    folder_entry(&call("release", Request::List).await.unwrap(), "replace"),
+                    zuse_protocol::zappers::ZapperFileVersion {
+                        path: "replace/a.md".into(),
+                        version: 1,
+                        item_id: Some(prior_id)
+                    }
+                ]
             }
         )
         .await

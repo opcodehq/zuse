@@ -1,6 +1,12 @@
 //! Upload admission, commit, and expired-object cleanup.
 use super::*;
 use futures::{StreamExt as _, TryStreamExt as _};
+use std::time::Instant;
+
+fn upload_clock(now: i64) -> impl Fn() -> i64 {
+    let started = Instant::now();
+    move || now.saturating_add(started.elapsed().as_millis() as i64)
+}
 
 impl Drive<'_> {
     /// Begin, or repeat, an upload: its object, part key and signed PUT links.
@@ -46,6 +52,7 @@ impl Drive<'_> {
         {
             return Err(invalid());
         }
+        let clock = upload_clock(now);
         self.admit_personal_tx(tx, access).await?;
         let mut existing = self.upload_tx(tx, access, &request.upload_id).await?;
         if existing.is_none() {
@@ -62,7 +69,7 @@ impl Drive<'_> {
                 if upload.created_by != access.actor.account_id {
                     return Err(missing());
                 }
-                if now >= upload.expires_at {
+                if clock() >= upload.expires_at {
                     return Err(ApiError::conflict("drive_upload_expired"));
                 }
                 if upload.committed_version.is_some() {
@@ -138,6 +145,10 @@ impl Drive<'_> {
                 (object, key, now + UPLOAD_EXPIRES_MS)
             }
         };
+        let now = clock();
+        if now >= expires_at {
+            return Err(ApiError::conflict("drive_upload_expired"));
+        }
         let parts = (0..parts::part_count(request.size_bytes))
             .map(|seq| {
                 let length = parts::part_len(request.size_bytes, seq) + parts::PART_TAG_BYTES;
@@ -197,7 +208,7 @@ impl Drive<'_> {
         if !valid_id(&request.upload_id) || !sha_ok {
             return Err(invalid());
         }
-        let started = std::time::Instant::now();
+        let clock = upload_clock(now);
         self.lock_tree_tx(tx, access).await?;
         let upload: UploadRow = sqlx::query_as::<_, UploadColumns>(&format!("{UPLOAD} FOR UPDATE"))
             .bind(&access.owner_id)
@@ -212,8 +223,7 @@ impl Drive<'_> {
         if upload.committed_version.is_some() {
             return self.read_in(tx, access, &upload.item_id).await;
         }
-        let now = now.saturating_add(started.elapsed().as_millis() as i64);
-        if now >= upload.expires_at {
+        if clock() >= upload.expires_at {
             return Err(ApiError::conflict("drive_upload_expired"));
         }
         let size = upload.size_bytes as usize;
@@ -229,6 +239,10 @@ impl Drive<'_> {
             .await?;
         if checks.contains(&false) {
             return Err(ApiError::conflict("drive_upload_incomplete"));
+        }
+        let now = clock();
+        if now >= upload.expires_at {
+            return Err(ApiError::conflict("drive_upload_expired"));
         }
         let version = match upload.expected_version {
             None => {

@@ -321,13 +321,15 @@ impl RuntimeControl {
         item: &str,
         path: &str,
         expected: Vec<zuse_protocol::zappers::ZapperFileVersion>,
+        deleting: bool,
     ) -> Result<(), ApiError> {
         if zuse_protocol::zappers::RESERVED_FILES.contains(&path) {
             return Err(invalid());
         }
         let actual = drive.folder_snapshot_tx(tx, access, item).await?;
-        let actual: std::collections::BTreeMap<_, _> = actual
+        let mut actual: std::collections::BTreeMap<_, _> = actual
             .into_iter()
+            .filter(|entry| deleting || entry.version != 0)
             .map(|file| {
                 (
                     format!("{path}/{}", file.path),
@@ -335,6 +337,7 @@ impl RuntimeControl {
                 )
             })
             .collect();
+        actual.insert(path.to_owned(), (0, Some(item.to_owned())));
         let count = expected.len();
         let expected: std::collections::BTreeMap<_, _> = expected
             .into_iter()
@@ -477,14 +480,11 @@ impl RuntimeControl {
                 json!({"files":listing,"otherFileCount":other})
             }
             Request::ReadItem { item_id, version } => {
-                if !drive
-                    .is_descendant_tx(&mut tx, &access, &root, &item_id)
-                    .await?
-                {
-                    return Err(ApiError::not_found("zapper_file_not_found"));
-                }
+                let resolved = drive
+                    .resolve_version(&mut tx, &access, Some(&root), &item_id, Some(version))
+                    .await?;
                 tx.commit().await?;
-                let (bytes, version) = drive.get_bytes(&access, &item_id, Some(version)).await?;
+                let (bytes, version) = drive.read_resolved(resolved).await?;
                 return Ok(
                     json!({"itemId":item_id,"version":version,"content":String::from_utf8(bytes).map_err(|_|invalid())?}),
                 );
@@ -495,9 +495,17 @@ impl RuntimeControl {
                     .await?
                     .filter(|(_, item)| item.kind == wire::Kind::File)
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
-                let version = version.or(item.version);
+                let resolved = drive
+                    .resolve_version(
+                        &mut tx,
+                        &access,
+                        Some(&root),
+                        &item.id,
+                        version.or(item.version),
+                    )
+                    .await?;
                 tx.commit().await?;
-                let (bytes, version) = drive.get_bytes(&access, &item.id, version).await?;
+                let (bytes, version) = drive.read_resolved(resolved).await?;
                 let content = String::from_utf8(bytes)
                     .map_err(|_| ApiError::conflict("zapper_file_not_text"))?;
                 return Ok(
@@ -685,7 +693,7 @@ impl RuntimeControl {
             }
             Request::DeleteFolder {
                 path,
-                files,
+                mut files,
                 expected_item_id,
                 ..
             } => {
@@ -694,10 +702,17 @@ impl RuntimeControl {
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
-                if expected_item_id.as_ref().is_some_and(|id| id != &item.id) {
-                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
+                if let Some(id) = expected_item_id {
+                    if id != item.id {
+                        return Err(ApiError::conflict("zapper_file_identity_conflict"));
+                    }
+                    files.push(zuse_protocol::zappers::ZapperFileVersion {
+                        path: path.clone(),
+                        version: 0,
+                        item_id: Some(id),
+                    });
                 }
-                Self::check_folder_snapshot(&drive, &mut tx, &access, &item.id, &path, files)
+                Self::check_folder_snapshot(&drive, &mut tx, &access, &item.id, &path, files, true)
                     .await?;
                 drive.delete_tx(&mut tx, &access, &item.id, now).await?;
                 json!({"path":path,"deleted":true})
@@ -715,8 +730,10 @@ impl RuntimeControl {
                     .find(&mut tx, &access, &root, &path, now)
                     .await?
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
-                Self::check_folder_snapshot(&drive, &mut tx, &access, &item.id, &path, files)
-                    .await?;
+                Self::check_folder_snapshot(
+                    &drive, &mut tx, &access, &item.id, &path, files, false,
+                )
+                .await?;
                 drive
                     .change_tx(
                         &mut tx,

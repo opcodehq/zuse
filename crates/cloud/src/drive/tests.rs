@@ -10,11 +10,23 @@ use std::sync::Mutex;
 struct Memory(
     Mutex<BTreeMap<String, Vec<u8>>>,
     Mutex<std::collections::BTreeSet<String>>,
+    Option<std::time::Duration>,
 );
 #[async_trait::async_trait]
 impl Objects for Memory {
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, ApiError> {
         Ok(self.0.lock().unwrap().get(key).cloned())
+    }
+    async fn size(&self, key: &str) -> Result<Option<u64>, ApiError> {
+        if let Some(delay) = self.2 {
+            tokio::time::sleep(delay).await;
+        }
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|bytes| bytes.len() as u64))
     }
     async fn put(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
         self.0.lock().unwrap().insert(key.into(), bytes.to_vec());
@@ -239,6 +251,31 @@ async fn files_round_trip_sealed_through_object_storage_with_versions() {
     let file = f.file(&alice, Some(&folder.id), "NOTES.md", &body).await;
     assert_eq!(file.version, Some(1));
     assert_eq!(file.size_bytes, Some(body.len() as u64));
+    let mut tx = f.pool.begin().await.unwrap();
+    drive.lock_tree_tx(&mut tx, &alice).await.unwrap();
+    for (root, version, code) in [
+        (&folder.id[..], 2, "drive_version_not_found"),
+        ("unrelated", 1, "zapper_file_not_found"),
+    ] {
+        assert_eq!(
+            drive
+                .resolve_version(&mut tx, &alice, Some(root), &file.id, Some(version))
+                .await
+                .err()
+                .unwrap()
+                .code,
+            code
+        );
+    }
+    let pinned = drive
+        .resolve_version(&mut tx, &alice, Some(&folder.id), &file.id, Some(1))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        drive.read_resolved(pinned).await.unwrap(),
+        (body.clone(), 1)
+    );
     // Object storage never holds the plaintext, and keys never name the scope.
     assert!(
         f.objects
@@ -665,9 +702,10 @@ async fn uploads_bind_creator_target_and_deadline_and_recheck_revoked_access() {
             .is_err()
     );
     let near_expiry = drive
-        .start_upload(&bob, request.clone(), UPLOAD_EXPIRES_MS)
+        .start_upload(&bob, request.clone(), UPLOAD_EXPIRES_MS - 1000)
         .await
         .unwrap();
+    assert_eq!(near_expiry.object_id, upload.object_id);
     assert_eq!(near_expiry.expires_at, 3 + UPLOAD_EXPIRES_MS);
     assert!(
         drive
@@ -829,7 +867,7 @@ async fn tree_mutations_preserve_private_descendants_versions_and_depth_limits()
     );
     tx.rollback().await.unwrap();
     let mut parent = folder.id;
-    for i in 1..=64 {
+    for i in 1..=63 {
         parent = drive
             .create_folder(
                 &alice,
@@ -843,12 +881,35 @@ async fn tree_mutations_preserve_private_descendants_versions_and_depth_limits()
             .unwrap()
             .id;
     }
+    let leaf = drive
+        .create_folder(
+            &alice,
+            wire::NewFolder {
+                parent_id: None,
+                name: "leaf".into(),
+            },
+            6,
+        )
+        .await
+        .unwrap();
+    drive
+        .change(
+            &alice,
+            &leaf.id,
+            wire::Change {
+                parent_id: Some(parent.clone()),
+                ..Default::default()
+            },
+            6,
+        )
+        .await
+        .unwrap();
     assert!(
         drive
             .create_folder(
                 &alice,
                 wire::NewFolder {
-                    parent_id: Some(parent.clone()),
+                    parent_id: Some(leaf.id),
                     name: "too-deep".into()
                 },
                 6
@@ -867,7 +928,28 @@ async fn tree_mutations_preserve_private_descendants_versions_and_depth_limits()
         )
         .await
         .unwrap();
-    assert!(
+    let empty = drive
+        .create_folder(
+            &alice,
+            wire::NewFolder {
+                parent_id: Some(top.id.clone()),
+                name: "empty".into(),
+            },
+            6,
+        )
+        .await
+        .unwrap();
+    let mut tx = f.pool.begin().await.unwrap();
+    let snapshot = drive
+        .folder_snapshot_tx(&mut tx, &alice, &top.id)
+        .await
+        .unwrap();
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].path, "empty");
+    assert_eq!(snapshot[0].item_id.as_ref(), Some(&empty.id));
+    assert_eq!(snapshot[0].version, 0);
+    tx.rollback().await.unwrap();
+    assert_eq!(
         drive
             .change(
                 &alice,
@@ -879,7 +961,9 @@ async fn tree_mutations_preserve_private_descendants_versions_and_depth_limits()
                 7
             )
             .await
-            .is_err()
+            .unwrap_err()
+            .code,
+        "drive_tree_too_deep"
     );
     f.drop().await;
 }
@@ -1000,6 +1084,19 @@ async fn legacy_deep_items_remain_readable_and_cycles_fail_closed() {
             .await
             .is_err()
     );
+    let renamed = drive
+        .change(
+            &alice,
+            &root.id,
+            wire::Change {
+                name: Some("renamed".into()),
+                ..Default::default()
+            },
+            3,
+        )
+        .await
+        .unwrap();
+    assert_eq!(renamed.name, "renamed");
     drive.delete(&alice, &root.id, 4).await.unwrap();
     let a = drive
         .create_folder(
@@ -1066,6 +1163,57 @@ async fn commit_rechecks_expiry_after_waiting_for_tree_lock() {
         ),
         release
     );
+    assert_eq!(commit.unwrap_err().code, "drive_upload_expired");
+    assert!(drive.list(&alice, None).await.unwrap().is_empty());
+    f.drop().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn retry_and_commit_recheck_expiry_after_row_wait_and_storage_verification() {
+    let mut f = Fixture::new().await;
+    f.objects.2 = Some(std::time::Duration::from_millis(150));
+    let alice = personal("alice");
+    let drive = f.drive();
+    let request = wire::StartUpload {
+        upload_id: "short".into(),
+        parent_id: None,
+        item_id: None,
+        name: "short".into(),
+        size_bytes: 1,
+        expected_version: None,
+    };
+    let upload = drive
+        .start_upload(&alice, request.clone(), 100)
+        .await
+        .unwrap();
+    f.objects.upload(&upload, b"x").await;
+    let mut blocker = f.pool.begin().await.unwrap();
+    sqlx::query("UPDATE zuse_drive_uploads SET expires_at=200 WHERE owner_id='alice'")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let mut retry_tx = f.pool.begin().await.unwrap();
+    let release = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        blocker.commit().await.unwrap();
+    };
+    let (retry, ()) = tokio::join!(
+        drive.start_upload_tx(&mut retry_tx, &alice, request, 100),
+        release
+    );
+    assert_eq!(retry.err().unwrap().code, "drive_upload_expired");
+    retry_tx.rollback().await.unwrap();
+    let commit = drive
+        .commit_upload(
+            &alice,
+            wire::Commit {
+                upload_id: upload.upload_id,
+                sha256: sha(),
+            },
+            100,
+        )
+        .await;
     assert_eq!(commit.unwrap_err().code, "drive_upload_expired");
     assert!(drive.list(&alice, None).await.unwrap().is_empty());
     f.drop().await;

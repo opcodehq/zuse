@@ -2,11 +2,13 @@
 use super::*;
 
 impl RuntimeControl {
-    pub(crate) async fn purge_personal_drive(
-        &self,
-        account: &str,
-        now: i64,
-    ) -> Result<bool, ApiError> {
+    pub(crate) fn supports_drive_cleanup(&self) -> bool {
+        self.transcript_objects
+            .as_ref()
+            .is_some_and(|objects| objects.supports_purge())
+    }
+
+    pub(crate) async fn purge_personal_drive(&self, account: &str) -> Result<bool, ApiError> {
         if account.starts_with("organization:") {
             return Err(ApiError::bad_request("invalid_account"));
         }
@@ -17,19 +19,15 @@ impl RuntimeControl {
             .bind(account)
             .execute(&mut *tx)
             .await?;
-        let deadline: Option<i64> = sqlx::query_scalar(
-            "SELECT drive_cleanup_after FROM zuse_rust_account_deletions WHERE account_id=$1",
+        let due: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM zuse_rust_account_deletions WHERE account_id=$1 AND drive_cleanup_after <= EXTRACT(EPOCH FROM clock_timestamp()) * 1000)",
         )
         .bind(account)
-        .fetch_optional(&mut *tx)
-        .await?
-        .flatten();
-        let Some(deadline) = deadline else {
-            return Ok(false);
-        };
+        .fetch_one(&mut *tx)
+        .await?;
         // The durable deadline was recorded only after pending upload rows
         // were drained. It survives sweeps and bounds old API renewals too.
-        if now < deadline {
+        if !due {
             return Ok(false);
         }
         let objects = self

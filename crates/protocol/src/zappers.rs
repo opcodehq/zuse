@@ -265,6 +265,9 @@ pub struct Zapper {
     /// this when it reports the Zapper and ignores it on commands.
     #[serde(default)]
     pub folders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub folder_ids: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -962,10 +965,12 @@ pub fn command_summary(command: &ZapperCommand, result: Option<&Zapper>) -> serd
         }
         ZapperAction::CreateFolder { path } => format!("Created folder {path}"),
         ZapperAction::MoveFolder { path, to, files } => {
-            format!("Moved folder {path} to {to} ({} files)", files.len())
+            let count = files.iter().filter(|file| file.version != 0).count();
+            format!("Moved folder {path} to {to} ({count} files)")
         }
         ZapperAction::DeleteFolder { path, files } => {
-            format!("Deleted folder {path} ({} files)", files.len())
+            let count = files.iter().filter(|file| file.version != 0).count();
+            format!("Deleted folder {path} ({count} files)")
         }
         ZapperAction::Create { .. }
         | ZapperAction::Configure { .. }
