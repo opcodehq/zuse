@@ -68,7 +68,7 @@ impl RuntimeControl {
         };
         let (catalog, catalogs) =
             agents::policy_catalogs(&row["request_config"], release, canonical)?;
-        let policy = Policy {
+        let mut policy = Policy {
             agent: configured.into(),
             connection_id: agents::policy_connection(
                 &row["request_config"],
@@ -92,6 +92,14 @@ impl RuntimeControl {
             catalog,
             catalogs,
         };
+        agents::native_launch_catalogs(
+            &mut policy.catalog,
+            &mut policy.catalogs,
+            &policy.agent,
+            &policy.initial_model,
+        )?;
+        policy.seal_initial_model()?;
+
         let model = policy
             .catalog
             .resolve_model(&policy.initial_model)
@@ -116,7 +124,7 @@ impl RuntimeControl {
             zuse_protocol::cloud::CloudRuntimeMode::Auto => ("auto", false),
             _ => ("workspace-write", false),
         };
-        let config = json!({"harness":if canonical=="claude"{"claude-code"}else{canonical},"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":sandbox});
+        let config = json!({"harness":policy.catalog.id,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":sandbox});
         let seal = |kind: &str, key: &str, value: &Value| {
             self.master
                 .seal_api(&context(owner, id, session, kind, key), &value.to_string())
@@ -172,6 +180,7 @@ impl RuntimeControl {
                 runtime_binding: Some(wire::RuntimeBinding {
                     version: wire::VERSION,
                     policy_revision: 1,
+                    model_catalog: None,
                     interrupt_command_id: None,
                     interrupt_message_id: None,
                     cwd_relative: ".".into(),

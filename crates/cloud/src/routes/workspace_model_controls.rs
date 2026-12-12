@@ -246,10 +246,26 @@ pub(crate) async fn model_allowed(
     connection: &str,
     model: &str,
 ) -> Result<bool, ApiError> {
+    model_allowed_on(
+        &mut *pool.acquire().await?,
+        workspace,
+        owner,
+        connection,
+        model,
+    )
+    .await
+}
+pub(crate) async fn model_allowed_on(
+    db: &mut sqlx::PgConnection,
+    workspace: &str,
+    owner: &str,
+    connection: &str,
+    model: &str,
+) -> Result<bool, ApiError> {
     let Some(org) = workspace.strip_prefix("organization:") else {
         return Ok(false);
     };
-    let policy = policy(pool, org).await?;
+    let policy = policy_in(db, org).await?;
     if owner != workspace && policy["allowPersonalKeys"] == false {
         return Ok(false);
     }
@@ -262,12 +278,12 @@ pub(crate) async fn model_allowed(
     let installed: bool = sqlx::query_scalar(
         "SELECT to_regclass('zuse_workspace_model_connection_preferences') IS NOT NULL",
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *db)
     .await?;
     if !installed {
         return Ok(true);
     }
-    let allowed:Option<Value>=sqlx::query_scalar("SELECT allowed_models FROM zuse_workspace_model_connection_preferences WHERE owner_id=$1 AND connection_id=$2").bind(owner).bind(connection).fetch_optional(pool).await?;
+    let allowed:Option<Value>=sqlx::query_scalar("SELECT allowed_models FROM zuse_workspace_model_connection_preferences WHERE owner_id=$1 AND connection_id=$2").bind(owner).bind(connection).fetch_optional(&mut *db).await?;
     Ok(allowed
         .as_ref()
         .and_then(Value::as_array)

@@ -179,33 +179,6 @@ fn validate_content(
 }
 
 impl crate::store::Store {
-    /// Only promoted harnesses with a usable account are launch choices. Legacy deployments
-    /// retain their existing catalogue until they opt into the credential authority.
-    pub(crate) async fn managed_launch_catalog(
-        &self,
-        connections: &[zuse_protocol::cloud_connections::AgentConnection],
-    ) -> Result<zuse_protocol::cloud_catalog::CloudAgentCatalog, ApiError> {
-        self.managed_launch_catalog_for("", connections).await
-    }
-    pub(crate) async fn managed_launch_catalog_for(
-        &self,
-        owner: &str,
-        connections: &[zuse_protocol::cloud_connections::AgentConnection],
-    ) -> Result<zuse_protocol::cloud_catalog::CloudAgentCatalog, ApiError> {
-        let catalogues = self
-            .provider_launch_catalogs_for(owner, connections)
-            .await?;
-        let mut seen = std::collections::HashSet::new();
-        let mut providers = Vec::new();
-        for catalog in catalogues.into_values() {
-            for agent in catalog.providers {
-                if seen.insert(agent.id.clone()) {
-                    providers.push(agent);
-                }
-            }
-        }
-        Ok(zuse_protocol::cloud_catalog::CloudAgentCatalog { providers })
-    }
     pub(crate) async fn provider_launch_catalogs_for(
         &self,
         owner: &str,
@@ -312,6 +285,73 @@ impl crate::store::Store {
                 zuse_protocol::cloud_catalog::CloudAgentCatalog { providers },
             );
         }
+        if let Some(control) = &self.connections {
+            let mut selected: Vec<_> = connections
+                .iter()
+                .filter(|c| c.state == zuse_protocol::cloud_connections::ConnectionState::Connected)
+                .collect();
+            selected.sort_by_key(|c| {
+                (
+                    c.owner == Some(zuse_protocol::cloud_connections::ConnectionOwner::Shared),
+                    c.connection_id.as_str(),
+                )
+            });
+            let mut seen = std::collections::HashSet::new();
+            for connection in selected {
+                let agent = connection.agent.as_str();
+                if !matches!(agent, "codex" | "grok" | "claude") || !seen.insert(agent) {
+                    continue;
+                }
+                if let Ok(Ok(models)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    control.live_models(owner, &connection.connection_id, agent),
+                )
+                .await
+                {
+                    for catalog in catalogs.values_mut() {
+                        for provider in &mut catalog.providers {
+                            if matches!(
+                                (provider.id, agent),
+                                (zuse_protocol::HarnessId::Codex, "codex")
+                                    | (zuse_protocol::HarnessId::Grok, "grok")
+                                    | (zuse_protocol::HarnessId::ClaudeCode, "claude")
+                            ) {
+                                provider.merge_live(models.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if crate::model_catalog::native_models_available(&self.pool).await? {
+            for catalog in catalogs.values_mut() {
+                let mut native: Option<zuse_protocol::cloud_catalog::CloudAgentModels> = None;
+                catalog.providers.retain(|provider| {
+                    let agent = match provider.id {
+                        zuse_protocol::HarnessId::Codex => "codex",
+                        zuse_protocol::HarnessId::Grok => "grok",
+                        _ => return true,
+                    };
+                    let added =
+                        zuse_protocol::cloud_catalog::native_catalog(provider.clone(), agent);
+                    if let Some(native) = &mut native {
+                        native.models.extend(added.models);
+                    } else {
+                        native = Some(added);
+                    }
+                    false
+                });
+                if let Some(native) = native {
+                    if let Some(existing) = catalog.providers.iter_mut().find(|p| p.id == native.id)
+                    {
+                        existing.default_model = native.default_model;
+                        existing.merge_live(native.models);
+                    } else {
+                        catalog.providers.push(native);
+                    }
+                }
+            }
+        }
         Ok(catalogs)
     }
 }
@@ -414,7 +454,7 @@ fn supports_model(
     }
     harnesses
         .iter()
-        .any(|h| h.agent.as_str() == agent && h.catalog.resolve_model(model).is_some())
+        .any(|h| h.agent.as_str() == agent && zuse_protocol::cloud_catalog::valid_model_id(model))
 }
 
 fn manifest_settings(

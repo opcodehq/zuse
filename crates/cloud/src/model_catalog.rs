@@ -39,3 +39,20 @@ pub fn launch_catalog() -> CloudAgentCatalog {
         providers: vec![claude_code()],
     }
 }
+
+/// Advertise native execution only after an operator publishes a capable runtime
+/// in this deployment's release channel. Older guests wait for its in-place update.
+pub(crate) async fn native_models_available(
+    pool: &sqlx::PgPool,
+) -> Result<bool, crate::error::ApiError> {
+    let present: bool =
+        sqlx::query_scalar("SELECT to_regclass('zuse_rust_runtime_releases') IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    if !present {
+        return Ok(false);
+    }
+    let channel = crate::runtime_releases::Channel::from_env()
+        .map_err(|_| crate::error::ApiError::unavailable("runtime_release_channel_invalid"))?;
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_rust_runtime_releases WHERE state=ANY($1) AND COALESCE(bootstrap_capabilities,'[]'::jsonb) @> jsonb_build_array($2::text))").bind(channel.states()).bind(zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY).fetch_one(pool).await?)
+}

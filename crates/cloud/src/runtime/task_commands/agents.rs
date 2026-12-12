@@ -1,10 +1,11 @@
-//! Installed agent choices belong to the pinned guest, not a local CLI catalogue.
+//! Installed harness authority belongs to the guest; model ids can evolve live.
 use super::*;
 use std::collections::BTreeMap;
 use zuse_protocol::{HarnessId, cloud_catalog::CloudAgentModels};
 
 pub(in crate::runtime) fn agent(harness: &HarnessId) -> Option<&'static str> {
     match harness {
+        HarnessId::Zuse => Some("zuse"),
         HarnessId::ClaudeCode => Some("claude"),
         HarnessId::Codex => Some("codex"),
         HarnessId::Grok => Some("grok"),
@@ -122,5 +123,107 @@ mod tests {
     fn old_guest_keeps_its_single_agent_policy() {
         let release = json!({"manifest":{"commandAdmission":{"version":1}},"harnesses":[{"agent":"codex","catalog":catalog(HarnessId::Codex)}]});
         assert!(installed_catalogs(&release).unwrap().is_empty());
+    }
+}
+
+/// Keep credential-provider catalogs for legacy chats/grants, adding a native
+/// execution catalog only for an explicitly qualified native launch.
+pub(super) fn native_launch_catalogs(
+    catalog: &mut CloudAgentModels,
+    catalogs: &mut BTreeMap<String, CloudAgentModels>,
+    configured: &str,
+    model: &str,
+) -> Result<(), ApiError> {
+    let Some(provider) = zuse_protocol::cloud_catalog::native_provider(model) else {
+        return Ok(());
+    };
+    if provider != configured {
+        return Err(error("cloud_task_agent_not_installed"));
+    }
+    catalogs
+        .entry(provider.into())
+        .or_insert_with(|| catalog.clone());
+    let native = zuse_protocol::cloud_catalog::native_catalog(catalog.clone(), provider);
+    let mut merged = native.clone();
+    for (name, base) in catalogs
+        .iter()
+        .filter(|(name, _)| matches!(name.as_str(), "codex" | "grok"))
+    {
+        for model in zuse_protocol::cloud_catalog::native_catalog(base.clone(), name).models {
+            if !merged.models.iter().any(|m| m.id == model.id) {
+                merged.models.push(model);
+            }
+        }
+    }
+    *catalog = merged.clone();
+    catalogs.insert("zuse".into(), merged);
+    Ok(())
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    #[test]
+    fn native_launch_changes_executor_and_preserves_grant_provider() {
+        let mut catalog: CloudAgentModels=serde_json::from_value(json!({"id":"codex","name":"Codex","defaultModel":"old","models":[{"id":"old","label":"Old"}]})).unwrap();
+        let mut catalogs = BTreeMap::new();
+        native_launch_catalogs(&mut catalog, &mut catalogs, "codex", "chatgpt/future").unwrap();
+        assert_eq!(catalog.id, HarnessId::Zuse);
+        assert_eq!(catalogs["codex"].id, HarnessId::Codex);
+        assert_eq!(catalogs["zuse"].id, HarnessId::Zuse);
+        assert_eq!(catalog.default_model, "chatgpt/old");
+        assert!(
+            native_launch_catalogs(&mut catalog, &mut catalogs, "codex", "supergrok/future")
+                .is_err()
+        );
+    }
+}
+
+pub(in crate::runtime) async fn require_native_model_policy(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    owner: &str,
+    connection: &str,
+    model: &str,
+) -> Result<(), ApiError> {
+    if workspace.starts_with("organization:")
+        && !crate::routes::workspace_model_controls::model_allowed_on(
+            &mut **tx,
+            workspace,
+            owner,
+            connection,
+            model.split_once('/').map(|(_, id)| id).unwrap_or(model),
+        )
+        .await?
+    {
+        return Err(ApiError::forbidden("workspace_model_not_allowed"));
+    }
+    Ok(())
+}
+
+impl Policy {
+    pub(super) fn seal_initial_model(&mut self) -> Result<(), ApiError> {
+        if self.catalog.resolve_model(&self.initial_model).is_some() {
+            return Ok(());
+        }
+        if !zuse_protocol::cloud_catalog::valid_model_id(&self.initial_model) {
+            return Err(error("cloud_task_model_not_installed"));
+        }
+        let mut model = self
+            .catalog
+            .models
+            .first()
+            .cloned()
+            .ok_or_else(|| error("cloud_task_model_catalog_missing"))?;
+        model.id = self.initial_model.clone();
+        model.label = model.id.clone();
+        self.catalog.models.push(model.clone());
+        if let Some(catalog) = self
+            .catalogs
+            .get_mut(agent(&self.catalog.id).unwrap_or(&self.agent))
+        {
+            catalog.models.push(model);
+        }
+        Ok(())
     }
 }

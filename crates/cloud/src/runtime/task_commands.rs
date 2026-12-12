@@ -5,8 +5,9 @@ use crate::access::Access;
 use sqlx::Row;
 use zuse_protocol::cloud_task_commands as wire;
 mod admission;
+mod catalogs;
 pub use admission::Submit;
-mod agents;
+pub(in crate::runtime) mod agents;
 pub(super) mod dispatch;
 mod drain;
 pub(super) mod initial;
@@ -20,7 +21,7 @@ mod validation;
 pub const MIGRATION: &str = include_str!("../../migrations/0026_task_command_admission.sql");
 /// Runtime paths are resolved on the guest; this ciphertext persists the
 /// selected task policy independently of expiring launch intents. Its access
-/// mode follows the latest message; agent and catalogs are fixed.
+/// mode follows the latest message; model catalogs can extend additively.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Policy {

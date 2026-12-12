@@ -248,6 +248,18 @@ impl RuntimeControl {
         if !creation_actor_allowed(access) || !self.creation_accounts.contains(&access.owner_id) {
             return Err(ApiError::forbidden("cloud_workspace_creation_disabled"));
         }
+        let mut body = body;
+        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+            if !crate::model_catalog::native_models_available(&self.pool).await? {
+                return Err(ApiError::conflict("native_models_runtime_required"));
+            }
+            if body.agent == "zuse" {
+                body.agent = provider.into();
+            }
+            if body.agent != provider {
+                return Err(ApiError::bad_request("cloud_task_agent_not_installed"));
+            }
+        }
         validate(&body)?;
         let credits = zuse_protocol::cloud_catalog::is_managed_inference(&body.agent, &body.model);
         if body.agent == "zuse"
@@ -533,6 +545,16 @@ impl RuntimeControl {
                 &access.actor.account_id,
             ) {
                 return Err(crate::connections::not_usable(agent));
+            }
+            if zuse_protocol::cloud_catalog::native_provider(&body.model).is_some() {
+                super::task_commands::agents::require_native_model_policy(
+                    &mut tx,
+                    owner,
+                    &selected,
+                    connection,
+                    &body.model,
+                )
+                .await?;
             }
             connection_owner = Some(selected);
         }
@@ -1245,6 +1267,9 @@ impl RuntimeControl {
         }
         if let Some(hit) = &user_image {
             config["rustMachineImage"] = hit.config();
+        }
+        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+            config["nativeModelProvider"] = json!(provider);
         }
         if let Some(connection) = &body.agent_connection_id {
             if !brokered {

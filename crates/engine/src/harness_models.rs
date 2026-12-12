@@ -12,12 +12,13 @@ use std::{
 };
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio_util::sync::CancellationToken;
+pub use zuse_harness::Error;
 use zuse_harness::{
-    Error, ModelInput, ModelOutput,
+    ModelInput, ModelOutput,
     broker::{AccountBroker, BrokerHost, Connection as BrokerConnection},
     transport::{Credential as TransportCredential, ModelTransport, NativeTransport, Route},
 };
-use zuse_model_accounts::{Connection, Credential, Provider};
+pub use zuse_model_accounts::{Connection, Credential, Provider};
 const INVENTORY_LIMIT: usize = 2 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,12 +44,25 @@ pub struct AccountNotice {
     pub switched: bool,
 }
 #[async_trait]
-trait Accounts: Send + Sync {
+pub trait Accounts: Send + Sync {
+    async fn before_turn(&self) -> Result<(), Error> {
+        Ok(())
+    }
+    async fn access(&self, id: &str) -> Result<ModelAccess, Error> {
+        Ok(ModelAccess {
+            credential: self.credential(id).await?,
+            route: None,
+            catalog_url: None,
+            headers: Default::default(),
+        })
+    }
     fn lifetime(&self, _: &str) -> CancellationToken {
         CancellationToken::new()
     }
     async fn list(&self) -> Result<Vec<Connection>, Error>;
-    async fn credential(&self, id: &str) -> Result<Credential, Error>;
+    async fn credential(&self, _: &str) -> Result<Credential, Error> {
+        Err(Error::AccountsUnavailable)
+    }
 }
 #[async_trait]
 impl Accounts for ModelConnections {
@@ -147,38 +161,40 @@ fn parse_model(id: &str) -> Result<(Provider, &str), Error> {
     Ok((provider, model))
 }
 pub(crate) fn inventory(provider: Provider, body: Value) -> Result<Vec<HarnessModel>, Error> {
-    let rows = body[if provider == Provider::Chatgpt {
-        "models"
-    } else {
-        "data"
-    }]
-    .as_array()
-    .ok_or_else(|| failure("invalid_model_inventory", None))?;
+    let rows = body["models"]
+        .as_array()
+        .or_else(|| body["data"].as_array())
+        .ok_or_else(|| failure("invalid_model_inventory", None))?;
     if rows.len() > 2048 {
         return Err(failure("invalid_model_inventory", None));
     }
     let mut models = BTreeMap::new();
     for row in rows {
-        if provider == Provider::Chatgpt && row["visibility"] != "list" {
+        if row.get("visibility").is_some_and(|v| v != "list")
+            || row["hidden"] == true
+            || row["metadata"]["hidden"] == true
+        {
             continue;
         }
-        let Some(id) = row[if provider == Provider::Chatgpt {
-            "slug"
-        } else {
-            "id"
-        }]
-        .as_str()
-        .filter(|s| !s.is_empty() && !s.contains('/') && !s.chars().any(char::is_whitespace)) else {
+        let Some(id) = row["slug"]
+            .as_str()
+            .or_else(|| row["id"].as_str())
+            .filter(|s| !s.is_empty() && !s.contains('/') && !s.chars().any(char::is_whitespace))
+        else {
             continue;
         };
-        if provider == Provider::Supergrok {
-            let lower = id.to_ascii_lowercase();
-            if ["image", "video", "imagine", "embed", "voice", "audio"]
-                .iter()
-                .any(|term| lower.contains(term))
-            {
-                continue;
-            }
+        let lower = id.to_ascii_lowercase();
+        if "image video imagine embed voice audio tts whisper transcrib moderation realtime dall-e instruct"
+            .split_whitespace()
+            .any(|term| lower.contains(term))
+            || (provider == Provider::Chatgpt
+                && body["data"].is_array()
+                && !lower.starts_with("gpt-")
+                && !lower.starts_with("chatgpt-")
+                && !(lower.starts_with('o')
+                    && lower.as_bytes().get(1).is_some_and(u8::is_ascii_digit)))
+        {
+            continue;
         }
         let positive = |key: &str| {
             row[key]
@@ -234,6 +250,7 @@ struct Transport {
     local: OnceLock<crate::harness_local::LocalModels>,
     workspace: OnceLock<crate::workspace_models::WorkspaceModels>,
     managed: OnceLock<crate::harness_managed::ManagedModels>,
+    hosted: OnceLock<HarnessModels>,
 }
 /// Hosted engines acquire short-lived inference credentials on demand.
 #[async_trait::async_trait]
@@ -300,6 +317,7 @@ impl HarnessModels {
             local: OnceLock::new(),
             workspace: OnceLock::new(),
             managed: OnceLock::new(),
+            hosted: OnceLock::new(),
         });
         let broker = Arc::new(AccountBroker::new(transport.clone()));
         let _ = transport.broker.set(Arc::downgrade(&broker));
@@ -337,10 +355,35 @@ impl HarnessModels {
     pub(crate) fn api_keys(&self) -> crate::harness_vendors::ApiKeys {
         self.transport.api.keys()
     }
+    pub fn install_hosted(&self, accounts: Arc<dyn Accounts>) -> Result<(), Error> {
+        let models = Self::configured_api(
+            Default::default(),
+            accounts,
+            Arc::new(NativeTransport::new()?),
+            [
+                "https://api.openai.com/v1/models".into(),
+                "https://api.x.ai/v1/models".into(),
+            ],
+        )?;
+        self.transport
+            .hosted
+            .set(models)
+            .map_err(|_| Error::AccountsUnavailable)
+    }
+    pub fn invalidate_catalog(&self) {
+        let models = self.transport.hosted.get().unwrap_or(self);
+        lock(&models.transport.caches).clear();
+    }
     pub fn subscribe(&self) -> broadcast::Receiver<AccountNotice> {
+        if let Some(hosted) = self.transport.hosted.get() {
+            return hosted.subscribe();
+        }
         self.transport.notices.subscribe()
     }
     pub fn remove_root(&self, id: &str) {
+        if let Some(hosted) = self.transport.hosted.get() {
+            hosted.remove_root(id);
+        }
         self.broker.remove_root(id);
     }
     pub async fn models(
@@ -348,8 +391,12 @@ impl HarnessModels {
         force: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<HarnessModel>, Error> {
+        if let Some(hosted) = self.transport.hosted.get() {
+            return Box::pin(hosted.models(force, cancel)).await;
+        }
+        self.transport.accounts.before_turn().await?;
         if force {
-            lock(&self.transport.caches).clear();
+            self.invalidate_catalog();
         }
         let collect = async {
             if let Some(managed) = self.transport.managed.get() {
@@ -413,12 +460,20 @@ impl HarnessModels {
         }
     }
     pub async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error> {
+        if !input.model.starts_with("managed/")
+            && let Some(hosted) = self.transport.hosted.get()
+        {
+            return Box::pin(hosted.request(input)).await;
+        }
         if input.model.starts_with("managed/") && !self.supports_managed_inference() {
             return Err(Error::paused(CLOUD_INFERENCE_REQUIRED));
         }
         tokio::select! {biased;_=self.transport.stop.cancelled()=>Err(Error::Interrupted),result=self.broker.request(input)=>result}
     }
     pub async fn shutdown(&self) {
+        if let Some(hosted) = self.transport.hosted.get() {
+            Box::pin(hosted.shutdown()).await;
+        }
         self.transport.stop.cancel();
         self.transport.wire.close().await;
         lock(&self.transport.caches).clear();
@@ -431,3 +486,148 @@ pub(crate) const CLOUD_INFERENCE_REQUIRED: &str =
 
 #[cfg(test)]
 mod tests;
+
+/// Provider credentials remain in memory. Catalog and inference share the route.
+pub struct ModelAccess {
+    pub credential: Credential,
+    pub route: Option<Route>,
+    pub catalog_url: Option<String>,
+    pub headers: reqwest::header::HeaderMap,
+}
+impl ModelAccess {
+    pub fn cli(
+        provider: &str,
+        token: String,
+        api_key: bool,
+        proxy: Option<&str>,
+        account: Option<&str>,
+    ) -> Result<Self, Error> {
+        use zuse_harness::transport::{Authentication, Protocol};
+        let kind = match provider {
+            "codex" => Provider::Chatgpt,
+            "grok" => Provider::Supergrok,
+            _ => return Err(Error::AccountsUnavailable),
+        };
+        let mut route = Route::subscription(kind.as_str())?;
+        let (base, operation, auth) = match (provider, api_key) {
+            ("codex", false) => (
+                "https://chatgpt.com/backend-api/codex",
+                "responses",
+                Authentication::CodexOauth,
+            ),
+            ("codex", true) => (
+                "https://api.openai.com/v1",
+                "responses",
+                Authentication::Bearer,
+            ),
+            ("grok", false) => (
+                "https://cli-chat-proxy.grok.com/v1",
+                "chat/completions",
+                Authentication::GrokOauth,
+            ),
+            _ => (
+                "https://api.x.ai/v1",
+                "chat/completions",
+                Authentication::Bearer,
+            ),
+        };
+        let base = proxy.unwrap_or(base).trim_end_matches('/');
+        route.endpoint = format!("{base}/{operation}");
+        route.protocol = if provider == "codex" {
+            Protocol::Responses
+        } else {
+            Protocol::ChatCompletions
+        };
+        route.authentication = if proxy.is_some() {
+            Authentication::Bearer
+        } else {
+            auth
+        };
+        route.subscription = !api_key && proxy.is_none();
+        route.tool_namespace = None;
+        let mut headers = reqwest::header::HeaderMap::new();
+        if !api_key && proxy.is_none() {
+            if provider == "grok" {
+                headers.insert("x-xai-token-auth", "xai-grok-cli".parse().unwrap());
+            }
+            if let Some(account) = account {
+                headers.insert(
+                    if provider == "codex" {
+                        "chatgpt-account-id"
+                    } else {
+                        "x-userid"
+                    },
+                    account.parse().map_err(|_| Error::AccountsUnavailable)?,
+                );
+            }
+        }
+        let suffix = if provider == "codex" && !api_key && proxy.is_none() {
+            "models?client_version=0.177.1"
+        } else {
+            "models"
+        };
+        Ok(Self {
+            credential: Credential {
+                connection_id: provider.into(),
+                provider: kind,
+                access_token: token,
+            },
+            catalog_url: Some(format!("{base}/{suffix}")),
+            headers,
+            route: Some(route),
+        })
+    }
+    pub fn connection(&self) -> Connection {
+        use sha2::Digest;
+        Connection {
+            provider: self.credential.provider,
+            storage: "hosted".into(),
+            id: self.credential.connection_id.clone(),
+            client_id: String::new(),
+            name: self.credential.connection_id.clone(),
+            email: None,
+            created_at: 0,
+            preferred: true,
+            authorized: true,
+            status: zuse_model_accounts::ConnectionState::Connected,
+            plan_notice_seen: true,
+            authorization_generation: u64::from_be_bytes(
+                sha2::Sha256::digest(self.credential.access_token.as_bytes())[..8]
+                    .try_into()
+                    .unwrap(),
+            ),
+        }
+    }
+}
+pub async fn discover(
+    http: &reqwest::Client,
+    access: &ModelAccess,
+    default_url: &str,
+) -> Result<Vec<HarnessModel>, Error> {
+    let response = http
+        .get(access.catalog_url.as_deref().unwrap_or(default_url))
+        .bearer_auth(&access.credential.access_token)
+        .headers(access.headers.clone())
+        .send()
+        .await
+        .map_err(|_| failure("model_inventory_unavailable", None))?;
+    if !response.status().is_success() {
+        return Err(failure(
+            "model_inventory_unavailable",
+            Some(response.status().as_u16()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| failure("model_inventory_unavailable", None))?;
+        if bytes.len() + chunk.len() > INVENTORY_LIMIT {
+            return Err(failure("invalid_model_inventory", None));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    inventory(
+        access.credential.provider,
+        serde_json::from_slice(&bytes).map_err(|_| failure("invalid_model_inventory", None))?,
+    )
+}

@@ -362,3 +362,59 @@ async fn managed_wire_forwards_tools_and_never_automatically_retries() {
     models.shutdown().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn cli_credentials_reuse_provider_discovery_and_forward_model_ids() {
+    let fixture = Fixture::new().await;
+    let mut access =
+        ModelAccess::cli("codex", "token-a".into(), false, None, Some("account")).unwrap();
+    assert!(
+        access
+            .catalog_url
+            .as_ref()
+            .unwrap()
+            .contains("/codex/models?client_version=")
+    );
+    access.catalog_url = Some(fixture.models.transport.endpoints[0].clone());
+    let models = discover(&fixture.models.transport.http, &access, "")
+        .await
+        .unwrap();
+    assert!(models.iter().any(|m| m.id == "chatgpt/alpha"));
+    fixture
+        .models
+        .request(input(
+            "root",
+            "root",
+            "chatgpt/alpha",
+            Arc::new(Budget::default()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(lock(&fixture.wire.calls)[0].1, "alpha");
+    let proxy = ModelAccess::cli(
+        "grok",
+        "ticket".into(),
+        true,
+        Some("https://proxy.invalid/v1"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        proxy.route.unwrap().endpoint,
+        "https://proxy.invalid/v1/chat/completions"
+    );
+}
+
+#[test]
+fn api_inventory_only_lists_chat_models() {
+    let ids = "gpt-future o3 text-embedding-3-small whisper-1 tts-1 gpt-image-1 omni-moderation-latest gpt-audio gpt-transcribe gpt-realtime gpt-3.5-turbo-instruct davinci-002";
+    let models = inventory(
+        Provider::Chatgpt,
+        json!({"data":ids.split_whitespace().map(|id| json!({"id":id})).collect::<Vec<_>>()}),
+    )
+    .unwrap();
+    assert_eq!(
+        models.into_iter().map(|m| m.id).collect::<Vec<_>>(),
+        ["chatgpt/gpt-future", "chatgpt/o3"]
+    );
+}

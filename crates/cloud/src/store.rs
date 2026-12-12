@@ -600,6 +600,12 @@ impl Workspace {
                 out["agentConnectionId"] = json!(connection);
             }
         }
+        if config["nativeModelProvider"]
+            .as_str()
+            .is_some_and(|p| matches!(p, "codex" | "grok"))
+        {
+            out["agent"] = json!("zuse");
+        }
         // A setup chat: the desktop marks its row.
         if crate::runtime::setup_workspace(row) {
             out[zuse_protocol::machine_setup::WORKSPACE_FIELD] = json!(true);

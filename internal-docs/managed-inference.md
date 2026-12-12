@@ -49,17 +49,19 @@ it does not authenticate a computer or select a billing owner. Reconnects do
 not replay inference requests. The five-minute grant TTL and live revocation
 checks still apply on the relay, admission, and dispatch paths.
 
+On a capable hosted runtime, new cloud OpenAI/Grok chats also use Zuse with
+sealed workspace credentials; older Codex/Grok chats retain their CLI path.
+Claude stays on Claude Code. Credits inference is unchanged.
+
+New chats no longer offer the separate Codex and Grok agents; their models run
+inside the Zuse agent on the same sign-in. Chats already using those agents
+continue unchanged, and sign-in stays under Settings → Providers.
 Residual risk: code on the user's own computer can spend that computer's
 credits within the ceilings, just as it can run any paid workload. It can also
 proxy requests through that computer. The runtime identity is guest-accessible;
 the gateway's existing authentication and single-runtime connection rules remain
 part of the trust boundary. This change does not claim guest process isolation.
 
-The computer's prepared task policy pins the models offered at creation.
-For an existing task, the picker intersects those models with the current
-owner catalog. Changes to subscription, model policy, or configured models can
-therefore withdraw models from a task. New models can be picked on newly
-created computers with a compatible managed base.
 
 ## Enable after live acceptance
 

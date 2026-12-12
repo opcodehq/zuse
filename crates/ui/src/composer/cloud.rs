@@ -222,30 +222,37 @@ impl Composer {
                 && previous.target.initial_session == target.initial_session
                 && previous.wake
         });
-        let seed = serde_json::from_value::<HarnessId>(config["agent"].clone())
-            .ok()
-            .map(|harness| zuse_protocol::ChatConfig {
-                harness,
-                plan: false,
-                model: config["model"].as_str().map(str::to_owned),
-                reasoning: serde_json::from_value(config["reasoning"].clone())
-                    .ok()
-                    .flatten(),
-                model_options: serde_json::from_value(
-                    config
-                        .get("modelOptions")
-                        .cloned()
-                        .unwrap_or_else(|| json!({})),
-                )
-                .unwrap_or_default(),
-                sandbox: serde_json::from_value(config["sandbox"].clone()).unwrap_or_else(|_| {
-                    match config["runtimeMode"].as_str() {
-                        Some("full-access") => SandboxLevel::DangerFullAccess,
-                        Some("auto") => SandboxLevel::Auto,
-                        _ => SandboxLevel::WorkspaceWrite,
-                    }
-                }),
-            });
+        let executor = if config["model"]
+            .as_str()
+            .and_then(zuse_protocol::cloud_catalog::native_provider)
+            .is_some()
+        {
+            Some(HarnessId::Zuse)
+        } else {
+            serde_json::from_value::<HarnessId>(config["agent"].clone()).ok()
+        };
+        let seed = executor.map(|harness| zuse_protocol::ChatConfig {
+            harness,
+            plan: false,
+            model: config["model"].as_str().map(str::to_owned),
+            reasoning: serde_json::from_value(config["reasoning"].clone())
+                .ok()
+                .flatten(),
+            model_options: serde_json::from_value(
+                config
+                    .get("modelOptions")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
+            )
+            .unwrap_or_default(),
+            sandbox: serde_json::from_value(config["sandbox"].clone()).unwrap_or_else(|_| {
+                match config["runtimeMode"].as_str() {
+                    Some("full-access") => SandboxLevel::DangerFullAccess,
+                    Some("auto") => SandboxLevel::Auto,
+                    _ => SandboxLevel::WorkspaceWrite,
+                }
+            }),
+        });
         self.pickers.update(cx, |pickers, cx| {
             pickers.bind_cloud_task(
                 target.clone(),
@@ -1124,7 +1131,7 @@ impl Composer {
                         // admitted, so the next Send builds a new message with the
                         // corrected choices instead of retrying this one.
                         let message = code.trim_start_matches(zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX).to_owned();
-                        this.return_native_send(Some(format!("Couldn't send: {message}").into()), cx);
+                        this.return_native_send(Some(message.into()), cx);
                         this.cloud.pending_native = None;
                         this.cloud.native_take = None;
                         this.release_ready_cloud_messages(cx);

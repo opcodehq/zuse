@@ -260,6 +260,10 @@ impl Pickers {
             self.cloud.task = None;
             self.cloud.loaded = false;
             self.cloud.context = Value::Null;
+            self.cloud.catalog = None;
+            self.cloud.models.clear();
+            self.cloud.harnesses = Loadable::Idle;
+            self.catalog_rev += 1;
             self.cloud.task_binding = Some(TaskBinding {
                 target,
                 provider,
@@ -574,10 +578,15 @@ impl Pickers {
         }
         let request_owner = owner.clone();
         let request_organization = organization.clone();
+        let task_workspace = self
+            .cloud
+            .task_binding
+            .as_ref()
+            .map(|b| b.target.workspace.clone());
         let job = gpui_tokio::Tokio::spawn(cx, async move {
             engine
                 .client()
-                .call_scoped(methods::CLOUD_CONTEXT, json!({"expectedAccountId":request_owner,"expectedOrganizationId":request_organization}))
+                .call_scoped(methods::CLOUD_CONTEXT, json!({"expectedAccountId":request_owner,"expectedOrganizationId":request_organization,"workspaceId":task_workspace}))
                 .await
         });
         self.cloud.task = Some(cx.spawn(async move |this, cx| {
@@ -641,11 +650,22 @@ impl Pickers {
                 }
             });
         }
-        let catalog = if value["providerAgentCatalogs"].is_object() {
-            value["providerAgentCatalogs"][provider.as_str()].clone()
-        } else {
-            value["agentCatalog"].clone()
-        };
+        let catalog =
+            if value["taskLegacyCatalog"] == true && value["providerAgentCatalogs"].is_object() {
+                value["providerAgentCatalogs"][provider.as_str()].clone()
+            } else if let Some(binding) = &self.cloud.task_binding {
+                // An account-wide cache/newer base must never seed an existing computer.
+                if value["taskWorkspaceId"] != binding.target.workspace
+                    || !value["taskAgentCatalog"].is_object()
+                {
+                    return;
+                }
+                value["taskAgentCatalog"].clone()
+            } else if value["providerAgentCatalogs"].is_object() {
+                value["providerAgentCatalogs"][provider.as_str()].clone()
+            } else {
+                value["agentCatalog"].clone()
+            };
         if self.cloud.task_binding.is_none()
             && previous_provider.is_some_and(|previous| previous != provider)
         {
@@ -821,7 +841,21 @@ impl Pickers {
             "initialMessageDelivery": "server-admitted-v2",
         }))
     }
+    fn cloud_credential_harness(&self, harness: HarnessId) -> HarnessId {
+        match (
+            harness,
+            self.config
+                .model
+                .as_deref()
+                .and_then(zuse_protocol::cloud_catalog::native_provider),
+        ) {
+            (HarnessId::Zuse, Some("grok")) => HarnessId::Grok,
+            (HarnessId::Zuse, Some("codex")) => HarnessId::Codex,
+            _ => harness,
+        }
+    }
     pub(crate) fn cloud_connection_for(&self, agent: HarnessId) -> Option<String> {
+        let agent = self.cloud_credential_harness(agent);
         self.cloud.connection_choices.borrow_mut().resolve(
             &self.cloud.context,
             self.cloud.owner.as_deref()?,
@@ -832,6 +866,7 @@ impl Pickers {
     /// The connections a new cloud draft for `harness` can run on. Empty
     /// for an existing cloud chat: the server keeps its bound connection.
     pub(super) fn cloud_connection_choices(&self, harness: HarnessId) -> Vec<ConnectionChoice> {
+        let harness = self.cloud_credential_harness(harness);
         if self.cloud.task_binding.is_some() {
             return vec![];
         }
@@ -847,6 +882,7 @@ impl Pickers {
     }
     /// Run new cloud drafts for `harness` on connection `id`.
     pub(super) fn choose_cloud_connection(&self, harness: HarnessId, id: &str) -> bool {
+        let harness = self.cloud_credential_harness(harness);
         if self.cloud.task_binding.is_some() {
             return false;
         }
@@ -879,8 +915,19 @@ impl Pickers {
         &self,
         harness: HarnessId,
         connection: Option<&str>,
+        model: &str,
     ) -> Option<zuse_viewport::model_runs_on::RunsOn> {
+        let harness = if harness == HarnessId::Zuse {
+            match zuse_protocol::cloud_catalog::native_provider(model) {
+                Some("grok") => HarnessId::Grok,
+                Some("codex") => HarnessId::Codex,
+                _ => harness,
+            }
+        } else {
+            harness
+        };
         let connection_id = self.cloud_connection_in_use(harness, connection)?;
+        let harness = self.cloud_credential_harness(harness);
         let agent = if harness == HarnessId::ClaudeCode {
             "claude".to_owned()
         } else {

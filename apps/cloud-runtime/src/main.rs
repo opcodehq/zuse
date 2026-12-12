@@ -604,6 +604,20 @@ async fn run() -> Result<()> {
                 "claude"
             }
         });
+    let native_execution = bootstrap
+        .extra
+        .get("managedAgentCatalogs")
+        .and_then(|c| c.get("zuse"))
+        .is_some_and(|c| {
+            c["models"].as_array().is_some_and(|models| {
+                models.iter().any(|m| {
+                    m["id"]
+                        .as_str()
+                        .and_then(zuse_protocol::cloud_catalog::native_provider)
+                        .is_some()
+                })
+            })
+        });
     // Agent CLIs installed from harness bundles, adopted independently of
     // the image. Opening adopts anything staged: no harness process exists yet.
     #[cfg(unix)]
@@ -616,10 +630,12 @@ async fn run() -> Result<()> {
         .and_then(|h| h.executable(provider_id(selected_agent)));
     #[cfg(not(unix))]
     let selected_executable = None;
-    if !args.test_harness && selected_agent != "zuse" {
+    if !args.test_harness && !native_execution && selected_agent != "zuse" {
         agent_warmup::spawn(selected_agent, &directory, selected_executable);
     }
-    let default_harness = if args.test_harness {
+    let default_harness = if native_execution {
+        HarnessId::Zuse
+    } else if args.test_harness {
         HarnessId::Mock
     } else if selected_agent == "zuse" {
         HarnessId::Zuse
@@ -792,6 +808,11 @@ async fn run() -> Result<()> {
                 })?;
                 early_brokers.push((provider, broker));
             }
+        }
+        if native_execution && fast_start {
+            core.harness_models.install_hosted(Arc::new(zuse_cloud_runtime::grants::ProviderBrokers::new(
+                early_brokers.iter().map(|(_, broker)| broker.clone()).collect(),
+            ))).map_err(|_| anyhow::anyhow!("native_models_unavailable"))?;
         }
         let binding_wait_cancel = cancel.child_token();
         let preparation = async {
@@ -1395,8 +1416,12 @@ async fn run() -> Result<()> {
         }
         }
         let brokers = zuse_cloud_runtime::grants::ProviderBrokers::new(brokers);
+        if native_execution && !fast_start {
+            core.harness_models.install_hosted(Arc::new(brokers.clone()))
+                .map_err(|_| anyhow::anyhow!("native_models_unavailable"))?;
+        }
         if bootstrap.zuse_account_id.starts_with("organization:") {
-            brokers.bind_usage_resume(&core.sessions);
+            brokers.bind_usage_resume(&core);
         }
         resume_brokers = Some(brokers);
         registry
@@ -1408,12 +1433,8 @@ async fn run() -> Result<()> {
             core.registry.register(harness);
         }
     }
-        if let Some(catalogs) = bootstrap.extra.get("managedAgentCatalogs") {
-            let catalogs: std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels> = serde_json::from_value(catalogs.clone())?;
-            for (_, catalog) in catalogs {
-                core.registry.pin_models(catalog.id, catalog.models);
-            }
-        }
+
+        // Selected harnesses discover current models with their brokered account.
         workload.attach_terminals(core.terminals.clone()).await?;
         // Reopen the chat terminals that were open before a restart (fresh
         // shells, same ids, a restart notice). After the workload environment
@@ -1838,12 +1859,16 @@ async fn adopt(
         intent.permissions.is_empty(),
         "runtime_permission_import_required"
     );
-    let harness = HarnessId::try_from(if intent.agent == "claude" {
-        "claude-code".into()
+    let harness = if zuse_protocol::cloud_catalog::native_provider(&intent.model).is_some() {
+        HarnessId::Zuse
     } else {
-        intent.agent.clone()
-    })
-    .map_err(|_| anyhow::anyhow!("runtime_agent_unsupported"))?;
+        HarnessId::try_from(if intent.agent == "claude" {
+            "claude-code".into()
+        } else {
+            intent.agent.clone()
+        })
+        .map_err(|_| anyhow::anyhow!("runtime_agent_unsupported"))?
+    };
     ensure!(
         harness != HarnessId::Mock || allow_test,
         "runtime_test_harness_disabled"

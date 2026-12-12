@@ -78,6 +78,13 @@ pub(super) fn header_status_color(online: bool, theme: &Theme) -> gpui::Hsla {
 /// The agent a cloud chat's saved config names. Account rows may use the
 /// short `claude` id for the agent local chats call `claude-code`.
 pub(super) fn cloud_harness(config: &Value) -> Option<zuse_protocol::HarnessId> {
+    if config["model"]
+        .as_str()
+        .and_then(zuse_protocol::cloud_catalog::native_provider)
+        .is_some()
+    {
+        return Some(zuse_protocol::HarnessId::Zuse);
+    }
     match config["agent"].as_str()? {
         "" => None,
         "claude" => Some(zuse_protocol::HarnessId::ClaudeCode),
@@ -2195,6 +2202,21 @@ mod tests {
     }
     fn retained_history(awake: bool) -> Value {
         json!({"accountId":"owner","organizationId":null,"workspace":{"workspaceId":"task","providerId":"boxd","state":if awake{"ready"}else{"paused"},"desiredState":if awake{"ready"}else{"paused"}},"head":{"schemaVersion":1,"payloadFormat":"fixture","workspaceId":"task","sessionId":"session","runtimeGeneration":1,"cursor":{"epoch":"fixture","version":1},"chat":{"id":"session","deviceId":"cloud:task","archived":false,"createdAt":"2026-10-31T00:00:00Z","title":"Retained work"},"conversations":[],"transcript":{"reset":[{"id":"saved-user","role":"user","parts":[{"id":"saved-text","kind":"text","text":"Earlier saved work"}],"createdAt":1,"deviceId":"cloud:task"}]},"queue":[],"queuePaused":false,"olderMessageSequence":null}})
+    }
+    #[test]
+    fn qualified_models_keep_native_execution_with_provider_launch_metadata() {
+        assert_eq!(
+            cloud_harness(&json!({"agent":"codex","model":"chatgpt/future"})),
+            Some(zuse_protocol::HarnessId::Zuse)
+        );
+        assert_eq!(
+            cloud_harness(&json!({"agent":"grok","model":"supergrok/future"})),
+            Some(zuse_protocol::HarnessId::Zuse)
+        );
+        assert_eq!(
+            cloud_harness(&json!({"agent":"codex","model":"legacy-model"})),
+            Some(zuse_protocol::HarnessId::Codex)
+        );
     }
     #[async_trait::async_trait]
     impl zuse_rpc::RpcService for RetiredEnvironmentController {

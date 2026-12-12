@@ -636,6 +636,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(workspace_rename).layer(DefaultBodyLimit::max(4096)),
         )
         .route(
+            "/v1/cloud/workspaces/{id}/model-catalog",
+            get(task_commands::catalog),
+        )
+        .route(
             "/v1/cloud/workspaces/{id}/task-commands",
             post(task_commands::submit).layer(DefaultBodyLimit::max(256 * 1024)),
         )
@@ -1359,6 +1363,18 @@ pub(crate) fn runtime_bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
         .map(|(_, token)| token)
         .ok_or_else(|| ApiError::unauthorized("workspace_runtime_rejected"))
 }
+pub(crate) fn merged_launch_catalog(
+    catalogs: &std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
+) -> zuse_protocol::cloud_catalog::CloudAgentCatalog {
+    let mut seen = std::collections::HashSet::new();
+    let providers = catalogs
+        .values()
+        .flat_map(|c| &c.providers)
+        .filter(|p| seen.insert(p.id))
+        .cloned()
+        .collect();
+    zuse_protocol::cloud_catalog::CloudAgentCatalog { providers }
+}
 async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let mut projects = state.store.launch_projects(&access.owner_id).await?;
@@ -1391,25 +1407,23 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
     } else {
         None
     };
-    let catalog = if let Some(connections) = &connections {
-        state
-            .store
-            .managed_launch_catalog_for(&access.owner_id, connections)
-            .await?
-    } else {
-        crate::model_catalog::launch_catalog()
-    };
     let provider_catalogs = if let Some(connections) = &connections {
-        serde_json::to_value(
+        Some(
             state
                 .store
                 .provider_launch_catalogs_for(&access.owner_id, connections)
                 .await?,
         )
-        .map_err(|_| ApiError::unavailable("agent_catalog_invalid"))?
     } else {
-        Value::Null
+        None
     };
+    let catalog = if let Some(catalogs) = &provider_catalogs {
+        merged_launch_catalog(catalogs)
+    } else {
+        crate::model_catalog::launch_catalog()
+    };
+    let provider_catalogs = serde_json::to_value(provider_catalogs)
+        .map_err(|_| ApiError::unavailable("agent_catalog_invalid"))?;
     let capabilities = state
         .store
         .computer_capabilities_for_actor(
