@@ -584,7 +584,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             post(crate::inference::responses)
                 .layer(DefaultBodyLimit::max(crate::inference::BODY_LIMIT)),
         )
-        // A team workspace's members spend its pooled credits.
+        // Workspace-scoped aliases verify the workload grant's billing owner.
         .route(
             "/v1/workspaces/{organization}/inference/models",
             get(crate::inference::workspace_models),

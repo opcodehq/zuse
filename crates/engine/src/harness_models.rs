@@ -235,6 +235,12 @@ struct Transport {
     workspace: OnceLock<crate::workspace_models::WorkspaceModels>,
     managed: OnceLock<crate::harness_managed::ManagedModels>,
 }
+/// Hosted engines acquire short-lived inference credentials on demand.
+#[async_trait::async_trait]
+pub trait ManagedInferenceCredentials: Send + Sync {
+    async fn token(&self) -> Option<zeroize::Zeroizing<String>>;
+}
+
 #[derive(Clone)]
 pub struct HarnessModels {
     transport: Arc<Transport>,
@@ -310,22 +316,23 @@ impl HarnessModels {
             .set(crate::harness_local::LocalModels::new(accounts, registry));
         self
     }
-    pub(crate) fn with_managed(
-        self,
-        account: crate::account::Account,
-        workspace: Option<String>,
-    ) -> Self {
-        match crate::harness_managed::ManagedModels::new(
-            account,
-            crate::cloud::configured_api_origin(),
-            workspace,
-        ) {
-            Ok(managed) => {
-                let _ = self.transport.managed.set(managed);
-            }
-            Err(_) => tracing::warn!("Managed inference unavailable for this cloud origin"),
-        }
-        self
+    pub(crate) fn supports_managed_inference(&self) -> bool {
+        self.transport.managed.get().is_some()
+    }
+
+    pub fn set_hosted_managed_inference(
+        &self,
+        computer: String,
+        origin: String,
+        credentials: Arc<dyn ManagedInferenceCredentials>,
+        cancel: CancellationToken,
+    ) -> Result<(), Error> {
+        let managed =
+            crate::harness_managed::ManagedModels::new(computer, origin, credentials, cancel)?;
+        self.transport
+            .managed
+            .set(managed)
+            .map_err(|_| Error::paused("Managed inference is already configured."))
     }
     pub(crate) fn api_keys(&self) -> crate::harness_vendors::ApiKeys {
         self.transport.api.keys()
@@ -345,18 +352,15 @@ impl HarnessModels {
             lock(&self.transport.caches).clear();
         }
         let collect = async {
-            let local = match self.transport.local.get() {
+            if let Some(managed) = self.transport.managed.get() {
+                return Ok(managed.models(force).await);
+            }
+            let mut local = match self.transport.local.get() {
                 Some(local) => local.models(force).await,
                 None => vec![],
             };
-            let personal = local.clone();
-            let mut local = local;
             if let Some(workspace) = self.transport.workspace.get() {
                 local.extend(workspace.models().await.unwrap_or_default());
-            }
-            if let Some(managed) = self.transport.managed.get() {
-                let managed = prefer_sign_ins(managed.models(force).await, &personal);
-                local.extend(managed);
             }
             let rows = self.transport.sync().await?;
             let candidates = rows.iter().filter(|c| c.authorized).collect::<Vec<_>>();
@@ -409,6 +413,9 @@ impl HarnessModels {
         }
     }
     pub async fn request(&self, input: ModelInput) -> Result<ModelOutput, Error> {
+        if input.model.starts_with("managed/") && !self.supports_managed_inference() {
+            return Err(Error::paused(CLOUD_INFERENCE_REQUIRED));
+        }
         tokio::select! {biased;_=self.transport.stop.cancelled()=>Err(Error::Interrupted),result=self.broker.request(input)=>result}
     }
     pub async fn shutdown(&self) {
@@ -419,19 +426,8 @@ impl HarnessModels {
 }
 mod transport;
 
-/// Credit-billed models whose maker the user is already signed in to are
-/// dropped: their own plan runs those models instead.
-fn prefer_sign_ins(managed: Vec<HarnessModel>, local: &[HarnessModel]) -> Vec<HarnessModel> {
-    use zuse_protocol::model_maker::ModelMaker;
-    let signed_in: Vec<ModelMaker> = local
-        .iter()
-        .map(|model| ModelMaker::of(&model.id, &model.label))
-        .collect();
-    managed
-        .into_iter()
-        .filter(|model| !signed_in.contains(&ModelMaker::of(&model.id, &model.label)))
-        .collect()
-}
+pub(crate) const CLOUD_INFERENCE_REQUIRED: &str =
+    "Zuse credit models run on cloud computers. Start a Cloud chat or choose a local model.";
 
 #[cfg(test)]
 mod tests;

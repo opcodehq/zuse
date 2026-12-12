@@ -23,6 +23,7 @@ pub async fn run(
     credentials: &watch::Sender<CloudRuntimeBootstrap>,
     updates: &watch::Receiver<CloudRuntimeBootstrap>,
     broker: Option<&zuse_cloud_runtime::grants::ProviderBrokers>,
+    workload: &zuse_cloud_runtime::workload_secrets::Broker,
     progress: Option<&Arc<zuse_cloud_runtime::task_progress::Publisher>>,
     runtime_updates: Option<&RuntimeUpdates>,
     preview_startup: bool,
@@ -88,6 +89,7 @@ pub async fn run(
             }
         };
         cycle.cancel();
+        workload.clear_inference().await;
         #[cfg(target_os = "linux")]
         if let Some(task) = preview_startup_task {
             let _ = task.await;

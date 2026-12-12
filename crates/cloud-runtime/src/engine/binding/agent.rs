@@ -9,6 +9,7 @@ fn agent_key(harness: HarnessId) -> Option<&'static str> {
         HarnessId::Codex => Some("codex"),
         HarnessId::Grok => Some("grok"),
         HarnessId::Antigravity => Some("antigravity"),
+        HarnessId::Zuse => Some("zuse"),
         _ => None,
     }
 }
@@ -23,6 +24,7 @@ pub(super) fn resolve(
         Some("codex") => HarnessId::Codex,
         Some("grok") => HarnessId::Grok,
         Some("antigravity") => HarnessId::Antigravity,
+        Some("zuse") => HarnessId::Zuse,
         _ => return Err(reject("cloud_command_agent_changed")),
     };
     let selected = request
@@ -42,8 +44,7 @@ pub(super) fn resolve(
         for (key, catalog) in &catalogs {
             require(
                 agent_key(catalog.id) == Some(key.as_str())
-                    && !catalog.models.is_empty()
-                    && catalog.resolve_model(&catalog.default_model).is_some(),
+                    && catalog.has_models_and_valid_default(),
                 "cloud_command_agent_catalog_invalid",
             )?;
         }

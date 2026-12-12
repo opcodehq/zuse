@@ -16,6 +16,7 @@ pub(super) struct Admission<'a> {
     pub chat: &'a str,
     pub model: &'a Model,
     pub estimate: i64,
+    pub workload: Option<&'a InferenceGrant>,
 }
 
 pub(super) struct VerifiedUsage {
@@ -47,6 +48,7 @@ impl Ledger for Database {
             chat,
             model,
             estimate,
+            workload,
         } = admission;
         // The unique insert is the execution fence; billing idempotency alone is insufficient.
         let mut tx = self.0.inference_pool().begin().await?;
@@ -54,6 +56,12 @@ impl Ledger for Database {
             .bind(owner)
             .execute(&mut *tx)
             .await?;
+        if let Some(grant) = workload {
+            if grant.owner != owner {
+                return Err(ApiError::forbidden("inference_workload_scope_mismatch"));
+            }
+            grant.validate_tx(&mut tx).await?;
+        }
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_inference_requests WHERE account_id=$1 AND request_id=$2)")
             .bind(owner).bind(id).fetch_one(&mut *tx).await?;
         if exists {
@@ -61,16 +69,50 @@ impl Ledger for Database {
         }
         let (active, recent): (i64, i64) = sqlx::query_as(&format!("SELECT (SELECT count(*) FROM zuse_inference_requests WHERE account_id=$1 AND state IN {}), (SELECT count(*) FROM zuse_inference_requests WHERE account_id=$1 AND created_at>$2)", lifecycle::ACTIVE_SQL))
             .bind(owner).bind(now() - 60_000).fetch_one(&mut *tx).await?;
-        if active >= lifecycle::ACTIVE_LIMIT || recent >= lifecycle::ADMISSIONS_PER_MINUTE {
+        if active >= lifecycle::ACTIVE_LIMIT {
             return Err(ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                "inference_account_limit",
+                "inference_owner_active_limit",
             ));
+        }
+        if recent >= lifecycle::ADMISSIONS_PER_MINUTE {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "inference_owner_rate_limit",
+            ));
+        }
+        // The owner lock serializes all computers against the same budget.
+        // Outstanding/uncertain work consumes its full reservation until released.
+        if let Some(grant) = workload {
+            for (computer, limit, code) in [
+                (
+                    Some(grant.computer.as_str()),
+                    10_000_000i64,
+                    "inference_computer_spend_limit",
+                ),
+                (None, 50_000_000i64, "inference_owner_spend_limit"),
+            ] {
+                let (spent, recent): (i64, i64) = sqlx::query_as("SELECT coalesce(sum(CASE WHEN state='released' THEN 0 WHEN state='settled' THEN actual_micros ELSE estimate_micros END),0)::bigint, count(*) FILTER (WHERE created_at>$3) FROM zuse_inference_requests WHERE account_id=$1 AND ($2::text IS NULL OR computer_id=$2) AND (created_at>$4 OR state NOT IN ('settled','released'))")
+                    .bind(owner).bind(computer).bind(now()-60_000).bind(now()-86_400_000).fetch_one(&mut *tx).await?;
+                if spent.saturating_add(estimate) > limit {
+                    return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, code));
+                }
+                if computer.is_some() && recent >= 20 {
+                    return Err(ApiError::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "inference_computer_rate_limit",
+                    ));
+                }
+            }
         }
         let result = sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES($1,$2,$3,$4,$5,'reserving',$6,$7) ON CONFLICT DO NOTHING")
             .bind(owner).bind(id).bind(chat).bind(&model.id).bind(&model.price_version).bind(now()).bind(estimate).execute(&mut *tx).await?;
         if result.rows_affected() != 1 {
             return Err(ApiError::conflict("inference_request_already_exists"));
+        }
+        if let Some(grant) = workload {
+            sqlx::query("UPDATE zuse_inference_requests SET computer_id=$3 WHERE account_id=$1 AND request_id=$2")
+                .bind(owner).bind(id).bind(&grant.computer).execute(&mut *tx).await?;
         }
         tx.commit().await?;
         let reservation = ModelReservation {
@@ -88,7 +130,7 @@ impl Ledger for Database {
             let _ = self.record(owner, id, State::ReservationUnknown).await;
             return Err(error);
         }
-        if let Err(error) = self.dispatch(owner, id).await {
+        if let Err(error) = self.dispatch(owner, id, workload).await {
             if self
                 .0
                 .release_hosted_model(owner, &billing_id(id))
@@ -185,13 +227,42 @@ impl Database {
     }
     /// Maintenance may retire an abandoned admission while billing is still
     /// returning. Only the winner of this transition may dispatch upstream.
-    pub(super) async fn dispatch(&self, owner: &str, id: &str) -> Result<(), ApiError> {
+    pub(super) async fn dispatch(
+        &self,
+        owner: &str,
+        id: &str,
+        workload: Option<&InferenceGrant>,
+    ) -> Result<(), ApiError> {
         let mut tx = self.0.inference_pool().begin().await?;
+        // Same lock as policy_put, including the no-policy-row case.
+        if let Some(org) = owner.strip_prefix("organization:") {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,68150))")
+                .bind(org)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if let Some(grant) = workload {
+            grant.validate_tx(&mut tx).await?;
+        }
+        let model: Option<String> = sqlx::query_scalar(
+            "SELECT model FROM zuse_inference_requests WHERE account_id=$1 AND request_id=$2",
+        )
+        .bind(owner)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let allowed = workspace_allowed_models(&mut tx, owner).await?;
+        if model
+            .as_deref()
+            .is_some_and(|model| !managed_model_allowed(&allowed, model))
+        {
+            return Err(ApiError::forbidden("workspace_model_not_allowed"));
+        }
         // Acquire the row before sampling wall-clock expiry, including lock waits.
         sqlx::query("SELECT request_id FROM zuse_inference_requests WHERE account_id=$1 AND request_id=$2 FOR UPDATE")
             .bind(owner).bind(id).fetch_optional(&mut *tx).await?;
-        let updated = sqlx::query("UPDATE zuse_inference_requests SET state=$3 WHERE account_id=$1 AND request_id=$2 AND state=ANY($4) AND created_at>(extract(epoch FROM clock_timestamp())*1000)::bigint-$5")
-            .bind(owner).bind(id).bind(State::Dispatching.as_str()).bind(State::Dispatching.predecessor_names()).bind(lifecycle::HOLD_MS).execute(&mut *tx).await?;
+        let updated = sqlx::query("UPDATE zuse_inference_requests SET state=$3 WHERE account_id=$1 AND request_id=$2 AND state=ANY($4) AND created_at>(extract(epoch FROM clock_timestamp())*1000)::bigint-$5 AND ($6::bigint IS NULL OR extract(epoch from clock_timestamp())<$6)")
+            .bind(owner).bind(id).bind(State::Dispatching.as_str()).bind(State::Dispatching.predecessor_names()).bind(lifecycle::HOLD_MS).bind(workload.map(|grant| grant.exp)).execute(&mut *tx).await?;
         tx.commit().await?;
         if updated.rows_affected() != 1 {
             return Err(ApiError::conflict("inference_admission_retired"));

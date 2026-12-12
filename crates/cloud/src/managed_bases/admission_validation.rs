@@ -39,10 +39,7 @@ pub(crate) fn source_from_locked_records(
         {
             return Err(ApiError::unavailable("managed_base_manifest_invalid"));
         }
-        let eligible = release
-            .harnesses
-            .iter()
-            .any(|h| h.agent.as_str() == agent && h.catalog.resolve_model(model).is_some())
+        let eligible = supports_model(&release.manifest, &release.harnesses, agent, model)
             && release.capabilities.sizes.iter().any(|s| s.id == size);
         if eligible {
             if release.provider == ProviderId::Boxd
