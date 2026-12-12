@@ -1609,7 +1609,18 @@ impl Pickers {
     /// `Mutate createChat`: concrete model + reasoning whenever the catalog is
     /// loaded (no "engine picks a default" passthrough).
     pub fn resolved(&self, cx: &App) -> ResolvedRunConfig {
-        self.selection(cx).resolved()
+        let mut config = self.selection(cx).resolved();
+        // A stored chat or a draft from another conversation may still carry
+        // plan mode. Coordinators use the same policy as their engine config.
+        if !self.is_settings_model()
+            && !self.is_automation()
+            && self.cloud.task_binding.is_none()
+            && self.state.read(cx).selected_chat_is_zapper_coordinator()
+        {
+            config.plan = false;
+            config.sandbox = SandboxLevel::Auto;
+        }
+        config
     }
 
     // ---- open/close ----
@@ -4759,6 +4770,10 @@ impl Pickers {
         match kind {
             PickerKind::Branch | PickerKind::Checkout => self.ensure_refs(true, cx),
             PickerKind::HarnessModel => {
+                if self.cloud_models_active(cx) {
+                    self.refresh_cloud_models(cx);
+                    return;
+                }
                 self.harnesses = Loadable::Idle;
                 self.models.clear();
                 self.model_refresh_errors.clear();

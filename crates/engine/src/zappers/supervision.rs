@@ -146,6 +146,46 @@ pub(super) fn bounded_report(text: &str) -> String {
     report
 }
 
+// Bound even a backlog accumulated during a long pause. The remaining
+// events have no notification receipt and will wake the next idle turn.
+const WAKE_LIMIT: usize = 24;
+fn wake_entry(event: &ZapperEvent, source: &str, count: usize) -> String {
+    let budget = 48_000 / count;
+    let mut chars = event.summary.chars();
+    let mut summary: String = chars.by_ref().take(budget).collect();
+    if chars.next().is_some() {
+        summary.push_str("… (truncated; read it with zapper_events)");
+    }
+    let label: String = source
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(100)
+        .collect();
+    format!("## {label} ({}, event {})\n{summary}", event.kind, event.id)
+}
+
+#[test]
+fn wake_entries_identify_single_events_and_bound_large_batches() {
+    let mut event = ZapperEvent {
+        id: "abc".into(),
+        zapper_id: "z".into(),
+        worker_chat_id: "w".into(),
+        kind: "failed".into(),
+        summary: "retry".into(),
+        acknowledged: false,
+    };
+    assert_eq!(
+        wake_entry(&event, "Build\nchecks", 1),
+        "## Build checks (failed, event abc)\nretry"
+    );
+    event.summary = "🦊".repeat(2001);
+    let entry = wake_entry(&event, "Build", WAKE_LIMIT);
+    assert_eq!(entry.matches('🦊').count(), 2000);
+    assert!(entry.ends_with("read it with zapper_events)"));
+}
+
 /// Whether a pending delivery to `chat` may go out now. A Zapper runs at
 /// most `maxConcurrentWorkers` threads; a new thread that finds every slot
 /// taken is marked queued and stays pending, and a later pass starts it once
@@ -298,12 +338,10 @@ fn reconcile_with_pending(
         let mut selected = workspace
             .chat_config(&zapper.coordinator_chat_id)
             .unwrap_or(config(&zapper.config.coordinator_model, None)?);
-        // Coordinators delegate from their own folder, so a stored plan flag
-        // (older Zappers were forced into it) would leave them unable to act.
-        if selected.plan {
-            selected.plan = false;
-            selected.sandbox = SandboxLevel::Auto;
-        }
+        // Match the coordinator RPC and desktop picker on resume, including
+        // older non-plan chats saved before automatic review was the default.
+        selected.plan = false;
+        selected.sandbox = SandboxLevel::Auto;
         if workspace.chat_config(&zapper.coordinator_chat_id).as_ref() != Some(&selected) {
             workspace.set_chat_config(&zapper.coordinator_chat_id, &selected)?;
         }
@@ -533,6 +571,9 @@ fn reconcile_with_pending(
                     .is_some();
                 if !notified {
                     pending.push((id, event));
+                    if pending.len() == WAKE_LIMIT {
+                        break;
+                    }
                 }
             }
             if !pending.is_empty() {
@@ -557,32 +598,15 @@ fn reconcile_with_pending(
                         })
                         .unwrap_or_else(|| "Worker thread".into())
                 };
-                let (source, body) = match pending.as_slice() {
-                    [(_, event)] => (source_of(event), event.summary.clone()),
-                    many => (
-                        zapper.config.name.clone(),
-                        many.iter()
-                            .map(|(_, event)| {
-                                // Share a ~48 KB budget; zapper_events has
-                                // every report in full.
-                                let budget = (48_000 / many.len()).max(2_000);
-                                let mut summary: String =
-                                    event.summary.chars().take(budget).collect();
-                                if summary.len() < event.summary.len() {
-                                    summary.push_str("… (truncated; read it with zapper_events)");
-                                }
-                                format!(
-                                    "## {} ({}, event {})\n{}",
-                                    source_of(event),
-                                    event.kind,
-                                    event.id,
-                                    summary
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n\n"),
-                    ),
+                let source = match pending.as_slice() {
+                    [(_, event)] => source_of(event),
+                    _ => zapper.config.name.clone(),
                 };
+                let body = pending
+                    .iter()
+                    .map(|(_, event)| wake_entry(event, &source_of(event), pending.len()))
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
                 let heading = if pending.len() == 1 {
                     "Activity update".to_owned()
                 } else {
@@ -608,17 +632,19 @@ fn reconcile_with_pending(
                     zappers.prune_turn_summaries(pending.clone())?;
                 }
                 chats.deliver(&zapper.coordinator_chat_id, delivery(id, notice, None))?;
-                let db = zappers
+                let mut db = zappers
                     .inner
                     .db
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+                let tx = db.transaction()?;
                 for (id, _) in &pending {
-                    db.execute(
+                    tx.execute(
                         "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
                         [id],
                     )?;
                 }
+                tx.commit()?;
             }
         }
     }
@@ -849,6 +875,25 @@ mod hosted_tests {
         let coordinator = core.zappers.get("release").unwrap().coordinator_chat_id;
         let chat = core.workspace.chat(&coordinator).unwrap().unwrap();
         assert_eq!(chat.thread_id.as_deref(), Some("computer-thread"));
+        let mut legacy = core.workspace.chat_config(&coordinator).unwrap();
+        legacy.plan = false;
+        legacy.sandbox = SandboxLevel::WorkspaceWrite;
+        core.workspace
+            .set_chat_config(&coordinator, &legacy)
+            .unwrap();
+        reconcile_with_pending(
+            &core.zappers,
+            &core.sessions,
+            &core.workspace,
+            &core.doc_host,
+            &core.chat_runtime,
+            &Default::default(),
+            |_, _| Ok(Default::default()),
+        )
+        .unwrap();
+        let resumed = core.workspace.chat_config(&coordinator).unwrap();
+        assert_eq!(resumed.sandbox, SandboxLevel::Auto);
+        assert!(!resumed.plan);
         core.shutdown().await;
     }
 }

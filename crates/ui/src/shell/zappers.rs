@@ -16,9 +16,11 @@ pub(super) struct ZapperUi {
     pub(super) computer: String,
     /// New Zapper or Zapper settings. Outlives the route so Back returns to the draft.
     pub(super) page: Option<Form>,
-    pub(super) choosing_computer: bool,
     pub(super) dialog: Option<Form>,
-    pub(super) panel_hidden: bool,
+    /// Only the coordinator whose details the user opened owns a pane.
+    pub(super) panel_chat: Option<String>,
+    panel_width: Option<f32>,
+    pub(super) identity_hovered: bool,
     pub(super) tabs: ZapperPanelTabs,
     /// The Zapper `tabs` belong to; another Zapper starts on a bare Overview.
     tabs_zapper: Option<String>,
@@ -194,7 +196,56 @@ fn thread_action(
 
 pub(super) use super::zapper_avatar::{zapper_avatar, zapper_mascot};
 
-pub(super) const ZAPPER_PANEL_WIDTH: f32 = 520.0;
+const ZAPPER_PANEL_WIDTH: f32 = 408.0;
+const ZAPPER_PANEL_MIN: f32 = 300.0;
+pub(super) struct ZapperPaneResize;
+
+impl Shell {
+    fn zapper_panel_max(&self, cx: &App) -> f32 {
+        let available = self.chat_surface.read(cx).main_target_width(0., cx);
+        (available - CHAT_PANEL_MIN)
+            .max(ZAPPER_PANEL_MIN)
+            .min(available)
+    }
+
+    pub(super) fn zapper_panel_width(&self, cx: &App) -> f32 {
+        self.zapper_ui
+            .panel_width
+            .unwrap_or(ZAPPER_PANEL_WIDTH)
+            .min(self.zapper_panel_max(cx))
+    }
+
+    pub(super) fn on_zapper_pane_drag(
+        &mut self,
+        event: &gpui::DragMoveEvent<ZapperPaneResize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let max = self.zapper_panel_max(cx);
+        if max <= ZAPPER_PANEL_MIN || self.zapper_ui.panel_chat.is_none() {
+            return;
+        }
+        let width = f32::from(window.viewport_size().width - event.event.position.x);
+        self.zapper_ui.panel_width = Some(width.clamp(ZAPPER_PANEL_MIN, max));
+        cx.notify();
+    }
+
+    pub(super) fn zapper_pane_handle(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        (self.zapper_panel_max(cx) > ZAPPER_PANEL_MIN).then(|| {
+            self.resize_handle(
+                "zapper-pane-resize",
+                PaneResizeKind::Zapper,
+                || ZapperPaneResize,
+                |shell, _| shell.zapper_ui.panel_width = None,
+                cx,
+            )
+            .left(px(-PANE_RESIZE_HITBOX_HALF_WIDTH))
+        })
+    }
+}
 
 /// A document worth listing: seeded placeholders stay empty, and the
 /// instructions file only appears once rewritten. Until then it holds just
@@ -243,7 +294,8 @@ fn pull_request_label(url: &str) -> String {
 
 /// Where one Zapper conversation stands: the shared mark every surface
 /// draws (`zuse_protocol::presentation::zapper_threads`).
-use zuse_protocol::presentation::zapper_threads::{ThreadMark as ThreadPhase, thread_label};
+use zuse_protocol::presentation::zapper_threads::ThreadMark as ThreadPhase;
+use zuse_viewport::zapper_issues::desktop_thread_label as thread_label;
 
 /// A Zapper thread row's phase. A thread waiting in the start queue has no
 /// chat yet, so the queue decides, not the (absent) conversation.
@@ -554,7 +606,7 @@ impl Shell {
     }
 
     pub(super) fn new_zapper_selected(&self, _cx: &App) -> bool {
-        self.zapper_ui.choosing_computer || self.creating_zapper()
+        self.creating_zapper()
     }
 
     /// The state of the computer the Zapper pages and panel act on.
@@ -1297,7 +1349,7 @@ impl Shell {
             return;
         };
         self.sync_zapper_tabs(&zapper.id, cx);
-        self.zapper_ui.panel_hidden = false;
+        self.zapper_ui.panel_chat = self.front_source(cx).read(cx).selected_chat.clone();
         self.show_zapper_page(page, cx);
     }
 
@@ -1387,13 +1439,16 @@ impl Shell {
             .text_size(crate::typography::ui_rems(12.5))
             .text_color(color)
             .when(active, |d| d.font_weight(gpui::FontWeight::MEDIUM))
-            .child(
-                icon(section_icon(tab))
-                    .size(px(13.0))
-                    .flex_none()
-                    .text_color(color),
-            )
             .map(|d| {
+                if tabs.open_tabs().is_empty() && !editing {
+                    return d.px(px(8.)).child(div().whitespace_nowrap().child(label));
+                }
+                let d = d.child(
+                    icon(section_icon(tab))
+                        .size(px(13.))
+                        .flex_none()
+                        .text_color(color),
+                );
                 if expanded {
                     d.w(expanded_width)
                         .child(div().whitespace_nowrap().child(label))
@@ -1732,6 +1787,33 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Keep the inspector at its final layout width as it slides in.
+        // Only the mask and the conversation column change size per frame.
+        let full = self.zapper_panel_width(cx);
+        let visible = self.chat_frame.right_override.unwrap_or(full);
+        div()
+            .relative()
+            .overflow_hidden()
+            .flex_none()
+            .h_full()
+            .w(px(visible))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(px(full))
+                    .child(self.zapper_inspector_content(window, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn zapper_inspector_content(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(zapper) = self.selected_zapper(cx) else {
             return Empty.into_any_element();
         };
@@ -1965,8 +2047,7 @@ impl Shell {
             .child(tab_bar)
             .child(body);
         div()
-            .w(px(ZAPPER_PANEL_WIDTH))
-            .h_full()
+            .size_full()
             .flex_none()
             .map(|frame| Self::inset_pane_frame(frame, gutter))
             .child(card)
@@ -1981,7 +2062,7 @@ impl Shell {
     ) -> AnyElement {
         use zuse_viewport::zapper_issues::{IssueEvent, IssuePanel, RunState, ThreadState};
         if self.zapper_ui.issues.is_none() {
-            let panel = cx.new(|_| IssuePanel::new(zapper.clone(), overview));
+            let panel = cx.new(|_| IssuePanel::desktop(zapper.clone(), overview));
             cx.subscribe(&panel, |this, _, event, cx| match event {
                 IssueEvent::Command(action, revision) => {
                     if let Some(zapper) = this.selected_zapper(cx) {
@@ -2116,8 +2197,7 @@ impl Shell {
         panel.into_any_element()
     }
 
-    /// The Overview's header: face, name and state, the purpose, and anything
-    /// waiting on the user. Open work follows from the shared issue surface.
+    /// Status, pause control and purpose. The shared issue surface follows.
     fn zapper_overview(
         &mut self,
         zapper: &Zapper,
@@ -2150,36 +2230,19 @@ impl Shell {
             ZapperStatus::Active
         };
         let (id, rev) = (zapper.id.clone(), zapper.revision);
-        let hero = div()
+        let status_row = div()
             .flex()
             .items_center()
-            .gap(px(12.0))
-            .child(zapper_mascot(&self.zapper_face(zapper, cx), 40.0))
+            .justify_between()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(crate::typography::ui_rems(15.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_strong)
-                            .child(zapper.config.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_size(crate::typography::ui_rems(12.0))
-                            .text_color(theme.text_muted)
-                            .child(div().size(px(6.0)).rounded_full().bg(status_color))
-                            .child(status),
-                    ),
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(crate::typography::ui_rems(12.))
+                    .text_color(theme.text_muted)
+                    .child(div().size(px(6.)).rounded_full().bg(status_color))
+                    .child(status),
             )
             .when(
                 matches!(zapper.status, ZapperStatus::Active | ZapperStatus::Paused),
@@ -2217,7 +2280,7 @@ impl Shell {
                     )
                 },
             );
-        let view = div().flex().flex_col().gap(px(14.0)).child(hero).when(
+        let view = div().flex().flex_col().gap(px(8.0)).child(status_row).when(
             !zapper.config.purpose.trim().is_empty(),
             |d| {
                 d.child(
@@ -2307,7 +2370,7 @@ impl Shell {
                     .px(px(2.0))
                     .text_size(crate::typography::ui_rems(12.0))
                     .text_color(theme.text_muted)
-                    .child("Repositories"),
+                    .child("Projects"),
             )
             .child(chips)
             .into_any_element()
@@ -3279,8 +3342,9 @@ impl Shell {
             acknowledged: false,
         })
         .collect();
+        self.zapper_ui.panel_chat = Some(zapper.coordinator_chat_id.clone());
         match step {
-            "chat" | "working" | "question" | "approval" => self.zapper_ui.panel_hidden = true,
+            "chat" | "working" | "question" | "approval" => self.zapper_ui.panel_chat = None,
             "overview" => self.show_zapper_page(ZapperPage::Section(ZapperTab::Overview), cx),
             // The Overview with Open issues and Drive folded to their headers.
             "overview-folded" => {

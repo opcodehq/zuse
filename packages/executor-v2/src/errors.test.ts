@@ -44,3 +44,35 @@ test("diagnostics drop payloads and free-form text at every level", () => {
 		assert.deepEqual(serialized(value), {});
 	}
 });
+
+test("protocol diagnostics retain codes and fixed messages without provider text", () => {
+	assert.deepEqual(
+		serialized({
+			mcp: {
+				phase: "discover",
+				reason: "json_rpc",
+				rpcCode: -32603,
+				message: "Internal error",
+			},
+		}),
+		{
+			mcp: {
+				phase: "discover",
+				reason: "json_rpc",
+				rpcCode: -32603,
+				message: "Internal error",
+			},
+		},
+	);
+	assert.deepEqual(
+		serialized({
+			mcp: {
+				phase: "discover",
+				reason: "network",
+				message: "Bearer secret",
+				rpcCode: Infinity,
+			},
+		}),
+		{ mcp: { phase: "discover", reason: "network" } },
+	);
+});

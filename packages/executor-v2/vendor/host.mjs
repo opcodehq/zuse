@@ -17897,12 +17897,26 @@ function pluginErrorDetails(error2) {
         ]),
         reason: pick2(mcp.reason, [
           "request",
+          "json_rpc",
+          "http",
+          "network",
           "unauthorized",
           "invalid_response",
           "timeout",
           "invalid_input"
         ]),
-        status: status(mcp.status)
+        status: status(mcp.status),
+        rpcCode: status(mcp.rpcCode),
+        message: pick2(mcp.message, [
+          "Parse error",
+          "Invalid request",
+          "Method not found",
+          "Invalid params",
+          "Internal error",
+          "Protocol error",
+          "HTTP error",
+          "Network error"
+        ])
       }
     },
     ...value.skills === void 0 ? {} : {

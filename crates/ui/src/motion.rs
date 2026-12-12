@@ -1361,3 +1361,39 @@ pub fn fast_tier(
         el.opacity(1.0 - 0.35 * (1.0 - t) * (std::f32::consts::PI * t).sin())
     })
 }
+
+#[cfg(test)]
+mod state_transition_tests {
+    use super::*;
+
+    #[test]
+    fn pane_and_hover_reverse_without_a_jump() {
+        for spec in [PANEL_RESIZE, HOVER_FADE] {
+            let mut states = StateMorphs::default();
+            let start = Instant::now();
+            let duration = spec.total().mul_f32(speed_scale());
+            let halfway = start + duration / 2;
+            let mut sample = |on, now| states.value_at("control", on, spec, false, now);
+            assert_eq!(sample(false, start), 0.);
+            assert_eq!(sample(true, start), 0.);
+            let opening = sample(true, halfway);
+            assert!(opening > 0. && opening < 1.);
+            assert_eq!(sample(false, halfway), opening);
+            assert!(sample(false, start + duration) < opening);
+            assert_eq!(sample(false, halfway + duration), 0.);
+        }
+    }
+
+    #[test]
+    fn reduced_motion_settles_without_requesting_more_frames() {
+        let mut states = StateMorphs::default();
+        let now = Instant::now();
+        for (on, expected) in [(false, 0.), (true, 1.), (false, 0.)] {
+            assert_eq!(
+                states.value_at("pane", on, PANEL_RESIZE, true, now),
+                expected
+            );
+            assert!(!states.tick_at(now));
+        }
+    }
+}

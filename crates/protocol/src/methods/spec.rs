@@ -1018,6 +1018,7 @@ pub const METHODS: &[Method] = &[
     // The public control surface and Zappers.
     m(control::API_INFO).device(),
     m(control::CALL),
+    m(SET_ZAPPER_REACTION).device(),
     m(control::ZAPPER_COMMAND).device().legacy("ZotCommand"),
     m(control::WATCH_ZAPPERS)
         .device()

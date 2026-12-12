@@ -38,6 +38,7 @@ fn config(project: &str) -> AutomationConfig {
         triggers: vec![AutomationTrigger::Manual {}],
         action: AutomationAction::CodeScan,
         session_id: None,
+        zapper_id: None,
         worktree: false,
         reuse_session: false,
         prompt: "Review the project".into(),

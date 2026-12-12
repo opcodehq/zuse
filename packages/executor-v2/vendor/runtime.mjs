@@ -59155,12 +59155,17 @@ var McpError = class extends Schema_exports.TaggedError()("McpError", {
   phase: Schema_exports.Literals(["connect", "discover", "call", "schema", "transport"]),
   reason: Schema_exports.Literals([
     "request",
+    "json_rpc",
+    "http",
+    "network",
     "unauthorized",
     "invalid_response",
     "timeout",
     "invalid_input"
   ]),
-  status: Schema_exports.optional(Schema_exports.Number)
+  status: Schema_exports.optional(Schema_exports.Number),
+  rpcCode: Schema_exports.optional(Schema_exports.Int),
+  message: Schema_exports.optional(Schema_exports.Literals(["Parse error", "Invalid request", "Method not found", "Invalid params", "Internal error", "Protocol error", "HTTP error", "Network error"]))
 }) {
 };
 var ProcessConfig = Schema_exports.Struct({
@@ -63806,6 +63811,10 @@ var mcpPresentation = ({
         recovery: { action: "Correct the app\u2019s MCP server URL or settings.", instructions },
         retryable: false
       };
+    case "json_rpc":
+      return { title: "MCP server protocol error", description: `The app\u2019s MCP server returned a protocol error while ${stage}.`, recovery: { action: "Check the server\u2019s tool discovery and protocol support.", instructions }, retryable: false };
+    case "http":
+    case "network":
     case "request":
       if (status2 === 408 || status2 === 425)
         return {
@@ -63858,7 +63867,9 @@ var AppEvaluationFailed = UserFacingError.define({
       Schema_exports.Struct({
         phase: McpError.fields.phase,
         reason: McpError.fields.reason,
-        status: McpError.fields.status
+        status: McpError.fields.status,
+        rpcCode: McpError.fields.rpcCode,
+        message: McpError.fields.message
       })
     )
   },
@@ -66934,6 +66945,8 @@ var evaluationFailure2 = (identity4, error2, reason = "App evaluation failed") =
     mcp: {
       phase: error2.phase,
       reason: error2.reason,
+      ...error2.rpcCode === void 0 ? {} : { rpcCode: error2.rpcCode },
+      ...error2.message === void 0 ? {} : { message: error2.message },
       ...error2.status === void 0 ? {} : { status: error2.status }
     }
   } : {}
@@ -73197,8 +73210,21 @@ var diagnosticAttributes = (diagnostics) => {
   return attributes;
 };
 
+// packages/sdk/src/implementation/oauth-scopes.ts
+function discoveredScopes(declared, challenge, resource, server) {
+  const unique = (scopes) => [...new Set(scopes.filter(Boolean))];
+  if (declared?.length) return unique(declared);
+  if (challenge !== void 0) return unique(challenge.split(/\s+/));
+  const supported2 = unique(resource?.length ? resource : server ?? []);
+  if (supported2.length > 32) {
+    const identity4 = /* @__PURE__ */ new Set(["openid", "profile", "email", "introspection"]);
+    return supported2.filter((scope3) => scope3.endsWith(":read") || identity4.has(scope3));
+  }
+  return supported2;
+}
+
 // packages/sdk/src/implementation/oauth-challenge.ts
-var bearerResourceMetadata = (header) => {
+var bearerParameter = (header, name2) => {
   if (header === void 0) return void 0;
   const parts2 = [];
   let part = "";
@@ -73238,13 +73264,15 @@ var bearerResourceMetadata = (header) => {
       scheme = void 0;
       continue;
     }
-    if (scheme !== "bearer" || field[1]?.toLowerCase() !== "resource_metadata") continue;
+    if (scheme !== "bearer" || field[1]?.toLowerCase() !== name2) continue;
     const raw3 = field[2];
     if (raw3 === void 0 || metadata3 !== void 0) return void 0;
     metadata3 = raw3.startsWith('"') ? raw3.slice(1, -1).replace(/\\(.)/g, "$1") : raw3;
   }
   return metadata3;
 };
+var bearerResourceMetadata = (header) => bearerParameter(header, "resource_metadata");
+var bearerScopes = (header) => bearerParameter(header, "scope");
 
 // packages/sdk/src/implementation/oauth-probe.ts
 var probeOAuthChallenge = (endpoint, client) => Effect_exports.gen(function* () {
@@ -73254,11 +73282,12 @@ var probeOAuthChallenge = (endpoint, client) => Effect_exports.gen(function* () 
     }).pipe(
       Effect_exports.map((response) => ({
         status: response.status,
-        resourceMetadata: bearerResourceMetadata(response.headers["www-authenticate"])
+        resourceMetadata: bearerResourceMetadata(response.headers["www-authenticate"]),
+        scopes: response.status === 401 ? bearerScopes(response.headers["www-authenticate"]) : void 0
       }))
     )
   );
-  if (get16.resourceMetadata !== void 0 || ![401, 403, 405].includes(get16.status)) return get16;
+  if (get16.resourceMetadata !== void 0 || get16.scopes !== void 0 || ![401, 403, 405].includes(get16.status)) return get16;
   return yield* Effect_exports.scoped(
     Effect_exports.gen(function* () {
       const response = yield* HttpClient_exports.withScope(client).post(endpoint, {
@@ -73286,7 +73315,8 @@ var probeOAuthChallenge = (endpoint, client) => Effect_exports.gen(function* () 
       }
       return {
         status: response.status,
-        resourceMetadata: bearerResourceMetadata(response.headers["www-authenticate"])
+        resourceMetadata: bearerResourceMetadata(response.headers["www-authenticate"]),
+        scopes: response.status === 401 ? bearerScopes(response.headers["www-authenticate"]) : void 0
       };
     })
   );
@@ -73754,14 +73784,14 @@ var makeOAuthProtocol = (options4) => {
       const document2 = await discoveryResponse(response).json();
       return document2;
     });
-    if (document === void 0) return void 0;
+    if (document === void 0) return { metadata: void 0, scopes: challenge.scopes };
     const found = yield* decode5(OAuthResource, document);
     const resource = yield* secureUrl(found.resource);
     const prefix = resource.pathname.endsWith("/") ? resource.pathname : resource.pathname + "/";
     if (resource.origin !== endpoint.origin || resource.pathname !== endpoint.pathname && !endpoint.pathname.startsWith(prefix)) {
       return yield* new OAuthProtocolFailed({ reason: "resource_mismatch" });
     }
-    return found;
+    return { metadata: found, scopes: challenge.scopes };
   });
   return {
     discover: (method) => Effect_exports.gen(function* () {
@@ -73780,7 +73810,8 @@ var makeOAuthProtocol = (options4) => {
             ...method.resource == null ? {} : { resource: method.resource }
           };
         const resource = yield* secureUrl(method.discover);
-        const found = yield* discoverResource(resource);
+        const discovery = yield* discoverResource(resource);
+        const found = discovery.metadata;
         const issuer = found === void 0 ? resource.href : found.authorization_servers[0];
         if (issuer === void 0)
           return yield* new OAuthProtocolFailed({ reason: "invalid_response" });
@@ -73795,9 +73826,9 @@ var makeOAuthProtocol = (options4) => {
           ),
           Effect_exports.flatMap(requireIssuer)
         ) : discoverIssuer(issuerUrl).pipe(Effect_exports.flatMap(requireIssuer));
-        const scopes = new Set(method.scopes ?? found?.scopes_supported ?? []);
-        if (method.grant !== "client_credentials" && method.scopes === void 0 && server.scopes_supported?.includes("offline_access"))
-          scopes.add("offline_access");
+        const scopes = discoveredScopes(method.scopes, discovery.scopes, found?.scopes_supported, server.scopes_supported);
+        if (!method.scopes?.length && method.grant !== "client_credentials" && server.scopes_supported?.includes("offline_access") && !scopes.includes("offline_access"))
+          scopes.push("offline_access");
         const resourceIndicator = method.resource !== void 0 ? method.resource : audienceFromScopes ? void 0 : found?.resource;
         return {
           server,
@@ -85974,7 +86005,7 @@ var parseSkillLoadFailed = (error2) => Schema_exports.decodeUnknownOption(SkillL
 );
 var parseMcpError = (error2) => Schema_exports.decodeUnknownOption(McpError)(error2).pipe(
   Option_exports.map(
-    ({ phase, reason, status: status2 }) => new McpError({ phase, reason, ...status2 === void 0 ? {} : { status: status2 } })
+    ({ phase, reason, status: status2, rpcCode, message }) => new McpError({ phase, reason, ...status2 === void 0 ? {} : { status: status2 }, ...rpcCode === void 0 ? {} : { rpcCode }, ...message === void 0 ? {} : { message } })
   )
 );
 var errorStatus = Match_exports.type().pipe(
@@ -98391,9 +98422,13 @@ var failure4 = (phase, error2) => {
   const status2 = error2 instanceof UnauthorizedError ? 401 : error2 instanceof StreamableHTTPError || error2 instanceof SseError2 ? error2.code : void 0;
   const provider = status2 === void 0 ? void 0 : httpProviderError(status2);
   if (provider !== void 0) return provider;
+  const rpcCode = error2 instanceof McpError3 ? error2.code : void 0;
+  const messages = { [-32700]: "Parse error", [-32600]: "Invalid request", [-32601]: "Method not found", [-32602]: "Invalid params", [-32603]: "Internal error" };
   return new McpError({
     phase,
-    reason: error2 instanceof McpError3 && error2.code === ErrorCode.RequestTimeout ? "timeout" : "request",
+    reason: error2 instanceof McpError3 && error2.code === ErrorCode.RequestTimeout ? "timeout" : rpcCode !== void 0 ? "json_rpc" : status2 !== void 0 ? "http" : "network",
+    ...rpcCode === void 0 ? {} : { rpcCode },
+    message: rpcCode === void 0 ? status2 === void 0 ? "Network error" : "HTTP error" : messages[rpcCode] ?? "Protocol error",
     ...status2 === void 0 ? {} : { status: status2 }
   });
 };
@@ -99229,7 +99264,7 @@ async function createPluginEngine(options4) {
               auth: {
                 oauth: oauth22({
                   discover: plugin.oauthDiscovery ?? plugin.endpoint,
-                  scopes: [...plugin.scopes ?? []]
+                  ...plugin.scopes?.length ? { scopes: [...plugin.scopes] } : {}
                 })
               }
             })

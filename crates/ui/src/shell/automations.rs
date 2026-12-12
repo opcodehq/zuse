@@ -73,6 +73,9 @@ pub(super) struct AutomationsUi {
 }
 
 fn harness_label(config: &a::AutomationConfig) -> &'static str {
+    if config.action == a::AutomationAction::Zapper {
+        return "Send to Zapper";
+    }
     crate::pickers::harness_display_name(config.agent.harness)
 }
 
@@ -1799,6 +1802,12 @@ impl Shell {
                     let title = match (&run.cloud, run.status) {
                         (Some(cloud), a::AutomationRunStatus::Completed) => {
                             format!("Started on {}", provider_label(&cloud.provider_id))
+                        }
+                        (None, a::AutomationRunStatus::Completed)
+                            if run.revision == automation.revision
+                                && automation.config.action == a::AutomationAction::Zapper =>
+                        {
+                            "Delivered to Zapper".to_owned()
                         }
                         _ => label.to_owned(),
                     };

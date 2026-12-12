@@ -56,6 +56,8 @@ pub fn row_detail(row: &Value) -> Option<&'static str> {
     if row["shadowed"] == true {
         // Only a plugin on this computer takes a shared plugin's place.
         Some("A plugin on this computer with this name is used instead")
+    } else if row["state"] == "needs-auth" {
+        Some("Reconnect to grant access")
     } else if not_used_here(row) {
         Some("Not used in this workspace's chats until you share it")
     } else if needs_connection(row) && row["signIn"] == "member" {
@@ -711,6 +713,10 @@ mod tests {
             PluginNameError::Taken.message()
         );
         assert_eq!(share_error("offline"), "offline");
+    }
+    #[test]
+    fn reconnect_state_explains_missing_access() {
+        assert_eq!(row_detail(&row("each")), Some("Reconnect to grant access"));
     }
     #[test]
     fn badges_read_only_you_or_shared_and_never_personal() {
