@@ -330,10 +330,20 @@ fn render_toast_action(id: u64, action: ToastAction, theme: &Theme) -> gpui::Sta
             .cursor_pointer()
             .child(action.label.clone())
     } else {
-        crate::popover::btn_ghost(theme, &action.label, format!("toast-action-{id}"))
-            .text_color(theme.danger)
-            .border_1()
-            .border_color(theme.danger.opacity(0.25))
+        div()
+            .flex_none()
+            .h(px(26.0))
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .rounded(px(7.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(theme.text_strong)
+            .bg(crate::theme::wash(0.07))
+            .hover(|style| style.bg(crate::theme::wash(0.13)))
+            .cursor_pointer()
+            .child(action.label.clone())
     };
     button
         .id(("toast-action", id as usize))
@@ -663,8 +673,8 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             Some(action) if action.inline => (Some(action), None),
             action => (None, action),
         };
-        let compact =
-            inline_action.is_some() || (kind == ToastKind::Error && block_action.is_some());
+        let recovery = kind == ToastKind::Error && block_action.is_some();
+        let compact = inline_action.is_some() || recovery;
         let title = toast.action.as_ref().and_then(|action| action.title);
         let content = div()
             .id(("toast-content", id as usize))
@@ -675,7 +685,7 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             .gap(px(if compact { 8.0 } else { 10.0 }))
             .px(px(if compact { 11.0 } else { 14.0 }))
             .py(px(if compact { 9.0 } else { 13.0 }))
-            .when(title.is_some(), |view| view.items_start().py(px(12.0)))
+            .when(recovery, |view| view.items_start().py(px(12.0)))
             .text_size(crate::typography::text_sm())
             .text_color(theme.text)
             .child(
@@ -707,11 +717,13 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                             .id(("toast-message", id as usize))
                             .debug_selector(move || format!("toast-message-{id}"))
                             .line_height(px(21.0))
-                            .when(title.is_some(), |view| {
+                            .when(recovery, |view| {
                                 view.line_clamp(2)
                                     .text_ellipsis()
                                     .tip_above(message.clone())
-                                    .text_size(crate::typography::text_xs())
+                            })
+                            .when(title.is_some(), |view| {
+                                view.text_size(crate::typography::text_xs())
                                     .line_height(px(17.0))
                                     .text_color(theme.text_muted)
                             })
@@ -731,7 +743,12 @@ pub fn render_toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                         )
                     })
                     .when_some(block_action, |el, action| {
-                        el.child(div().flex().child(render_toast_action(id, action, &theme)))
+                        el.child(
+                            div()
+                                .mt(px(10.0))
+                                .flex()
+                                .child(render_toast_action(id, action, &theme)),
+                        )
                     }),
             )
             .children(inline_action.map(|action| render_toast_action(id, action, &theme)))

@@ -910,7 +910,11 @@ impl ArchivedPage {
             .collect::<std::collections::HashMap<_, _>>();
         let unknown = || ("Unassigned project".to_owned(), "unassigned".to_owned());
         let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+        let zappers = state.zappers_enabled(cx);
         for chat in archived_chats(&state.chats) {
+            if !zappers && state.is_zapper_row(chat) {
+                continue;
+            }
             let (name, key) = state
                 .spaces
                 .iter()

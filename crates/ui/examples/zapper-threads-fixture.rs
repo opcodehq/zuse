@@ -171,6 +171,8 @@ fn main() -> anyhow::Result<()> {
             gpui_tokio::init(cx);
             gpui_base::init(cx);
             let mut settings = settings::UiSettings::default();
+            settings.onboarding_completed = true;
+            settings.experimental_zappers.insert(format!("device:{DEVICE}"));
             settings.sidebar_organization = settings::SidebarOrganization::ByProject;
             settings.sidebar_width = 300.0;
             settings.save(&data).unwrap();

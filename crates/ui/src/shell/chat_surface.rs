@@ -271,6 +271,35 @@ impl ChatSurface {
         });
     }
 
+    pub(super) fn answer_zapper_decision(
+        &mut self,
+        event: &crate::composer::ZapperDecisionAnswer,
+        cx: &mut Context<Self>,
+    ) {
+        let event = event.clone();
+        self.defer_root(cx, move |shell, cx| {
+            let Some(zapper) = shell.selected_zapper(cx) else {
+                return;
+            };
+            if zapper.id != event.zapper_id || !zapper.decisions.contains(&event.decision) {
+                return;
+            }
+            let mut decision = event.decision;
+            if let Some(answer) = event.answer {
+                decision.answer = Some(answer);
+                shell.send_zapper_command(
+                    zapper.id,
+                    Some(zapper.revision),
+                    zuse_protocol::zappers::ZapperAction::Decide { decision },
+                    zapper_forms::ZapperAfter::Stay,
+                    cx,
+                );
+            } else if let Some(chat) = decision.worker_chat_id {
+                shell.open_chat(chat, cx);
+            }
+        });
+    }
+
     pub(super) fn show_in_zapper_panel(
         &mut self,
         page: zapper_panel::ZapperPage,
@@ -381,6 +410,7 @@ impl ChatSurface {
     /// in the window's Zapper panel instead of the surface host.
     pub(super) fn zapper_hosts_surfaces(&self, cx: &App) -> bool {
         matches!(self.chrome.route, Route::Chat)
+            && self.local_state.read(cx).zappers_enabled(cx)
             && zappers::selected_zapper(self.source().read(cx)).is_some()
     }
 

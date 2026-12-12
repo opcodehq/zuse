@@ -412,6 +412,9 @@ impl Shell {
     }
 
     fn zapper_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
+        if !self.state.read(cx).zappers_enabled(cx) {
+            return Vec::new();
+        }
         let sources = self.computer_sources(cx);
         self.computer_choices(cx)
             .into_iter()
@@ -432,6 +435,9 @@ impl Shell {
 
     pub(super) fn pick_new_zapper_computer(&mut self, cx: &mut Context<Self>) {
         let choices = self.zapper_computer_choices(cx);
+        if choices.is_empty() {
+            return;
+        }
         if choices.len() == 1 {
             self.start_zapper_on_computer(&choices[0].key, cx);
         } else {
@@ -521,6 +527,15 @@ impl Shell {
     /// engine. A chat saved under a key that merged into another computer
     /// (an alias) opens on that computer.
     pub(super) fn open_computer_chat(&mut self, target: ComputerRow, cx: &mut Context<Self>) {
+        if let Some(chat) = target.row.chat()
+            && !self.state.read(cx).zappers_enabled(cx)
+            && self
+                .computers
+                .client_of(&target.computer)
+                .is_some_and(|source| source.read(cx).is_zapper_chat(chat))
+        {
+            return;
+        }
         // A cloud row runs through this computer whichever computer lists it.
         let key = if target.row.is_cloud() {
             crate::computers::LOCAL
@@ -582,6 +597,7 @@ impl Shell {
         let filter = thread_search::take_attention_filter(&mut terms);
         let now = Utc::now();
         let mut ranked = Vec::new();
+        let zappers = self.state.read(cx).zappers_enabled(cx);
         for source in sources {
             let state = source.data.read(cx);
             let attention = state.attention_view();
@@ -596,6 +612,7 @@ impl Shell {
             );
             for chat in state.chats.iter().filter(|chat| {
                 chat.is_top_level()
+                    && (zappers || !state.is_zapper_row(chat))
                     && state
                         .local_device_id
                         .as_deref()
@@ -971,9 +988,11 @@ impl Shell {
         cx: &App,
     ) -> Vec<(zuse_protocol::ChatIndicator, &'a zuse_protocol::Chat)> {
         let filter = self.computer_project_filter(on, filter, cx);
+        let zappers = self.state.read(cx).zappers_enabled(cx);
         state
             .sidebar_chats(now, filter.as_deref())
             .into_iter()
+            .filter(|(_, chat)| zappers || !state.is_zapper_row(chat))
             .filter(|(_, chat)| self.sidebar_owns_device(state, &chat.device_id))
             .collect()
     }
@@ -2707,6 +2726,40 @@ mod tests {
 
     fn mentions(frames: &[serde_json::Value], text: &str) -> bool {
         frames.iter().any(|frame| frame.to_string().contains(text))
+    }
+
+    #[gpui::test]
+    fn experimental_zappers_gate_remote_routes_and_keep_saved_chats(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let chat = "zapper-worker-staging";
+        server.update(cx, |state, cx| {
+            state.chats[0].id = chat.into();
+            cx.notify();
+        });
+        open_on(&root, "server", chat, cx);
+        assert_ne!(front(&root, cx), Some(ChatRef::new("server", chat)));
+        root.update(cx, |root, cx| {
+            root.open_new_zapper(cx);
+            assert_ne!(root.route, Route::Zapper);
+        });
+        for enabled in [true, false] {
+            root.update(cx, |root, cx| {
+                root.open_settings(SettingsSection::Experimental, cx)
+            });
+            settings_click("experimental-zappers-toggle", cx);
+            root.update(cx, |root, cx| {
+                assert_eq!(root.state.read(cx).zappers_enabled(cx), enabled);
+                root.close_settings(cx);
+            });
+            settings_redraw(cx);
+            if enabled {
+                open_on(&root, "server", chat, cx);
+                assert_eq!(front(&root, cx), Some(ChatRef::new("server", chat)));
+            } else {
+                assert_ne!(front(&root, cx), Some(ChatRef::new("server", chat)));
+                server.read_with(cx, |state, _| assert_eq!(state.chats[0].id, chat));
+            }
+        }
     }
 
     /// A Zapper row the root draws for another computer opens its chat on
