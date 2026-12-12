@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: instabox-medium
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     defaults:
       run:
