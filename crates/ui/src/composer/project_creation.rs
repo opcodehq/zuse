@@ -10,12 +10,25 @@ impl Composer {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<TrayPill> {
-        if let Some(repository) = &self.state.read(cx).missing_repository {
-            let name = zuse_protocol::presentation::repository_owner_and_name(repository)?;
+        let state = self.state.read(cx);
+        if let Some(repository) = &state.missing_repository {
+            let name =
+                zuse_protocol::presentation::repository_owner_and_name(&repository.clone_url)?;
+            let device = state.effective_device_id();
+            let computer = if crate::computers::is_this_computer(self.state.entity_id(), cx)
+                && device == state.local_device_id
+            {
+                "this computer"
+            } else {
+                device
+                    .as_deref()
+                    .and_then(|id| state.device_name(id))
+                    .unwrap_or("the selected computer")
+            };
             return Some(
                 TrayPill::new(
                     "composer-missing-project",
-                    format!("{name} isn’t on this computer"),
+                    format!("{name} isn’t on {computer}"),
                 )
                 .tone(TrayTone::Warning)
                 .glyph(crate::icons::INFO_CIRCLE)

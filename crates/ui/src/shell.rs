@@ -2920,12 +2920,7 @@ impl ConversationViews {
         let computer_picker_events = cx.subscribe(
             &computer_picker,
             |this: &mut ChatSurface, _, event: &crate::pickers::ComputerPicked, cx| {
-                let project = event.1.clone().or_else(|| {
-                    this.source()
-                        .read(cx)
-                        .selected_space_row()
-                        .map(remote_workspaces::shared_project_key)
-                });
+                let project = event.1.clone();
                 let from = this.chat.composer().clone();
                 this.open_computer_canvas(event.0.clone(), project, from, cx);
             },

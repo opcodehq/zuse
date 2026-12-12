@@ -23,7 +23,7 @@ mod cloud_models;
 mod compact;
 mod computers;
 mod preview_slider;
-pub(crate) use computers::{ComputerChoice, ComputerPicked};
+pub(crate) use computers::{ComputerChoice, ComputerPicked, ComputerProject};
 mod creation_sources;
 mod import_chat;
 mod model_detail;
@@ -3225,7 +3225,7 @@ impl Pickers {
             return;
         };
         self.close(cx);
-        cx.emit(ComputerPicked(computer, Some(project)));
+        cx.emit(ComputerPicked(computer, ComputerProject::Shared(project)));
     }
 
     /// Re-home the canvas onto another project. The state observer does the
@@ -3235,7 +3235,7 @@ impl Pickers {
         self.apply_canvas_project(Some(space_id), None, cx);
         // The project's chats run where it was last used, even offline.
         if let Some(computer) = self.default_computer_elsewhere(cx) {
-            cx.emit(ComputerPicked(computer, None));
+            cx.emit(ComputerPicked(computer, self.computer_project(cx)));
         }
     }
 
@@ -3262,37 +3262,61 @@ impl Pickers {
         self.close(cx);
     }
 
-    fn pick_device(&mut self, device_id: String, cx: &mut Context<Self>) {
+    fn target_repository(&self, cx: &App) -> Option<crate::state::MissingRepository> {
+        use crate::state::MissingRepository;
         let state = self.state.read(cx);
-        let repository = match &state.cloud_project {
-            Some(project) => project["repositoryIdentity"].as_str(),
-            None => state
-                .missing_repository
-                .as_deref()
-                .or_else(|| state.selected_space_row()?.remote_repository.as_deref()),
-        }
-        .and_then(zuse_protocol::presentation::repository_key);
-        if let Some(repository) = repository {
-            let checkout = zuse_protocol::presentation::repository_checkout(
-                &state.spaces,
-                &device_id,
-                &repository,
+        if let Some(project) = &state.cloud_project {
+            return MissingRepository::new(
+                project["repositoryIdentity"].as_str()?,
+                project["repositoryUrl"].as_str(),
             );
-            if let Some(space) = checkout {
-                self.apply_canvas_project(Some(space.id.clone()), Some(device_id), cx);
-                return;
-            }
-            self.leave_cloud(cx);
-            self.state.update(cx, |state, cx| {
-                state.auto_selected = true;
-                state.select_space(None, cx);
-                state.select_device(device_id, cx);
-                state.missing_repository = Some(repository);
+        }
+        if let Some(repository) = &state.missing_repository {
+            return Some(repository.clone());
+        }
+        let space = state.selected_space_row()?;
+        let endpoint = state
+            .selected_project_creation()
+            .and_then(|op| match &op.request.source {
+                zuse_protocol::project_creation::ProjectSource::Clone { url }
+                    if op.id == space.id =>
+                {
+                    Some(url.as_str())
+                }
+                _ => None,
             });
-            self.close(cx);
+        MissingRepository::new(space.remote_repository.as_deref()?, endpoint)
+    }
+
+    fn pick_repository(
+        &mut self,
+        repository: crate::state::MissingRepository,
+        device: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.state.read(cx);
+        if let Some(space) = device.as_deref().and_then(|id| {
+            zuse_protocol::presentation::repository_checkout(&state.spaces, id, &repository.key)
+        }) {
+            self.apply_canvas_project(Some(space.id.clone()), device, cx);
             return;
         }
-        if state.cloud_project.is_some() {
+        self.leave_cloud(cx);
+        self.state.update(cx, |state, cx| {
+            state.auto_selected = true;
+            state.select_space(None, cx);
+            state.selected_device = device;
+            state.missing_repository = Some(repository);
+        });
+        self.close(cx);
+    }
+
+    fn pick_device(&mut self, device_id: String, cx: &mut Context<Self>) {
+        if let Some(repository) = self.target_repository(cx) {
+            self.pick_repository(repository, Some(device_id), cx);
+            return;
+        }
+        if self.state.read(cx).cloud_project.is_some() {
             self.apply_canvas_project(None, Some(device_id), cx);
             return;
         }
@@ -3557,7 +3581,7 @@ impl Pickers {
         self.remember_project_computer(row.device_id.clone(), cx);
         if let Some(computer) = row.computer {
             self.dismiss(cx);
-            cx.emit(ComputerPicked(computer, None));
+            cx.emit(ComputerPicked(computer, self.computer_project(cx)));
             return;
         }
         // Cloud may still have a different local project underneath it.
@@ -4354,7 +4378,8 @@ impl Pickers {
                 .or_else(|| {
                     state
                         .missing_repository
-                        .as_deref()
+                        .as_ref()
+                        .map(|repo| repo.clone_url.as_str())
                         .and_then(zuse_protocol::presentation::repository_owner_and_name)
                 })
                 .unwrap_or_else(|| "No project".to_string())
@@ -7606,7 +7631,10 @@ mod tests {
                 assert!(state.cloud_project.is_none());
                 assert_eq!(state.effective_device_id().as_deref(), Some("desk"));
                 assert_eq!(
-                    state.missing_repository.as_deref(),
+                    state
+                        .missing_repository
+                        .as_ref()
+                        .map(|repo| repo.key.as_str()),
                     Some("github.com/acme/api")
                 );
                 assert!(state.selected_space_row().is_none());
@@ -7680,7 +7708,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             picked.borrow().as_slice(),
-            &[("build".to_owned(), Some("github.com/acme/api".to_owned()))],
+            &[(
+                "build".to_owned(),
+                ComputerProject::Shared("github.com/acme/api".to_owned())
+            )],
             "Run on moves to the computer holding it"
         );
     }

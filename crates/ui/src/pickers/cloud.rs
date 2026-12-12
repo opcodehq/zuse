@@ -1185,7 +1185,12 @@ impl Pickers {
             state
                 .selected_space_row()
                 .and_then(|space| space.remote_repository.as_deref())
-                .or(state.missing_repository.as_deref()),
+                .or_else(|| {
+                    state
+                        .missing_repository
+                        .as_ref()
+                        .map(|repo| repo.key.as_str())
+                }),
             &self.cloud.rows,
         )
     }
@@ -1229,7 +1234,7 @@ impl Pickers {
         };
         // The chat the connection is for; picking another project meanwhile
         // must not be pulled onto Cloud when it finishes.
-        let origin = self.state.read(cx).selected_space.clone();
+        let origin = self.state.read(cx).current_canvas_target();
         self.cloud.connecting = true;
         self.cloud.error = None;
         cx.notify();
@@ -1283,13 +1288,13 @@ impl Pickers {
     /// the chat is still on the project the connection started from.
     fn finish_cloud_connect(
         &mut self,
-        origin: Option<String>,
+        origin: crate::state::CanvasTarget,
         scope: String,
         result: Result<Option<Value>, String>,
         cx: &mut Context<Self>,
     ) {
         self.cloud.connecting = false;
-        let current = self.state.read(cx).selected_space == origin
+        let current = self.state.read(cx).current_canvas_target() == origin
             && self.state.read(cx).cloud_project.is_none();
         match result {
             Ok(Some(project)) if project["projectId"].is_string() => {
@@ -1337,7 +1342,12 @@ impl Pickers {
             local_repository: state
                 .selected_space_row()
                 .and_then(|space| space.remote_repository.as_deref())
-                .or(state.missing_repository.as_deref()),
+                .or_else(|| {
+                    state
+                        .missing_repository
+                        .as_ref()
+                        .map(|repo| repo.key.as_str())
+                }),
             rows: &self.cloud.rows,
             ready: ready.as_ref().map(|_| ()).map_err(String::as_str),
         })
@@ -1676,6 +1686,33 @@ fn linked_to_local(project: &Value, catalog: &[Value], spaces: &[zuse_protocol::
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[gpui::test]
+    fn connecting_a_missing_repository_respects_a_later_opt_out(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| AppState::new());
+        let picker = cx.new(|cx| Pickers::new(state.clone(), cx));
+        let origin = state.update(cx, |state, cx| {
+            state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+            state.select_space(None, cx);
+            state.missing_repository =
+                crate::state::MissingRepository::new("github.com/acme/api", None);
+            state.current_canvas_target()
+        });
+        picker.update(cx, |picker, cx| {
+            picker.pick_no_project(cx);
+            picker.finish_cloud_connect(
+                origin,
+                "owner".into(),
+                Ok(Some(
+                    json!({"projectId":"api","repositoryIdentity":"github.com/acme/api"}),
+                )),
+                cx,
+            );
+            assert_eq!(picker.cloud.rows[0]["projectId"], "api");
+            assert!(state.read(cx).cloud_project.is_none());
+            assert!(state.read(cx).missing_repository.is_none());
+        });
+    }
 
     #[gpui::test]
     fn cloud_model_pick_restores_omitted_defaults(cx: &mut gpui::TestAppContext) {

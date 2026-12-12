@@ -255,7 +255,7 @@ impl ChatSurface {
     pub(super) fn open_computer_canvas(
         &mut self,
         key: String,
-        project: Option<String>,
+        project: crate::pickers::ComputerProject,
         from: Entity<crate::composer::Composer>,
         cx: &mut Context<Self>,
     ) {

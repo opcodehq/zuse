@@ -174,7 +174,9 @@ pub fn repository_checkout<'a>(
     let wanted = repository_key(repository)?;
     spaces
         .iter()
-        .filter(|space| space.device_id == device && !in_repository_subfolder(space))
+        .filter(|space| {
+            space.device_id == device && space.git_detected && !in_repository_subfolder(space)
+        })
         .filter(|space| {
             space
                 .remote_repository

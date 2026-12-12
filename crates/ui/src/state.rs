@@ -1016,10 +1016,41 @@ pub fn canvas_panel_key(space_id: Option<&str>) -> String {
     format!("{CANVAS_PANEL_PREFIX}{}", space_id.unwrap_or(""))
 }
 
+/// The comparison key is lossy (case, port, transport). Never use it as
+/// the clone endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MissingRepository {
+    pub key: String,
+    pub clone_url: String,
+}
+
+impl MissingRepository {
+    pub(crate) fn new(identity: &str, endpoint: Option<&str>) -> Option<Self> {
+        use zuse_protocol::presentation::repository_key;
+        let key = repository_key(identity)?;
+        let source = endpoint
+            .filter(|url| repository_key(url).as_ref() == Some(&key))
+            .unwrap_or(identity)
+            .trim();
+        let clone_url = if source.contains("://") || source.starts_with("git@") {
+            source.to_owned()
+        } else {
+            let path = source.trim_end_matches('/');
+            let suffix = if path.to_ascii_lowercase().ends_with(".git") {
+                ""
+            } else {
+                ".git"
+            };
+            format!("https://{path}{suffix}")
+        };
+        Some(Self { key, clone_url })
+    }
+}
+
 /// The new-session canvas's project/device pick, see [`AppState::canvas_target`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CanvasTarget {
-    missing_repository: Option<String>,
+    missing_repository: Option<MissingRepository>,
     space: Option<String>,
     no_project: bool,
     device: Option<String>,
@@ -1184,7 +1215,7 @@ pub struct AppState {
     pub(crate) canvas_target: Option<CanvasTarget>,
     pub(crate) cloud_project: Option<serde_json::Value>,
     /// A repository picked on a device without a checkout. No cwd is safe yet.
-    pub(crate) missing_repository: Option<String>,
+    pub(crate) missing_repository: Option<MissingRepository>,
     /// This state renders a cloud computer's chat: its engine runs on that
     /// computer, so the paths it names are never on this desktop's disk even
     /// though they match the engine's own device id.
@@ -2187,15 +2218,18 @@ impl AppState {
         listed.max(shown)
     }
 
-    // Git probes can run before the clone moves out of staging. Use its
-    // requested origin until Git reports the actual checkout identity.
+    // Only fill the optimistic row. A completed probe can legitimately
+    // report no repository, even while the creation record still exists.
     pub(crate) fn apply_clone_remotes(
         spaces: &mut [Space],
         creations: &HashMap<String, Vec<zuse_protocol::project_creation::ProjectCreation>>,
     ) {
         use zuse_protocol::project_creation::ProjectSource;
         for space in spaces {
-            if space.remote_repository.is_none()
+            if space.git_detected
+                && space.git_checked_at.is_none()
+                && space.checkout_id.is_none()
+                && space.remote_repository.is_none()
                 && space.repository_id.is_none()
                 && let Some(op) = creations.get(&space.device_id).and_then(|ops| {
                     ops.iter()
@@ -3571,7 +3605,7 @@ impl AppState {
         }
     }
 
-    fn current_canvas_target(&self) -> CanvasTarget {
+    pub(crate) fn current_canvas_target(&self) -> CanvasTarget {
         CanvasTarget {
             missing_repository: self.missing_repository.clone(),
             space: self.selected_space.clone(),

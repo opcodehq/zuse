@@ -1572,9 +1572,29 @@ impl Shell {
     /// Open the new-session canvas in a just-added space, preserving the
     /// sidebar's current project filter.
     pub(super) fn land_in_space(&mut self, space_id: String, cx: &mut Context<Self>) {
+        self.land_in_owned_space(&self.state.clone(), space_id, cx);
+    }
+
+    pub(super) fn land_in_owned_space(
+        &mut self,
+        owner: &Entity<AppState>,
+        space_id: String,
+        cx: &mut Context<Self>,
+    ) {
         // A project added from a Zapper form stays on the form, which adopts it.
         if matches!(self.route, Route::Zapper) {
             cx.notify();
+            return;
+        }
+        let Some(key) = self
+            .computers
+            .iter()
+            .find(|computer| &computer.client == owner)
+            .map(|computer| computer.key.clone())
+        else {
+            return;
+        };
+        if !self.front_computer(&key, cx) {
             return;
         }
         self.cancel_pinned_session_drag(cx);
@@ -1583,13 +1603,14 @@ impl Shell {
         // "All" stays as-is; an explicit project filter follows the new
         // project so the first send lands in a visible session.
         if self.settings.space_filter.is_some() {
-            self.settings.space_filter = self
-                .state
+            self.settings.space_filter = owner
                 .read(cx)
                 .space_row(&space_id)
                 .map(remote_workspaces::project_filter_id);
         }
-        self.settings.last_space_id = Some(space_id.clone());
+        if owner == &self.state {
+            self.settings.last_space_id = Some(space_id.clone());
+        }
         // The canvas first: leaving a chat puts its own target back, which
         // the new project then replaces.
         self.show_front(super::front_conversation::Front::Canvas, cx);
@@ -5155,13 +5176,12 @@ impl Shell {
 
     /// Close the new-project picker, releasing the host's home index.
     pub(super) fn close_add_space(&mut self, cx: &mut Context<Self>) {
+        self.release_home_folder_search(cx);
         if let Some(setup) = self.project_parent_setup.take() {
-            self.release_home_folder_search(cx);
             self.resume_project_setup(setup, cx);
             return;
         }
         self.project_setup = None;
-        self.release_home_folder_search(cx);
         self.add_space = None;
         cx.notify();
     }
@@ -5182,8 +5202,8 @@ impl Shell {
     /// also starts the host's index, so the first real query is fast.
     fn search_home_folders(&mut self, cx: &mut Context<Self>) {
         let in_home = self.add_space_in_home();
-        let engine = self.state.read(cx).engine().cloned();
-        let local = self.state.read(cx).local_device_id.clone();
+        let engine = self.project_owner().read(cx).engine().cloned();
+        let local = self.project_owner().read(cx).local_device_id.clone();
         let Some(flow) = self.add_space.as_mut() else {
             return;
         };
@@ -5225,8 +5245,8 @@ impl Shell {
     /// Tell the host the picker is done with its home index (it stays when a
     /// projectless chat warmed it).
     fn release_home_folder_search(&mut self, cx: &mut Context<Self>) {
-        let engine = self.state.read(cx).engine().cloned();
-        let local = self.state.read(cx).local_device_id.clone();
+        let engine = self.project_owner().read(cx).engine().cloned();
+        let local = self.project_owner().read(cx).local_device_id.clone();
         let Some(flow) = self.add_space.as_mut() else {
             return;
         };
@@ -5386,10 +5406,10 @@ impl Shell {
     /// Failures stay silent — the section just shows Home; the folder
     /// browser's own error row already covers "device didn't respond".
     fn load_space_drives(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.project_owner().read(cx).engine().cloned() else {
             return;
         };
-        let local = self.state.read(cx).local_device_id.clone();
+        let local = self.project_owner().read(cx).local_device_id.clone();
         let Some(flow) = self.add_space.as_mut() else {
             return;
         };
@@ -5653,8 +5673,8 @@ impl Shell {
 
     /// ListFolders on the flow's device (relay-forwarded when remote).
     pub(super) fn load_space_folders(&mut self, path: Option<String>, cx: &mut Context<Self>) {
-        let engine = self.state.read(cx).engine().cloned();
-        let local = self.state.read(cx).local_device_id.clone();
+        let engine = self.project_owner().read(cx).engine().cloned();
+        let local = self.project_owner().read(cx).local_device_id.clone();
         let Some(flow) = self.add_space.as_mut() else {
             return;
         };
@@ -5736,7 +5756,7 @@ impl Shell {
 
     /// Create the space for the browser's current folder.
     fn submit_add_space(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.project_owner().read(cx).engine().cloned() else {
             return;
         };
         let Some(flow) = self.add_space.as_ref() else {
@@ -5752,12 +5772,11 @@ impl Shell {
             return;
         };
         let path = listing.path.clone();
-        if let Some(setup) = self.project_parent_setup.take() {
+        if let Some(setup) = &self.project_parent_setup {
             setup
                 .parent
                 .update(cx, |input, cx| input.set_text(path, cx));
-            self.release_home_folder_search(cx);
-            self.resume_project_setup(setup, cx);
+            self.close_add_space(cx);
             return;
         }
         let git_detected = flow.browser_repo;
