@@ -12,7 +12,7 @@ Look above the message box in the same chat for the result. **Not sent** means t
 
 Once sending starts, Zuse waits for the response even if you leave the chat or stop the Zapper. It never resubmits automatically. Closing Zuse can’t recall a submission that has already left your device.
 
-Each result shows the local time you clicked **CONFIRM**. Return to the original chat to see it. Choose **Dismiss** to reveal any earlier results. Zuse hides results during sign-in and restores them if you stay with the same account. Signing out, switching accounts or closing Zuse clears them.
+Each result shows the local time you clicked **CONFIRM**. Return to the original chat to see it. If you started a fresh conversation, open the earlier one in the Zapper’s history. Only the current conversation offers **Saved items** and new private forms. Choose **Dismiss** to reveal any earlier results. Zuse hides results during sign-in and restores them if you stay with the same account. Signing out, switching accounts or closing Zuse clears them.
 
 ## Saved items
 
@@ -24,7 +24,7 @@ Each item is encrypted with a key derived from its own passphrase. Zuse keeps no
 
 On a later request, unlock the item to reuse matching fields. Zuse matches the site’s exact field name, autocomplete role and section. If a site adds a billing postal code before your saved shipping postal code, the billing field stays blank. Check the marked fields before sending. You’ll need to enter any new required fields. Supported roles include username and current password, card number, name and expiration, and contact name, email, phone, street address and postal code.
 
-Custom fields, security codes, PINs and one-time passwords are for one use. Zuse checks each field again when you unlock an item. To reuse a password, the site must mark it as a current password and its name, ID and labels must consistently identify it as a password. Zuse recognizes common English password labels. Unrecognized wording, numeric input modes, validation patterns and extra accessibility descriptions make the field one-use. If the site switches the password prompt to a code sent by text, you can still use your saved username and enter the code yourself.
+Custom fields, security codes, PINs and one-time passwords are for one use. The same applies to any field with an extra accessibility description. Zuse checks each field again when you unlock an item. To reuse a password, the site must mark it as a current password and its name, ID and labels must consistently identify it as a password. Zuse recognizes common English password labels. Unrecognized wording, numeric input modes and validation patterns make a password one-use. If the site switches the password prompt to a code sent by text, you can still use your saved username and enter the code yourself.
 
 ## Supported sites
 
@@ -65,4 +65,6 @@ The merchant supplies the terms in the form. The Zapper can’t set the price. A
 
 Zuse also recognizes `merchant_name` or `business`, `order_number` or `invoice`, `description`, `total` and `currency_code` for the corresponding fields above. Use one value for each term, a positive decimal with two fractional digits and a three-letter uppercase currency code.
 
-The merchant must verify the order and total when processing payment, reject stale orders and prevent duplicate charges. Zuse sends the unique order ID as `Idempotency-Key` and records a local fingerprint before sending. It won’t reuse a reserved order ID, even after a restart, a refusal or a lost response. Once you’ve checked with the merchant that no payment went through, you’ll need a fresh order to try again. The merchant controls the final charge. An HTTP 201 response with `Zuse-Completed-Order` matching the order ID confirms completion. Other successful responses count as submitted. Zuse discards response bodies.
+The merchant must verify the order and total when processing payment, reject stale orders and prevent duplicate charges. Zuse sends the unique order ID as `Idempotency-Key` and records a local fingerprint before sending. It won’t reuse a reserved order ID, even after a restart, a refusal or a lost response. If local storage fails during cancellation, an unsent order can stay reserved. Once you’ve checked with the merchant that no payment went through, you’ll need a fresh order to try again.
+
+The merchant controls the final charge. An HTTP 201 response with `Zuse-Completed-Order` matching the order ID confirms completion. Other successful responses count as submitted. Zuse discards response bodies.

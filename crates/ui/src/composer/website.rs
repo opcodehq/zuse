@@ -82,17 +82,20 @@ pub(super) struct Scope {
     chat: String,
     owner: Option<String>,
     device: String,
-    zapper: Option<String>,
+    zapper: String,
+    current: bool,
 }
 
 impl Scope {
     fn selected(state: &AppState) -> Option<Self> {
         let chat = state.selected_chat_row()?;
+        let zapper = state.coordinator_for_chat(&chat.id)?;
         if state.workspace_content_revoked
             || state.workspace_switch_requested
             || state.connection != crate::state::ConnectionStatus::Ready
             || !state.engine()?.on_this_machine()
             || chat.archived
+            || zapper.config.home_device_id != chat.device_id
             || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
         {
             return None;
@@ -102,13 +105,8 @@ impl Scope {
             chat: chat.id.clone(),
             device: chat.device_id.clone(),
             owner: owner(state)?.map(str::to_owned),
-            zapper: state
-                .zappers
-                .iter()
-                .find(|z| {
-                    z.coordinator_chat_id == chat.id && z.config.home_device_id == chat.device_id
-                })
-                .map(|z| z.id.clone()),
+            zapper: zapper.id.clone(),
+            current: zapper.coordinator_chat_id == chat.id,
         })
     }
 
@@ -117,17 +115,19 @@ impl Scope {
             &self.profile,
             &self.device,
             self.owner.as_deref(),
-            self.zapper.as_deref()?,
+            &self.zapper,
         )
     }
 
     fn matches(&self, request: &Request) -> bool {
-        request.matches(
-            &self.profile,
-            &self.chat,
-            self.owner.as_deref(),
-            &self.device,
-        )
+        self.current
+            && self.zapper == request.site.zapper_id
+            && request.matches(
+                &self.profile,
+                &self.chat,
+                self.owner.as_deref(),
+                &self.device,
+            )
     }
 
     fn pending(&self) -> Option<Arc<Request>> {
@@ -144,7 +144,14 @@ fn visible(state: &AppState, request: &Request) -> bool {
 }
 
 impl Composer {
-    pub(crate) fn cancel_website(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn leave_website_chat(&mut self, cx: &mut Context<Self>) {
+        if let Some(scope) = Scope::selected(self.state.read(cx)) {
+            self.website_scope = Some(scope);
+        }
+        self.cancel_website(cx);
+    }
+
+    pub(super) fn cancel_website(&mut self, cx: &mut Context<Self>) {
         if let Some(request) = self.website_scope.take().and_then(|scope| scope.pending()) {
             request.decline();
         }
@@ -300,8 +307,7 @@ impl Composer {
             if !selection.open().is_some_and(|v| store.same_scope(&v)) {
                 return (None, forget.is_some());
             }
-            let failed = forget.is_some_and(|item| !store.forget(&item));
-            (store.items(), failed)
+            store.manage(&selection.chat, forget.as_ref())
         });
         cx.spawn(async move |this, cx| {
             let (items, failed) = refresh.await;
@@ -329,30 +335,35 @@ impl Composer {
             .rev()
             .filter(|d| d.receipt.matches(&store, &selection.chat));
         let result = results.next();
+        if !selection.current && result.is_none() {
+            return None;
+        }
         let earlier = results.count();
         let theme = Theme::of(cx).clone();
-        let button = vault_action(&theme, "Saved items", "website-vault")
-            .track_focus(&self.vault_focus)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if !store.current()
-                    || Scope::selected(this.state.read(cx)).as_ref() != Some(&selection)
-                {
-                    return;
-                }
-                let focus = cx.focus_handle().tab_index(0).tab_stop(true);
-                window.focus(&focus, cx);
-                this.vault = Some(Manager {
-                    id: uuid::Uuid::new_v4(),
-                    vault: store.clone(),
-                    selection: selection.clone(),
-                    focus,
-                    busy: false,
-                    items: None,
-                    confirm: None,
-                    failed: false,
-                });
-                this.refresh_items(None, cx);
-            }));
+        let button = selection.current.then(|| {
+            vault_action(&theme, "Saved items", "website-vault")
+                .track_focus(&self.vault_focus)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !store.current()
+                        || Scope::selected(this.state.read(cx)).as_ref() != Some(&selection)
+                    {
+                        return;
+                    }
+                    let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+                    window.focus(&focus, cx);
+                    this.vault = Some(Manager {
+                        id: uuid::Uuid::new_v4(),
+                        vault: store.clone(),
+                        selection: selection.clone(),
+                        focus,
+                        busy: false,
+                        items: None,
+                        confirm: None,
+                        failed: false,
+                    });
+                    this.refresh_items(None, cx);
+                }))
+        });
         Some(
             div()
                 .flex()
@@ -384,7 +395,9 @@ impl Composer {
                         )),
                     ))
                 })
-                .child(target("website-vault", button)),
+                .when_some(button, |row, button| {
+                    row.child(target("website-vault", button))
+                }),
         )
     }
 
@@ -806,7 +819,7 @@ impl Render for Panel {
             if reusable && !self.available {
                 body = body.child(target(
                     "website-save",
-                    crate::popover::btn_ghost(
+                    vault_action(
                         &theme,
                         if self.remember {
                             "Use once instead"
@@ -815,7 +828,6 @@ impl Render for Panel {
                         },
                         "website-save",
                     )
-                    .id("website-save")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.remember = !this.remember;
                         this.error = None;
@@ -849,15 +861,14 @@ impl Render for Panel {
                         } else {
                             "website-unlock"
                         },
-                        dither_key(
-                            "website-unlock",
+                        vault_action(
+                            &theme,
                             if self.unlocking {
                                 "Unlocking…"
                             } else {
                                 "Use saved"
                             },
-                            self.unlocking,
-                            &theme,
+                            "website-unlock",
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.unlock(cx))),
                     ));

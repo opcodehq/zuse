@@ -117,9 +117,8 @@ impl Scenario {
         let kind = match path {
             "missing" | "unclear" => "checkout",
             "contact" | "oversize" => "fields",
-            "verify" | "sms" | "continue" | "history" | "records" | "statements" | "activity" => {
-                "login"
-            }
+            "verify" | "sms" | "described" | "continue" | "history" | "records" | "statements"
+            | "activity" => "login",
             _ => path,
         };
         let fields = match kind {
@@ -551,7 +550,12 @@ impl Scenario {
         );
         if save {
             let large = self.open("shop.test", "oversize", cx).await;
-            self.click("website-save", cx).await;
+            self.key("shift-tab", cx).await;
+            self.key("enter", cx).await;
+            self.ready("website-passphrase", cx).await;
+            self.key("space", cx).await;
+            assert!(composer::website_target("website-passphrase").is_none());
+            self.key("enter", cx).await;
             self.type_in("website-passphrase", "localphonephrase", cx)
                 .await;
             self.type_in("website-field-0", "+447700900123", cx).await;
@@ -611,9 +615,12 @@ impl Scenario {
                 .await;
             self.type_in("website-field-0", "+447700900123", cx).await;
             self.type_in("website-field-1", "87292", cx).await;
+            self.type_in("website-field-2", "357813", cx).await;
             self.send(cx).await;
             assert_eq!(contact.await.unwrap(), "submitted");
-            assert!(posts.lock().unwrap()[2] == "phone=%2B447700900123&ship_zip=87292");
+            assert!(
+                posts.lock().unwrap()[2] == "phone=%2B447700900123&ship_zip=87292&alternate=357813"
+            );
             self.check_storage();
             self.assert_private();
             return;
@@ -625,7 +632,8 @@ impl Scenario {
         assert!(composer::website_target("website-field-0").is_some());
         self.type_in("website-passphrase", "花花花花gardenphrase", cx)
             .await;
-        self.click("website-unlock", cx).await;
+        self.key("tab", cx).await;
+        self.key("space", cx).await;
         self.ready("website-saved-0", cx).await;
         assert!(composer::website_target("website-field-0").is_none());
         self.capture("reuse.png", cx).await;
@@ -639,6 +647,28 @@ impl Scenario {
             posts.lock().unwrap().as_slice()
                 == ["password=syntheticpass&account=gardener&otp=752301&csrf=signed%26state"]
         );
+        let description = r#"aria-description="Enter the code from your phone""#;
+        *self.merchant.notice.lock().unwrap() = description;
+        let described = self.open("shop.test", "described", cx).await;
+        self.type_in("website-passphrase", "花花花花gardenphrase", cx)
+            .await;
+        self.click("website-unlock", cx).await;
+        self.ready("website-saved-1", cx).await;
+        self.ready("website-field-0", cx).await;
+        self.click("website-decline", cx).await;
+        assert_eq!(described.await.unwrap(), "cancelled");
+        *self.merchant.notice.lock().unwrap() = "";
+        let changed = self.open("shop.test", "described", cx).await;
+        self.type_in("website-passphrase", "花花花花gardenphrase", cx)
+            .await;
+        self.click("website-unlock", cx).await;
+        self.ready("website-saved-0", cx).await;
+        self.review_form(cx).await;
+        *self.merchant.notice.lock().unwrap() = description;
+        self.click("website-confirm", cx).await;
+        assert_eq!(changed.await.unwrap(), "changed");
+        assert_eq!(posts.lock().unwrap().len(), 1);
+        *self.merchant.notice.lock().unwrap() = "";
         for path in ["verify", "sms"] {
             let changed_login = self.open("shop.test", path, cx).await;
             if path == "verify" {
@@ -973,6 +1003,7 @@ impl Scenario {
         self.ready("website-saved-1", cx).await;
         self.ready("website-saved-2", cx).await;
         self.ready("website-field-0", cx).await;
+        self.ready("website-field-3", cx).await;
         self.send(cx).await;
         assert_eq!(contact.await.unwrap(), "submitted");
         assert!(posts.lock().unwrap()[3] == "ship_zip=87292&phone=%2B447700900123");
@@ -1080,6 +1111,26 @@ impl Scenario {
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
+        self.ready("website-submitted", cx).await;
+        let zapper = coordinator::fresh_conversation(&self.core).unwrap();
+        self.state.update(cx, |state, cx| {
+            state.chats = self.core.workspace.read_chats().unwrap();
+            state.selected_chat = Some(zapper.coordinator_chat_id.clone());
+            state.zappers = vec![zapper];
+            cx.notify();
+        });
+        self.frame(cx).await;
+        self.ready("website-vault", cx).await;
+        assert!(composer::website_target("website-dismiss").is_none());
+        self.state.update(cx, |state, cx| {
+            state.selected_chat = Some(self.chat.clone());
+            cx.notify();
+        });
+        self.frame(cx).await;
+        self.ready("website-submitted", cx).await;
+        assert!(composer::website_target("website-vault").is_none());
+        self.click("website-dismiss", cx).await;
+        self.ready("website-submitted", cx).await;
         assert_eq!(posts.lock().unwrap().len(), 16);
         self.check_storage();
         self.assert_private();

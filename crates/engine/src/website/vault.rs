@@ -57,6 +57,7 @@ impl Desktop {
 #[derive(Clone)]
 pub struct Vault {
     desktop: Weak<Desktop>,
+    zapper: String,
     session: CancellationToken,
     identity: CancellationToken,
     scope: [u8; 32],
@@ -119,14 +120,12 @@ pub fn local_vault(
 ) -> Option<Vault> {
     let desktop = DESKTOPS.lock().ok()?.get(profile)?.upgrade()?;
     let (actor, session, identity) = desktop.account.website_session()?;
-    if actor.as_deref() != owner
-        || desktop.device != device
-        || desktop.zappers.get(zapper).ok()?.config.home_device_id != device
-    {
+    if actor.as_deref() != owner || desktop.device != device {
         return None;
     }
     let vault = Vault {
         desktop: Arc::downgrade(&desktop),
+        zapper: zapper.to_owned(),
         session,
         identity,
         scope: Sha256::digest(serde_json::to_vec(&(profile, device, owner, zapper)).ok()?).into(),
@@ -251,7 +250,20 @@ impl Vault {
         Some(db)
     }
 
-    pub fn items(&self) -> Option<Vec<Item>> {
+    pub fn manage(&self, chat: &str, forget: Option<&Item>) -> (Option<Vec<Item>>, bool) {
+        let home = self.desktop.upgrade().is_some_and(|desktop| {
+            desktop.zappers.get(&self.zapper).is_ok_and(|zapper| {
+                zapper.config.home_device_id == desktop.device && zapper.coordinator_chat_id == chat
+            })
+        });
+        if !home || !self.current() {
+            return (None, forget.is_some());
+        }
+        let failed = forget.is_some_and(|item| !self.forget(item));
+        (self.items(), failed)
+    }
+
+    fn items(&self) -> Option<Vec<Item>> {
         if self.current() && !self.desktop.upgrade()?.path.as_ref()?.try_exists().ok()? {
             return Some(Vec::new());
         }
@@ -289,7 +301,7 @@ impl Vault {
         })
     }
 
-    pub fn forget(&self, item: &Item) -> bool {
+    pub(super) fn forget(&self, item: &Item) -> bool {
         self.open(false).is_some_and(|db| {
             self.current()
                 && db

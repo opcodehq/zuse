@@ -6876,11 +6876,11 @@ impl Shell {
         } else {
             route
         };
-        if route != self.route {
+        if self.route == Route::Chat && route != self.route {
             self.chat(cx)
                 .composer()
                 .clone()
-                .update(cx, |composer, cx| composer.cancel_website(cx));
+                .update(cx, |composer, cx| composer.leave_website_chat(cx));
         }
         self.record_route(route, cx);
         if route == Route::Settings(SettingsSection::Workspace)

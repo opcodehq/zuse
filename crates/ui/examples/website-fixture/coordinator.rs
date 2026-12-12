@@ -227,6 +227,23 @@ fn create_shop(core: &EngineCore, id: &str) -> anyhow::Result<Zapper> {
             },
         })?
         .unwrap();
+    open_conversation(core, zapper)
+}
+
+pub fn fresh_conversation(core: &EngineCore) -> anyhow::Result<Zapper> {
+    let zapper = core
+        .zappers
+        .command(ZapperCommand {
+            command_id: "fresh-orchard".into(),
+            zapper_id: "orchard".into(),
+            expected_revision: None,
+            action: ZapperAction::FreshConversation,
+        })?
+        .unwrap();
+    open_conversation(core, zapper)
+}
+
+fn open_conversation(core: &EngineCore, zapper: Zapper) -> anyhow::Result<Zapper> {
     let chat = &zapper.coordinator_chat_id;
     if !core
         .workspace

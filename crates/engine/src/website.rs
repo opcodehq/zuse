@@ -246,10 +246,7 @@ impl Request {
     }
 
     pub fn has_saved(&self) -> bool {
-        self.live()
-            && self.item.as_ref().is_some_and(|item| {
-                self.vault.saved(&item.origin, &item.kind).as_ref() == Some(item)
-            })
+        self.item.is_some() && self.live()
     }
 
     pub fn unlock(&self, passphrase: Secret) -> Option<Saved> {
@@ -321,11 +318,7 @@ impl Request {
 
     pub fn submit(&self, entry: Submission, confirmed: bool) -> Receipt {
         let (result, receiver) = watch::channel("not_sent");
-        if self.live()
-            && entry.request == self.id
-            && confirmed
-            && (!entry.reusing || self.has_saved())
-        {
+        if self.live() && entry.request == self.id && confirmed {
             let mut approval = self.approval.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(tx) = approval.answer.take() {
                 let _ = tx.send(Confirmation { entry, result });
@@ -405,7 +398,16 @@ impl Site {
         if !current() {
             return "cancelled";
         }
-        let item = vault.saved(&self.url.origin().ascii_serialization(), &self.kind);
+        let store = vault.clone();
+        let origin = self.url.origin().ascii_serialization();
+        let kind = self.kind.clone();
+        let Ok(item) = tokio::task::spawn_blocking(move || store.saved(&origin, &kind)).await
+        else {
+            return "unavailable";
+        };
+        if cancel.is_cancelled() || !current() {
+            return "cancelled";
+        }
         let (tx, rx) = oneshot::channel();
         let expires = Instant::now() + Duration::from_secs(600);
         let request = Arc::new(Request {
@@ -477,7 +479,6 @@ impl Request {
             entry: submission,
             result,
         } = confirmation;
-        let reusing = submission.reusing;
         let request = self.clone();
         let Ok(Some((values, mut reservation))) = tokio::task::spawn_blocking(move || {
             if let Some((passphrase, data)) = submission.save {
@@ -497,6 +498,12 @@ impl Request {
                 ),
                 None => None,
             };
+            if submission.reusing {
+                let item = request.item.as_ref()?;
+                if request.vault.saved(&item.origin, &item.kind).as_ref() != Some(item) {
+                    return None;
+                }
+            }
             Some((submission.values, reservation))
         })
         .await
@@ -528,7 +535,7 @@ impl Request {
         }
         let post = post.build().map_err(|_| "blocked")?;
         let order_id = self.order().map(|order| order.id.clone());
-        if (reusing && !self.has_saved()) || !current() {
+        if !current() {
             return Err("cancelled");
         }
         let mut approval = self.approval.lock().map_err(|_| "cancelled")?;

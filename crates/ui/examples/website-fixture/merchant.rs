@@ -117,6 +117,13 @@ impl Merchant {
                             let extra = if reopen { r#"<input name="nickname" placeholder="Nickname">"# } else { "" };
                             format!(r#"<form method="POST" action="session"><p>Sign in to view your order history</p><input type=hidden name=csrf value="signed&amp;state">{login}<input name=otp autocomplete=one-time-code aria-label="Verification code" required>{extra}<button>Sign in</button></form>"#)
                         }
+                        "/described" => {
+                            let description = *server.notice.lock().unwrap();
+                            format!(r#"<form method=post action="/session">
+                                <input name=account autocomplete=username {description}>
+                                <input type=password name=password autocomplete=current-password>
+                                <button>Sign in</button></form>"#)
+                        }
                         "/verify" => r#"<span id=first>Password</span> <span id=second>Current</span> <span id=first>One-time password</span>
                             <form method=post action="/session">
                             <input name=account autocomplete=username required>
@@ -186,8 +193,12 @@ impl Merchant {
                             let shipping = r#"<input name=ship_zip autocomplete="shipping postal-code" required>"#;
                             let phone = r#"<input type=tel name=phone autocomplete=tel required>"#;
                             let fields = if reopen {
-                                format!(r#"<input name=bill_zip autocomplete="billing postal-code">{shipping}{phone}"#)
-                            } else { format!("{phone}{shipping}") };
+                                format!(r#"<input name=bill_zip autocomplete="billing postal-code">
+                                    {shipping}{phone}<input name=alternate autocomplete=tel>"#)
+                            } else {
+                                format!(r#"{phone}{shipping}<span id=verify>Enter the code we sent by SMS</span>
+                                    <input name=alternate autocomplete=tel aria-describedby=verify>"#)
+                            };
                             format!(r#"<form method=post action="/contact">{fields}<button>Save</button></form>"#)
                         }
                         _ => r#"<form method=post><input name=card_number autocomplete=cc-number></form>"#.into(),

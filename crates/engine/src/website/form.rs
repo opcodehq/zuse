@@ -465,7 +465,10 @@ impl Field {
                 )
             });
         let mut descriptions = descriptors.chain(asked.map(|f| &f.label));
-        let transient = one_use(&autocomplete) || descriptions.clone().any(|text| one_use(text));
+        let transient = input.has_attr("aria-describedby")
+            || input.has_attr("aria-description")
+            || one_use(&autocomplete)
+            || descriptions.clone().any(|text| one_use(text));
         let reusable = match (kind, role, ty) {
             ("login", "username", "text" | "email" | "tel") => Some("username"),
             ("login", "current-password", "password")
@@ -473,8 +476,6 @@ impl Field {
                     .attr_or("inputmode", "text")
                     .eq_ignore_ascii_case("text")
                     && !input.has_attr("pattern")
-                    && !input.has_attr("aria-describedby")
-                    && !input.has_attr("aria-description")
                     && descriptions.all(|text| text.is_empty() || password_label(text)) =>
             {
                 Some("current-password")
