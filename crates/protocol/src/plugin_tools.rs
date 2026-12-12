@@ -131,6 +131,7 @@ pub fn plugin_tool_call(
         "plugins_schema" => addressed("Read tool schema", true),
         "plugins_search" => generic("Search tools"),
         "plugins_list" => generic("List tools"),
+        "plugins_create" => generic("Create integration"),
         _ => return None,
     })
 }

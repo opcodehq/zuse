@@ -1336,6 +1336,9 @@ async fn plugin_schema_preflight_rejects_missing_sharing_columns() {
         .unwrap();
 }
 
+#[path = "plugin_adapter.rs"]
+mod adapter;
+
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
 async fn scopeless_oauth_connections_are_persistently_flagged_for_reconnect_before_tool_use() {

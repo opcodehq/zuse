@@ -1,0 +1,26 @@
+[
+	{ "header": "Authorization", "valid": true },
+	{ "header": "X-Api-Key", "valid": true },
+	{ "header": "X%Key", "valid": true },
+	{
+		"header": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab",
+		"valid": true
+	},
+	{
+		"header": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abc",
+		"valid": false
+	},
+	{ "header": "", "valid": false },
+	{ "header": "X Key", "valid": false },
+	{ "header": "Host", "valid": false },
+	{ "header": "Accept", "valid": false },
+	{ "header": "Content-Length", "valid": false },
+	{ "header": "Content-Type", "valid": false },
+	{ "header": "Transfer-Encoding", "valid": false },
+	{ "header": "Connection", "valid": false },
+	{ "header": "Mcp-Session-Id", "valid": false },
+	{ "header": "MCP-Protocol-Version", "valid": false },
+	{ "header": "Cookie", "valid": false },
+	{ "header": "Proxy-Authorization", "valid": false },
+	{ "header": "Proxy-Connection", "valid": false }
+]

@@ -667,6 +667,13 @@ impl PluginsCard {
 /// same entity as Settings, so a connection made from a card shows up
 /// everywhere at once.
 impl PluginsCard {
+    /// A newly published card may refer to a draft created after our last snapshot.
+    pub fn refresh_for_chat(&mut self, cx: &mut Context<Self>) {
+        if self.setup.is_none() && !self.plugins.active_attempt() {
+            self.refresh(cx);
+        }
+    }
+
     /// What chat plugin cards show.
     pub fn directory(&self) -> zuse_viewport::ui_block::PluginDirectory {
         let connecting = self

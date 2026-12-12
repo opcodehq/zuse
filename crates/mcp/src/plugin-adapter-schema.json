@@ -1,0 +1,125 @@
+{
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["name", "adapter"],
+	"properties": {
+		"name": {
+			"type": "string",
+			"minLength": 1,
+			"maxLength": 60
+		},
+		"adapter": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["origin", "healthPath", "tools", "fixtures"],
+			"properties": {
+				"origin": {
+					"type": "string",
+					"description": "Public HTTPS origin without a trailing slash, e.g. https://api.example.com. No credentials or query."
+				},
+				"healthPath": {
+					"type": "string",
+					"description": "Fixed read-only GET path returning 2xx for a valid connection, e.g. /v1/me. No parameters, query, or fragments."
+				},
+				"apiKeyHeader": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 64,
+					"pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+					"description": "Credential header such as Authorization or X-Api-Key. Do not use Host, Accept, Connection, Content-Length, Content-Type, Transfer-Encoding, Cookie, Proxy-Authorization, Proxy-Connection, MCP-Session-Id or MCP-Protocol-Version. Enter the value in Zuse, never in chat."
+				},
+				"tools": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 32,
+					"items": {
+						"type": "object",
+						"additionalProperties": false,
+						"required": [
+							"name",
+							"description",
+							"method",
+							"path",
+							"readOnly",
+							"parameters"
+						],
+						"properties": {
+							"name": {
+								"type": "string"
+							},
+							"description": {
+								"type": "string"
+							},
+							"method": {
+								"enum": ["GET", "POST", "DELETE"]
+							},
+							"path": {
+								"type": "string",
+								"description": "Absolute path with optional {parameter} placeholders."
+							},
+							"readOnly": {
+								"type": "boolean",
+								"description": "True only if the operation cannot modify external data."
+							},
+							"parameters": {
+								"type": "object",
+								"additionalProperties": {
+									"type": "object",
+									"additionalProperties": false,
+									"required": ["kind", "location"],
+									"properties": {
+										"kind": {
+											"enum": ["string", "number", "integer", "boolean", "json"]
+										},
+										"location": {
+											"enum": ["path", "query", "body"]
+										},
+										"required": {
+											"type": "boolean"
+										}
+									}
+								}
+							}
+						}
+					}
+				},
+				"fixtures": {
+					"type": "array",
+					"minItems": 1,
+					"maxItems": 128,
+					"items": {
+						"type": "object",
+						"additionalProperties": false,
+						"required": ["tool", "arguments", "expected"],
+						"properties": {
+							"tool": {
+								"type": "string"
+							},
+							"arguments": {
+								"type": "object"
+							},
+							"expected": {
+								"type": "object",
+								"additionalProperties": false,
+								"required": ["url", "method"],
+								"properties": {
+									"url": {
+										"type": "string"
+									},
+									"method": {
+										"type": "string"
+									},
+									"body": {
+										"type": "string",
+										"description": "Exact JSON request body, when present."
+									}
+								}
+							}
+						}
+					},
+					"description": "At least one request-construction fixture per tool. Tests run without sending requests or accessing credentials."
+				}
+			}
+		}
+	}
+}

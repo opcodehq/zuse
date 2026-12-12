@@ -214,6 +214,7 @@ mod tests {
                     name: tenant.into(),
                     endpoint: format!("https://{tenant}.example/mcp"),
                     header: None,
+                    adapter: None,
                 },
             )]),
         }
@@ -228,6 +229,7 @@ mod tests {
             name: "Tools".into(),
             endpoint: "https://tools.example/mcp".into(),
             header: None,
+            adapter: None,
         };
         let mut definition = PluginControl::custom_definition("custom-a", server);
         let mut connection = row("a", "c1", "s");

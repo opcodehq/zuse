@@ -5,6 +5,7 @@ import { createEffect, createRoot, createStore, reconcile } from "solid-js";
 import { errorText, signIn, signedIn, user } from "../account";
 import { catalog, nextLabel, type PluginAttempt, type PluginDefinition, type PluginSnapshot } from "./catalog";
 import { connectRequest, type PluginRequest } from "./setup";
+import { cardConnection } from "./card";
 
 export type RemovalKind = "connection" | "server";
 export interface Confirmation {
@@ -246,6 +247,23 @@ export function definition(id: string | null) {
   return id ? catalog(plugins.snapshot).find((p) => p.id === id) ?? null : null;
 }
 
+export const cardLocked = () => plugins.busy || !!plugins.setup || activeAttempt();
+
+/** Resolve the installation tenant before opening a detail page, which resets credential setup. */
+export async function openFromCard(id: string, reconnect: boolean, open: (id: string | null) => void) {
+  if (cardLocked()) return;
+  const account = user()?.id;
+  if (!account) { void signIn(); return; }
+  const personal = `personal:${account}`;
+  if (cardConnection(plugins.snapshot, definition(id)).personalTarget && tenant() !== personal) {
+    await selectWorkspace(personal);
+    if (cardLocked() || user()?.id !== account || tenant() !== personal) return;
+  }
+  const plugin = definition(id);
+  open(plugin?.id ?? null);
+  if (plugin && (reconnect || !cardConnection(plugins.snapshot, plugin).connected)) connect(plugin);
+}
+
 /** Signed out: sign in first. Keyed plugins collect the key inline; the rest start hosted sign-in. */
 export function connect(plugin: PluginDefinition) {
   if (!signedIn()) {
@@ -305,7 +323,7 @@ export function cancelAttempt() {
 }
 
 export function selectWorkspace(id: string) {
-  void request({ action: "list", tenantId: id }, true);
+  return request({ action: "list", tenantId: id }, true);
 }
 
 export function askRemoval(kind: RemovalKind, id: string) {

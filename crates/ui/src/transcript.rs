@@ -9036,6 +9036,11 @@ impl Transcript {
                     },
                 )
                 .detach();
+                if view.read(cx).uses_plugins() && self.state.read(cx).engine().is_some() {
+                    let plugins =
+                        crate::settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+                    plugins.update(cx, |plugins, cx| plugins.refresh_for_chat(cx));
+                }
                 self.ui_blocks.insert(row_id.clone(), view.clone());
                 view
             }

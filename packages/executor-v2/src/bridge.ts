@@ -34,12 +34,12 @@ import {
 } from "apps";
 import {
 	DeclaredRequirements,
+	HostCallError,
 	type HostContext,
 	HostedCatalog,
 	HostedCatalogSummary,
-	HostResponse,
 	HostInspectError,
-	HostCallError,
+	HostResponse,
 	ToolResultObservation,
 } from "apps/contracts";
 import { createAppHandler, hostContext } from "apps/host";
@@ -56,6 +56,7 @@ import {
 	Stream,
 } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/unstable/http";
+import { adapterRouter } from "./adapter-router.ts";
 import type {
 	EngineAuth,
 	EngineConnection,
@@ -239,7 +240,8 @@ const optionKey = (value: unknown, depth = 0): unknown => {
 	if (depth > 12) throw new Unkeyable();
 	if (value === null || typeof value === "string" || typeof value === "boolean")
 		return value;
-	if (typeof value === "number") return Number.isFinite(value) ? value : String(value);
+	if (typeof value === "number")
+		return Number.isFinite(value) ? value : String(value);
 	if (value === undefined) return { u: 1 };
 	if (value instanceof Date) return { d: value.getTime() };
 	if (typeof value === "function") {
@@ -266,10 +268,17 @@ const optionKey = (value: unknown, depth = 0): unknown => {
 			),
 		};
 	}
-	if (Array.isArray(value)) return value.map((item) => optionKey(item, depth + 1));
-	if (typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype)
+	if (Array.isArray(value))
+		return value.map((item) => optionKey(item, depth + 1));
+	if (
+		typeof value === "object" &&
+		Object.getPrototypeOf(value) === Object.prototype
+	)
 		return Object.fromEntries(
-			Object.entries(value).map(([key, item]) => [key, optionKey(item, depth + 1)]),
+			Object.entries(value).map(([key, item]) => [
+				key,
+				optionKey(item, depth + 1),
+			]),
 		);
 	throw new Unkeyable();
 };
@@ -285,7 +294,10 @@ const optionKey = (value: unknown, depth = 0): unknown => {
  * missing OAuth grants (renewal coordination), always go to the database.
  */
 export const rowCache = (sql: PgClient.PgClient) => {
-	const rows = new Map<string, { readonly at: number; readonly value: unknown }>();
+	const rows = new Map<
+		string,
+		{ readonly at: number; readonly value: unknown }
+	>();
 	/** Bumped by every invalidation; a read that raced one is not kept. */
 	let generation = 0;
 	/** Triggers verified on every executor table. */
@@ -369,7 +381,10 @@ export const rowCache = (sql: PgClient.PgClient) => {
 				Number(found.missing) === 0;
 			if (!installed)
 				console.error(
-					JSON.stringify({ event: "executor_row_cache_disabled", reason: "triggers_missing" }),
+					JSON.stringify({
+						event: "executor_row_cache_disabled",
+						reason: "triggers_missing",
+					}),
 				);
 		}),
 		/**
@@ -393,10 +408,12 @@ export const rowCache = (sql: PgClient.PgClient) => {
 					read(
 						method,
 						table,
-						(orm[method] as (t: string, o?: unknown) => Effect.Effect<unknown, unknown>)(
-							table,
-							options,
-						),
+						(
+							orm[method] as (
+								t: string,
+								o?: unknown,
+							) => Effect.Effect<unknown, unknown>
+						)(table, options),
 					)(options);
 			for (const method of [
 				"create",
@@ -407,15 +424,21 @@ export const rowCache = (sql: PgClient.PgClient) => {
 			])
 				wrapped[method] = (...args: unknown[]) =>
 					writing(
-						(orm[method] as (...a: unknown[]) => Effect.Effect<unknown, unknown>)(
-							...args,
-						),
+						(
+							orm[method] as (
+								...a: unknown[]
+							) => Effect.Effect<unknown, unknown>
+						)(...args),
 					);
-			wrapped.transaction = (effect: Effect.Effect<unknown, unknown, unknown>) =>
+			wrapped.transaction = (
+				effect: Effect.Effect<unknown, unknown, unknown>,
+			) =>
 				writing(
-					(orm.transaction as (e: typeof effect) => Effect.Effect<unknown, unknown>)(
-						effect,
-					),
+					(
+						orm.transaction as (
+							e: typeof effect,
+						) => Effect.Effect<unknown, unknown>
+					)(effect),
 				);
 			return wrapped as unknown as O;
 		},
@@ -423,9 +446,9 @@ export const rowCache = (sql: PgClient.PgClient) => {
 };
 
 /**
- * Only these bundled declarations can execute: a remote MCP endpoint with one
- * auth method. Endpoints come from the host's lookup; no user source, eval, or
- * dynamic deployment.
+ * Execute remote MCP endpoints and validated HTTP adapter declarations with
+ * one auth method. Definitions come from the host's lookup; no user source,
+ * eval, or arbitrary dynamic deployment.
  */
 export async function createPluginEngine(
 	options: EngineOptions,
@@ -460,8 +483,7 @@ export async function createPluginEngine(
 		effect: Effect.Effect<A, E, R>,
 	) => {
 		const scope = options.requestScope.capture();
-		const enter = <T>(work: () => T) =>
-			options.requestScope.enter(scope, work);
+		const enter = <T>(work: () => T) => options.requestScope.enter(scope, work);
 		const base = new Scheduler.MixedScheduler();
 		const pinned: Scheduler.Scheduler = {
 			executionMode: base.executionMode,
@@ -504,7 +526,7 @@ export async function createPluginEngine(
 	const headerOf = (plugin: EnginePlugin) => plugin.header ?? "Authorization";
 
 	const sourceOf = (plugin: EnginePlugin, auth: EngineAuth) =>
-		`export default ${JSON.stringify({ protocol: 1, id: plugin.id, name: plugin.name, endpoint: plugin.endpoint, auth, scopes: plugin.scopes ?? [], ...(plugin.oauthDiscovery ? { oauthDiscovery: plugin.oauthDiscovery } : {}), ...(auth === "header" ? { header: headerOf(plugin) } : {}) })};\n`;
+		`export default ${JSON.stringify({ protocol: 1, id: plugin.id, name: plugin.name, endpoint: plugin.endpoint, auth, scopes: plugin.scopes ?? [], ...(plugin.oauthDiscovery ? { oauthDiscovery: plugin.oauthDiscovery } : {}), ...(plugin.adapter ? { adapter: plugin.adapter } : {}), ...(auth === "header" ? { header: headerOf(plugin) } : {}) })};\n`;
 
 	// The engine outlives requests: entries are keyed by the generated source,
 	// which embeds the tenant-qualified id and every endpoint field, so an
@@ -515,6 +537,21 @@ export async function createPluginEngine(
 			if (map.size <= MAX_ENTRIES) break;
 			map.delete(oldest);
 		}
+	};
+	const toolsFor = async (
+		plugin: EnginePlugin,
+		signal: AbortSignal,
+		headers: Record<string, string> = {},
+		accountId?: Parameters<typeof mcpRouter>[0]["accountId"],
+	) => {
+		if (!plugin.adapter)
+			return mcpRouter({
+				url: plugin.endpoint,
+				signal,
+				headers,
+				...(accountId ? { accountId } : {}),
+			});
+		return adapterRouter(plugin.adapter, signal, headers, options);
 	};
 	const register = (pluginId: string, auth: EngineAuth): Promise<Entry> => {
 		const source = sourceOf(definition(pluginId), auth);
@@ -541,7 +578,7 @@ export async function createPluginEngine(
 			const app =
 				auth === "none"
 					? defineApp({ accounts: {} }, async ({ signal }) => ({
-							tools: await mcpRouter({ url: plugin.endpoint, signal }),
+							tools: await toolsFor(plugin, signal),
 						}))
 					: auth === "header"
 						? defineApp(
@@ -559,12 +596,12 @@ export async function createPluginEngine(
 									},
 								},
 								async ({ accounts, signal }) => ({
-									tools: await mcpRouter({
-										url: plugin.endpoint,
+									tools: await toolsFor(
+										plugin,
 										signal,
-										headers: { [header]: accounts.service.fields.value },
-										accountId: accounts.service.id,
-									}),
+										{ [header]: accounts.service.fields.value },
+										accounts.service.id,
+									),
 								}),
 							)
 						: defineApp(
@@ -575,7 +612,9 @@ export async function createPluginEngine(
 											auth: {
 												oauth: oauth2({
 													discover: plugin.oauthDiscovery ?? plugin.endpoint,
-													...(plugin.scopes?.length ? { scopes: [...plugin.scopes] } : {}),
+													...(plugin.scopes?.length
+														? { scopes: [...plugin.scopes] }
+														: {}),
 												}),
 											},
 										}),
@@ -734,7 +773,9 @@ export async function createPluginEngine(
 			put: (key, body) =>
 				state
 					.put(`v2:blob:${key}`, body)
-					.pipe(Effect.mapError(() => new BlobStoreError({ operation: "put" }))),
+					.pipe(
+						Effect.mapError(() => new BlobStoreError({ operation: "put" })),
+					),
 			remove: (key) =>
 				state
 					.delete(`v2:blob:${key}`)
@@ -1037,7 +1078,9 @@ export async function createPluginEngine(
 			},
 			observe: (epoch) => cache.observe(epoch),
 			ready: () =>
-				run(sql`SELECT 1 FROM zuse_executor_state LIMIT 1`).then(() => undefined),
+				run(sql`SELECT 1 FROM zuse_executor_state LIMIT 1`).then(
+					() => undefined,
+				),
 			close: () => managed.dispose(),
 		};
 	} catch (error) {

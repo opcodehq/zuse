@@ -144,6 +144,12 @@ impl PluginRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum PluginToolRequest {
+    /// Stores a tested, immutable API adapter draft. It is not connected until
+    /// the person installs it through the normal credential UI.
+    CreateAdapter {
+        name: String,
+        adapter: Value,
+    },
     List,
     Search {
         query: String,
@@ -159,7 +165,7 @@ pub enum PluginToolRequest {
 
 impl PluginToolRequest {
     pub fn invokes_external_tool(&self) -> bool {
-        matches!(self, Self::Call { .. })
+        matches!(self, Self::Call { .. } | Self::CreateAdapter { .. })
     }
 }
 
@@ -490,6 +496,15 @@ mod tests {
             assert_eq!(PluginNameError::from_code(error.code()), Some(error));
         }
     }
+    #[test]
+    fn creating_a_generated_draft_requires_session_permission() {
+        let request: PluginToolRequest =
+            serde_json::from_value(json!({"action":"createAdapter","name":"Reports","adapter":{}}))
+                .unwrap();
+        assert!(request.invokes_external_tool());
+        assert!(!PluginToolRequest::List.invokes_external_tool());
+    }
+
     #[test]
     fn sharing_requests_and_owner_fields_keep_a_compatible_wire_shape() {
         let share: PluginRequest = serde_json::from_value(json!({
