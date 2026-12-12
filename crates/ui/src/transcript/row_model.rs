@@ -862,18 +862,24 @@ mod tests {
             ];
             let mut model = RowModel::default();
             feed(&mut model, &entries, Some(&baseline(&entries)));
-            let mut rows = model.rows().to_vec();
-            assert_eq!(rows.len(), 2);
-            let (owner, reply) = rows.split_at_mut(1);
-            coordinator_rows(reply);
-            assert_eq!(
-                attach_agent_reaction(owner.last_mut(), &entries[1], reply),
-                expected
-            );
-            assert!(
-                matches!(&owner[0].kind, RowKind::User {agent_reaction,..} if agent_reaction.is_some()==expected)
-            );
-            assert!(!attach_agent_reaction(None, &entries[1], reply));
+            assert_eq!(model.rows().len(), 2, "ordinary chats keep emoji messages");
+            let mut coordinator = RowModel::default();
+            coordinator.update(RowSource {
+                entries: &entries,
+                echoes: &[],
+                prepared: None,
+                baseline: Some(&baseline(&entries)),
+                compact: false,
+                coordinator: true,
+                authoritative_empty: false,
+                last_elapsed: &HashMap::new(),
+                fold_open: &|_| false,
+                now: Instant::now(),
+            });
+            let rows = coordinator.rows();
+            assert_eq!(rows.len(), if expected { 1 } else { 2 });
+            assert!(matches!(&rows[0].kind, RowKind::User { agent_reaction, .. }
+                if *agent_reaction == expected.then_some(text)));
         }
     }
 
