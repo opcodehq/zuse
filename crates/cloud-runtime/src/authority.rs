@@ -162,11 +162,16 @@ impl Authority {
             body.extend_from_slice(&part);
         }
         if !status.is_success() {
-            return Err(Failure {
+            let failure = Failure {
                 code: plugin_failure_code(&body),
                 retryable: status.is_server_error() || status.as_u16() == 429,
+            };
+            if failure.code == "cloud_database_unavailable" {
+                return Err(anyhow::Error::new(failure).context(
+                    "The cloud plugin service has a server-side database problem (cloud_database_unavailable). Please try again later; contact support if it persists.",
+                ));
             }
-            .into());
+            return Err(failure.into());
         }
         serde_json::from_slice(&body)
             .map_err(|_| anyhow::anyhow!("runtime_plugins_invalid_response"))

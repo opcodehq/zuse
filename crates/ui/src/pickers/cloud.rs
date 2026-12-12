@@ -385,7 +385,10 @@ impl Pickers {
         cx.notify();
     }
     pub(super) fn leave_cloud(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, _| state.cloud_project = None);
+        let was_cloud = self
+            .state
+            .update(cx, |state, _| state.cloud_project.take().is_some());
+        self.config.revalidate_local_model |= was_cloud;
         if let Some((branch, checkout)) = self.cloud.local_checkout.take() {
             self.config.branch = branch;
             self.config.checkout = checkout;
@@ -436,7 +439,6 @@ impl Pickers {
         self.cloud
             .local_checkout
             .get_or_insert_with(|| (self.config.branch.clone(), self.config.checkout));
-        self.align_cloud_model(cx);
         self.config.branch = None;
         self.catalog_rev += 1;
         self.state.update(cx, |state, cx| {
@@ -445,64 +447,6 @@ impl Pickers {
         });
         self.close(cx);
         true
-    }
-    fn align_cloud_model(&mut self, cx: &mut Context<Self>) {
-        let current = self.resolved(cx);
-        if let Some(provider) = self.cloud.catalog.as_ref().and_then(|catalog| {
-            catalog
-                .providers
-                .iter()
-                .find(|provider| Some(provider.id) == current.harness)
-                .or_else(|| catalog.providers.first())
-        }) {
-            let same = current
-                .model
-                .as_deref()
-                .filter(|id| {
-                    current.harness == Some(provider.id)
-                        && (!super::is_billed_by_zuse(id)
-                            || self.config.model.as_deref() == Some(*id))
-                })
-                .and_then(|model| provider.resolve_model(model));
-            let model = same
-                .or_else(|| {
-                    crate::settings::default_model(cx)
-                        .filter(|model| {
-                            model.provider == provider.id && !super::is_billed_by_zuse(&model.model)
-                        })
-                        .and_then(|model| provider.resolve_model(&model.model))
-                })
-                .or_else(|| {
-                    self.defaults
-                        .model_for(provider.id)
-                        .filter(|model| !super::is_billed_by_zuse(&model.id))
-                        .and_then(|model| provider.resolve_model(&model.id))
-                })
-                .or_else(|| {
-                    provider
-                        .resolve_model(&provider.default_model)
-                        .filter(|model| !super::is_billed_by_zuse(&model.id))
-                })
-                .map(|model| model.id.clone());
-            self.config.reasoning = if same.is_some() {
-                current.reasoning
-            } else {
-                None
-            };
-            // `current` is this computer's selection: its saved account and
-            // Claude connection, and any pick the cloud catalog lacks, stay
-            // behind.
-            if let (Some(_), Some(id)) = (same, &model) {
-                *self.defaults.model_options_mut(provider.id, id) =
-                    super::cloud_options(same, current.model_options);
-            }
-            self.config.harness = Some(provider.id);
-            self.config.model = model;
-        } else {
-            self.config.harness = None;
-            self.config.model = None;
-            self.config.reasoning = None;
-        }
     }
     pub(super) fn ensure_cloud(&mut self, cx: &mut Context<Self>) {
         // Local-only builds never load cloud destinations, so the device and
@@ -570,7 +514,9 @@ impl Pickers {
             .get(&(owner.clone(), organization.clone()))
             .cloned();
         let had_cache = cached.is_some();
-        if let Some(value) = cached {
+        if self.cloud.context.is_null()
+            && let Some(value) = cached
+        {
             self.apply_cloud_context(value, &owner, cx);
         }
         let request_owner = owner.clone();
@@ -623,6 +569,7 @@ impl Pickers {
     /// models. Fresh replies and the cached copy shown before them both land
     /// here.
     fn apply_cloud_context(&mut self, value: Value, owner: &str, cx: &mut Context<Self>) {
+        let previous_provider = providers::select(&self.cloud.context).ok();
         self.cloud.context = value.clone();
         let provider = self
             .cloud
@@ -648,7 +595,7 @@ impl Pickers {
         }
         let catalog =
             if value["taskLegacyCatalog"] == true && value["providerAgentCatalogs"].is_object() {
-                value["providerAgentCatalogs"][&provider].clone()
+                value["providerAgentCatalogs"][provider.as_str()].clone()
             } else if let Some(binding) = &self.cloud.task_binding {
                 // An account-wide cache/newer base must never seed an existing computer.
                 if value["taskWorkspaceId"] != binding.target.workspace
@@ -658,19 +605,18 @@ impl Pickers {
                 }
                 value["taskAgentCatalog"].clone()
             } else if value["providerAgentCatalogs"].is_object() {
-                value["providerAgentCatalogs"][provider].clone()
+                value["providerAgentCatalogs"][provider.as_str()].clone()
             } else {
                 value["agentCatalog"].clone()
             };
-        if self.cloud.task_binding.is_none() {
+        if self.cloud.task_binding.is_none()
+            && previous_provider.is_some_and(|previous| previous != provider)
+        {
             self.cloud.catalog = None;
             self.cloud.models.clear();
             self.cloud.harnesses = Loadable::Idle;
         }
         self.receive_cloud_models(catalog, cx);
-        if self.cloud.task_binding.is_none() {
-            self.align_cloud_model(cx);
-        }
         self.cloud.rows = value["projects"]
             .as_array()
             .cloned()
@@ -1421,7 +1367,11 @@ impl Pickers {
     }
     /// The computer picker's Cloud part: one Cloud row (size inline, with
     /// its submenu), and Cloud setup only while Cloud isn't set up.
-    pub(super) fn cloud_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn cloud_rows(
+        &mut self,
+        computer_count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.ensure_cloud(cx);
         let theme = Theme::of(cx).for_popup();
         let selected = self
@@ -1437,7 +1387,7 @@ impl Pickers {
         let size_notice = (on_repository && self.cloud.task_binding.is_none())
             .then(|| self.cloud_launch_provider(cx).err())
             .flatten();
-        let active = self.active == self.filtered_device_rows(cx).len();
+        let active = self.active == computer_count;
         let choices = (matches!(offer, CloudOffer::ChooseRepository)
             && self.cloud.choose_repository)
             .then(|| self.cloud_repository_choices(cx));

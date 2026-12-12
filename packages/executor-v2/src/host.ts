@@ -16,7 +16,7 @@ import {
 	ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { createPluginEngine } from "../vendor/runtime.mjs";
-import { pluginErrorCode } from "./errors.ts";
+import { pluginErrorCode, pluginErrorDetails } from "./errors.ts";
 import { PLUGIN_MCP_TOOLS as tools } from "./tools.ts";
 import type {
 	EngineConnection,
@@ -394,6 +394,7 @@ const server = createServer(async (req, res) => {
 						: "unknown",
 				tag: typeof error?._tag === "string" ? error._tag : "unknown",
 				code,
+				...pluginErrorDetails(error),
 			}),
 		);
 		res.writeHead(400, { "content-type": "application/json" });

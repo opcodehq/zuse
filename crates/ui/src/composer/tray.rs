@@ -1167,6 +1167,13 @@ impl Composer {
         if let Some(row) = sleeping_computer_row(&self.state, cx) {
             return Some(row);
         }
+        if state.remote_computer_connecting() {
+            return Some(
+                TrayPill::new("tray-device-connecting", "Connecting…")
+                    .glyph(icons::WIFI_OFF)
+                    .subtitle(offline_computer_name(state)),
+            );
+        }
         // A remote computer this workspace can't reach: its cached chats stay
         // readable, and Retry tries it once more. Nothing retries on its own.
         // A held message's row already says the computer is away.
@@ -1187,6 +1194,7 @@ impl Composer {
                 // computer's state alive.
                 let target = self.state.downgrade();
                 tray_text_action("tray-device-offline-retry", "Retry", None, theme)
+                    .debug_selector(|| "tray-device-offline-retry".into())
                     .on_click(move |_, _, cx| {
                         if let Some(target) = target.upgrade() {
                             crate::state::AppState::retry_computer(target, cx)

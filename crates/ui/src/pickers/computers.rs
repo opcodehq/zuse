@@ -41,15 +41,9 @@ impl Pickers {
 
     /// A computer selection is explicit, so Cloud defaults cannot take over.
     pub(crate) fn select_computer_canvas(&mut self, space: Option<String>, cx: &mut Context<Self>) {
-        match space {
-            Some(space) => self.pick_space(space, cx),
-            None => self.pick_no_project(cx),
-        }
+        // The shell is applying a Run on choice. Routing by the destination
+        // picker's own remembered computer here can bounce between canvases.
         let device = self.state.read(cx).local_device_id.clone();
-        if let Some(device) = device {
-            self.state
-                .update(cx, |state, cx| state.select_device(device, cx));
-            self.remember_target(cx);
-        }
+        self.apply_canvas_project(space, device, cx);
     }
 }

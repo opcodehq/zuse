@@ -238,3 +238,20 @@ async fn in_flight_account_switch_and_cancellation_never_publish_or_replay() {
     f.server.release.notify_one();
     assert_eq!(f.server.requests.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn database_rejections_explain_server_faults() {
+    let error = PluginError::Rejected {
+        status: 503,
+        code: "cloud_database_unavailable".into(),
+    }
+    .to_string();
+    assert!(error.contains("server-side problem"));
+    assert!(!error.contains("Check Plugins"));
+    let auth = PluginError::Rejected {
+        status: 400,
+        code: "plugin_needs_auth".into(),
+    }
+    .to_string();
+    assert!(auth.contains("Check Plugins"));
+}

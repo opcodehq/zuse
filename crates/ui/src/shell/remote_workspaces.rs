@@ -291,7 +291,7 @@ impl Shell {
         project: Option<String>,
         from: Entity<crate::composer::Composer>,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let front = self.front_source(cx);
         let space = {
             let state = front.read(cx);
@@ -304,16 +304,13 @@ impl Shell {
                 })
                 .map(|space| space.id.clone())
         };
-        // Reset the owning engine's surface, then apply the explicit computer
-        // destination after restored canvas/sidebar defaults have been read.
-        let pickers = self.chat(cx).composer().read(cx).pickers().clone();
-        pickers.update(cx, |pickers, cx| pickers.leave_cloud_canvas(cx));
-        self.reset_new_session_canvas(space.clone(), cx);
-        pickers.update(cx, |pickers, cx| pickers.select_computer_canvas(space, cx));
+        self.with_chat(cx, |chat, cx| chat.reset_computer_canvas(space, cx));
         let composer_on_screen = {
-            let state = front.read(cx);
-            self.debug_gate.clone().unwrap_or_else(|| state.gate()) == GatePhase::Ready
-                && !self.onboarding.read(cx).visible()
+            let gate = self
+                .debug_gate
+                .clone()
+                .unwrap_or_else(|| self.state.read(cx).gate());
+            gate == GatePhase::Ready && !self.onboarding.read(cx).visible()
         };
         if composer_on_screen {
             let to = self.chat(cx).composer().clone();
@@ -324,7 +321,6 @@ impl Shell {
                 }
             });
         }
-        true
     }
 
     pub(super) fn computer_sources(&self, _cx: &App) -> Vec<ComputerSource> {
@@ -3248,6 +3244,103 @@ mod tests {
         );
         assert!(mentions(&sent, "start here please"), "{sent:?}");
         assert!(!mentions(&drain(&mut on_server), "start here please"));
+    }
+
+    #[gpui::test]
+    fn selecting_an_offline_computer_leaves_the_new_chat_canvas_idle(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        cx.update(|cx| {
+            gpui_tokio::init_from_handle(cx, runtime.handle().clone());
+            cx.set_reduce_motion(true);
+        });
+        let (dir, root, server, cx) = composer_menu_fixture(cx);
+        let (mut requests, _unanswered) = hold_engine(&server, cx);
+        let local = root.read_with(cx, |root, _| root.state.clone());
+        for state in [&local, &server] {
+            state.update(cx, |state, cx| {
+                state.spaces[0].git_detected = true;
+                state.spaces[0].remote_repository = Some("github.com/example/project".into());
+                cx.notify();
+            });
+        }
+        // An existing remote picker can remember an older choice from
+        // before the local picker explicitly switches this project to it.
+        let project = server.read_with(cx, |state, _| shared_project_key(&state.spaces[0]));
+        crate::settings::composer::ComposerDefaults {
+            computer_by_project: [(project.clone(), "local".into())].into(),
+            ..Default::default()
+        }
+        .save(dir.path())
+        .unwrap();
+        server.update(cx, |state, _| state.data_dir = Some(dir.path().into()));
+        let _reroute = cx.update(|_, cx| {
+            let pickers = root.update(cx, |root, cx| {
+                assert!(root.front_computer("server", cx));
+                let pickers = root.chat(cx).composer().read(cx).pickers().clone();
+                assert_eq!(
+                    pickers.read(cx).last_computer_for(&project).as_deref(),
+                    Some("local")
+                );
+                assert!(root.front_computer("local", cx));
+                pickers
+            });
+            cx.subscribe(&pickers, |_, _: &crate::pickers::ComputerPicked, _| {
+                panic!("applying an explicit destination emitted another computer pick");
+            })
+        });
+        root.update(cx, |root, cx| {
+            root.open_new_session(Some("project".into()), cx)
+        });
+        server.update(cx, |state, cx| {
+            state.connection = ConnectionStatus::Failed("offline".into());
+            state.remote_reconnecting = true;
+            cx.notify();
+        });
+        let composer = root.read_with(cx, |root, cx| root.chat(cx).composer().clone());
+        set_prompt(&composer, "Carry this prompt", cx);
+        settings_redraw(cx);
+
+        let picker = cx.debug_bounds("picker-device").expect("Run on picker");
+        cx.simulate_click(picker.center(), gpui::Modifiers::default());
+        settings_redraw(cx);
+        // GPUI's test window does not deliver display ticks during setup.
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear();
+        });
+        cx.run_until_parked();
+        let row = cx
+            .debug_bounds("creation-computer-server")
+            .expect("offline server destination");
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        assert_eq!(root.read_with(cx, |root, cx| root.front_key(cx)), "server");
+        let mut requested_frames = 0;
+        for _ in 0..12 {
+            requested_frames += cx.update(|window, cx| {
+                let requests = window.simulate_next_frame(cx);
+                window.draw(cx).clear();
+                requests
+            });
+            cx.run_until_parked();
+        }
+
+        assert!(cx.debug_bounds("tray-device-offline-retry").is_some());
+        assert_eq!(
+            server
+                .read_with(cx, |state, _| state.selected_space.clone())
+                .as_deref(),
+            Some("project"),
+        );
+        assert!(
+            !drain(&mut requests).is_empty(),
+            "the engine had pending calls"
+        );
+        assert_eq!(prompt(&root, cx), "Carry this prompt");
+        assert!(requested_frames <= 4, "{requested_frames} frame requests");
     }
 
     /// A new chat's target is always the computer it is created on: the

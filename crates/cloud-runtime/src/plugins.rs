@@ -134,11 +134,17 @@ mod tests {
         async fn receive(
             State(seen): State<std::sync::Arc<std::sync::Mutex<Vec<String>>>>,
             headers: HeaderMap,
-        ) -> Json<serde_json::Value> {
+        ) -> (axum::http::StatusCode, Json<serde_json::Value>) {
+            if headers["authorization"] == "Bearer database-error" {
+                return (
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({"error":"cloud_database_unavailable"})),
+                );
+            }
             seen.lock()
                 .unwrap()
                 .push(headers["authorization"].to_str().unwrap().into());
-            Json(serde_json::json!([]))
+            (axum::http::StatusCode::OK, Json(serde_json::json!([])))
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -155,6 +161,15 @@ mod tests {
         updates.send_replace(renewed.clone());
         client.tools(&PluginToolRequest::List).await.unwrap();
         assert_eq!(*seen.lock().unwrap(), ["Bearer first", "Bearer second"]);
+        let mut failed = bootstrap.clone();
+        failed.runtime_credential = "database-error".into();
+        updates.send_replace(failed);
+        let error = client.tools(&PluginToolRequest::List).await.unwrap_err();
+        assert!(error.to_string().contains("server-side database problem"));
+        let failure = error.downcast_ref::<crate::authority::Failure>().unwrap();
+        assert_eq!(failure.code, "cloud_database_unavailable");
+        assert!(failure.retryable);
+
         renewed.runtime_credential_expires_at = crate::now_ms() - 1;
         updates.send_replace(renewed);
         assert!(client.tools(&PluginToolRequest::List).await.is_err());
