@@ -76,7 +76,7 @@ pub(super) struct TaskBinding {
     pub(super) managed_models: std::collections::HashSet<String>,
     pub(super) choice: Option<ChatConfig>,
     explicit_change: bool,
-    model_change: bool,
+    running_choice: Option<ChatConfig>,
 }
 impl Cloud {
     pub(super) fn model_read_pending(&self) -> bool {
@@ -267,7 +267,7 @@ impl Pickers {
                 managed_models,
                 choice: None,
                 explicit_change: false,
-                model_change: false,
+                running_choice: None,
             });
         } else if let Some(binding) = self.cloud.task_binding.as_mut() {
             if connection_id.is_some() {
@@ -301,11 +301,22 @@ impl Pickers {
             cx.default_global::<CloudTaskChoices>().0.remove(key);
             if let Some(binding) = self.cloud.task_binding.as_mut() {
                 binding.explicit_change = false;
-                binding.model_change = false;
             }
         }
-        // A remembered picker is not a new selection. Follow the server's
-        // chat configuration until the user deliberately changes it here.
+        if let Some(binding) = self.cloud.task_binding.as_mut() {
+            if let Some(seed) = &seed {
+                binding.running_choice = Some(seed.clone());
+            }
+        }
+        // A saved unsent pick is still explicit in a newly opened composer.
+        if !same
+            && let Some(picked) =
+                picked.filter(|picked| seed.as_ref().is_none_or(|seed| !same_choice(picked, seed)))
+        {
+            self.cloud.task_binding.as_mut().unwrap().explicit_change = true;
+            self.set_cloud_task_choice(picked, cx);
+        }
+        // Untouched composers follow the server's chat configuration.
         let explicit = self
             .cloud
             .task_binding
@@ -342,10 +353,16 @@ impl Pickers {
         self.pick_cloud_task_choice(choice, cx);
     }
     pub(crate) fn cloud_task_selection_changed(&self) -> bool {
-        self.cloud
-            .task_binding
-            .as_ref()
-            .is_some_and(|b| b.model_change)
+        self.cloud.task_binding.as_ref().is_some_and(|binding| {
+            binding.choice.as_ref().is_some_and(|choice| {
+                binding.running_choice.as_ref().is_none_or(|running| {
+                    running.harness != choice.harness
+                        || running.model != choice.model
+                        || running.reasoning != choice.reasoning
+                        || running.model_options != choice.model_options
+                })
+            })
+        })
     }
     pub(crate) fn cloud_task_choice(&self) -> Option<ResolvedRunConfig> {
         let choice = self.cloud.task_binding.as_ref()?.choice.as_ref()?;
@@ -387,12 +404,6 @@ impl Pickers {
             .0
             .insert(key, choice.clone());
         if let Some(binding) = &mut self.cloud.task_binding {
-            binding.model_change |= binding.choice.as_ref().is_none_or(|old| {
-                old.harness != choice.harness
-                    || old.model != choice.model
-                    || old.reasoning != choice.reasoning
-                    || old.model_options != choice.model_options
-            });
             binding.explicit_change = true;
         }
         self.set_cloud_task_choice(choice, cx);
