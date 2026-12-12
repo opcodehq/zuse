@@ -427,21 +427,23 @@ impl SidebarControls {
         glyph: &'static str,
         account: &AgentAccount,
     ) -> AnyElement {
-        let mut view = menu_surface(320.).px(px(11.)).py(px(9.)).child(
+        // Compact: name and plan share one line, and the windows sit close.
+        let mut view = menu_surface(248.).px(px(10.)).pt(px(8.)).pb(px(6.)).child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .pb(px(8.))
-                .child(icon(glyph).size(px(16.)))
+                .gap(px(6.))
+                .pb(px(2.))
+                .child(icon(glyph).size(px(14.)))
                 .child(
                     div()
                         .flex()
-                        .flex_col()
+                        .items_baseline()
+                        .gap(px(6.))
                         .child(
                             div()
-                                .text_size(px(14.))
-                                .line_height(px(20.))
+                                .text_size(px(13.))
+                                .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(name),
                         )
@@ -458,7 +460,7 @@ impl SidebarControls {
                 ),
         );
         if let Some(error) = &account.usage_error {
-            view = view.child(div().text_size(px(12.)).pb(px(8.)).child(error.clone()));
+            view = view.child(div().text_size(px(12.)).pb(px(4.)).child(error.clone()));
         }
         if !account.usage_windows.is_empty() {
             for window in &account.usage_windows {
@@ -481,10 +483,11 @@ impl SidebarControls {
                     .unwrap_or_else(|| "Reset unavailable".into());
                 view = view.child(
                     div()
-                        .py(px(8.))
+                        .pt(px(6.))
+                        .pb(px(2.))
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(4.))
                         .child(
                             div()
                                 .flex()
@@ -509,7 +512,7 @@ impl SidebarControls {
         } else if account.usage_error.is_none() {
             view = view.child(
                 div()
-                    .py(px(24.))
+                    .py(px(12.))
                     .text_size(px(12.))
                     .text_center()
                     .text_color(usage_muted())
@@ -710,7 +713,7 @@ fn dither_meter(left: f32, warning: bool) -> Div {
     div()
         .relative()
         .w_full()
-        .h(px(8.))
+        .h(px(6.))
         .child(crate::dither::meter(
             left / 100.,
             palette::rgb(if warning { 0xfcd34d } else { 0x89ca21 }).into(),

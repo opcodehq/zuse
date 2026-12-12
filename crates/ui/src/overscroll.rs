@@ -61,6 +61,7 @@ pub fn overscroll(
         id: id.into(),
         source,
         child: child.into_any_element(),
+        disabled: false,
     }
 }
 
@@ -350,6 +351,15 @@ pub struct Overscroll {
     id: ElementId,
     source: OverscrollSource,
     child: AnyElement,
+    disabled: bool,
+}
+
+impl Overscroll {
+    /// Hold the content still, for a container sized to show everything it has.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 }
 
 pub struct OverscrollPrepaint {
@@ -388,7 +398,7 @@ impl Element for Overscroll {
         window: &mut Window,
         cx: &mut App,
     ) -> OverscrollPrepaint {
-        let enabled = ENABLED && !crate::motion::reduced_motion(cx);
+        let enabled = ENABLED && !self.disabled && !crate::motion::reduced_motion(cx);
         let band = window.with_element_state(
             id.expect("overscroll has an element id"),
             |band: Option<Rc<RefCell<Band>>>, _| {
