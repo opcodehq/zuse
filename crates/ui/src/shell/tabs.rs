@@ -536,21 +536,21 @@ impl ChatSurface {
         project: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.reset_canvas(project, false, cx);
+        self.reset_canvas(project, None, cx);
     }
 
     pub(super) fn reset_computer_canvas(
         &mut self,
-        project: Option<String>,
+        project: crate::pickers::ComputerProject,
         cx: &mut Context<Self>,
     ) {
-        self.reset_canvas(project, true, cx);
+        self.reset_canvas(None, Some(project), cx);
     }
 
     fn reset_canvas(
         &mut self,
         project: Option<String>,
-        explicit_computer: bool,
+        computer_project: Option<crate::pickers::ComputerProject>,
         cx: &mut Context<Self>,
     ) {
         if !self.cloud_tab_navigation_ready(cx) {
@@ -577,7 +577,8 @@ impl ChatSurface {
         let restores = self.source().read(cx).canvas_target.is_some();
         self.show_front(super::front_conversation::Front::Canvas, cx);
         self.focus_composer(cx);
-        if explicit_computer {
+        let explicit_computer = computer_project.is_some();
+        if let Some(project) = computer_project {
             let pickers = self.chat.composer().read(cx).pickers().clone();
             pickers.update(cx, |pickers, cx| {
                 pickers.select_computer_canvas(project, cx)
