@@ -1,0 +1,41 @@
+--- a/packages/apps/src/contracts/mcp.ts
++++ b/packages/apps/src/contracts/mcp.ts
+@@ -109,0 +110,3 @@
++    "json_rpc",
++    "http",
++    "network",
+@@ -115,0 +119,2 @@
++  rpcCode: Schema.optional(Schema.Int),
++  message: Schema.optional(Schema.Literals(["Parse error", "Invalid request", "Method not found", "Invalid params", "Internal error", "Protocol error", "HTTP error", "Network error"])),
+--- a/packages/apps/src/implementation/host.ts
++++ b/packages/apps/src/implementation/host.ts
+@@ -896,2 +896,2 @@
+-      ({ phase, reason, status }) =>
+-        new McpError({ phase, reason, ...(status === undefined ? {} : { status }) }),
++      ({ phase, reason, status, rpcCode, message }) =>
++        new McpError({ phase, reason, ...(status === undefined ? {} : { status }), ...(rpcCode === undefined ? {} : { rpcCode }), ...(message === undefined ? {} : { message }) }),
+--- a/packages/apps/src/implementation/mcp.ts
++++ b/packages/apps/src/implementation/mcp.ts
+@@ -39,0 +40,2 @@
++  const rpcCode = error instanceof ProtocolError ? error.code : undefined;
++  const messages: Record<number, string> = { [-32700]: "Parse error", [-32600]: "Invalid request", [-32601]: "Method not found", [-32602]: "Invalid params", [-32603]: "Internal error" };
+@@ -45 +47,3 @@
+-        : "request",
++        : rpcCode !== undefined ? "json_rpc" : status !== undefined ? "http" : "network",
++    ...(rpcCode === undefined ? {} : { rpcCode }),
++    message: (rpcCode === undefined ? status === undefined ? "Network error" : "HTTP error" : messages[rpcCode] ?? "Protocol error") as McpError["message"],
+--- a/packages/sdk/src/contracts/tools.ts
++++ b/packages/sdk/src/contracts/tools.ts
+@@ -243,0 +244,4 @@
++    case "json_rpc":
++      return { title: "MCP server protocol error", description: `The app’s MCP server returned a protocol error while ${stage}.`, recovery: { action: "Check the server’s tool discovery and protocol support.", instructions }, retryable: false };
++    case "http":
++    case "network":
+@@ -301,0 +306,2 @@
++        rpcCode: McpError.fields.rpcCode,
++        message: McpError.fields.message,
+--- a/packages/sdk/src/implementation/tools.ts
++++ b/packages/sdk/src/implementation/tools.ts
+@@ -370,0 +371,2 @@
++            ...(error.rpcCode === undefined ? {} : { rpcCode: error.rpcCode }),
++            ...(error.message === undefined ? {} : { message: error.message }),

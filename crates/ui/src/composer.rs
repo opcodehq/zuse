@@ -6844,6 +6844,7 @@ pub struct Composer {
     /// In-flight file-picker prompt (paperclip).
     picker_task: Option<Task<()>>,
     mention_task: Option<Task<()>>,
+    mention_plugins_observe: Option<Subscription>,
     mention: FileMentionState,
     slash_task: Option<Task<()>>,
     slash: SlashState,
@@ -7767,6 +7768,7 @@ impl Composer {
             preview_focus_pending: false,
             picker_task: None,
             mention_task: None,
+            mention_plugins_observe: None,
             mention: FileMentionState::default(),
             slash_task: None,
             slash: SlashState::default(),
@@ -9139,14 +9141,8 @@ impl Composer {
         // response lands — clearing here made the popup bounce through the
         // skeleton (and a different height) on every keystroke.
         let refining = self.mention.token.is_some() && token.is_some();
-        self.mention.plugins = if token.is_some() {
-            crate::settings::plugins::connected_mention_plugins(self.state.clone(), cx)
-        } else {
-            Vec::new()
-        };
-        // Chips for these plugins find their logo by id from here on.
-        crate::plugin_logos::remember(&self.mention.plugins);
         self.mention.token = token.clone();
+        self.refresh_mention_plugins(cx);
         if !refining {
             self.mention.results.clear();
             self.mention.active = (!self.mention_attachment_matches().is_empty()).then_some(0);
@@ -9228,6 +9224,33 @@ impl Composer {
             })
             .ok();
         }));
+        cx.notify();
+    }
+
+    fn refresh_mention_plugins(&mut self, cx: &mut Context<Self>) {
+        if self.mention.token.is_some() && self.mention_plugins_observe.is_none() {
+            // Creating this shared entity starts account/plugin RPCs. Wait
+            // until the user opens @ completion, and observe cold loads then.
+            let plugins = crate::settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+            self.mention_plugins_observe = Some(cx.observe(&plugins, |this, _, cx| {
+                if this.mention.token.is_some() {
+                    this.refresh_mention_plugins(cx);
+                }
+            }));
+        }
+        self.mention.plugins = if self.mention.token.is_some() {
+            crate::settings::plugins::connected_mention_plugins(self.state.clone(), cx)
+        } else {
+            Vec::new()
+        };
+        crate::plugin_logos::remember(&self.mention.plugins);
+        let count = self.mention_attachment_matches().len() + self.mention.results.len();
+        self.mention.active = if count == 0 {
+            None
+        } else {
+            Some(self.mention.active.unwrap_or(0).min(count - 1))
+        };
+        self.sync_mention_controls(cx);
         cx.notify();
     }
 
@@ -15438,6 +15461,51 @@ mod tests {
                 assert_eq!(names, ["shot.png"]);
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn plugin_mentions_load_only_on_open_and_refresh_when_the_snapshot_arrives(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let state = cx.new(|_| AppState::new());
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(crate::settings::plugins::PluginsCard::existing(cx).is_none()));
+        composer.update(cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text("Hello", cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert!(crate::settings::plugins::PluginsCard::existing(cx).is_none()));
+        composer.update(cx, |composer, cx| {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_text("@sentry", cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(crate::settings::plugins::PluginsCard::existing(cx).is_some());
+            crate::settings::plugins::fixture_seed(state, "connected", cx);
+        });
+        cx.run_until_parked();
+        composer.update(cx, |composer, cx| {
+            assert!(
+                composer
+                    .mention
+                    .plugins
+                    .iter()
+                    .any(|plugin| plugin.id == "sentry")
+            );
+            composer.accept_mention(cx);
+            assert!(
+                composer
+                    .input
+                    .read(cx)
+                    .text()
+                    .contains("[Sentry](zuse-plugin:sentry)")
+            );
+        });
     }
 
     #[gpui::test]

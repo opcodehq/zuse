@@ -575,7 +575,7 @@ export async function createPluginEngine(
 											auth: {
 												oauth: oauth2({
 													discover: plugin.oauthDiscovery ?? plugin.endpoint,
-													scopes: [...(plugin.scopes ?? [])],
+													...(plugin.scopes?.length ? { scopes: [...plugin.scopes] } : {}),
 												}),
 											},
 										}),
