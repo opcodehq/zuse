@@ -293,37 +293,49 @@ impl RepositoryPanel {
         .child(
             div()
                 .w_full()
+                .min_h(px(28.))
                 .flex()
-                .items_start()
+                .items_center()
                 .justify_between()
                 .gap(px(12.))
-                .child(look::note(summary))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(look::note(summary)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .mr(px(-8.))
                         .flex()
-                        .flex_col()
-                        .items_end()
+                        .items_center()
                         .gap(px(4.))
-                        .when_some(manage, |v, url| {
-                            v.child(
-                                underlined(look::link(
-                                    "onboarding-manage-github",
-                                    "Manage GitHub access",
-                                ))
-                                .on_click(move |_, _, cx| cx.open_url(&url)),
-                            )
-                        })
                         .child(
-                            underlined(look::link(
+                            footer_action(
                                 "onboarding-refresh-github",
+                                "refresh",
                                 if loading {
-                                    "Checking GitHub…"
+                                    "Checking…"
                                 } else {
-                                    "Check GitHub access again"
+                                    "Check again"
                                 },
-                            ))
+                            )
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_repositories(cx))),
-                        ),
+                        )
+                        .when_some(manage, |v, url| {
+                            v.child(div().w(px(1.)).h(px(14.)).bg(look::hairline()))
+                                .child(
+                                    footer_action(
+                                        "onboarding-manage-github",
+                                        "arrow-up-right",
+                                        "Manage GitHub access",
+                                    )
+                                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
+                        }),
                 ),
         )
         .when_some(self.error.clone(), |v, error| v.child(look::error(error)))
@@ -357,7 +369,37 @@ fn installation_url_for(install: &zuse_protocol::cloud_projects::GithubInstallat
     super::presentation::installation_url(install)
 }
 
-/// The smaller, text-coloured links under the repository list.
-fn underlined(link: Stateful<Div>) -> Stateful<Div> {
-    link.text_size(px(13.)).text_color(look::text()).underline()
+/// A quiet icon-and-label action in the row under the repository list.
+fn footer_action(
+    id: &'static str,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .group(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_index(0)
+        .flex_none()
+        .h(px(28.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .text_color(look::muted())
+        .hover(|v| v.text_color(look::text()).bg(look::hairline()))
+        .child(
+            icon(glyph)
+                .flex_none()
+                .size(px(13.))
+                .text_color(look::muted())
+                .group_hover(id, |v| v.text_color(look::text())),
+        )
+        .child(label)
 }
