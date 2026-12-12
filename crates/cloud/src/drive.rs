@@ -150,10 +150,18 @@ impl<'a> Drive<'a> {
         }
     }
 
-    /// `drive/<scope digest>/objects/<object>/`: scope ids never appear in keys.
-    fn object_prefix(&self, owner: &str, object: &str) -> String {
+    /// Scope ids never appear in object keys.
+    pub(crate) fn scope_prefix(&self, owner: &str) -> String {
         let scope = &self.master.digest_api("drive-scope", owner)[..32];
-        format!("drive/{scope}/objects/{object}/")
+        format!("drive/{scope}/")
+    }
+
+    fn object_prefix(&self, owner: &str, object: &str) -> String {
+        format!("{}objects/{object}/", self.scope_prefix(owner))
+    }
+
+    pub(crate) async fn purge_scope(&self, owner: &str) -> Result<bool, ApiError> {
+        self.objects.purge_prefix(&self.scope_prefix(owner)).await
     }
     fn part_key(&self, owner: &str, object: &str, seq: usize) -> String {
         format!("{}{seq}.part", self.object_prefix(owner, object))
@@ -335,6 +343,7 @@ impl<'a> Drive<'a> {
         }
         let parent = request.parent_id.as_deref();
         let mut tx = self.pool.begin().await?;
+        crate::account_deletion::lock_active_account(&mut tx, &access.owner_id).await?;
         self.require_folder(&mut tx, access, parent).await?;
         let id = new_id();
         let inserted = sqlx::query("INSERT INTO zuse_drive_items(owner_id,item_id,parent_id,name,kind,created_by,sharing,created_at,updated_at) VALUES($1,$2,$3,$4,'folder',$5,$6,$7,$7) ON CONFLICT DO NOTHING")
@@ -370,6 +379,7 @@ impl<'a> Drive<'a> {
             return Err(invalid());
         }
         let mut tx = self.pool.begin().await?;
+        crate::account_deletion::lock_active_account(&mut tx, &access.owner_id).await?;
         let existing: Option<UploadRow> =
             sqlx::query_as::<_, UploadColumns>(&format!("{UPLOAD} FOR UPDATE"))
                 .bind(&access.owner_id)

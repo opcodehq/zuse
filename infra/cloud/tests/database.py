@@ -276,6 +276,11 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
                 'decide',has_column_privilege(current_user,'api_bridge_requests','decision','UPDATE'),
                 'syncedFolder',has_column_privilege(current_user,'api_bridge_attachments','synced_cwd','UPDATE'));""")[-1]
             self.assertEqual(rights, {"editCommand": False, "decide": True, "syncedFolder": True})
+            cleanup = database.execute(url, """SELECT json_build_object('canDelete', bool_and(
+                has_table_privilege(current_user, name, 'DELETE')))
+                FROM unnest(ARRAY['zuse_drive_items','zuse_drive_versions','zuse_drive_uploads',
+                                  'zuse_cloud_phone_settings','zuse_cloud_phones']) AS name;""")[-1]
+            self.assertEqual(cleanup, {"canDelete": True})
         key = json.loads(provision.signing_key())
         self.assertEqual(key["crv"], "Ed25519")
         self.assertEqual(len(key["d"]), 43)

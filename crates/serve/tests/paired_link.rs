@@ -522,6 +522,13 @@ async fn paired_link_batches_ready_frames_and_saves_wire_bytes() {
                 continue;
             }
             let decoded = zuse_remote::session::decode_message(bytes).unwrap();
+            // Session acknowledgements can arrive between reply frames.
+            if zuse_remote::session::parse_control(&decoded)
+                .unwrap()
+                .is_some()
+            {
+                continue;
+            }
             let text = std::str::from_utf8(&decoded).unwrap();
             let mut counted = false;
             for line in text.lines() {

@@ -35,6 +35,9 @@ pub enum ProfileWorkspace {
     LegacyPersonal,
     /// An organization workspace, by organization id.
     Organization(String),
+    /// A cloud computer's runtime, by the workspace id its bootstrap names.
+    /// Its folder keeps the path computers already store their chats under.
+    Hosted(String),
 }
 
 impl ProfileWorkspace {
@@ -51,6 +54,7 @@ impl ProfileWorkspace {
             Self::Local => "local".into(),
             Self::LegacyPersonal => WorkspaceId::LEGACY_PERSONAL.into(),
             Self::Organization(org) => format!("org_{}", sanitize_path_id(org)),
+            Self::Hosted(id) => format!("hosted_{}", sanitize_path_id(id)),
         }
     }
 
@@ -60,7 +64,7 @@ impl ProfileWorkspace {
         match self {
             Self::Local => "local",
             Self::LegacyPersonal => WorkspaceId::LEGACY_PERSONAL,
-            Self::Organization(org) => org,
+            Self::Organization(org) | Self::Hosted(org) => org,
         }
     }
 
@@ -120,6 +124,26 @@ impl EngineProfile {
             LOCAL_MEMBERSHIP,
             &profile_id,
         ))
+    }
+
+    /// A cloud computer's runtime: `{data_dir}/orgs/<workspace>/<account>/`,
+    /// where computers already keep their chats.
+    pub fn hosted(data_dir: &Path, workspace_id: &str, account_id: &str) -> Self {
+        let store_root = data_dir
+            .join("orgs")
+            .join(sanitize_path_id(workspace_id))
+            .join(sanitize_path_id(account_id));
+        Self {
+            workspace: ProfileWorkspace::Hosted(workspace_id.to_owned()),
+            membership: account_id.to_owned(),
+            device_root: data_dir.to_path_buf(),
+            uploads_root: store_root.join("uploads"),
+            store_root,
+            user_id: account_id.to_owned(),
+            durable_command_commits: false,
+            managed_recovery: false,
+            preparation_pending: false,
+        }
     }
 
     /// A signed-in account's legacy personal space. Each account has its own
@@ -539,6 +563,20 @@ mod tests {
         assert_eq!(local.scope(), WorkspaceScope::Local);
         assert_eq!(org("org-a", "m1").org_id(), "org-a");
         assert_eq!(alice.org_id(), "personal");
+    }
+
+    #[test]
+    fn hosted_profile_preserves_enrolled_storage() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = EngineProfile::hosted(root.path(), "computer-1", "organization:team");
+        assert_eq!(
+            profile.store_root(),
+            root.path().join("orgs/computer-1/organization_team")
+        );
+        assert_eq!(profile.uploads_root(), profile.store_root().join("uploads"));
+        assert_eq!(profile.org_id(), "computer-1");
+        assert_eq!(profile.user_id(), "organization:team");
+        assert!(profile.chat_ownership().is_none());
     }
 
     #[test]

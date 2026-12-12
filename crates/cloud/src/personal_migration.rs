@@ -111,6 +111,16 @@ const SEALED: Treatment = Blocked("personal_migration_reseal_required");
 
 /// Every column that can hold a legacy personal owner, and its treatment.
 pub const OWNER_COLUMNS: &[OwnerColumn] = &[
+    // Drive contents and phone credentials bind the original owner.
+    col("zuse_drive_items", "owner_id", SEALED),
+    col("zuse_drive_versions", "owner_id", SEALED),
+    col("zuse_drive_uploads", "owner_id", SEALED),
+    col("zuse_cloud_phone_settings", "owner_id", SEALED),
+    col(
+        "zuse_cloud_phones",
+        "owner_id",
+        Stays("phone stop and billing stay under the original owner"),
+    ),
     // Plain owner keys.
     col("cloud_environment_versions", "owner_id", Rekey),
     col("cloud_machine_versions", "owner_id", Rekey),
