@@ -499,7 +499,7 @@ pub(super) struct ActiveChatRow {
 /// Threads the single list shows before its first measure; after that it
 /// shows as many as fit above the sidebar footer ([`super::sidebar_fit`]).
 const ALL_THREAD_PREVIEW: usize = 7;
-pub(super) const SHOW_MORE_THREADS_HEIGHT: f32 = 32.0;
+pub(super) const SHOW_MORE_THREADS_HEIGHT: f32 = 28.0;
 
 /// The time a chat sorts by in the sidebar, in epoch milliseconds.
 fn sidebar_sort_time(sort: SidebarSort, chat: &zuse_protocol::Chat) -> i64 {
@@ -4671,20 +4671,10 @@ impl Shell {
                 part.group
                     .and_then(|group| group.toggle.clone())
                     .map(|(key, expanded)| {
-                        // The single list's collapsed button sits on the footer line.
-                        let margin = if key == sidebar_model::ALL_THREADS_KEY && !expanded {
-                            self.sidebar_fit.toggle_margin()
-                        } else {
-                            0.
-                        };
                         (
                             format!("more:{key}"),
-                            SHOW_MORE_THREADS_HEIGHT + margin,
-                            div()
-                                .w_full()
-                                .pt(px(margin))
-                                .child(self.render_sidebar_show_more(key, expanded, theme, cx))
-                                .into_any_element(),
+                            SHOW_MORE_THREADS_HEIGHT,
+                            self.render_sidebar_show_more(key, expanded, theme, cx),
                         )
                     });
             if let Some(index) = part.section {

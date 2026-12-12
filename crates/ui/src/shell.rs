@@ -11612,6 +11612,16 @@ impl Shell {
             let mut custom_items = pinned_items.split_off(pinned_count);
             let regular_items = custom_items.split_off(custom_count);
             let regular_empty = regular_items.is_empty();
+            // The single list spreads its leftover height between its rows
+            // (fixed gaps while dragging, which measures rows by them).
+            let spread_gaps = if !dragging
+                && self.settings.sidebar_organization == SidebarOrganization::InOneList
+            {
+                regular_items.len().saturating_sub(1)
+            } else {
+                0
+            };
+            let regular_spread = self.sidebar_fit.row_spread(spread_gaps);
             let pinned_group = show_pinned_section.then(|| {
                 self.render_pinned_section(on, pinned_items, pinned_body_height, theme, cx)
             });
@@ -11620,7 +11630,12 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap(px(SIDEBAR_LIST_GAP))
-                .pb(px(Theme::SPACE_SM))
+                // The single list is fit to end on the footer line, so trailing
+                // padding would only cost it a row.
+                .when(
+                    self.settings.sidebar_organization != SidebarOrganization::InOneList,
+                    |el| el.pb(px(Theme::SPACE_SM)),
+                )
                 .when_some(pinned_group, |el, group| el.child(group))
                 .children(custom_items)
                 .when(
@@ -11686,7 +11701,7 @@ impl Shell {
                                 })
                                 .flex()
                                 .flex_col()
-                                .gap(px(SIDEBAR_LIST_GAP))
+                                .gap(px(SIDEBAR_LIST_GAP + regular_spread))
                                 .when(regular_items.is_empty(), |el| {
                                     el.h(px(48.0 + self.sidebar_transfer_extra_gap("regular")))
                                         .justify_center()
@@ -11771,6 +11786,9 @@ impl Shell {
             .w_full()
             .h_0()
         });
+        // The collapsed list fits its column exactly: nothing to scroll, so no
+        // rubber band either (it read as the list scrolling). Expanded, it scrolls.
+        let fitted = fit_probe.is_some() && self.sidebar_fit.collapsed();
 
         // The (filtered) Sessions list scrolls inside an EdgeFade scope —
         // a true per-glyph gradient at active overflow edges. Glass-safe
@@ -11785,11 +11803,8 @@ impl Shell {
             SIDEBAR_GLASS_FADE_BAND,
             true,
             true,
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(crate::overscroll::overscroll(
+            div().relative().flex_1().min_h_0().child(
+                crate::overscroll::overscroll(
                     "sidebar-overscroll",
                     crate::overscroll::OverscrollSource::Handle(self.sidebar_scroll.clone()),
                     div()
@@ -11837,7 +11852,9 @@ impl Shell {
                         .child(active_list)
                         .children(fit_probe)
                         .children(moving_row),
-                )),
+                )
+                .disabled(fitted),
+            ),
         )
         .fade_overflow_y(&self.sidebar_scroll);
 
