@@ -42,6 +42,8 @@ The page must work without browser state. Zuse sends a URL-encoded POST to the s
 
 - The page and action need canonical HTTPS URLs up to 200 characters long, with a public hostname and a simple path using letters, digits or `/-._~`. Credentials, queries and fragments are excluded.
 - The page must return HTTP 200 and up to 512 KiB of UTF-8 HTML with exactly one matching POST form. Use up to 12 named text, password, email, telephone, number, month, search, URL or textarea controls, up to 64 hidden or submit values and at most one submit button. Names must be unique. An unchecked optional checkbox is ignored. File inputs, selects, required or checked checkboxes, controls outside the form, a base URL and submit buttons that override the action are unsupported.
+- Zuse accepts up to 4,096 tag starts, including closing tags. It counts `<` followed by an ASCII letter, `/`,
+  `!` or `?` anywhere in the HTML, even inside scripts or attribute values.
 - Keep labels short. If many fields refer to the same long text, Zuse may reject the page before review.
 - The review shows plain website text with spacing normalized. Pages with more than 4,096 bytes of review text are unsupported. Zuse reads the page again before sending. A change to that text, the form, field labels, action, hidden values or strong ETag stops the submission. When the form posts to its own address with a strong ETag, Zuse also sends `If-Match`.
 

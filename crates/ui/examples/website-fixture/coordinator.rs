@@ -10,7 +10,7 @@ use zuse_mcp::{Origin, Tools, Zuse};
 use zuse_protocol::{
     AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
-    zappers::{Zapper, ZapperAction, ZapperCommand, ZapperConfig, ZapperModel},
+    zappers::{Zapper, ZapperAction, ZapperCommand, ZapperConfig, ZapperModel, ZapperStatus},
 };
 use zuse_providers::{Harness, HarnessError, RunControls};
 
@@ -228,6 +228,23 @@ fn create_shop(core: &EngineCore, id: &str) -> anyhow::Result<Zapper> {
         })?
         .unwrap();
     open_conversation(core, zapper)
+}
+
+pub fn pause_and_resume(core: &EngineCore, phase: &str) {
+    for status in [ZapperStatus::Paused, ZapperStatus::Active] {
+        let updated = core
+            .zappers
+            .command(ZapperCommand {
+                command_id: format!("{phase}-{status:?}"),
+                zapper_id: "orchard".into(),
+                expected_revision: None,
+                action: ZapperAction::SetStatus { status },
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.status, status);
+        assert_eq!(core.zappers.get("orchard").unwrap().status, status);
+    }
 }
 
 pub fn fresh_conversation(core: &EngineCore) -> anyhow::Result<Zapper> {

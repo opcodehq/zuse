@@ -6,8 +6,9 @@ use std::{
     collections::{HashMap, HashSet},
     sync::LazyLock,
 };
+use tokio::sync::Semaphore;
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Requested {
     name: String,
@@ -571,6 +572,85 @@ impl Field {
     }
 }
 
+const MAX_HTML_TAGS: usize = 4096;
+static PARSE_ACTIVE: Semaphore = Semaphore::const_new(4);
+static PARSE_PENDING: Semaphore = Semaphore::const_new(16);
+
+fn valid_request(kind: &str, requested: &[Requested]) -> bool {
+    let mut asked = HashSet::new();
+    matches!(kind, "login" | "checkout" | "fields")
+        && requested.len() <= 12
+        && requested.iter().all(|f| {
+            identifier(&f.name)
+                && identifier(&f.kind)
+                && display(&f.label, 64)
+                && asked.insert(&f.name)
+        })
+}
+
+fn within_html_budget(page: &str) -> bool {
+    let mut tags = 0usize;
+    for window in page.as_bytes().windows(2) {
+        if window[0] == b'<'
+            && (window[1].is_ascii_alphabetic() || matches!(window[1], b'/' | b'!' | b'?'))
+        {
+            tags += 1;
+            if tags > MAX_HTML_TAGS {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn is_navigation(node: NodeRef<'_>) -> bool {
+    node.has_name("nav")
+        || node.has_name("header")
+        || node.has_name("footer")
+        || node.attr("role").as_deref() == Some("navigation")
+}
+
+fn mark_navigation(doc: &Document, boundary: char) {
+    let mut nav_nodes = Vec::new();
+    let mut breaks = Vec::new();
+    let mut links = Vec::new();
+    let mut stack = vec![(doc.html_root(), false)];
+    while let Some((node, in_nav)) = stack.pop() {
+        if !node.is_element() {
+            continue;
+        }
+        let is_nav = is_navigation(node);
+        if is_nav {
+            nav_nodes.push(node);
+        }
+        if in_nav {
+            if node.has_name("br") {
+                breaks.push(node);
+            } else if node.has_name("a") {
+                links.push(node);
+            }
+        }
+        stack.extend(
+            node.children_it(true)
+                .map(|child| (child, in_nav || is_nav)),
+        );
+    }
+    if !breaks.is_empty() {
+        Selection::from(breaks).replace_with_html(" ");
+    }
+    if !nav_nodes.is_empty() {
+        let navigation = Selection::from(nav_nodes);
+        navigation.before_html("<br>");
+        navigation.after_html("<br>");
+    }
+    for link in links {
+        let label = Selection::from(link)
+            .formatted_text()
+            .replace(['\r', '\n'], " ");
+        link.set_text(format!("{boundary}{label}{boundary}").as_str());
+    }
+}
+
 impl Form {
     pub async fn fetch(
         client: &Client,
@@ -578,6 +658,9 @@ impl Form {
         kind: &str,
         requested: &[Requested],
     ) -> Option<Self> {
+        if !valid_request(kind, requested) {
+            return None;
+        }
         let mut response = client
             .get(url.clone())
             .header(header::CACHE_CONTROL, "no-cache")
@@ -614,7 +697,23 @@ impl Form {
             }
             page.extend_from_slice(&chunk);
         }
-        Self::parse(std::str::from_utf8(&page).ok()?, url, kind, requested, etag)
+        let pending = PARSE_PENDING.try_acquire().ok()?;
+        let active = PARSE_ACTIVE.acquire().await.ok()?;
+        let url = url.clone();
+        let kind = kind.to_owned();
+        let requested = requested.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let _permits = (pending, active);
+            Self::parse(
+                std::str::from_utf8(&page).ok()?,
+                &url,
+                &kind,
+                &requested,
+                etag,
+            )
+        })
+        .await
+        .ok()?
     }
 
     fn parse(
@@ -624,16 +723,7 @@ impl Form {
         requested: &[Requested],
         etag: Option<String>,
     ) -> Option<Self> {
-        let mut asked = HashSet::new();
-        if !matches!(kind, "login" | "checkout" | "fields")
-            || requested.len() > 12
-            || requested.iter().any(|f| {
-                !identifier(&f.name)
-                    || !identifier(&f.kind)
-                    || !display(&f.label, 64)
-                    || !asked.insert(&f.name)
-            })
-        {
+        if !within_html_budget(page) {
             return None;
         }
         let doc = Document::from(page);
@@ -673,14 +763,7 @@ impl Form {
         if kind != "checkout" {
             const LINK_BOUNDARY: char = '\u{1f}';
             doc.select("button").remove();
-            let navigation = doc.select("nav, [role=navigation], header, footer");
-            navigation.select("br").replace_with_html(" ");
-            navigation.before_html("<br>");
-            navigation.after_html("<br>");
-            for link in navigation.select("a").iter() {
-                let label = link.formatted_text().replace(['\r', '\n'], " ");
-                link.set_text(format!("{LINK_BOUNDARY}{label}{LINK_BOUNDARY}").as_str());
-            }
+            mark_navigation(&doc, LINK_BOUNDARY);
             let terms = body
                 .formatted_text()
                 .lines()

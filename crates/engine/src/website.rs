@@ -42,6 +42,7 @@ pub(crate) struct Prompt {
 }
 
 pub struct Site {
+    pub(crate) store: crate::zappers::Zappers,
     pub(crate) cancel: CancellationToken,
     pub(crate) profile: String,
     pub(crate) device: String,
@@ -211,11 +212,16 @@ impl Requests {
         device: &str,
         zapper: &str,
     ) {
-        let matches =
-            |site: &Site| site.zapper_id == zapper && site.matches(profile, chat, owner, device);
-        if let Some(site) = self.loading.iter().find(|site| matches(site)) {
+        self.decline_matching(|site| {
+            site.zapper_id == zapper && site.matches(profile, chat, owner, device)
+        });
+    }
+
+    fn decline_matching(&self, matches: impl Fn(&Site) -> bool) {
+        for site in self.loading.iter().filter(|site| matches(site)) {
             site.cancel.cancel();
-        } else if let Some(request) = self.ready.iter().find(|r| matches(&r.site) && r.live()) {
+        }
+        for request in self.ready.iter().filter(|r| matches(&r.site) && r.live()) {
             request.decline();
         }
     }
@@ -226,6 +232,12 @@ static PENDING: LazyLock<watch::Sender<Requests>> =
 
 pub fn watch_requests() -> watch::Receiver<Requests> {
     PENDING.subscribe()
+}
+
+pub(crate) fn revoke(store: &crate::zappers::Zappers, zapper: &str) {
+    PENDING
+        .borrow()
+        .decline_matching(|site| site.zapper_id == zapper && site.store.same_store(store));
 }
 
 pub(crate) struct Registration(Arc<Site>);
@@ -368,6 +380,14 @@ impl Request {
 }
 
 impl Site {
+    pub(crate) fn admission(
+        &self,
+        current: impl FnOnce() -> bool,
+    ) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let guard = self.store.admission().ok()?;
+        (current() && !self.cancel.is_cancelled()).then_some(guard)
+    }
+
     fn matches(&self, profile: &str, chat: &str, owner: Option<&str>, device: &str) -> bool {
         self.profile == profile
             && self.chat == chat
@@ -587,13 +607,12 @@ impl Request {
         }
         let post = post.build().map_err(|_| "blocked")?;
         let order_id = self.order().map(|order| order.id.clone());
-        if !current() {
-            return Err("cancelled");
+        {
+            let _admission = self.site.admission(current).ok_or("cancelled")?;
+            let mut approval = self.approval.lock().map_err(|_| "cancelled")?;
+            vault::Reservation::authorize(&mut reservation, || self.live())?;
+            approval.dispatched = true;
         }
-        let mut approval = self.approval.lock().map_err(|_| "cancelled")?;
-        vault::Reservation::authorize(&mut reservation, || self.live())?;
-        approval.dispatched = true;
-        drop(approval);
         result.send_replace("uncertain");
         Ok(tokio::spawn(async move {
             let status = match client.execute(post).await {

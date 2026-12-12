@@ -18,12 +18,16 @@ pub struct Merchant {
     pub posts: Arc<Mutex<Vec<String>>>,
     requests: Arc<std::sync::atomic::AtomicUsize>,
     pub total: Arc<Mutex<String>>,
-    pub notice: Arc<Mutex<&'static str>>,
+    notice: Arc<Mutex<String>>,
     pub before_send: Pause,
     pub after_send: Pause,
 }
 
 impl Merchant {
+    pub fn set_notice(&self, notice: &str) {
+        *self.notice.lock().unwrap() = notice.to_owned();
+    }
+
     pub fn request_count(&self) -> usize {
         self.requests.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -120,7 +124,7 @@ impl Merchant {
                             format!(r#"<form method="POST" action="session"><p>Sign in to view your order history</p><input type=hidden name=csrf value="signed&amp;state">{login}<input name=otp autocomplete=one-time-code aria-label="Verification code" required>{extra}<button>Sign in</button></form>"#)
                         }
                         "/described" => {
-                            let description = *server.notice.lock().unwrap();
+                            let description = server.notice.lock().unwrap();
                             format!(r#"<form method=post action="/session">
                                 <input name=account autocomplete=username {description}>
                                 <input type=password name=password autocomplete=current-password>
@@ -149,7 +153,7 @@ impl Merchant {
                             let terms = if target == "/saved" {
                                 "<p>Order 4821. Total USD 24.95. By continuing you authorize us to charge your saved card.</p>"
                             } else { "" };
-                            let notice = *server.notice.lock().unwrap();
+                            let notice = server.notice.lock().unwrap();
                             let (submit, footer) = match target {
                                 "/history" => ("<input type=submit value=Submit>", "<footer>By signing in, you agree to the Terms of Service.</footer>"),
                                 "/records" => ("<button>View past charges</button>", ""),

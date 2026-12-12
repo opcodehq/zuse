@@ -37,12 +37,13 @@ impl EngineRpc {
                         && z.config.home_device_id == self.engine_info.device_id
                 })
         };
-        if !current() || prompt.zapper_id != zapper.id {
+        if prompt.zapper_id != zapper.id {
             return Err(denied());
         }
         let url = Site::parse_url(&prompt.url).ok_or_else(denied)?;
         let operation = turn.child_token();
         let site = std::sync::Arc::new(Site {
+            store: store.clone(),
             cancel: operation.clone(),
             profile: self.engine_info.profile_id.clone().ok_or_else(denied)?,
             device: self.engine_info.device_id.clone(),
@@ -55,10 +56,14 @@ impl EngineRpc {
             kind: prompt.kind,
             url,
         });
-        let Some(_registration) = site.register() else {
+        let mut changes = store.watch();
+        let registration = {
+            let _admission = site.admission(current).ok_or_else(denied)?;
+            site.register()
+        };
+        let Some(_registration) = registration else {
             return RpcReply::value(&serde_json::json!({"outcome": "busy"}));
         };
-        let mut changes = store.watch();
         let request = async {
             let client = tokio::select! {
                 biased;

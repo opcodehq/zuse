@@ -18,6 +18,11 @@ use zuse_ui::*;
 
 struct Fixture(Entity<composer::Composer>);
 
+enum ReviewEnd {
+    Expire,
+    PauseAndResume,
+}
+
 impl Render for Fixture {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme::Theme::of(cx);
@@ -383,20 +388,26 @@ impl Scenario {
         let before = self.merchant.posts.lock().unwrap().len();
         let (received, release) = Merchant::hold_response(&self.merchant.after_send);
         self.press("website-confirm", cx).await;
-        self.wait_frame(cx).await;
         tokio::time::timeout(Duration::from_secs(12), received)
             .await
             .unwrap()
             .unwrap();
-        self.ready("website-waiting", cx).await;
+        let draw = |cx: &mut AsyncApp| {
+            self.window
+                .update(cx, |_, window, cx| window.draw(cx).clear())
+                .unwrap();
+        };
+        draw(cx);
+        assert!(composer::website_target("website-waiting").is_some());
         self.state.update(cx, |state, cx| {
             state.selected_chat = other.as_ref().map(|(chat, _)| chat.clone());
             cx.notify();
         });
-        self.wait_frame(cx).await;
+        draw(cx);
         assert!(composer::website_target("website-waiting").is_none());
         if other.is_some() {
-            self.ready("website-decline", cx).await;
+            assert!(composer::website_target("website-decline").is_some());
+            coordinator::pause_and_resume(&self.core, "posted");
             self.interrupt().await;
         }
         release.send(()).unwrap();
@@ -497,12 +508,12 @@ impl Scenario {
             .unwrap();
     }
 
-    async fn expiry(&self, cx: &mut AsyncApp) {
+    async fn end_review(&self, end: ReviewEnd, cx: &mut AsyncApp) {
         let core = self.core.clone();
         let merchant = self.merchant.clone();
         let chat = self.chat.clone();
         let args = self.request("checkout", "checkout");
-        let (expire, ready) = tokio::sync::oneshot::channel();
+        let (finish, ready) = tokio::sync::oneshot::channel();
         let mut task = self.runtime.spawn_blocking(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -514,21 +525,44 @@ impl Scenario {
                         tokio::spawn(
                             async move { client.call("zapper_website", args).await.unwrap() },
                         );
-                    ready.await.unwrap();
-                    tokio::time::pause();
-                    tokio::time::advance(Duration::from_secs(601)).await;
+                    match ready.await.unwrap() {
+                        ReviewEnd::Expire => {
+                            tokio::time::pause();
+                            tokio::time::advance(Duration::from_secs(601)).await;
+                        }
+                        ReviewEnd::PauseAndResume => {
+                            coordinator::pause_and_resume(&core, "recheck")
+                        }
+                    }
                     result.await.unwrap()
                 })
         });
         self.wait_for_prompt(&mut task).await;
         self.frame(cx).await;
         self.review_card(cx).await;
-        expire.send(()).unwrap();
+        let before = self.merchant.posts.lock().unwrap().len();
+        let (expected, release) = match end {
+            ReviewEnd::Expire => ("expired", None),
+            ReviewEnd::PauseAndResume => {
+                let (received, release) = Merchant::hold_response(&self.merchant.before_send);
+                self.press("website-confirm", cx).await;
+                tokio::time::timeout(Duration::from_secs(12), received)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                ("cancelled", Some(release))
+            }
+        };
+        assert!(finish.send(end).is_ok());
         self.wait_for_request(false).await;
         assert_eq!(
             task.await.unwrap(),
-            serde_json::json!({"outcome":"expired"})
+            serde_json::json!({"outcome": expected})
         );
+        if let Some(release) = release {
+            release.send(()).unwrap();
+        }
+        assert_eq!(self.merchant.posts.lock().unwrap().len(), before);
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
     }
@@ -659,7 +693,7 @@ impl Scenario {
                 == ["password=syntheticpass&account=gardener&otp=752301&csrf=signed%26state"]
         );
         let description = r#"aria-description="Enter the code from your phone""#;
-        *self.merchant.notice.lock().unwrap() = description;
+        self.merchant.set_notice(description);
         let described = self.open("shop.test", "described", cx).await;
         self.type_in("website-passphrase", "花花花花gardenphrase", cx)
             .await;
@@ -668,18 +702,18 @@ impl Scenario {
         self.ready("website-field-0", cx).await;
         self.click("website-decline", cx).await;
         assert_eq!(described.await.unwrap(), "cancelled");
-        *self.merchant.notice.lock().unwrap() = "";
+        self.merchant.set_notice("");
         let changed = self.open("shop.test", "described", cx).await;
         self.type_in("website-passphrase", "花花花花gardenphrase", cx)
             .await;
         self.click("website-unlock", cx).await;
         self.ready("website-saved-0", cx).await;
         self.review_form(cx).await;
-        *self.merchant.notice.lock().unwrap() = description;
+        self.merchant.set_notice(description);
         self.click("website-confirm", cx).await;
         assert_eq!(changed.await.unwrap(), "changed");
         assert_eq!(posts.lock().unwrap().len(), 1);
-        *self.merchant.notice.lock().unwrap() = "";
+        self.merchant.set_notice("");
         for path in ["verify", "sms"] {
             let changed_login = self.open("shop.test", path, cx).await;
             if path == "verify" {
@@ -788,11 +822,11 @@ impl Scenario {
             .unwrap();
         let shell = cx.new(|cx| shell::Shell::new(self.state.clone(), boot.clone(), cx));
         shell.update(cx, |shell, cx| shell.fixture_appshots_settings(true, cx));
-        release.send(()).unwrap();
         tokio::select! {
             result = loading => assert_eq!(result.unwrap(), "cancelled"),
             () = self.wait_for_request(true) => panic!("A review appeared after leaving during the first GET"),
         }
+        release.send(()).unwrap();
         shell.update(cx, |shell, cx| shell.fixture_appshots_settings(false, cx));
         drop(shell);
         self.frame(cx).await;
@@ -808,6 +842,10 @@ impl Scenario {
         let linked_terms =
             "<footer>By continuing, you consent to <a href='/terms'>monthly payments</a>.</footer>";
         let split_terms = "<footer>By continuing, you consent to<br><a href='/terms'>monthly payments</a>.</footer>";
+        let nested_terms = concat!(
+            "<footer><nav><div role=navigation>By continuing, you consent to<br>",
+            "<a href='/terms'>monthly payments</a>.</div></nav></footer>"
+        );
         let required = "<input type=checkbox required>";
         let checked = "<input type=checkbox checked>";
         let image = "<input type=image>";
@@ -823,6 +861,7 @@ impl Scenario {
             withdrawal,
             linked_terms,
             split_terms,
+            nested_terms,
             "<p>View past charges. You authorize <strong>Acme Inc.</strong> to collect monthly payments.</p>",
             "<p>By continuing, you authorize monthly purchases on your saved card.</p>",
             "<p>You consent to a recurring <strong>purchase</strong> each week.</p>",
@@ -833,7 +872,7 @@ impl Scenario {
             "<p>Continuing authorises a payment on the card on file.</p>",
             "<p>We will bill your stored card when you sign in.</p>",
         ] {
-            *self.merchant.notice.lock().unwrap() = notice;
+            self.merchant.set_notice(notice);
             let result = self.call(
                 self.coordinator.tools.clone(),
                 self.request("continue", "login"),
@@ -850,18 +889,20 @@ impl Scenario {
             (withdrawal, "unavailable"),
             (linked_terms, "unavailable"),
             (split_terms, "unavailable"),
+            (nested_terms, "unavailable"),
             (
                 "<p>Your saved card will be charged $24.95.</p>",
                 "unavailable",
             ),
             ("<p>Sign in to change your address.</p>", "changed"),
         ] {
-            *self.merchant.notice.lock().unwrap() = "<p>Sign in to view your order history</p>";
+            self.merchant
+                .set_notice("<p>Sign in to view your order history</p>");
             let changed = self.open("shop.test", "continue", cx).await;
             self.type_in("website-field-0", "gardener", cx).await;
             self.type_in("website-field-1", "syntheticpass", cx).await;
             self.review_form(cx).await;
-            *self.merchant.notice.lock().unwrap() = notice;
+            self.merchant.set_notice(notice);
             let requests = request_count();
             self.click("website-confirm", cx).await;
             assert_eq!(changed.await.unwrap(), outcome);
@@ -885,7 +926,7 @@ impl Scenario {
             self.click("website-decline", cx).await;
             assert_eq!(ambiguous.await.unwrap(), "cancelled");
         }
-        self.expiry(cx).await;
+        self.end_review(ReviewEnd::Expire, cx).await;
         let mut unpainted = self.call(
             self.coordinator.tools.clone(),
             self.request("checkout", "checkout"),
@@ -1020,6 +1061,7 @@ impl Scenario {
         self.click("website-confirm", cx).await;
         assert_eq!(changed.await.unwrap(), "changed");
         self.ready("website-not-sent", cx).await;
+        self.end_review(ReviewEnd::PauseAndResume, cx).await;
         let payment = self.review("checkout", cx).await;
         self.capture("checkout.png", cx).await;
         assert_eq!(posts.lock().unwrap().len(), 1);
@@ -1134,8 +1176,31 @@ impl Scenario {
             posts.lock().unwrap()[6]
                 == "password=freshpassword&account=123456789012&otp=975215&csrf=signed%26state"
         );
+        let nested_menu = concat!(
+            "<header><nav><h2>My account</h2><div role=navigation><a href='/orders'>My orders</a><br>",
+            "<a href='/gifts'>Gift cards</a></div></nav></header><a href='/options'>Use another sign-in method</a>"
+        );
+        self.merchant.set_notice(nested_menu);
+        let menu = self.open("shop.test", "continue", cx).await;
+        assert!(
+            watch_requests().borrow()[0]
+                .merchant_text()
+                .contains("My orders Gift cards")
+        );
+        self.type_in("website-field-0", "gardener", cx).await;
+        self.type_in("website-field-1", "syntheticpass", cx).await;
+        self.review_form(cx).await;
+        self.merchant.set_notice(&"<span></span>".repeat(2_049));
+        self.click("website-confirm", cx).await;
+        assert_eq!(menu.await.unwrap(), "unavailable");
+        let large = self.call(
+            self.coordinator.tools.clone(),
+            self.request("continue", "login"),
+        );
+        assert_eq!(large.await.unwrap(), "unsupported");
+        assert_eq!(posts.lock().unwrap().len(), 7);
         let history_notice = "<p>Sign in to view your past charges.</p>";
-        *self.merchant.notice.lock().unwrap() = history_notice;
+        self.merchant.set_notice(history_notice);
         let history = self.open("shop.test", "continue", cx).await;
         self.type_in("website-field-0", "gardener", cx).await;
         self.type_in("website-field-1", "syntheticpass", cx).await;
@@ -1162,16 +1227,13 @@ impl Scenario {
                 "<p>Sign in to view your past orders and charges.</p>",
             ),
             ("activity", ""),
+            ("continue", nested_menu),
             (
                 "continue",
                 "<nav><a href='/orders'>My orders</a> <a href='/gifts'>Gift cards</a></nav><a href='/options'>Use another sign-in method</a>",
             ),
-            (
-                "continue",
-                "<nav><h2>My account</h2><a href='/orders'>My orders</a> <a href='/gifts'>Gift cards</a></nav><a href='/options'>Use another sign-in method</a>",
-            ),
         ] {
-            *self.merchant.notice.lock().unwrap() = notice;
+            self.merchant.set_notice(notice);
             let before = posts.lock().unwrap().len();
             let history = self.open("shop.test", path, cx).await;
             self.type_in("website-field-0", "gardener", cx).await;

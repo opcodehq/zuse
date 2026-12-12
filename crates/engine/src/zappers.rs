@@ -468,6 +468,17 @@ impl Zappers {
         self.inner.changed.subscribe()
     }
 
+    pub(crate) fn same_store(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    pub(crate) fn admission(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        self.inner
+            .admission
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))
+    }
+
     pub fn list(&self) -> Result<Vec<Zapper>> {
         let db = self
             .inner
@@ -689,11 +700,7 @@ impl Zappers {
         id: &str,
         repair: impl FnOnce(&Zapper, bool, Option<zuse_protocol::ChatConfig>) -> Result<()>,
     ) -> Result<()> {
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        let _admission = self.admission()?;
         let db = || {
             self.inner
                 .db
@@ -766,11 +773,7 @@ impl Zappers {
             &mut ZapperModel,
         ) -> Result<Option<zuse_protocol::ChatConfig>>,
     ) -> Result<Option<Zapper>> {
-        let _admission = self
-            .inner
-            .admission
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        let _admission = self.admission()?;
         valid_id(&command.zapper_id)?;
         valid_id(&command.command_id)?;
         let mut db = self
@@ -1273,6 +1276,14 @@ impl Zappers {
             params![command.command_id, input, serde_json::to_string(&result)?],
         )?;
         tx.commit()?;
+        drop(db);
+        if before.status == ZapperStatus::Active
+            && result
+                .as_ref()
+                .is_none_or(|z| z.status != ZapperStatus::Active)
+        {
+            crate::website::revoke(self, &before.id);
+        }
         self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
         Ok(result)
     }

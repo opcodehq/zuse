@@ -420,7 +420,12 @@ impl Vault {
 #[cfg(test)]
 #[test]
 fn checkout_cancellation_orderings() {
+    use crate::zappers::{
+        Zappers,
+        tests::{command, create},
+    };
     use std::cell::RefCell;
+    use zuse_protocol::zappers::{ZapperAction, ZapperStatus};
     thread_local! {
         static READER: RefCell<Option<(Connection, CancellationToken)>> = const { RefCell::new(None) };
     }
@@ -468,5 +473,51 @@ fn checkout_cancellation_orderings() {
             Reservation::acquire(open(), [1; 32]).is_none(),
             stop == "dispatched"
         );
+    }
+
+    let store = Zappers::open(folder.path(), "local").unwrap();
+    create(&store, "shop");
+    let shop = store.get("shop").unwrap();
+    let pause_and_resume = |phase: &str| {
+        for status in [ZapperStatus::Paused, ZapperStatus::Active] {
+            store
+                .command(command(
+                    &shop.id,
+                    &format!("{phase}-{status:?}"),
+                    ZapperAction::SetStatus { status },
+                ))
+                .unwrap();
+        }
+    };
+    for replay in [false, true] {
+        let site = Arc::new(super::Site {
+            store: store.clone(),
+            cancel: CancellationToken::new(),
+            profile: folder.path().display().to_string(),
+            device: "local".into(),
+            requested: vec![],
+            owner: None,
+            zapper_id: shop.id.clone(),
+            name: shop.config.name.clone(),
+            chat: shop.coordinator_chat_id.clone(),
+            url: "https://shop.test/checkout".parse().unwrap(),
+            purpose: "Order".into(),
+            kind: "checkout".into(),
+        });
+        let _registration = site.register().unwrap();
+        let mut reservation = Some(Reservation::acquire(open(), [2; 32]).unwrap());
+        pause_and_resume("before");
+        assert_eq!(site.cancel.is_cancelled(), !replay);
+        let sent = site
+            .admission(|| store.get(&shop.id).unwrap().status == ZapperStatus::Active)
+            .is_some_and(|_guard| {
+                Reservation::authorize(&mut reservation, || !site.cancel.is_cancelled()).is_ok()
+            });
+        assert_eq!(sent, replay);
+        if sent {
+            pause_and_resume("after");
+        }
+        drop(reservation);
+        assert_eq!(Reservation::acquire(open(), [2; 32]).is_none(), sent);
     }
 }
