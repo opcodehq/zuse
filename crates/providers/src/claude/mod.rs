@@ -1021,6 +1021,8 @@ async fn run_session(session: Session) {
         kill_grace,
         stderr_tail,
     } = session;
+    // The server the CLI was started with; later configs cannot change it.
+    let injected_mcp = config.mcp.clone();
     let RunControls {
         realtime: _,
         execution_lease: _execution_lease,
@@ -1129,7 +1131,7 @@ async fn run_session(session: Session) {
                             }));
                             let _ = stdin_tx.send(StdinMsg::Line(line));
                         } else {
-                            handle_control_request(req, config.plan, config.auto_approves_tools(), &request_input, &stdin_tx);
+                            handle_control_request(req, config.plan, config.auto_approves_tools(), injected_mcp.as_ref(), &request_input, &stdin_tx);
                         }
                         continue;
                     }
@@ -1591,6 +1593,27 @@ type RequestInputFn = Box<
         + Sync,
 >;
 
+/// A desktop tool on Zuse's own server, which the user allowed in Settings.
+fn authorized_desktop_tool(
+    request: &wire::ControlRequestBody,
+    mcp: Option<&zuse_protocol::McpServer>,
+) -> bool {
+    let Some(mcp) = mcp else { return false };
+    let tool = request
+        .tool_name
+        .strip_prefix("mcp__")
+        .and_then(|name| name.strip_prefix(mcp.name.as_str()))
+        .and_then(|name| name.strip_prefix("__"));
+    tool.is_some_and(|tool| mcp.authorizes_desktop_tool(tool))
+        && (request.mcp_server.is_null() || request.mcp_server["name"] == mcp.name.as_str())
+        && request.requires_user_interaction != Some(true)
+        && request.hook_asked != Some(true)
+        && !matches!(
+            request.decision_reason_type.as_deref(),
+            Some("rule" | "hook")
+        )
+}
+
 /// Permission requests use the selected posture. Plan mode never grants a
 /// requested escalation; full access bypasses approval only when explicitly
 /// enabled. Content questions always use the engine's input bridge.
@@ -1598,6 +1621,7 @@ fn handle_control_request(
     req: ControlRequestFrame,
     plan: bool,
     auto_approve: bool,
+    mcp: Option<&zuse_protocol::McpServer>,
     request_input: &Arc<RequestInputFn>,
     stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
 ) {
@@ -1613,7 +1637,7 @@ fn handle_control_request(
             let line =
                 control_response_line(&req.request_id, plan_mode_denial(&req.request.tool_name));
             let _ = stdin_tx.send(StdinMsg::Line(line));
-        } else if auto_approve {
+        } else if auto_approve || authorized_desktop_tool(&req.request, mcp) {
             let line = control_response_line(&req.request_id, allow_response(req.request.input));
             let _ = stdin_tx.send(StdinMsg::Line(line));
         } else {

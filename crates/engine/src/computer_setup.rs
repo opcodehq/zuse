@@ -272,7 +272,7 @@ mod tests {
     #[tokio::test]
     async fn disabled_runtime_is_not_started_by_opening_settings() {
         let root = tempfile::tempdir().unwrap();
-        configure(root.path(), Some("/bin/false"), false).unwrap();
+        configure(root.path(), Some("/bin/sh"), false).unwrap();
         let status = status(root.path()).await.unwrap();
         assert!(status.configured);
         assert!(!status.enabled);
@@ -285,7 +285,7 @@ mod tests {
         let victim = root.path().join("original.json");
         std::fs::write(&victim, br#"{"servers":{}}"#).unwrap();
         std::os::unix::fs::symlink(&victim, root.path().join("harness/extensions.json")).unwrap();
-        assert!(configure(root.path(), Some("/bin/true"), true).is_err());
+        assert!(configure(root.path(), Some("/bin/sh"), true).is_err());
         assert_eq!(std::fs::read(victim).unwrap(), br#"{"servers":{}}"#);
     }
     #[test]
@@ -297,7 +297,7 @@ mod tests {
             br#"{"servers":{"other":{"trusted":false}}}"#,
         )
         .unwrap();
-        configure(root.path(), Some("/bin/true"), true).unwrap();
+        configure(root.path(), Some("/bin/sh"), true).unwrap();
         configure(root.path(), None, false).unwrap();
         let config = configuration(root.path()).unwrap();
         assert_eq!(config["servers"]["other"]["trusted"], false);

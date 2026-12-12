@@ -21,8 +21,15 @@ const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const LATEST_PROTOCOL: &str = "2025-06-18";
 
 const COMPUTER_USE_INSTRUCTIONS: &str = "\
-For computer use, start with desktop_status, then desktop_apps and desktop_windows \
-on the chat's execution host. desktop_observe/desktop_capture inspect desktop apps; \
+For computer use on the chat's execution host, find the app with desktop_apps, then \
+desktop_observe it by PID. Use desktop_windows only to choose between several windows and \
+desktop_status only for a permission problem, each once. Observations are compact: when omitted or \
+truncated says the view is partial, use query or includeText rather than concluding something is \
+absent. Actions return the resulting state; use desktop_wait only for text you expect to appear. To read a browser the user already has open, find it in desktop_apps (opensWebLinks) and observe its \
+window by PID. desktop_browser is a separate browser you open yourself: that it is closed \
+never means the user has none running, and visible tabs are not necessarily all tabs. In it, send \
+related known inputs as one batch (fill every field, click, wait, read the outcome) instead of one \
+call each; split only where you must see something to decide. \
 desktop_execute and desktop_input use fresh snapshot IDs and refs or window-local pixels. \
 device_* tools are only for mobile simulators. If desktop access is not configured, \
 report that blocker instead of substituting simulator tools or shell automation. \

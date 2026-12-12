@@ -6,11 +6,15 @@ export default function (pi) {
     throw new Error("Invalid Zuse access configuration");
   }
   const inspection = new Set(["read", "grep", "find", "ls"]);
+  // Tools the user already allowed in Zuse's settings. Names are exact, and an
+  // ask run loads no extensions but Zuse's own, so nothing else can claim them.
+  const authorized = new Set(config.authorized ?? []);
   async function allowed(name, input, ctx) {
     if (ctx.signal?.aborted) return false;
     if (config.mode === "full") return true;
     if (inspection.has(name)) return true;
     if (config.mode === "read-only") return false;
+    if (authorized.has(name)) return true;
     try {
       const confirmed = await ctx.ui.confirm(
         config.ready,

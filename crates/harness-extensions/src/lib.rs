@@ -36,6 +36,43 @@ use zuse_harness::{
 fn error(message: &str) -> Error {
     Error::Tool(message.into())
 }
+/// How long any external call may take.
+const CALL_DEADLINE: Duration = Duration::from_secs(30);
+/// A desktop wait or browser batch still has to report after its own time is up.
+const WAIT_HEADROOM: Duration = Duration::from_secs(15);
+const LONGEST_WAIT_MS: u64 = 30_000;
+
+/// Desktop runtime calls that never send input or write files, so losing one
+/// leaves nothing uncertain. The names mean nothing on any other server.
+fn desktop_read(server: &str, tool: &str, arguments: &serde_json::Map<String, Value>) -> bool {
+    server == COMPUTER_USE_SERVER
+        && match tool {
+            "desktop_apps"
+            | "desktop_installed_apps"
+            | "desktop_observe"
+            | "desktop_status"
+            | "desktop_wait"
+            | "desktop_windows" => true,
+            "desktop_capture" => !arguments.contains_key("outputPath"),
+            _ => false,
+        }
+}
+fn call_deadline(server: &str, tool: &str, arguments: &serde_json::Map<String, Value>) -> Duration {
+    let timed = match tool {
+        "desktop_wait" => true,
+        "desktop_browser" => arguments.get("operation").and_then(Value::as_str) == Some("batch"),
+        _ => false,
+    };
+    if server != COMPUTER_USE_SERVER || !timed {
+        return CALL_DEADLINE;
+    }
+    let requested = arguments
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .min(LONGEST_WAIT_MS);
+    CALL_DEADLINE.max(Duration::from_millis(requested) + WAIT_HEADROOM)
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Transport {
@@ -97,13 +134,15 @@ struct Connection {
     admission: tokio::sync::Semaphore,
 }
 struct Slot {
+    desktop: bool,
     connection: Mutex<Option<Arc<Connection>>>,
     last_used: StdMutex<Instant>,
     failed_at: StdMutex<Option<Instant>>,
 }
 impl Slot {
-    fn new() -> Self {
+    fn new(desktop: bool) -> Self {
         Self {
+            desktop,
             connection: Mutex::new(None),
             last_used: StdMutex::new(Instant::now()),
             failed_at: StdMutex::new(None),
@@ -117,7 +156,6 @@ impl Drop for Lease {
     }
 }
 pub struct Registry {
-    desktop_revoked: std::sync::atomic::AtomicBool,
     desktop_stop: CancellationToken,
     servers: BTreeMap<String, Server>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
@@ -201,7 +239,6 @@ impl Registry {
             }
         }
         let registry = Arc::new(Self {
-            desktop_revoked: std::sync::atomic::AtomicBool::new(false),
             desktop_stop: CancellationToken::new(),
             servers: config.servers,
             slots: Mutex::new(HashMap::new()),
@@ -233,10 +270,24 @@ impl Registry {
         Ok(registry)
     }
     /// Retire desktop authority held by existing scopes after a settings change.
-    pub fn revoke_desktop(&self) {
+    /// Waiting calls fail now, and the runtime process goes away so input it
+    /// already accepted cannot keep running.
+    pub fn revoke_desktop(self: &Arc<Self>) {
         self.desktop_stop.cancel();
-        self.desktop_revoked
-            .store(true, std::sync::atomic::Ordering::Release);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let registry = self.clone();
+            runtime.spawn(async move {
+                registry.slots.lock().await.retain(|_, slot| !slot.desktop);
+            });
+        }
+    }
+    /// Whether the host trusts a desktop runtime and has not retired it.
+    pub fn computer_use(&self) -> bool {
+        !self.desktop_stop.is_cancelled()
+            && self
+                .servers
+                .get(COMPUTER_USE_SERVER)
+                .is_some_and(|s| s.trusted)
     }
     pub fn scope(
         self: &Arc<Self>,
@@ -258,13 +309,6 @@ impl Registry {
         policy: &str,
         context: &ToolContext,
     ) -> Result<(Lease, Arc<Connection>), Error> {
-        if server == COMPUTER_USE_SERVER
-            && self
-                .desktop_revoked
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return Err(error("Computer use settings changed. Start a fresh turn."));
-        }
         let config = self
             .servers
             .get(server)
@@ -332,7 +376,7 @@ impl Registry {
             }
             slots
                 .entry(key)
-                .or_insert_with(|| Arc::new(Slot::new()))
+                .or_insert_with(|| Arc::new(Slot::new(server == COMPUTER_USE_SERVER)))
                 .clone()
         };
         let mut current = tokio::select! {biased;_=context.cancel.cancelled()=>return Err(Error::Interrupted),lock=slot.connection.lock()=>lock};
@@ -493,17 +537,7 @@ fn env_name(name: &str) -> bool {
 #[async_trait]
 impl Extensions for Scope {
     fn computer_use(&self) -> bool {
-        if self
-            .registry
-            .desktop_revoked
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            return false;
-        }
-        self.registry
-            .servers
-            .get(COMPUTER_USE_SERVER)
-            .is_some_and(|s| s.trusted)
+        self.registry.computer_use()
     }
     fn servers(&self) -> Value {
         json!({"servers":self.registry.servers.iter().map(|(id,s)|json!({"id":id,"trusted":s.trusted,"protocol":s.protocol,"connected_on_demand":true})).collect::<Vec<_>>()})
@@ -515,6 +549,45 @@ impl Extensions for Scope {
             .is_some_and(|s| s.trusted && s.read_only_tools.iter().any(|t| t == tool))
     }
     async fn tools(
+        &self,
+        server: &str,
+        cursor: Option<String>,
+        context: ToolContext,
+    ) -> Result<Value, Error> {
+        self.revocable(server, self.tools_now(server, cursor, context))
+            .await
+    }
+    async fn call(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: Value,
+        context: ToolContext,
+    ) -> Result<ToolOutput, Error> {
+        self.revocable(server, self.call_now(server, tool, arguments, context))
+            .await
+    }
+}
+impl Scope {
+    /// Retiring desktop authority interrupts every stage of a desktop call:
+    /// runtime startup, admission and the call itself.
+    async fn revocable<T>(
+        &self,
+        server: &str,
+        operation: impl std::future::Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        if server != COMPUTER_USE_SERVER {
+            return operation.await;
+        }
+        if self.registry.desktop_stop.is_cancelled() {
+            return Err(error("Computer use settings changed. Start a fresh turn."));
+        }
+        tokio::select! {biased;
+            _=self.registry.desktop_stop.cancelled()=>Err(Error::Paused("Computer use settings changed during a desktop call. Inspect the target before continuing.".into())),
+            result=operation=>result,
+        }
+    }
+    async fn tools_now(
         &self,
         server: &str,
         cursor: Option<String>,
@@ -539,7 +612,7 @@ impl Extensions for Scope {
         }
         serde_json::from_slice(&encoded).map_err(|_| error("Invalid external catalog"))
     }
-    async fn call(
+    async fn call_now(
         &self,
         server: &str,
         tool: &str,
@@ -562,11 +635,18 @@ impl Extensions for Scope {
             .connection(server, &self.checkout, &(self.policy)(), &context)
             .await?;
         let _permit = tokio::select! {biased;_=context.cancel.cancelled()=>return Err(Error::Interrupted),permit=c.admission.acquire()=>permit.map_err(|_|Error::Interrupted)?};
-        let result = tokio::select! {biased;
-        _=self.registry.desktop_stop.cancelled(), if server == COMPUTER_USE_SERVER => return Err(Error::Paused("Computer settings changed during input. Inspect the target before continuing.".into())),
-        _=context.cancel.cancelled()=>return Err(Error::Interrupted),result=tokio::time::timeout(Duration::from_secs(30),c.peer.call_tool_once(CallToolRequestParams::new(tool.to_owned()).with_arguments(args)))=>result};
+        let read = desktop_read(server, tool, &args);
+        let deadline = call_deadline(server, tool, &args);
+        let result = tokio::select! {biased;_=context.cancel.cancelled()=>return Err(Error::Interrupted),result=tokio::time::timeout(deadline,c.peer.call_tool_once(CallToolRequestParams::new(tool.to_owned()).with_arguments(args)))=>result};
         let result = match result {
             Ok(Ok(CallToolResponse::Complete(result))) => result,
+            // Abandoning the request tells the runtime to stop reading. Its
+            // connection stays: retiring it would lose the agent's own pause.
+            Err(_) if read => {
+                return Err(error(
+                    "Desktop read timed out. No input was sent; observe again.",
+                ));
+            }
             _ => {
                 // Retire the failed channel without resending the uncertain call.
                 // A later, explicitly reviewed retry may establish a new connection.
@@ -576,6 +656,11 @@ impl Extensions for Scope {
                     .is_some_and(|active| Arc::ptr_eq(active, &c))
                 {
                     *current = None;
+                }
+                if read {
+                    return Err(error(
+                        "The desktop runtime stopped during a read. No input was sent; observe again.",
+                    ));
                 }
                 return Err(Error::paused(
                     "External tool outcome is uncertain. Inspect it before authorizing retry.",

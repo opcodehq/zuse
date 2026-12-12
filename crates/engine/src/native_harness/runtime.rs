@@ -311,7 +311,6 @@ pub(super) async fn start(
             .unwrap_or_else(|| root.clone());
         harness.desktops.wrap(chat, scope)
     });
-    let turn_callbacks = callbacks.clone();
     let engine = Engine::open_native_owned(store, options, move |directory| async move {
         let mut processes = ProcessOptions::new(root_id, directory.join("artifacts"), notice_host)?;
         processes.command_host = command_host;
@@ -448,7 +447,6 @@ pub(super) async fn start(
                     if ended {
                         if let Some(task) = task.take() { let _ = task.await; }
                         working = false;
-                        turn_callbacks.end_desktop_turn();
                     }
                     let route = match engine.route(Mapper::agent(&event)).await {
                         Ok(route) => route,

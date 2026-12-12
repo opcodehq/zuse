@@ -16,6 +16,10 @@ use crate::{ClientFrame, RpcError, ServerFrame};
 /// during streaming used to pile up whole-transcript payloads here).
 const STREAM_QUEUE_CAP: usize = 256;
 
+/// The newest undelivered item of a stream whose older items are worthless.
+/// Its queue only carries wake-ups.
+type Newest = Arc<Mutex<Option<serde_json::Value>>>;
+
 enum Pending {
     Call(oneshot::Sender<Result<serde_json::Value, RpcError>>),
     Stream(mpsc::Sender<serde_json::Value>),
@@ -26,7 +30,7 @@ enum Pending {
     CheckedStream {
         items: mpsc::Sender<serde_json::Value>,
         ready: Option<oneshot::Sender<Result<(), RpcError>>>,
-        drop_when_full: bool,
+        newest: Option<Newest>,
     },
 }
 
@@ -134,6 +138,7 @@ pub struct RpcSubscription {
     retired: tokio_util::sync::CancellationToken,
     id: u64,
     items: mpsc::Receiver<serde_json::Value>,
+    newest: Option<Newest>,
     out: mpsc::Sender<String>,
     shared: Arc<Shared>,
 }
@@ -168,7 +173,17 @@ impl RpcForward {
 
 impl RpcSubscription {
     pub async fn recv(&mut self) -> Option<serde_json::Value> {
-        tokio::select! {biased;_=self.retired.cancelled()=>None,item=self.items.recv()=>item}
+        loop {
+            let item = tokio::select! {biased;_=self.retired.cancelled()=>None,item=self.items.recv()=>item}?;
+            let Some(newest) = &self.newest else {
+                return Some(item);
+            };
+            // Empty when the previous wake-up already took a newer item.
+            let newest = newest.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if newest.is_some() {
+                return newest;
+            }
+        }
     }
 }
 
@@ -478,6 +493,7 @@ impl RpcClient {
             retired: session.retired,
             id,
             items: rx,
+            newest: None,
             out: out.clone(),
             shared: self.shared.clone(),
         };
@@ -506,23 +522,33 @@ impl RpcClient {
         let session = self.out.snapshot()?;
         let out = session.sender;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        // PNG preview frames are disposable. Keep a stalled viewer from retaining
-        // hundreds of images or blocking unrelated replies on this connection.
-        let drop_when_full = method == crate::methods::SIMULATOR_FRAMES;
-        let (items_tx, items_rx) = mpsc::channel(if drop_when_full { 2 } else { STREAM_QUEUE_CAP });
+        // Preview frames are disposable. Keep a stalled viewer from retaining
+        // hundreds of images, showing old ones as live, or blocking unrelated
+        // replies on this connection.
+        let newest = matches!(
+            method,
+            crate::methods::SIMULATOR_FRAMES | crate::methods::WATCH_DESKTOP_FRAMES
+        )
+        .then(Newest::default);
+        let (items_tx, items_rx) = mpsc::channel(if newest.is_some() {
+            1
+        } else {
+            STREAM_QUEUE_CAP
+        });
         let (ready_tx, ready_rx) = oneshot::channel();
         self.shared.lock().insert(
             id,
             Pending::CheckedStream {
                 items: items_tx,
                 ready: Some(ready_tx),
-                drop_when_full,
+                newest: newest.clone(),
             },
         );
         let subscription = RpcSubscription {
             retired: session.retired,
             id,
             items: items_rx,
+            newest,
             out: out.clone(),
             shared: self.shared.clone(),
         };
@@ -635,19 +661,22 @@ async fn route_frame(shared: &Arc<Shared>, out: &Outbound, frame: ServerFrame) {
         // Clone the sender out of the lock: the bounded send must await
         // (backpressure) without holding `shared`.
         let tx = match shared.lock().get(&id) {
-            Some(Pending::Stream(tx)) => Some((tx.clone(), false)),
-            Some(Pending::CheckedStream {
-                items,
-                drop_when_full,
-                ..
-            }) => Some((items.clone(), *drop_when_full)),
+            Some(Pending::Stream(tx)) => Some((tx.clone(), None)),
+            Some(Pending::CheckedStream { items, newest, .. }) => {
+                Some((items.clone(), newest.clone()))
+            }
             _ => None,
         };
         let dead = match tx {
-            Some((tx, true)) => {
-                matches!(tx.try_send(item), Err(mpsc::error::TrySendError::Closed(_)))
+            Some((tx, Some(newest))) => {
+                // Replace before waking, so a wake-up already queued finds it.
+                *newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(item);
+                matches!(
+                    tx.try_send(serde_json::Value::Null),
+                    Err(mpsc::error::TrySendError::Closed(_))
+                )
             }
-            Some((tx, false)) => tx.send(item).await.is_err(),
+            Some((tx, None)) => tx.send(item).await.is_err(),
             None => false,
         };
         if dead {
@@ -735,4 +764,79 @@ pub async fn connect_ws(url: &str) -> Result<RpcClient, RpcError> {
     )
     .await;
     Ok(client)
+}
+
+#[cfg(test)]
+mod frame_queue_tests {
+    use super::*;
+    use serde_json::json;
+    #[tokio::test]
+    async fn a_stalled_viewer_resumes_at_the_newest_frame_without_blocking_other_replies() {
+        for method in [
+            crate::methods::SIMULATOR_FRAMES,
+            crate::methods::WATCH_DESKTOP_FRAMES,
+        ] {
+            stalled_viewer(method).await;
+        }
+    }
+    async fn stalled_viewer(method: &'static str) {
+        let (out, mut requests) = mpsc::channel(16);
+        let (replies, inbound) = mpsc::channel(16);
+        let client = Arc::new(RpcClient::new(out, inbound));
+        let subscribing = client.clone();
+        let task = tokio::spawn(async move {
+            subscribing
+                .subscribe_checked(method, json!({}))
+                .await
+                .unwrap()
+        });
+        let request: ClientFrame = serde_json::from_str(&requests.recv().await.unwrap()).unwrap();
+        let frame = |n| {
+            serde_json::to_string(&ServerFrame {
+                id: request.id,
+                item: Some(json!({"frame":n})),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        replies.send(frame(0)).await.unwrap();
+        let mut subscription = task.await.unwrap();
+        // More than the ordinary queue holds, all before the viewer reads one.
+        for n in 1..=300 {
+            replies.send(frame(n)).await.unwrap();
+        }
+        let calling = client.clone();
+        let call = tokio::spawn(async move { calling.call("Ping", json!({})).await });
+        let ping: ClientFrame = serde_json::from_str(&requests.recv().await.unwrap()).unwrap();
+        replies
+            .send(
+                serde_json::to_string(&ServerFrame {
+                    id: ping.id,
+                    ok: Some(json!({"pong":true})),
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), call)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()["pong"],
+            true
+        );
+        let wait = std::time::Duration::from_secs(2);
+        let next = tokio::time::timeout(wait, subscription.recv());
+        assert_eq!(next.await.unwrap(), Some(json!({"frame":300})));
+        // Nothing older is left behind it, and later frames still arrive.
+        replies.send(frame(301)).await.unwrap();
+        let next = tokio::time::timeout(wait, subscription.recv());
+        assert_eq!(next.await.unwrap(), Some(json!({"frame":301})));
+        drop(subscription);
+        let cancel: ClientFrame = serde_json::from_str(&requests.recv().await.unwrap()).unwrap();
+        assert!(cancel.cancel);
+        assert_eq!(cancel.id, request.id);
+    }
 }

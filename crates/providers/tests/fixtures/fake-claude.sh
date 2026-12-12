@@ -42,6 +42,13 @@ case "$first" in
   ;;
 
 
+*scenario:control-request*)
+  emit "$(cat request.json)"
+  read -r answer || exit 1
+  printf '%s\n' "$answer" >reply.json
+  emit '{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":1,"output_tokens":1},"session_id":"control-session"}'
+  ;;
+
 *scenario:command-echo*)
   content=$(printf '%s\n' "$first" | sed 's/.*"content":"\([^"]*\)".*/\1/')
   emit "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"$content\"}}}"

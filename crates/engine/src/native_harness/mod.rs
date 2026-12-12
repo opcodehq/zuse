@@ -77,7 +77,7 @@ impl NativeHarness {
             zuse_harness_extensions::live::LiveRegistry::load(&profile).map_err(failure)?;
         let scheduling = zuse_harness::settings::Scheduling::load(&profile).map_err(failure)?;
         Ok(Self {
-            desktops: crate::desktop::Desktops::load(&profile),
+            desktops: Default::default(),
             profile,
             extensions,
             scheduling,

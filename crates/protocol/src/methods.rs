@@ -550,11 +550,10 @@ pub const SLACK_CHAT_LINK_UPDATE: &str = "SlackChatLinkUpdate";
 /// Unlink a chat from its Slack thread (`{chatId}`).
 pub const SLACK_CHAT_LINK_REMOVE: &str = "SlackChatLinkRemove";
 
-// Device-owned computer setup and explicit chat access.
+// Device-owned computer setup. One switch covers every chat on the device.
 pub const COMPUTER_USE_STATUS: &str = "ComputerUseStatus";
 pub const COMPUTER_USE_SETUP: &str = "ComputerUseSetup";
 pub const COMPUTER_USE_PERMISSION: &str = "ComputerUsePermission";
-pub const DESKTOP_ACCESS: &str = "DesktopAccess";
 pub const PUBLISH_OUTPUT: &str = "PublishOutput";
 pub const LIST_PUBLICATIONS: &str = "ListPublications";
 pub const UNPUBLISH_OUTPUT: &str = "UnpublishOutput";

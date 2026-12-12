@@ -41,6 +41,11 @@ pub fn result(value: &Value) -> Value {
 mod tests {
     use super::*;
     #[test]
+    fn the_authorized_names_are_exactly_the_tools_offered() {
+        let offered: Vec<_> = definitions().iter().map(|tool| tool.name).collect();
+        assert_eq!(offered, zuse_protocol::desktop::TOOLS);
+    }
+    #[test]
     fn desktop_text_results_remain_mcp_content() {
         let value =
             json!(json!({"content":[{"type":"text","text":"permission status"}]}).to_string());

@@ -603,7 +603,6 @@ impl SettingsSection {
         SettingsSection::Appshots,
         SettingsSection::ComputerUse,
         SettingsSection::Experimental,
-
         SettingsSection::Archived,
         SettingsSection::Workspace,
         SettingsSection::Plugins,
@@ -2585,7 +2584,8 @@ pub struct Shell {
     computer_drag: Option<computer::PlayerDrag>,
     computer_watch_key: Option<(String, String)>,
     computer_watch: Option<Task<()>>,
-    computer_dismissed: std::collections::HashSet<String>,
+    /// Chats whose player was closed, and in which turn. A later one reopens it.
+    computer_dismissed: std::collections::HashMap<String, u64>,
     /// How the chat area is laid out this frame (see `ChatFrame`).
     chat_frame: ChatFrame,
 
@@ -6824,7 +6824,6 @@ impl Shell {
                 page.set_visible(route == Route::Settings(SettingsSection::ComputerUse), cx)
             });
         }
-
 
         self.record_route(route, cx);
         if route == Route::Settings(SettingsSection::Workspace)
@@ -16367,6 +16366,7 @@ impl Render for Shell {
         #[cfg(debug_assertions)]
         one_shell_per_window::check(window.window_handle().window_id(), &cx.weak_entity());
         self.sync_cloud_tab_scope(cx);
+        self.stop_hidden_computer_players(cx);
         self.watch_computer_activity(cx);
         // A local chat handed off elsewhere takes no messages here; read
         // once where the chat in front moved.

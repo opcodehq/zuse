@@ -6,7 +6,7 @@ use zuse_protocol::methods;
 use zuse_rpc::RpcService;
 
 #[tokio::test]
-async fn setup_does_not_enable_chats_and_disabling_revokes_saved_access() {
+async fn one_switch_covers_every_chat() {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join("cu-fixture");
     std::fs::write(&runtime, r#"#!/bin/sh
@@ -24,54 +24,44 @@ exit 90
         None,
     )
     .unwrap();
-    core.workspace
-        .create_chat("setup-chat", None, Some(&core.device_id), None, None)
-        .unwrap();
+    for chat in ["first", "second"] {
+        core.workspace
+            .create_chat(chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+    }
     let rpc = core.rpc_service();
-    rpc.handle(
-        methods::COMPUTER_USE_SETUP,
-        json!({"executable":runtime,"enabled":true}),
-    )
-    .await
-    .unwrap();
-    // Setup grants no chat authority, even for a Full access agent.
-    let off = rpc
-        .handle(
-            methods::DESKTOP_TOOL,
-            json!({"chatId":"setup-chat","name":"desktop_status","arguments":{}}),
-        )
-        .await;
-    assert!(
-        off.err()
-            .expect("desktop access must be refused")
-            .to_string()
-            .contains("off for this chat")
-    );
-    rpc.handle(
-        methods::DESKTOP_ACCESS,
-        json!({"chatId":"setup-chat","mode":"chat"}),
-    )
-    .await
-    .unwrap();
-    let saved: Vec<String> = serde_json::from_slice(
-        &std::fs::read(root.path().join("harness/desktop-access.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(saved, ["setup-chat"]);
-    rpc.handle(methods::COMPUTER_USE_SETUP, json!({"enabled":false}))
-        .await
-        .unwrap();
-    let saved: Vec<String> = serde_json::from_slice(
-        &std::fs::read(root.path().join("harness/desktop-access.json")).unwrap(),
-    )
-    .unwrap();
-    assert!(saved.is_empty());
-    assert!(
+    let refusal = async |chat: &str| {
         rpc.handle(
-            methods::DESKTOP_ACCESS,
-            json!({"chatId":"setup-chat","mode":"chat"})
+            methods::DESKTOP_TOOL,
+            // Arguments are the agent's: they can never turn access on.
+            json!({"chatId":chat,"name":"desktop_status","arguments":{},"enabled":true}),
         )
         .await
-        .is_err()
-    );
+        .err()
+        .expect("no turn is running")
+        .to_string()
+    };
+    for (change, off) in [
+        (None, true),
+        (Some(json!({"executable":runtime,"enabled":true})), false),
+        (Some(json!({"enabled":false})), true),
+        (Some(json!({"enabled":true})), false),
+    ] {
+        if let Some(change) = change {
+            rpc.handle(methods::COMPUTER_USE_SETUP, change)
+                .await
+                .unwrap();
+        }
+        for chat in ["first", "second"] {
+            let refusal = refusal(chat).await;
+            // Past the switch, a call still needs the agent's own live turn.
+            let expected = if off {
+                "Computer use is off"
+            } else {
+                "require an active agent turn"
+            };
+            assert!(refusal.contains(expected), "{chat}: {refusal}");
+        }
+    }
+    assert!(!root.path().join("harness/desktop-access.json").exists());
 }

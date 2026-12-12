@@ -473,11 +473,6 @@ impl RpcService for Controller {
                 ]}),
             );
         }
-        if method == methods::DESKTOP_ACCESS {
-            return RpcReply::value(
-                &json!({"mode":_params.get("mode").cloned().unwrap_or(json!("off")),"active":false}),
-            );
-        }
         // Settings → Devices → Cloud chat computers.
         match (method, _params["action"].as_str()) {
             ("ComputerBridgeStatus", _) => {
