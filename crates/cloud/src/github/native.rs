@@ -31,7 +31,9 @@ pub use oauth::{Callback, Selection};
 pub(crate) mod admission_fixture;
 #[cfg(test)]
 mod catalog_unlink_tests;
+mod pull_request_reads;
 mod pull_requests;
+pub(crate) use pull_request_reads::PullRequestRead;
 mod repository_access;
 mod reviews;
 pub use reviews::ReviewPlan;
