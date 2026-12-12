@@ -273,7 +273,7 @@ async fn exercise_inference_grant(
     sqlx::query("ALTER TABLE api_cloud_workspaces ADD COLUMN provider_sandbox_id text DEFAULT 'fixture-machine'")
         .execute(pool).await.unwrap();
     inference::tests::subscription_fixture(pool).await;
-    inference::tests::fixture_subscription(pool, "owner", "cloud", now).await;
+    inference::tests::fixture_subscription(pool, "owner", "cloud", now - 600_000).await;
     let model = inference::Model {
         id: "fixture/model".into(),
         label: "Fixture".into(),

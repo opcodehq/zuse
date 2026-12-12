@@ -210,8 +210,8 @@ impl Database {
         // Acquire the row before sampling wall-clock expiry, including lock waits.
         sqlx::query("SELECT request_id FROM zuse_inference_requests WHERE account_id=$1 AND request_id=$2 FOR UPDATE")
             .bind(owner).bind(id).fetch_optional(&mut *tx).await?;
-        let updated = sqlx::query("UPDATE zuse_inference_requests SET state=$3 WHERE account_id=$1 AND request_id=$2 AND state=ANY($4) AND created_at>(extract(epoch FROM clock_timestamp())*1000)::bigint-$5")
-            .bind(owner).bind(id).bind(State::Dispatching.as_str()).bind(State::Dispatching.predecessor_names()).bind(lifecycle::HOLD_MS).execute(&mut *tx).await?;
+        let updated = sqlx::query("UPDATE zuse_inference_requests SET state=$3 WHERE account_id=$1 AND request_id=$2 AND state=ANY($4) AND created_at>(extract(epoch FROM clock_timestamp())*1000)::bigint-$5 AND ($6::bigint IS NULL OR extract(epoch from clock_timestamp())<$6)")
+            .bind(owner).bind(id).bind(State::Dispatching.as_str()).bind(State::Dispatching.predecessor_names()).bind(lifecycle::HOLD_MS).bind(workload.map(|grant| grant.exp)).execute(&mut *tx).await?;
         tx.commit().await?;
         if updated.rows_affected() != 1 {
             return Err(ApiError::conflict("inference_admission_retired"));
