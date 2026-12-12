@@ -1888,7 +1888,8 @@ impl Render for CloudConversation {
             .size_full()
             .flex()
             .flex_col()
-            .pt(px(Theme::SESSION_TITLEBAR_HEIGHT))
+            // No top padding: the transcript's first row already clears the titlebar, as in a local chat
+            // and on the launch screen, so padding here would park the first message a titlebar too low.
             .child(div().flex_1().min_h_0().child(self.transcript.clone()))
             .when(
                 show_tray || composer_visible || view_only.is_some(),
