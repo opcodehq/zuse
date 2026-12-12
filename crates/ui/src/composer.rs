@@ -10744,12 +10744,11 @@ impl Composer {
             let notice = pickers.cloud_model_notice(cx).map(|(notice, _)| notice);
             return Some(Some(Refusal::CloudModelsUnavailable(notice)));
         }
-        // New-chat canvas: needs a runnable agent. The
-        // no-agents check only fires once the catalog is loaded — offline
-        // and still-loading states must not block (the harness resolves from
-        // the remembered default and the engine reports real failures).
-        self.pickers
-            .read(cx)
+        let pickers = self.pickers.read(cx);
+        if pickers.local_agent_unverified(cx) {
+            return Some(Some(Refusal::LocalAgentUnverified));
+        }
+        pickers
             .no_agents_available(cx)
             .then_some(Some(Refusal::NoAgents))
     }
