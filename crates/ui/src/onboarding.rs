@@ -85,9 +85,9 @@ impl FirstRun {
         self.visible
     }
 
-    /// Show onboarding once on every computer, existing chats or not; it
-    /// walks past sign-in and naming a workspace when those are done. Only
-    /// an interrupted import to resume is marked done without seeing it.
+    /// Show onboarding only when neither the current nor the earlier setup
+    /// was completed on this computer. Sign-in and workspace naming are
+    /// walked past when already done; a pending import resumes silently.
     fn decide(&mut self, cx: &mut Context<Self>) {
         if self.decided {
             return;
@@ -406,5 +406,34 @@ impl Render for FirstRun {
             .when(covers, |v| v.bg(theme.bg))
             .child(view)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FirstRun;
+    use crate::{desktop_import, settings, state::AppState, theme::Theme};
+    use ::core::prelude::v1::test;
+    use gpui::{AppContext, TestAppContext};
+    use serde_json::json;
+
+    #[gpui::test]
+    fn completed_setup_is_not_reopened_on_first_run(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            for key in ["onboardingCompleted", "workspaceOnboardingCompleted"] {
+                let saved = serde_json::from_value(json!({key: true})).unwrap();
+                settings::init(saved, dir.path(), cx);
+                let state = cx.new(|_| AppState::new());
+                let desktop = cx.new(|cx| desktop_import::Onboarding::new(state.clone(), cx));
+                let first_run = cx.new(|cx| FirstRun::new(state, desktop, cx));
+                assert!(first_run.read(cx).decided, "{key}");
+                assert!(!first_run.read(cx).visible(), "{key}");
+                first_run.update(cx, |this, cx| this.decide(cx));
+                assert!(!first_run.read(cx).visible(), "{key}");
+            }
+        });
     }
 }

@@ -17351,9 +17351,10 @@ impl Render for Shell {
         };
         self.render_time = None;
         // A connection gate belongs to one computer, while the shared sidebar
-        // must remain usable to reach every other computer.
-        if !self.computers.remote().is_empty() && (!matches!(gate, GatePhase::Ready) || onboarding)
-        {
+        // must remain usable to reach every other computer. Onboarding owns
+        // the whole window, including its first-task modal's scrim; never
+        // constrain its root (and caption controls) beside another sidebar.
+        if !onboarding && !self.computers.remote().is_empty() && !matches!(gate, GatePhase::Ready) {
             let sidebar = self.render_sidebar(cx);
             div()
                 .size_full()

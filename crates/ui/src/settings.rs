@@ -1120,9 +1120,8 @@ pub struct UiSettings {
     pub desktop_import_pending: Option<serde_json::Value>,
     pub desktop_import_applied: Vec<String>,
     /// The workspace onboarding was finished or skipped on this computer.
-    /// Stored under a new key so people who finished the earlier setup see
-    /// the new one once; steps they already did are walked past.
-    #[serde(rename = "workspaceOnboardingCompleted")]
+    /// Honor completion of the earlier setup too; saves use only the current key.
+    #[serde(rename = "workspaceOnboardingCompleted", alias = "onboardingCompleted")]
     pub onboarding_completed: bool,
     pub display_name: String,
     pub dictation_enabled: bool,
@@ -2642,6 +2641,30 @@ pub use zuse_protocol::SidebarSection;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onboarding_completion_loads_both_keys_and_saves_only_the_current_key() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!UiSettings::load(dir.path()).onboarding_completed);
+        for key in ["onboardingCompleted", "workspaceOnboardingCompleted"] {
+            for completed in [false, true] {
+                std::fs::write(
+                    UiSettings::path(dir.path()),
+                    serde_json::to_vec(&serde_json::json!({key: completed})).unwrap(),
+                )
+                .unwrap();
+                let loaded = UiSettings::load(dir.path());
+                assert_eq!(loaded.onboarding_completed, completed, "{key}");
+                loaded.save(dir.path()).unwrap();
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(UiSettings::path(dir.path())).unwrap())
+                        .unwrap();
+                assert_eq!(saved["workspaceOnboardingCompleted"], completed);
+                assert!(saved.get("onboardingCompleted").is_none());
+                assert_eq!(UiSettings::load(dir.path()).onboarding_completed, completed);
+            }
+        }
+    }
 
     #[test]
     fn experimental_zappers_opt_in_survives_restart_and_other_windows_saves() {
