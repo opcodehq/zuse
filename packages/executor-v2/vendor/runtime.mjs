@@ -59155,12 +59155,17 @@ var McpError = class extends Schema_exports.TaggedError()("McpError", {
   phase: Schema_exports.Literals(["connect", "discover", "call", "schema", "transport"]),
   reason: Schema_exports.Literals([
     "request",
+    "json_rpc",
+    "http",
+    "network",
     "unauthorized",
     "invalid_response",
     "timeout",
     "invalid_input"
   ]),
-  status: Schema_exports.optional(Schema_exports.Number)
+  status: Schema_exports.optional(Schema_exports.Number),
+  rpcCode: Schema_exports.optional(Schema_exports.Int),
+  message: Schema_exports.optional(Schema_exports.Literals(["Parse error", "Invalid request", "Method not found", "Invalid params", "Internal error", "Protocol error", "HTTP error", "Network error"]))
 }) {
 };
 var ProcessConfig = Schema_exports.Struct({
@@ -63806,6 +63811,10 @@ var mcpPresentation = ({
         recovery: { action: "Correct the app\u2019s MCP server URL or settings.", instructions },
         retryable: false
       };
+    case "json_rpc":
+      return { title: "MCP server protocol error", description: `The app\u2019s MCP server returned a protocol error while ${stage}.`, recovery: { action: "Check the server\u2019s tool discovery and protocol support.", instructions }, retryable: false };
+    case "http":
+    case "network":
     case "request":
       if (status2 === 408 || status2 === 425)
         return {
@@ -63858,7 +63867,9 @@ var AppEvaluationFailed = UserFacingError.define({
       Schema_exports.Struct({
         phase: McpError.fields.phase,
         reason: McpError.fields.reason,
-        status: McpError.fields.status
+        status: McpError.fields.status,
+        rpcCode: McpError.fields.rpcCode,
+        message: McpError.fields.message
       })
     )
   },
@@ -66934,6 +66945,8 @@ var evaluationFailure2 = (identity4, error2, reason = "App evaluation failed") =
     mcp: {
       phase: error2.phase,
       reason: error2.reason,
+      ...error2.rpcCode === void 0 ? {} : { rpcCode: error2.rpcCode },
+      ...error2.message === void 0 ? {} : { message: error2.message },
       ...error2.status === void 0 ? {} : { status: error2.status }
     }
   } : {}
@@ -85909,7 +85922,7 @@ var parseSkillLoadFailed = (error2) => Schema_exports.decodeUnknownOption(SkillL
 );
 var parseMcpError = (error2) => Schema_exports.decodeUnknownOption(McpError)(error2).pipe(
   Option_exports.map(
-    ({ phase, reason, status: status2 }) => new McpError({ phase, reason, ...status2 === void 0 ? {} : { status: status2 } })
+    ({ phase, reason, status: status2, rpcCode, message }) => new McpError({ phase, reason, ...status2 === void 0 ? {} : { status: status2 }, ...rpcCode === void 0 ? {} : { rpcCode }, ...message === void 0 ? {} : { message } })
   )
 );
 var errorStatus = Match_exports.type().pipe(
@@ -98326,9 +98339,13 @@ var failure4 = (phase, error2) => {
   const status2 = error2 instanceof UnauthorizedError ? 401 : error2 instanceof StreamableHTTPError || error2 instanceof SseError2 ? error2.code : void 0;
   const provider = status2 === void 0 ? void 0 : httpProviderError(status2);
   if (provider !== void 0) return provider;
+  const rpcCode = error2 instanceof McpError3 ? error2.code : void 0;
+  const messages = { [-32700]: "Parse error", [-32600]: "Invalid request", [-32601]: "Method not found", [-32602]: "Invalid params", [-32603]: "Internal error" };
   return new McpError({
     phase,
-    reason: error2 instanceof McpError3 && error2.code === ErrorCode.RequestTimeout ? "timeout" : "request",
+    reason: error2 instanceof McpError3 && error2.code === ErrorCode.RequestTimeout ? "timeout" : rpcCode !== void 0 ? "json_rpc" : status2 !== void 0 ? "http" : "network",
+    ...rpcCode === void 0 ? {} : { rpcCode },
+    message: rpcCode === void 0 ? status2 === void 0 ? "Network error" : "HTTP error" : messages[rpcCode] ?? "Protocol error",
     ...status2 === void 0 ? {} : { status: status2 }
   });
 };

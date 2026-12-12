@@ -35,6 +35,8 @@ try {
 		),
 	);
 	run("tar", ["-xzf", join(root, "vendor/upstream.tar.gz")]);
+	// Keep local SDK fixes reproducible against the pinned, checksummed archive.
+	run("patch", ["-p1", "-i", join(root, "patches/mcp-diagnostics.patch")]);
 	run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"]);
 	const aliases = {};
 	for (const folder of provenance.packages) {
@@ -127,6 +129,20 @@ try {
 		)
 			throw new Error("Executor host bundle is stale");
 	} else await writeFile(join(root, "vendor/host.mjs"), hostOutput);
+
+	if (process.argv.includes("--test")) {
+		await build({
+			absWorkingDir: directory,
+			entryPoints: ["adapter/mcp.test.ts"],
+			bundle: true,
+			format: "esm",
+			platform: "node",
+			target: "es2022",
+			alias: aliases,
+			outfile: "mcp.test.mjs",
+		});
+		run("node", ["--test", "mcp.test.mjs"]);
+	}
 
 	console.log(
 		`Executor v2 typechecked and ${process.argv.includes("--check") ? "verified" : "built"} (${output.length} bytes).`,

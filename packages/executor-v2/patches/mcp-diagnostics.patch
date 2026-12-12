@@ -1,0 +1,86 @@
+--- a/packages/apps/src/contracts/mcp.ts
++++ b/packages/apps/src/contracts/mcp.ts
+@@ -107,12 +107,17 @@
+   phase: Schema.Literals(["connect", "discover", "call", "schema", "transport"]),
+   reason: Schema.Literals([
+     "request",
++    "json_rpc",
++    "http",
++    "network",
+     "unauthorized",
+     "invalid_response",
+     "timeout",
+     "invalid_input",
+   ]),
+   status: Schema.optional(Schema.Number),
++  rpcCode: Schema.optional(Schema.Int),
++  message: Schema.optional(Schema.Literals(["Parse error", "Invalid request", "Method not found", "Invalid params", "Internal error", "Protocol error", "HTTP error", "Network error"])),
+ }) {}
+ 
+ /** Public process configuration. Credentials arrive through the selected account. */
+--- a/packages/apps/src/implementation/host.ts
++++ b/packages/apps/src/implementation/host.ts
+@@ -893,8 +893,8 @@
+ const parseMcpError = (error: unknown): Option.Option<McpError> =>
+   Schema.decodeUnknownOption(McpError)(error).pipe(
+     Option.map(
+-      ({ phase, reason, status }) =>
+-        new McpError({ phase, reason, ...(status === undefined ? {} : { status }) }),
++      ({ phase, reason, status, rpcCode, message }) =>
++        new McpError({ phase, reason, ...(status === undefined ? {} : { status }), ...(rpcCode === undefined ? {} : { rpcCode }), ...(message === undefined ? {} : { message }) }),
+     ),
+   );
+ 
+--- a/packages/apps/src/implementation/mcp.ts
++++ b/packages/apps/src/implementation/mcp.ts
+@@ -37,12 +37,16 @@
+         : undefined;
+   const provider = status === undefined ? undefined : httpProviderError(status);
+   if (provider !== undefined) return provider;
++  const rpcCode = error instanceof ProtocolError ? error.code : undefined;
++  const messages: Record<number, string> = { [-32700]: "Parse error", [-32600]: "Invalid request", [-32601]: "Method not found", [-32602]: "Invalid params", [-32603]: "Internal error" };
+   return new McpError({
+     phase,
+     reason:
+       error instanceof ProtocolError && error.code === ErrorCode.RequestTimeout
+         ? "timeout"
+-        : "request",
++        : rpcCode !== undefined ? "json_rpc" : status !== undefined ? "http" : "network",
++    ...(rpcCode === undefined ? {} : { rpcCode }),
++    message: (rpcCode === undefined ? status === undefined ? "Network error" : "HTTP error" : messages[rpcCode] ?? "Protocol error") as McpError["message"],
+     ...(status === undefined ? {} : { status }),
+   });
+ };
+--- a/packages/sdk/src/contracts/tools.ts
++++ b/packages/sdk/src/contracts/tools.ts
+@@ -241,6 +241,10 @@
+         recovery: { action: "Correct the app’s MCP server URL or settings.", instructions },
+         retryable: false,
+       };
++    case "json_rpc":
++      return { title: "MCP server protocol error", description: `The app’s MCP server returned a protocol error while ${stage}.`, recovery: { action: "Check the server’s tool discovery and protocol support.", instructions }, retryable: false };
++    case "http":
++    case "network":
+     case "request":
+       // Request Timeout and Too Early ask the client to retry the same request later.
+       if (status === 408 || status === 425)
+@@ -299,6 +303,8 @@
+         phase: McpError.fields.phase,
+         reason: McpError.fields.reason,
+         status: McpError.fields.status,
++        rpcCode: McpError.fields.rpcCode,
++        message: McpError.fields.message,
+       }),
+     ),
+   },
+--- a/packages/sdk/src/implementation/tools.ts
++++ b/packages/sdk/src/implementation/tools.ts
+@@ -368,6 +368,8 @@
+           mcp: {
+             phase: error.phase,
+             reason: error.reason,
++            ...(error.rpcCode === undefined ? {} : { rpcCode: error.rpcCode }),
++            ...(error.message === undefined ? {} : { message: error.message }),
+             ...(error.status === undefined ? {} : { status: error.status }),
+           },
+         }
