@@ -359,6 +359,9 @@ impl TrayPill {
 
     /// The whole message, for the tooltip and screen readers.
     pub(crate) fn full_text(&self) -> SharedString {
+        if let (Some(subtitle), Some(detail)) = (&self.subtitle, &self.detail) {
+            return format!("{}: {subtitle}. {detail}", self.title).into();
+        }
         match self.subtitle.as_ref().or(self.detail.as_ref()) {
             Some(subtitle) => format!("{}: {subtitle}", self.title).into(),
             None => self.title.clone(),
@@ -457,7 +460,10 @@ impl TrayPill {
             .font_weight(FontWeight::MEDIUM)
             .text_color(tone.title(theme))
             .child(self.title);
-        let subtitle = self.subtitle.or(self.detail.filter(|_| wrap));
+        let subtitle = match (self.subtitle, self.detail.filter(|_| wrap)) {
+            (Some(subtitle), Some(detail)) => Some(format!("{subtitle}. {detail}").into()),
+            (subtitle, detail) => subtitle.or(detail),
+        };
         let subtitle = subtitle.map(|subtitle| {
             div()
                 .debug_selector({

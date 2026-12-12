@@ -1478,6 +1478,13 @@ impl Pickers {
         }
     }
 
+    pub(crate) fn cloud_model_catalog(
+        &self,
+        cx: &App,
+    ) -> Option<&zuse_protocol::cloud_catalog::CloudAgentCatalog> {
+        self.catalog(cx).cloud()
+    }
+
     fn sources<'a>(&'a self, cx: &'a App) -> run_selection::Sources<'a> {
         use run_selection::{Chat, Mode};
         let state = self.state.read(cx);

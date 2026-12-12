@@ -37,12 +37,25 @@ impl RuntimeControl {
         workspace: &Value,
         session: &str,
     ) -> Result<Option<wire::RunSelection>, ApiError> {
+        Ok(self
+            .active_task_turn_tx(tx, workspace, session)
+            .await?
+            .map(|(_, selection)| selection))
+    }
+
+    pub(super) async fn active_task_turn_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        workspace: &Value,
+        session: &str,
+    ) -> Result<Option<(String, wire::RunSelection)>, ApiError> {
         let id = required(workspace, "workspace_id")?;
-        let active: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('commandId',e.command_id,'presentation',e.presentation_ciphertext,'envelope',c.envelope) FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL)) AND e.state IN ('running','waiting-input') AND e.turn_id IS NOT NULL ORDER BY c.workspace_sequence LIMIT 1")
+        let active: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('turnId',e.turn_id,'commandId',e.command_id,'presentation',e.presentation_ciphertext,'envelope',c.envelope) FROM zuse_rust_task_command_execution e JOIN zuse_rust_mailbox_commands c USING(workspace_id,command_id) WHERE e.workspace_id=$1 AND e.session_id=$2 AND (c.lane=$3 OR (c.lane='task-control:'||e.session_id AND c.envelope->>'kind'='zuse.session.steer' AND e.message_id IS NOT NULL)) AND e.state IN ('running','waiting-input') AND e.turn_id IS NOT NULL ORDER BY c.workspace_sequence LIMIT 1")
             .bind(id).bind(session).bind(format!("task-execution:{session}")).fetch_optional(&mut **tx).await?;
         let Some(active) = active else {
             return Ok(None);
         };
+        let turn = required(&active, "turnId")?.to_owned();
         let envelope = serde_json::from_value(active["envelope"].clone())
             .map_err(|_| error("cloud_task_active_selection_unavailable"))?;
         let key = self
@@ -61,7 +74,7 @@ impl RuntimeControl {
         )
         .map_err(|_| error("cloud_task_active_selection_unavailable"))?;
         if let SessionCommandPayload::Run { request, .. } = command.payload {
-            return Ok(from_run(&request));
+            return Ok(from_run(&request).map(|selection| (turn, selection)));
         }
         // New Steer executions retain the exact prior live choice in encrypted
         // presentation metadata. Older executions remain unknown, never guessed.
@@ -80,8 +93,11 @@ impl RuntimeControl {
             .map_err(|_| error("cloud_task_active_selection_unavailable"))?;
         let value: Value = serde_json::from_slice(&plain)
             .map_err(|_| error("cloud_task_active_selection_unavailable"))?;
-        serde_json::from_value(value.get("runSelection").cloned().unwrap_or(Value::Null))
-            .map_err(|_| error("cloud_task_active_selection_unavailable"))
+        serde_json::from_value::<Option<wire::RunSelection>>(
+            value.get("runSelection").cloned().unwrap_or(Value::Null),
+        )
+        .map(|selection| selection.map(|s| (turn, s)))
+        .map_err(|_| error("cloud_task_active_selection_unavailable"))
     }
 }
 

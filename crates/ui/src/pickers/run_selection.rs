@@ -182,7 +182,7 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    fn cloud(&self) -> Option<&'a CloudAgentCatalog> {
+    pub(super) fn cloud(&self) -> Option<&'a CloudAgentCatalog> {
         match self.source {
             Source::Cloud(catalog) => catalog,
             Source::Local { .. } => None,
