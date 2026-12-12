@@ -566,6 +566,20 @@ mod tests {
     }
 
     #[test]
+    fn hosted_profile_preserves_enrolled_storage() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = EngineProfile::hosted(root.path(), "computer-1", "organization:team");
+        assert_eq!(
+            profile.store_root(),
+            root.path().join("orgs/computer-1/organization_team")
+        );
+        assert_eq!(profile.uploads_root(), profile.store_root().join("uploads"));
+        assert_eq!(profile.org_id(), "computer-1");
+        assert_eq!(profile.user_id(), "organization:team");
+        assert!(profile.chat_ownership().is_none());
+    }
+
+    #[test]
     fn local_profile_id_is_stable_and_not_the_dev_identity() {
         let dir = tempfile::tempdir().unwrap();
         let first = EngineProfile::local(dir.path()).unwrap();

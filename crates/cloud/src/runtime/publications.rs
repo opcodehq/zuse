@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     access::{Access, Permission},
-    account_deletion::ensure_active,
+    account_deletion::{ensure_active, lock_active_account},
     objects::{Objects, Presign, R2},
 };
 use sqlx::{PgConnection, types::Json};
@@ -308,11 +308,7 @@ impl RuntimeControl {
             let (mut tx, source) = self.runtime_workspace(workspace, credential, true).await?;
             let owner = required(&source, "account_id")?;
             // Serializes quota and creation with an account deletion request.
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,65001))")
-                .bind(owner)
-                .execute(&mut *tx)
-                .await?;
-            ensure_active(&mut tx, owner).await?;
+            lock_active_account(&mut tx, owner).await?;
             let row = match find(&mut tx, id).await? {
                 Some(row) => row,
                 None => {

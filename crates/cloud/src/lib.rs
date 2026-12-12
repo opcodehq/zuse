@@ -3,6 +3,23 @@
 /// it) take turns: one holds this while it recreates and uses the schema.
 #[cfg(test)]
 pub(crate) static STAGING_SCHEMA_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+#[cfg(test)]
+pub(crate) async fn reset_staging_test_schema(admin: &sqlx::PgPool) {
+    sqlx::raw_sql(
+        r#"DROP SCHEMA IF EXISTS zuse_staging CASCADE;
+           DO $cleanup$ BEGIN
+             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'zuse_cloud_staging') THEN
+               DROP OWNED BY zuse_cloud_staging;
+               DROP ROLE zuse_cloud_staging;
+             END IF;
+           END $cleanup$;
+           CREATE SCHEMA zuse_staging;"#,
+    )
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
 pub mod access;
 pub mod access_policy;
 pub mod account_deletion;
