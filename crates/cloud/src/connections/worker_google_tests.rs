@@ -305,6 +305,11 @@ async fn google_sign_in_takes_one_pasted_code_from_its_own_person_and_stores_the
             .await
             .unwrap();
     assert_eq!(member.as_deref(), Some("person"));
+    // The worker below should pick up only the personal login.
+    control
+        .cancel("organization:team", &own.operation_id, now)
+        .await
+        .unwrap();
 
     let login = control
         .start_login("person", "person", request("mine"), now)
