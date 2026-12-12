@@ -2,30 +2,41 @@
 
 ## Unreleased
 
+## 0.28.0-preview.6 - 2026-12-12
+
 ### Added
 
-- Add opt-in Slack cloud tasks with threaded status/results, sender/channel attribution, and a workspace/repository connection flow in Cloud settings. Server credentials stay encrypted; enablement requires the Slack migration and a rebuilt compatible runtime image.
-- Link a chat or a Zapper to a Slack channel from its right-click menu. Finished replies post into a Slack thread, your replies in that thread come back to the chat, and Zappers post under their own name and avatar. Their worker threads get their own threads in the same channel. Requires the new Slack migration and re-authorizing the Slack app for its added scopes.
-- Devin Fusion's sidekick shows up as a subagent: each handoff gets a Sidekick chip you can open to watch its commands and edits, instead of its work mixing into the lead's.
-- Settings → General → Composer: turn off the runner game that plays above the composer while an agent works.
+- Export a whole chat from the web app as Markdown, JSON, HTML, PDF or a zip.
+- New cloud models appear as they become available, and cloud computers can use Zuse credit models.
+- Connect chats and Zappers to Slack channels in Cloud settings. Replies stay in threads and messages from Slack return to the chat.
+- Turn off the composer's runner game in Settings → General → Composer.
 
 ### Changed
 
-- Zapper characters keep their retro pixel art on desktop and web, and their pixel faces now show what the Zapper is doing: idle, working, threads working, needs you, a failed turn, done, paused or offline. Every expression changes whole pixels, idle faces hold still between blinks and glances, and reduced motion shows a still face for each state. The web app now draws the same characters as desktop instead of its older sprites.
-- The desktop transcript's agent activity is back to the live layout: the group header names and shimmers the step running now ("Running command…") instead of a static "Ran 1 command", and the "Working for…" / "Worked for…" line above replies is gone. Thoughts show a brain icon; commands read "Running" / "Ran".
-- Desktop read, edit and write rows show the file in a soft pill with its file-type icon and `+N −N`; patches across several files read "Edited N files". File types the tree icon set lacks (`.toml`, `.env`, …) use the full theme's icon instead of a blank page.
-- The web app's working line rotates through a refreshed set of anime loading phrases.
-- Steering a running Devin turn sends your message straight into it instead of cancelling and re-prompting, and an idle Devin chat stays warm for 30 minutes so the next message skips a full conversation reload.
+- Follow-ups and Steer messages reach the running cloud turn, so you can change direction while the agent works.
+- The model picker has an account rail, faster model lists and steadier browsing.
+- Enable Zappers in Experimental settings. Their conversations bring decisions and live activity inline, with pixel faces that reflect their status.
+- Agent questions appear in one aligned card, with clearer answer controls.
+- The sidebar fits more chats, has a smaller usage card and clearer agent update notifications.
+- Automations have a cleaner page and editor, with easier model, account and schedule selection.
+- Local chat usage reflects updated model pricing.
+- New cloud chats keep the composer and first message in place as the conversation opens.
+- Workspace onboarding also appears once for existing users, with clearer repository access links. iPhone and iPad visitors get a direct App Store link.
+- The web app has refreshed loading messages while agents work.
+- Agent activity names the running step, and file edits show file icons and change counts. Subagent handoffs open their own conversations.
 
 ### Fixed
 
-- Phones connect to your computer again over Wi-Fi and Tailscale. Since team workspaces, the computer refused every request and attachment from the iPhone and Android apps. Existing app versions work once the computer is updated.
-- Desktop: the agent-updates card draws above the conversation again instead of underneath it, so chat bubbles, dividers and the scroll rail no longer show through it and it no longer looks faded.
-- Desktop: Claude `MultiEdit` and `NotebookEdit` calls show as edits of their file, with a diff for MultiEdit, instead of a generic tool row.
-- Desktop: clicking a subagent in a cloud chat (its spawn chip or the composer's background-work tray) opens its conversation in the right pane again, read from the cloud computer.
-- Devin chats no longer show a stray "Waiting for 1 subagent" from the lead's own usage updates, and sidekick chips settle before the turn ends.
-- A steered Devin turn no longer leaves the running command's chip stuck before the steer.
-- Devin retries reopening a conversation another process still holds for about five seconds before starting a fresh session; if it stays locked, the new session starts without the earlier context.
+- Selecting an offline computer no longer freezes the app.
+- Changing a new chat's destination resets its draft agent and model to a valid choice.
+- Cloud plugins work again.
+- Zapper files and worker reports survive retries.
+- Scrolling up a little no longer snaps the conversation back down, and the composer scrollbar stays hidden when the browser sets a minimum font size.
+- On iOS, pull requests can still be read when the computer is offline.
+- Phones connect to your computer again over Wi-Fi and Tailscale after switching to team workspaces.
+- Agent update cards stay above the conversation, and cloud subagent chips open their conversations again.
+- Subagent handoffs settle cleanly without a stray waiting indicator.
+- Steering keeps running command chips up to date. Agent sessions recover more reliably from brief locks and stay ready for follow-ups.
 
 ## 0.28.0-preview.5 - 2026-12-12
 

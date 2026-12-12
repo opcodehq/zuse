@@ -1,4 +1,26 @@
 {
+	"0.28.0-preview.6": {
+		"summary": "Keep the conversation moving",
+		"scene": "running-turn",
+		"tint": "olive",
+		"highlights": [
+			{
+				"icon": "cloud",
+				"title": "Steer while it works",
+				"body": "Follow-ups and Steer messages reach the running cloud turn."
+			},
+			{
+				"icon": "folder",
+				"title": "A faster model picker",
+				"body": "Browse accounts and models in a redesigned picker with faster lists."
+			},
+			{
+				"icon": "globe",
+				"title": "Take your chats with you",
+				"body": "Export a whole chat from the web app as Markdown, JSON, HTML, PDF or a zip."
+			}
+		]
+	},
 	"0.28.0-preview.5": {
 		"summary": "Every account, a workspace",
 		"scene": "every-workspace",
