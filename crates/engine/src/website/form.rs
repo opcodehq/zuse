@@ -354,7 +354,8 @@ impl Field {
         }
         let labels = labels(doc, form, input, &name);
         let id = attr(input, "id").unwrap_or_default();
-        let descriptors = [&name, &id].into_iter().chain(labels.iter());
+        let identifiers = [&name, &id];
+        let descriptors = identifiers.iter().copied().chain(&labels);
         let card_number = role == "cc-number"
             || descriptors.clone().any(|s| {
                 let key = words(s).split_whitespace().collect::<String>();
