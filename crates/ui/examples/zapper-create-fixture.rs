@@ -13,7 +13,11 @@ async fn pause(cx: &mut AsyncApp) {
 }
 
 async fn capture(window: AnyWindowHandle, cx: &mut AsyncApp, path: &Path) -> anyhow::Result<()> {
-    window.update(cx, |_, w, _| w.refresh())?;
+    window.update(cx, |_, w, cx| {
+        w.refresh();
+        w.draw(cx).clear();
+        w.present_if_needed();
+    })?;
     pause(cx).await;
     let status = std::process::Command::new("python3")
         .arg(concat!(
@@ -215,6 +219,10 @@ fn main() -> anyhow::Result<()> {
                         .await
                         .unwrap();
                 }
+                window.update(cx, |_, w, _| w.blur()).unwrap();
+                pause(cx).await;
+                window.update(cx, |_, w, _| w.remove_window()).unwrap();
+                pause(cx).await;
                 cx.update(|cx| cx.quit());
             })
             .detach();

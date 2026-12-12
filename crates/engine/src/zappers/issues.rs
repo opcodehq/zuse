@@ -12,6 +12,9 @@ pub(super) fn apply(
     let zapper_workers: Vec<String> = zapper.workers.iter().map(|w| w.chat_id.clone()).collect();
     let mut notify = false;
     let mut reply: Option<String> = None;
+    // Keep the exact selection for the recipients even though the timeline
+    // groups the conversation under its original root.
+    let mut selected = None;
     let mut changes: Vec<ZapperIssueChange> = vec![];
     let mut delivery: Option<ZapperIssueDelivery> = None;
     let mut asked_for: Option<String> = None;
@@ -260,6 +263,7 @@ pub(super) fn apply(
                 None => None,
             };
             // Replies stay one level deep: answering a reply answers its thread.
+            selected = reply_to.as_deref();
             reply = target
                 .as_ref()
                 .map(|t| t.reply_to.clone().unwrap_or_else(|| t.id.clone()));
@@ -426,7 +430,7 @@ pub(super) fn apply(
         .filter(|d| d.chat_id != coordinator_chat)
         .map(|d| (d.chat_id.clone(), d.state, d.detail.clone()));
     if let Some((chat, ZapperIssueDeliveryState::Queued, _)) = &routed {
-        let message = answer_message(issue, &text, reply.as_deref());
+        let message = answer_message(issue, &text, selected);
         tx.execute(
             "INSERT INTO zapper_outbox(id,zapper,chat,action) VALUES(?1,?2,?3,?4)",
             params![
@@ -454,9 +458,8 @@ pub(super) fn apply(
     });
     if notify && !coordinator {
         // A reply carries what it answers, so the Zapper can act without a lookup.
-        let context = reply
-            .as_ref()
-            .and_then(|parent| issue.activity.iter().find(|a| a.id == *parent))
+        let context = selected
+            .and_then(|parent| issue.activity.iter().find(|a| a.id == parent))
             .map(|parent| {
                 let quoted: String = parent.text.chars().take(280).collect();
                 format!("\nIn reply to: {quoted}")
@@ -1836,6 +1839,63 @@ mod routing_tests {
             store.get("release").unwrap().workers[1].objective,
             worker().objective
         );
+    }
+
+    #[test]
+    fn nested_reply_quotes_the_selected_report_for_both_recipients() {
+        let (_dir, store) = store();
+        board(&store);
+        store.command(reply("first", "report-other")).unwrap();
+        store
+            .inner
+            .db
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE zapper_outbox SET phase='sent' WHERE id='first:answer'",
+                [],
+            )
+            .unwrap();
+        store
+            .link_answer("release", "other", "next", "first:answer")
+            .unwrap();
+        store
+            .record_event(&ZapperEvent {
+                id: "next".into(),
+                zapper_id: "release".into(),
+                worker_chat_id: "other".into(),
+                kind: "settled".into(),
+                summary: "Which version?".into(),
+                acknowledged: false,
+            })
+            .unwrap();
+        store.command(reply("second", "next")).unwrap();
+        assert_eq!(
+            entry(&store, "second").reply_to.as_deref(),
+            Some("report-other")
+        );
+        let (_, _, chat, action, _) = store
+            .outbox()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.0 == "second:answer")
+            .unwrap();
+        assert_eq!(chat, "other");
+        let ZapperAction::MessageWorker { text, .. } = action else {
+            panic!()
+        };
+        let event = store
+            .events("release")
+            .unwrap()
+            .into_iter()
+            .find(|e| e.id == "issue-second")
+            .unwrap();
+        for body in [text, event.summary] {
+            assert!(
+                body.ends_with("In reply to: Worker update\nWhich version?"),
+                "{body}"
+            );
+        }
     }
 
     #[test]

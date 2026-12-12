@@ -764,6 +764,9 @@ impl Host for ToolHost {
     fn tools(&self) -> Tools {
         self.definitions.clone()
     }
+    fn replay_safe(&self, name: &str) -> bool {
+        !self.native.definitions.contains_key(name) && self.application.replay_safe(name)
+    }
     fn parallel_read(&self, name: &str) -> bool {
         matches!(
             name,

@@ -35,6 +35,28 @@ impl Composer {
         let can_project = prompt.persistent_allowed
             && question.options.iter().any(|label| label == ALLOW_PROJECT);
         let queue = wizard.questions.len().saturating_sub(wizard.page);
+        let secondary = |button: gpui::Stateful<gpui::Div>| {
+            button.when(inline, |button| {
+                button
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(32.))
+                    .px(px(13.))
+                    .rounded_full()
+                    .bg(theme.muted_fill())
+                    .text_size(px(12.))
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.element_hover))
+            })
+        };
+        let primary = if inline {
+            zapper_prompt::send_button(&theme, allow.clone())
+                .h(px(32.))
+                .text_size(px(12.))
+        } else {
+            popover::btn_primary(&theme, "Allow once").text_size(px(11.))
+        };
         let mut card = div()
             .id("tool-approval-card")
             .role(Role::Group)
@@ -48,15 +70,6 @@ impl Composer {
             .border_1()
             .border_color(theme.border.opacity(0.7))
             .bg(theme.surface_card)
-            .when(inline, |card| {
-                card.rounded(px(20.)).p(px(16.)).child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme.text_muted)
-                        .mb(px(6.))
-                        .child("Needs your OK"),
-                )
-            })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let prompt = this
                     .wizard
@@ -91,7 +104,7 @@ impl Composer {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .when(!inline, |d| d.truncate())
                             .text_size(px(13.))
                             .line_height(px(20.))
                             .font_weight(gpui::FontWeight::MEDIUM)
@@ -110,8 +123,47 @@ impl Composer {
                                 .child(format!("+{} more", queue - 1)),
                         )
                     }),
-            )
-            .child(
+            );
+        if inline {
+            // Keep the action and choices together even for a long command.
+            // The full, unmodified request stays available before approval.
+            if !detail.trim().is_empty() {
+                let title = question.header.clone();
+                card = card
+                    .child(
+                        div()
+                            .id("permission-request-detail")
+                            .mt(px(4.))
+                            .text_size(px(12.))
+                            .line_height(px(17.))
+                            .text_color(theme.text_muted)
+                            .line_clamp(2)
+                            .child(detail.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("permission-view-request")
+                            .role(Role::Button)
+                            .tab_index(0)
+                            .mt(px(4.))
+                            .text_size(px(12.))
+                            .text_color(theme.text)
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .child("View full request")
+                            .on_click(move |_, window, cx| {
+                                let _ = window.prompt(
+                                    gpui::PromptLevel::Info,
+                                    &title,
+                                    Some(&detail),
+                                    &["Close"],
+                                    cx,
+                                );
+                            }),
+                    );
+            }
+        } else {
+            card = card.child(
                 div()
                     .id("permission-request-detail")
                     .mt(px(8.))
@@ -127,6 +179,7 @@ impl Composer {
                     .text_color(theme.text)
                     .child(detail),
             );
+        }
         if !inline && !can_chat && !can_project {
             card = card.child(
                 div()
@@ -147,8 +200,7 @@ impl Composer {
                 .flex_wrap()
                 .items_center()
                 .justify_end()
-                .when(inline, |row| row.justify_start())
-                .gap(px(4.))
+                .gap(px(if inline { 7. } else { 4. }))
                 .child(
                     popover::btn_ghost(
                         &theme,
@@ -164,16 +216,7 @@ impl Composer {
                     .py(px(4.))
                     .rounded(px(6.))
                     .text_size(px(11.))
-                    .when(inline, |button| {
-                        button
-                            .rounded_full()
-                            .border_1()
-                            .border_color(theme.border)
-                            .h(px(34.))
-                            .px(px(14.))
-                            .text_size(px(13.))
-                            .text_color(theme.text)
-                    })
+                    .map(secondary)
                     .tip("Escape".to_owned())
                     .on_click(cx.listener(move |this, _, _, cx| this.answer_permission(&deny, cx))),
                 )
@@ -192,6 +235,7 @@ impl Composer {
                         .py(px(4.))
                         .rounded(px(6.))
                         .text_size(px(11.))
+                        .map(secondary)
                         .when(!can_chat, |view| view.opacity(0.4))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if can_chat {
@@ -216,6 +260,7 @@ impl Composer {
                         .py(px(4.))
                         .rounded(px(6.))
                         .text_size(px(11.))
+                        .map(secondary)
                         .when(!can_project, |view| view.opacity(0.4))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if can_project {
@@ -225,21 +270,15 @@ impl Composer {
                     )
                 })
                 .child(
-                    (if inline {
-                        zapper_prompt::send_button(&theme, "Allow once")
-                    } else {
-                        popover::btn_primary(&theme, "Allow once")
-                    })
-                    .id("permission-allow-once")
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .ml(px(4.))
-                    .text_size(px(11.))
-                    .when(inline, |button| button.text_size(px(13.)))
-                    .tip("⌘ / Ctrl + Enter".to_owned())
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.answer_permission(&allow, cx)),
-                    ),
+                    primary
+                        .id("permission-allow-once")
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .ml(px(4.))
+                        .tip("⌘ / Ctrl + Enter".to_owned())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.answer_permission(&allow, cx)),
+                        ),
                 ),
         )
         .into_any_element()

@@ -66,15 +66,28 @@ impl Fixture {
 }
 #[async_trait]
 impl Host for Fixture {
+    fn replay_safe(&self, name: &str) -> bool {
+        name == "acknowledge"
+    }
     fn tools(&self) -> Tools {
-        BTreeMap::from([(
-            "edit".into(),
-            ToolDefinition {
-                description: "Edit fixture".into(),
-                parameters: json!({"type":"object"}),
-                category: ToolCategory::Edit,
-            },
-        )])
+        BTreeMap::from([
+            (
+                "acknowledge".into(),
+                ToolDefinition {
+                    description: "Mark an event handled".into(),
+                    parameters: json!({"type":"object"}),
+                    category: ToolCategory::Delegate,
+                },
+            ),
+            (
+                "edit".into(),
+                ToolDefinition {
+                    description: "Edit fixture".into(),
+                    parameters: json!({"type":"object"}),
+                    category: ToolCategory::Edit,
+                },
+            ),
+        ])
     }
     async fn load(&self) -> Result<Option<Checkpoint>, Error> {
         Ok(lock(&self.store).clone())
@@ -192,6 +205,49 @@ async fn unknown_tool_outcome_is_preserved_and_never_automatically_replayed() {
         .unwrap();
     assert_eq!(f.executions.load(Ordering::Relaxed), 2);
     assert_eq!(recovered.snapshot().await.reviews.len(), 1);
+}
+
+#[tokio::test]
+async fn interrupted_acknowledgement_resumes_only_with_the_same_signed_input() {
+    let f = Fixture::new(vec![output(
+        "handling",
+        vec![call("ack", "acknowledge", json!({"id":"one"}))],
+    )]);
+    f.mode.store(1, Ordering::Relaxed);
+    let e = engine(f.clone()).await;
+    let running = {
+        let e = e.clone();
+        tokio::spawn(async move { e.send("work".into(), vec![]).await })
+    };
+    f.blocked.notified().await;
+    e.interrupt(None).await.unwrap();
+    running.await.unwrap().unwrap();
+    let original = e.snapshot().await;
+    f.mode.store(0, Ordering::Relaxed);
+    for unsigned in [true, false] {
+        let mut state = original.clone();
+        if unsigned {
+            state.tools.get_mut("root:ack").unwrap().signature = None;
+        } else {
+            state.agent_mut("root").unwrap().pending_calls[0].input = json!({"id":"two"});
+        }
+        *lock(&f.store) = Some(state);
+        let resumed = engine(f.clone()).await;
+        resumed.send("continue".into(), vec![]).await.unwrap();
+        assert_eq!(f.executions.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            resumed.snapshot().await.agent("root").unwrap().status,
+            Status::Interrupted
+        );
+    }
+    *lock(&f.store) = Some(original);
+    lock(&f.responses).push_back(output("done", vec![]));
+    let resumed = engine(f.clone()).await;
+    resumed.send("continue".into(), vec![]).await.unwrap();
+    assert_eq!(f.executions.load(Ordering::Relaxed), 2);
+    let state = resumed.snapshot().await;
+    assert!(state.agent("root").unwrap().pending_calls.is_empty());
+    assert_eq!(state.agent("root").unwrap().status, Status::Completed);
 }
 
 #[tokio::test]

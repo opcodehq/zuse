@@ -368,38 +368,6 @@ impl Shell {
             return Empty.into_any_element();
         }
         let mut sections = vec![self.zapper_sidebar_heading(theme, cx)];
-        if self.zapper_ui.choosing_computer {
-            sections.push(
-                div()
-                    .px(px(14.))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted)
-                    .child("Run the new Zapper on")
-                    .into_any_element(),
-            );
-            for computer in choices {
-                let key = computer.key;
-                let selector = format!("new-zapper-computer-{key}");
-                sections.push(
-                    div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector.clone())
-                        .role(gpui::Role::Button)
-                        .aria_label(SharedString::from(computer.label.clone()))
-                        .px(px(14.))
-                        .py(px(6.))
-                        .text_size(crate::typography::text_sm())
-                        .text_color(theme.text)
-                        .cursor_pointer()
-                        .hover(|d| d.bg(theme.element_hover))
-                        .child(computer.label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.start_zapper_on_computer(&key, cx);
-                        }))
-                        .into_any_element(),
-                );
-            }
-        }
         // Every computer's Zapper rows, each drawn from its own state.
         for on in self.row_computers(cx) {
             sections.push(self.render_zapper_sidebar_rows(&on, theme, cx));
@@ -411,7 +379,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn zapper_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
+    pub(super) fn zapper_computer_choices(&self, cx: &App) -> Vec<crate::pickers::ComputerChoice> {
         if !self.state.read(cx).zappers_enabled(cx) {
             return Vec::new();
         }
@@ -435,24 +403,16 @@ impl Shell {
 
     pub(super) fn pick_new_zapper_computer(&mut self, cx: &mut Context<Self>) {
         let choices = self.zapper_computer_choices(cx);
-        if choices.is_empty() {
+        let Some(choice) = choices
+            .iter()
+            .find(|c| c.online && c.key == self.zapper_ui.computer)
+            .or_else(|| choices.iter().find(|c| c.online))
+            .or_else(|| choices.first())
+        else {
             return;
-        }
-        if choices.len() == 1 {
-            self.start_zapper_on_computer(&choices[0].key, cx);
-        } else {
-            self.zapper_ui.choosing_computer = !self.zapper_ui.choosing_computer;
-            cx.notify();
-        }
-    }
-
-    fn start_zapper_on_computer(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.zapper_ui.choosing_computer = false;
-        if let Some(key) = self.computers.canonical_key(key) {
-            self.zapper_ui.computer = key;
-            self.open_new_zapper(cx);
-        }
-        cx.notify();
+        };
+        self.zapper_ui.computer = choice.key.clone();
+        self.open_new_zapper(cx);
     }
 
     pub(super) fn sidebar_filter_space(&self, id: &str, cx: &App) -> Option<zuse_protocol::Space> {

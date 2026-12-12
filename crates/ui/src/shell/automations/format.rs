@@ -68,6 +68,12 @@ pub(super) const ACTIONS: &[(a::AutomationAction, bool, &str, &str)] = &[
         "Send each trigger to one ongoing session.",
     ),
     (
+        a::AutomationAction::Zapper,
+        false,
+        "Send to Zapper",
+        "Deliver each trigger to the Zapper's current coordinator.",
+    ),
+    (
         a::AutomationAction::AutoTriage,
         false,
         "Auto-triage",

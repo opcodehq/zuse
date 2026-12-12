@@ -6,6 +6,90 @@
 
 use super::*;
 
+// Project only the desktop chat. The cached rows and stored transcript
+// remain complete for worker views and for the provider.
+fn coordinator_rows(rows: &mut Vec<Row>) {
+    let footer = rows.last().map(|r| (r.timestamp, r.copy_text.clone()));
+    rows.retain_mut(|row| match &mut row.kind {
+        RowKind::ToolGroup { tools, .. } => {
+            let Some(label) = zapper_outcome(tools) else {
+                return false;
+            };
+            row.kind = RowKind::ZapperOutcome {
+                label: label.into(),
+            };
+            true
+        }
+        RowKind::WorkflowRun { .. }
+        | RowKind::AgentSwitch { .. }
+        | RowKind::Compaction(_)
+        | RowKind::InputChip { .. } => false,
+        RowKind::User { full_prompt, .. } => {
+            *full_prompt = None;
+            true
+        }
+        _ => true,
+    });
+    // A new streamed paragraph changes the preceding block's corners,
+    // padding and width even if that block's own contents stayed the same.
+    for i in 0..rows.len() {
+        if rows[i].is_reply_text() {
+            let above = i > 0 && rows[i - 1].is_reply_text();
+            let below = rows.get(i + 1).is_some_and(Row::is_reply_text);
+            rows[i].version ^= 0x5a00 | (u64::from(above) << 1) | u64::from(below);
+        }
+    }
+    if let Some(first) = rows.first_mut() {
+        first.turn_start = true;
+    }
+    if let (Some(last), Some((timestamp, copy))) = (rows.last_mut(), footer) {
+        last.timestamp = timestamp;
+        last.copy_text = copy;
+    }
+}
+
+/// A standalone emoji is a reaction only after a completed coordinator turn.
+/// Never swallow an error, a work update, or a reply to an automated event.
+fn attach_agent_reaction(
+    previous: Option<&mut Row>,
+    entry: &SessionMessageEntry,
+    reply: &[Row],
+) -> bool {
+    if entry.role != MessageRole::Assistant
+        || entry.status != Some(MessageStatus::Complete)
+        || reply.len() != 1
+        || !reply[0].is_reply_text()
+    {
+        return false;
+    }
+    let Some(text) = reply[0].copy_text.as_deref() else {
+        return false;
+    };
+    let Some(&(emoji, _)) = zuse_protocol::zappers::REACTIONS
+        .iter()
+        .find(|(emoji, _)| *emoji == text.trim())
+    else {
+        return false;
+    };
+    let Some(row) = previous else { return false };
+    let RowKind::User {
+        agent_reaction,
+        sender: None,
+        text,
+        pending: false,
+        ..
+    } = &mut row.kind
+    else {
+        return false;
+    };
+    if text.is_empty() || agent_reaction.is_some() {
+        return false;
+    }
+    *agent_reaction = Some(emoji);
+    row.version ^= fnv1a(emoji.as_bytes());
+    true
+}
+
 /// Rows built for one entry under one key.
 #[derive(Clone)]
 pub(crate) struct CachedRows {
@@ -254,6 +338,7 @@ pub(super) struct RowSource<'a> {
     pub(super) prepared: Option<&'a PreparedTranscript>,
     pub(super) baseline: Option<&'a Arc<zuse_doc::TranscriptBaseline>>,
     pub(super) compact: bool,
+    pub(super) coordinator: bool,
     /// The host confirmed this transcript is empty.
     pub(super) authoritative_empty: bool,
     /// Last live elapsed seconds per assistant entry, for turns that settle
@@ -638,8 +723,14 @@ impl RowModel {
             entry_rows.retain(|row| {
                 row.compact_fold
                     .as_ref()
-                    .is_none_or(|fold| (source.fold_open)(fold))
+                    .is_none_or(|fold| !source.coordinator && (source.fold_open)(fold))
             });
+            if source.coordinator {
+                coordinator_rows(&mut entry_rows);
+                if attach_agent_reaction(rows.last_mut(), entry, &entry_rows) {
+                    continue;
+                }
+            }
             rows.extend(entry_rows);
         }
         // Departed entries leave the cache once it outgrows the transcript.
@@ -692,6 +783,7 @@ mod tests {
             prepared: frame.prepared,
             baseline: frame.baseline,
             compact: frame.compact,
+            coordinator: false,
             authoritative_empty: false,
             last_elapsed: &HashMap::new(),
             fold_open: &|_| false,
@@ -753,6 +845,107 @@ mod tests {
         rows.iter()
             .map(|row| (row.id.clone(), row.version))
             .collect()
+    }
+
+    #[test]
+    fn zapper_standalone_reaction_belongs_to_the_previous_owner_message() {
+        for (status, text, expected) in [
+            (MessageStatus::Complete, "👍", true),
+            (MessageStatus::Complete, "❤️", true),
+            (MessageStatus::Complete, "👍 Done", false),
+            (MessageStatus::Complete, "ok", false),
+            (MessageStatus::Streaming, "👍", false),
+        ] {
+            let entries = [
+                user("u", "q", "ok"),
+                assistant("a", status, vec![text_part("p", text)]),
+            ];
+            let mut model = RowModel::default();
+            feed(&mut model, &entries, Some(&baseline(&entries)));
+            let mut rows = model.rows().to_vec();
+            assert_eq!(rows.len(), 2);
+            let (owner, reply) = rows.split_at_mut(1);
+            coordinator_rows(reply);
+            assert_eq!(
+                attach_agent_reaction(owner.last_mut(), &entries[1], reply),
+                expected
+            );
+            assert!(
+                matches!(&owner[0].kind, RowKind::User {agent_reaction,..} if agent_reaction.is_some()==expected)
+            );
+            assert!(!attach_agent_reaction(None, &entries[1], reply));
+        }
+    }
+
+    #[test]
+    fn zapper_reply_remeasures_the_join_when_another_paragraph_arrives() {
+        let mut model = RowModel::default();
+        let entries = [assistant(
+            "answer",
+            MessageStatus::Streaming,
+            vec![text_part(
+                "message",
+                "First paragraph.\n\nSecond paragraph.",
+            )],
+        )];
+        feed(&mut model, &entries, Some(&baseline(&entries)));
+        let mut both = model.rows().to_vec();
+        assert_eq!(both.len(), 2);
+        let mut first = both[..1].to_vec();
+        coordinator_rows(&mut first);
+        coordinator_rows(&mut both);
+        assert_eq!(first[0].id, both[0].id);
+        assert_ne!(first[0].version, both[0].version);
+        assert!(both.iter().all(Row::is_reply_text));
+    }
+
+    #[test]
+    fn zapper_chat_hides_routine_work_and_keeps_successful_handoffs() {
+        let mut rows = vec![];
+        for (id, action, failed) in [
+            ("shell", None, false),
+            ("issue", Some("createIssue"), false),
+            ("thread", Some("delegate"), false),
+            ("failed", Some("delegate"), true),
+            ("update", Some("writeFile"), false),
+        ] {
+            let mut part = tool_part(id, "pwd");
+            if let MessagePart::Tool { call, is_error, .. } = &mut part
+                && let Some(action) = action
+            {
+                *call = ToolCall::Mcp {
+                    server: "zuse".into(),
+                    tool: "zapper_command".into(),
+                    input: Some(serde_json::json!({"action":{"type":action}})),
+                };
+                *is_error = failed;
+            }
+            let entry = assistant(id, MessageStatus::Complete, vec![part]);
+            let mut built = rows_for_entry(&entry, false, false, &mut |_, _| unreachable!());
+            coordinator_rows(&mut built);
+            rows.extend(built);
+        }
+        let labels = rows
+            .iter()
+            .map(|row| match &row.kind {
+                RowKind::ZapperOutcome { label } => label.to_string(),
+                _ => panic!("unexpected row"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Created an issue", "Delegated to a thread"]);
+        let mut model = RowModel::default();
+        let entries = [assistant(
+            "reply",
+            MessageStatus::Complete,
+            vec![tool_part("read", "pwd"), text_part("result", "Ready")],
+        )];
+        feed(&mut model, &entries, Some(&baseline(&entries)));
+        let mut chat = model.rows().to_vec();
+        coordinator_rows(&mut chat);
+        assert_eq!(chat.len(), 1);
+        assert!(chat[0].turn_start);
+        assert_eq!(chat[0].copy_text.as_deref(), Some("Ready"));
+        assert!(model.rows().len() > chat.len());
     }
 
     #[test]

@@ -117,6 +117,9 @@ impl Host for NativeHost {
     fn tools(&self) -> Tools {
         self.inner.tools()
     }
+    fn replay_safe(&self, name: &str) -> bool {
+        self.inner.replay_safe(name)
+    }
     fn parallel_read(&self, name: &str) -> bool {
         self.inner.parallel_read(name)
     }

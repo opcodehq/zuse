@@ -217,6 +217,11 @@ pub trait Host: Send + Sync {
     fn parallel_read(&self, _name: &str) -> bool {
         false
     }
+    /// Opt in only when repeating the identical call after interruption is
+    /// idempotent. Execution still goes through the normal authorization path.
+    fn replay_safe(&self, _name: &str) -> bool {
+        false
+    }
     fn notifications(&self, _agent: &str) -> Vec<Mail> {
         vec![]
     }

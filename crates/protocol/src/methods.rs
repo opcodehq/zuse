@@ -455,6 +455,7 @@ pub const CLOUD_CHAT_SHARING: &str = "CloudChatSharing";
 pub const CLOUD_CHAT_SHARING_UPDATE: &str = "CloudChatSharingUpdate";
 pub const CLOUD_BILLING_SUMMARY: &str = "CloudBillingSummary";
 pub const USAGE_SUMMARY: &str = "UsageSummary";
+pub const SET_ZAPPER_REACTION: &str = "SetZapperReaction";
 pub const ZAPPER_USAGE_SUMMARY: &str = "ZapperUsageSummary";
 pub const CLOUD_AGENT_USAGE: &str = "CloudAgentUsage";
 pub const CLOUD_BILLING_USAGE: &str = "CloudBillingUsage";

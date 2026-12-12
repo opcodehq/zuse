@@ -507,6 +507,14 @@ pub fn current(cx: &App) -> UiSettings {
         .unwrap_or_default()
 }
 
+pub(crate) fn zapper_reaction<'a>(key: &str, cx: &'a App) -> Option<&'a str> {
+    cx.try_global::<SettingsStore>()?
+        .current
+        .zapper_reactions
+        .get(key)
+        .map(String::as_str)
+}
+
 pub(crate) fn zappers_enabled(scope: &str, cx: &App) -> bool {
     cx.try_global::<SettingsStore>()
         .is_some_and(|store| store.current.experimental_zappers.contains(scope))
@@ -1242,6 +1250,9 @@ pub struct UiSettings {
     #[serde(default)]
     pub cloud_desktop_enabled: bool,
     pub experimental_zappers: std::collections::BTreeSet<String>,
+    /// Local feedback only. No message text is stored.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub zapper_reactions: HashMap<String, String>,
     pub right_pane_width: f32,
     /// Width of the pull request pane beside the board.
     pub pull_request_pane_width: f32,
@@ -1438,6 +1449,7 @@ impl Default for UiSettings {
             pull_requests: Default::default(),
             cloud_desktop_enabled: false,
             experimental_zappers: Default::default(),
+            zapper_reactions: Default::default(),
             right_pane_width: RIGHT_PANE_DEFAULT,
             pull_request_pane_width: PULL_REQUEST_PANE_DEFAULT,
             right_pane_open: false,
@@ -2365,6 +2377,7 @@ impl UiSettings {
             pull_requests,
             cloud_desktop_enabled,
             experimental_zappers,
+            zapper_reactions,
             right_pane_width,
             pull_request_pane_width,
             right_pane_open,
@@ -2642,6 +2655,24 @@ pub use zuse_protocol::SidebarSection;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zapper_reactions_survive_restart_and_unrelated_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = UiSettings::default();
+        let mut edited = base.clone();
+        edited
+            .zapper_reactions
+            .insert("chat:turn".into(), "🎉".into());
+        let mut current = base.clone();
+        current.sidebar_collapsed = !base.sidebar_collapsed;
+        UiSettings::merge_changes(&base, &edited, current)
+            .save(dir.path())
+            .unwrap();
+        let saved = UiSettings::load(dir.path());
+        assert_eq!(saved.zapper_reactions["chat:turn"], "🎉");
+        assert_ne!(saved.sidebar_collapsed, base.sidebar_collapsed);
+    }
 
     #[test]
     fn experimental_zappers_opt_in_survives_restart_and_other_windows_saves() {

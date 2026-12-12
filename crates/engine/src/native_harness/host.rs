@@ -192,6 +192,8 @@ impl ProcessNotifier for Notices {
 pub(super) fn mode(request: &RunRequest) -> RuntimeMode {
     if request.auto_approves_tools() {
         RuntimeMode::FullAccess
+    } else if request.sandbox.automatic_review() {
+        RuntimeMode::Auto
     } else {
         RuntimeMode::ApprovalRequired
     }
@@ -219,12 +221,48 @@ fn category(name: &str) -> ToolCategory {
             | "plugins_list"
             | "plugins_search"
             | "plugins_schema"
+            | "zapper_issue"
+            | "zapper_events"
+            | "zapper_files"
     ) {
         ToolCategory::Read
     } else {
         ToolCategory::Delegate
     }
 }
+fn application_verdict(
+    runtime: RuntimeMode,
+    mode: PermissionMode,
+    name: &str,
+    input: &Value,
+) -> Verdict {
+    use zuse_protocol::zappers::{ZapperAction, ZapperCommand};
+
+    // The RPC layer still enforces actor and board ownership. Decode with
+    // the same schema as execution, including JSON-encoded actions.
+    if runtime == RuntimeMode::Auto && mode != PermissionMode::Plan {
+        let routine = match name {
+            "zapper_acknowledge" => true,
+            "zapper_command" => {
+                serde_json::from_value::<ZapperCommand>(input.clone()).is_ok_and(|command| {
+                    matches!(
+                        command.action,
+                        ZapperAction::CreateIssue { .. }
+                            | ZapperAction::EditIssue { .. }
+                            | ZapperAction::CommentIssue { .. }
+                            | ZapperAction::AskUser { .. }
+                    )
+                })
+            }
+            _ => false,
+        };
+        if routine {
+            return Verdict::Allow;
+        }
+    }
+    permission::decide(runtime, mode, category(name), false, true)
+}
+
 fn application_output(name: &str, value: Value) -> ToolOutput {
     if zuse_mcp::simulators::image_content(name, &value).is_some() {
         ToolOutput::Content {
@@ -256,6 +294,15 @@ pub(super) struct Application {
 }
 #[async_trait]
 impl Host for Application {
+    fn replay_safe(&self, name: &str) -> bool {
+        // This scoped operation only sets acknowledged=1 on explicit event
+        // IDs. Never replay a command that could create work or send a message.
+        name == "zuse_zapper_acknowledge"
+            && self
+                .tools
+                .as_ref()
+                .is_some_and(|tools| tools.has("zapper_acknowledge"))
+    }
     fn tools(&self) -> Tools {
         let mut definitions = self
             .tools
@@ -369,7 +416,7 @@ impl Host for Application {
             context.permission_mode
         };
         let runtime_mode = *lock(&self.mode);
-        match permission::decide(runtime_mode, mode, category(name), false, true) {
+        match application_verdict(runtime_mode, mode, name, &input) {
             Verdict::Deny => {
                 return Err(Error::Tool(
                     "Application tool is not allowed in read-only mode".into(),
@@ -588,6 +635,86 @@ mod simulator_tests {
         assert!(first.attached_image("/uploads/63.png").is_some());
         assert!(other.attached_image("/uploads/63.png").is_none());
     }
+    #[test]
+    fn zapper_auto_limits_command_approvals_to_nonroutine_actions() {
+        let decide = |runtime, mode, action: Value| {
+            let input = json!({"commandId":"one","zapperId":"board","action":action});
+            application_verdict(runtime, mode, "zapper_command", &input)
+        };
+        for name in [
+            "zapper_issue",
+            "zapper_files",
+            "zapper_events",
+            "zapper_acknowledge",
+        ] {
+            assert_eq!(
+                application_verdict(
+                    RuntimeMode::Auto,
+                    PermissionMode::Default,
+                    name,
+                    &Value::Null
+                ),
+                Verdict::Allow
+            );
+        }
+        let details = json!({"title":"Check release", "description":"Check the release notes."});
+        for action in [
+            json!({"type":"createIssue","issueId":"a","details":details}),
+            json!({"type":"editIssue","issueId":"a","details":details}),
+            json!({"type":"commentIssue","issueId":"a","text":"Ready"}),
+            json!({"type":"askUser","issueId":"a","question":"Which release?"}),
+        ] {
+            for input in [action.clone(), Value::String(action.to_string())] {
+                assert_eq!(
+                    decide(RuntimeMode::Auto, PermissionMode::Default, input.clone()),
+                    Verdict::Allow
+                );
+                assert_eq!(
+                    decide(RuntimeMode::Auto, PermissionMode::Plan, input.clone()),
+                    Verdict::Deny
+                );
+                assert_eq!(
+                    decide(
+                        RuntimeMode::ApprovalRequired,
+                        PermissionMode::Default,
+                        input
+                    ),
+                    Verdict::Prompt
+                );
+            }
+        }
+        for action in [
+            json!({"type":"delete"}),
+            json!({"type":"messageWorker","chatId":"a","text":"Start","automatic":true}),
+            json!({"type":"writeFile","path":"task.md","content":"x","expectedVersion":0}),
+            json!({"type":"askUser"}),
+            json!({"type":"unknown"}),
+        ] {
+            assert_eq!(
+                decide(RuntimeMode::Auto, PermissionMode::Default, action),
+                Verdict::Prompt
+            );
+        }
+        assert_eq!(
+            application_verdict(
+                RuntimeMode::Auto,
+                PermissionMode::Plan,
+                "zapper_acknowledge",
+                &Value::Null
+            ),
+            Verdict::Deny
+        );
+        assert_eq!(
+            application_verdict(
+                RuntimeMode::ApprovalRequired,
+                PermissionMode::Default,
+                "zapper_acknowledge",
+                &Value::Null
+            ),
+            Verdict::Prompt
+        );
+    }
+
     #[test]
     fn simulator_policy_keeps_mutations_out_of_plan_mode_and_screenshots_as_images() {
         for name in [

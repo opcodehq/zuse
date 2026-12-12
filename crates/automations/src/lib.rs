@@ -326,6 +326,18 @@ pub fn validate_config(config: &AutomationConfig) -> Result<(), String> {
     {
         return Err("Automatic triage supports Slack triggers only".into());
     }
+    if config.action == AutomationAction::Zapper {
+        text(
+            config.zapper_id.as_deref().unwrap_or_default(),
+            160,
+            "Zapper ID",
+        )?;
+        if config.session_id.is_some() || config.worktree || config.cloud_machine.is_some() {
+            return Err("Zapper deliveries use the coordinator on the project host".into());
+        }
+    } else if config.zapper_id.is_some() {
+        return Err("Only Send to Zapper accepts a Zapper ID".into());
+    }
     if config.reuse_session && config.action != AutomationAction::NewSession {
         return Err("Only new-session automations can continue in one chat".into());
     }
