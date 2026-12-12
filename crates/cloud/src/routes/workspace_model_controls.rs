@@ -137,9 +137,12 @@ async fn policy_get(
     Ok(Json(policy(&state.store.pool, org).await?))
 }
 pub(crate) async fn policy(pool: &sqlx::PgPool, org: &str) -> Result<Value, ApiError> {
-    policy_on(&mut *pool.acquire().await?, org).await
+    policy_in(&mut *pool.acquire().await?, org).await
 }
-async fn policy_on(connection: &mut sqlx::PgConnection, org: &str) -> Result<Value, ApiError> {
+pub(crate) async fn policy_in(
+    connection: &mut sqlx::PgConnection,
+    org: &str,
+) -> Result<Value, ApiError> {
     let installed: bool =
         sqlx::query_scalar("SELECT to_regclass('zuse_workspace_model_policy') IS NOT NULL")
             .fetch_one(&mut *connection)
@@ -147,7 +150,7 @@ async fn policy_on(connection: &mut sqlx::PgConnection, org: &str) -> Result<Val
     if !installed {
         return Ok(json!({"revision":0,"allowPersonalKeys":true,"allowedModels":[]}));
     }
-    Ok(sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('revision',revision,'allowPersonalKeys',allow_personal_keys,'allowedModels',allowed_models) FROM zuse_workspace_model_policy WHERE organization_id=$1").bind(org).fetch_optional(&mut *connection).await?.unwrap_or_else(||json!({"revision":0,"allowPersonalKeys":true,"allowedModels":[]})))
+    Ok(sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('revision',revision,'allowPersonalKeys',allow_personal_keys,'allowedModels',allowed_models) FROM zuse_workspace_model_policy WHERE organization_id=$1").bind(org).fetch_optional(connection).await?.unwrap_or_else(||json!({"revision":0,"allowPersonalKeys":true,"allowedModels":[]})))
 }
 async fn policy_put(
     State(state): State<AppState>,
@@ -262,7 +265,7 @@ pub(crate) async fn model_allowed_on(
     let Some(org) = workspace.strip_prefix("organization:") else {
         return Ok(false);
     };
-    let policy = policy_on(db, org).await?;
+    let policy = policy_in(db, org).await?;
     if owner != workspace && policy["allowPersonalKeys"] == false {
         return Ok(false);
     }

@@ -17,6 +17,15 @@ pub struct CloudAgentModels {
     pub models: Vec<Model>,
 }
 
+pub const MANAGED_INFERENCE_CAPABILITY: &str = "rust-managed-inference-v1";
+
+pub fn is_managed_inference(agent: &str, model: &str) -> bool {
+    agent == "zuse"
+        && model
+            .strip_prefix("managed/")
+            .is_some_and(|slug| !slug.is_empty())
+}
+
 impl CloudAgentModels {
     /// Keep certified labels and defaults; append newly discovered choices.
     pub fn merge_live(&mut self, models: Vec<Model>) -> bool {
@@ -28,6 +37,16 @@ impl CloudAgentModels {
             }
         }
         self.models.len() != before
+    }
+    pub fn has_models_and_valid_default(&self) -> bool {
+        !self.models.is_empty()
+            && (self.resolve_model(&self.default_model).is_some()
+                || (self.default_model.is_empty()
+                    && self.id == HarnessId::Zuse
+                    && self
+                        .models
+                        .iter()
+                        .all(|model| is_managed_inference("zuse", &model.id))))
     }
 
     pub fn resolve_model(&self, id: &str) -> Option<&Model> {

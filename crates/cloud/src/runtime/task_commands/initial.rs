@@ -66,17 +66,20 @@ impl RuntimeControl {
         } else {
             configured
         };
-        let harness = release["harnesses"]
-            .as_array()
-            .and_then(|v| v.iter().find(|v| v["agent"] == canonical))
-            .ok_or_else(|| error("cloud_task_model_catalog_missing"))?;
-        let catalog: zuse_protocol::cloud_catalog::CloudAgentModels =
-            serde_json::from_value(harness["catalog"].clone())
-                .map_err(|_| error("cloud_task_model_catalog_missing"))?;
+        let (catalog, catalogs) =
+            agents::policy_catalogs(&row["request_config"], release, canonical)?;
         let mut policy = Policy {
             agent: configured.into(),
-            connection_id: required(&row["request_config"], "agentConnectionId")?.into(),
-            connection_owner_id: required(&row["request_config"], "agentConnectionOwnerId")?.into(),
+            connection_id: agents::policy_connection(
+                &row["request_config"],
+                configured,
+                "agentConnectionId",
+            )?,
+            connection_owner_id: agents::policy_connection(
+                &row["request_config"],
+                configured,
+                "agentConnectionOwnerId",
+            )?,
             runtime_mode: serde_json::from_value(intent["runtimeMode"].clone())
                 .map_err(|_| error("cloud_task_policy_invalid"))?,
             initial_model: required(intent, "model")?.into(),
@@ -87,7 +90,7 @@ impl RuntimeControl {
                 .cloned()
                 .unwrap_or_default(),
             catalog,
-            catalogs: agents::installed_catalogs(release)?,
+            catalogs,
         };
         agents::native_launch_catalogs(
             &mut policy.catalog,

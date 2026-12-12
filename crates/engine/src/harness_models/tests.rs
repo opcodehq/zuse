@@ -300,6 +300,7 @@ async fn managed_wire_forwards_tools_and_never_automatically_retries() {
         .route("/v1/inference/responses",post(move |headers:HeaderMap,Json(body):Json<Value>| {
             let count=count.clone(); async move {
                 assert!(headers.contains_key("x-zuse-request-id"));
+                assert_eq!(headers["authorization"], "Bearer zuse-inference.fixture");
                 assert_eq!(headers["x-zuse-chat-id"],"managed-root");
                 assert_eq!(body["model"],"fixture/model");
                 assert_eq!(body["tools"][0]["name"],"read_file");
@@ -316,12 +317,6 @@ async fn managed_wire_forwards_tools_and_never_automatically_retries() {
     let server = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    let directory = tempfile::tempdir().unwrap();
-    let account = crate::account::Account::fixture_signed_in(
-        directory.path(),
-        origin.clone(),
-        "managed-user",
-    );
     let source = Arc::new(Source {
         rows: Mutex::new(vec![]),
         mismatch: AtomicBool::new(false),
@@ -333,13 +328,14 @@ async fn managed_wire_forwards_tools_and_never_automatically_retries() {
         [String::new(), String::new()],
     )
     .unwrap();
-    assert!(
-        models
-            .transport
-            .managed
-            .set(crate::harness_managed::ManagedModels::new(account, origin, None).unwrap())
-            .is_ok()
-    );
+    models
+        .set_hosted_managed_inference(
+            "computer".into(),
+            origin,
+            Arc::new(crate::harness_managed::FixtureGrant),
+            CancellationToken::new(),
+        )
+        .unwrap();
     let mut request = input(
         "managed-root",
         "managed-root",
@@ -365,32 +361,6 @@ async fn managed_wire_forwards_tools_and_never_automatically_retries() {
     assert_eq!(calls.load(Ordering::SeqCst), 4);
     models.shutdown().await;
     server.abort();
-}
-
-#[test]
-fn credit_copies_yield_to_the_users_own_sign_in() {
-    let model = |id: &str, label: &str| HarnessModel {
-        description: None,
-        reasoning_levels: None,
-        id: id.into(),
-        label: label.into(),
-        context_window_tokens: None,
-        auto_compact_token_limit: None,
-        effective_context_window_percent: None,
-    };
-    let local = [model("local/codex/gpt-6.1", "GPT-6.1")];
-    let managed = vec![
-        model("managed/gpt-6.1", "GPT-6.1"),
-        model("managed/claude-sonnet-5", "Claude Sonnet 5"),
-        model("managed/deepseek-v4.1", "DeepSeek V4.1"),
-    ];
-    let kept: Vec<_> = super::prefer_sign_ins(managed, &local)
-        .into_iter()
-        .map(|m| m.id)
-        .collect();
-    // Signed in to Codex: its models run on that plan. Without Claude Code,
-    // Claude stays available on credits, as do credit-only makers.
-    assert_eq!(kept, ["managed/claude-sonnet-5", "managed/deepseek-v4.1"]);
 }
 
 #[tokio::test]

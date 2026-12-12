@@ -681,6 +681,8 @@ pub async fn serve_guest_connected(
     // Organization runtimes use this authenticated connection for startup
     // acknowledgement and mailbox hints. Client RPC still requires a personal owner.
     let (mut socket, compressed) = tokio::select! {biased; _=cancel.cancelled()=>return Ok(()),socket=dial(&grant,workspace)=>socket?};
+    let (_inference_connection, mut inference_requests) =
+        crate::cloud_inference::connect(workspace);
     if let Some(connected) = connected {
         let _ = connected.send(());
     }
@@ -697,7 +699,31 @@ pub async fn serve_guest_connected(
     let mut decoder =
         compressed.then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
 
+    let inference_pending = Arc::new(std::sync::Mutex::new(HashMap::<
+        String,
+        mpsc::Sender<zuse_protocol::cloud_gateway::InferenceReply>,
+    >::new()));
+    let inference_replies = inference_pending.clone();
     let handle_control = |text: &str, peers: &mut HashMap<String, Peer>| -> Result<(), RpcError> {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+            if value["type"] == zuse_protocol::cloud_gateway::INFERENCE_REPLY {
+                if let Ok(reply) = serde_json::from_value::<
+                    zuse_protocol::cloud_gateway::InferenceReply,
+                >(value["reply"].clone())
+                {
+                    let mut pending = inference_replies.lock().unwrap();
+                    if let Some(sender) = pending.get(&reply.id).cloned() {
+                        let id = reply.id.clone();
+                        let done = reply.done;
+                        let failed = sender.try_send(reply).is_err();
+                        if done || failed {
+                            pending.remove(&id);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
         let message: Control = serde_json::from_str(text)
             .map_err(|_| RpcError::Transport("Invalid cloud gateway control message".into()))?;
         match message {
@@ -790,6 +816,16 @@ pub async fn serve_guest_connected(
                 Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4101=>return Err(RpcError::Capability("cloud.runtime_fenced".into())),
                 _=>return Err(RpcError::Closed),
             }},
+            pending=inference_requests.recv()=> {
+                let Some(pending) = pending else {return Err(RpcError::Closed);};
+                inference_pending.lock().unwrap().retain(|_, sender| !sender.is_closed());
+                if inference_pending.lock().unwrap().len() >= 4 {continue;}
+                let id = pending.request.id.clone();
+                let text = serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REQUEST,"request":pending.request}).to_string();
+                if text.len() > 2 * 1024 * 1024 {continue;}
+                inference_pending.lock().unwrap().insert(id, pending.replies);
+                tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Text(text.into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
+            }
             reply=outgoing.recv()=> {
                 let Some((id,payload))=reply else {return Err(RpcError::Closed);};
                 if !peers.contains_key(&id) {continue;}
@@ -863,6 +899,16 @@ mod control_tests {
             socket.send(Message::Ping(b"still-connected".to_vec().into())).await.unwrap();
             let reply = socket.next().await.unwrap().unwrap();
             assert_eq!(reply, Message::Pong(b"still-connected".to_vec().into()));
+            let mut replies = crate::cloud_inference::request(workspace, zuse_protocol::cloud_gateway::InferenceRequest {
+                id:"relay-request".into(), token:"exportable-grant".into(),operation:"models".into(),headers:Default::default(),body:serde_json::Value::Null,
+            }).await.unwrap();
+            let Message::Text(wire) = socket.next().await.unwrap().unwrap() else {panic!("expected relay request")};
+            let wire: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(wire["type"], zuse_protocol::cloud_gateway::INFERENCE_REQUEST);
+            assert_eq!(wire["request"]["token"], "exportable-grant");
+            socket.send(Message::Text(serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":{"id":"relay-request","status":200,"data":[111,107],"done":true}}).to_string().into())).await.unwrap();
+            assert_eq!(replies.recv().await.unwrap().data, b"ok");
+
             cancel.cancel();
             guest.await.unwrap().unwrap();
         }).await.unwrap();

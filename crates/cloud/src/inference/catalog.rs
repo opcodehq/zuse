@@ -15,6 +15,24 @@ pub struct Model {
     pub reasoning: Vec<String>,
 }
 impl Model {
+    pub(super) fn launch_model(&self) -> zuse_protocol::Model {
+        zuse_protocol::Model {
+            id: format!("managed/{}", self.id),
+            label: self.label.clone(),
+            description: Some(format!(
+                "${:.4} in · ${:.4} out / 1M",
+                self.input_micros_per_million as f64 / 1_000_000.,
+                self.output_micros_per_million as f64 / 1_000_000.,
+            )),
+            reasoning_levels: self
+                .reasoning
+                .iter()
+                .filter_map(|effort| serde_json::from_value(json!(effort)).ok())
+                .collect(),
+            options: vec![],
+        }
+    }
+
     pub(super) fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.id.is_empty()

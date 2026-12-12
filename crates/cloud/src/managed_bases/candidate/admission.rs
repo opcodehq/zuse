@@ -53,9 +53,8 @@ impl StagingBasePin {
         } else {
             agent
         };
-        if !candidate.harnesses.iter().any(|h| {
-            h.agent.as_str() == agent && zuse_protocol::cloud_catalog::valid_model_id(model)
-        }) || !candidate.capabilities.sizes.iter().any(|s| s.id == size)
+        if !super::super::supports_model(&candidate.manifest, &candidate.harnesses, agent, model)
+            || !candidate.capabilities.sizes.iter().any(|s| s.id == size)
         {
             return Err(ApiError::conflict(
                 "staging_candidate_unavailable_for_agent",

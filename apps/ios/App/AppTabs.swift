@@ -25,6 +25,7 @@ struct PullRequestsTab: View {
   var body: some View {
     if workspace.pullRequests.available || workspace.pullRequests.preview {
       PullRequestNavigator(store: workspace.pullRequests, entry: .list, path: $path)
+        .id(ObjectIdentifier(workspace.pullRequests))
     } else {
       NavigationStack { PullRequestsPlaceholder() }
     }
@@ -33,10 +34,15 @@ struct PullRequestsTab: View {
 
 private struct PullRequestsPlaceholder: View {
   var body: some View {
-    ZappersEmptyState(
-      symbol: AppIcon.pullRequest, title: "Pull requests",
-      detail: "Connect a computer to see pull requests for its repositories."
-    )
+    VStack(spacing: 16) {
+      ZappersEmptyState(
+        symbol: AppIcon.pullRequest, title: "Pull requests",
+        detail: "Connect a computer to load its pull requests and save them for offline viewing."
+      )
+      if let url = URL(string: "https://github.com/pulls") {
+        Link("Open on GitHub", destination: url)
+      }
+    }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(AppTheme.surface)
     .navigationTitle("Pull requests").compactNavigationTitle()

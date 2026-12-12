@@ -2092,6 +2092,9 @@ async fn main() -> Result<()> {
             }
             if let Some(inference) = zuse_cloud::inference::Inference::from_env()? {
                 store = store.with_inference(inference, db.pool.clone());
+                if let Some(runtime) = &runtime {
+                    runtime.configure_managed_inference(&store)?;
+                }
                 let maintenance = store.clone();
                 tokio::spawn(async move {
                     let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));

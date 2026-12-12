@@ -429,6 +429,7 @@ pub fn bootstrap_capabilities() -> Vec<String> {
         "rust-fast-start-v1".into(),
         zuse_protocol::cloud::STARTUP_BIND_CAPABILITY.into(),
         crate::project_cache::CAPABILITY.into(),
+        zuse_protocol::cloud_catalog::MANAGED_INFERENCE_CAPABILITY.into(),
         "rust-rpc-v1".into(),
         "rust-session-commands-v1".into(),
         zuse_protocol::cloud_task_commands::CAPABILITY.into(),

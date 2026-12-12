@@ -36,8 +36,13 @@ async fn create_customer(
     Form(form): Form<HashMap<String, String>>,
 ) -> Json<Value> {
     assert_eq!(headers["authorization"], "Bearer sk_test_fixture");
+    let id = if form["metadata[brokeboy_customer]"] == "organization:policy" {
+        "cus_policy"
+    } else {
+        "cus_native"
+    };
     Json(
-        json!({"id":"cus_native","livemode":false,"metadata":{"brokeboy_customer":form["metadata[brokeboy_customer]"],"brokeboy_environment":"test"}}),
+        json!({"id":id,"livemode":false,"metadata":{"brokeboy_customer":form["metadata[brokeboy_customer]"],"brokeboy_environment":"test"}}),
     )
 }
 async fn customer() -> Json<Value> {
@@ -206,15 +211,18 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
         engine: engine.clone().into(),
         environment: Environment::Test,
         provider,
-        accounts: HashSet::from(["user-native".into()]),
+        accounts: HashSet::from(["user-native".into(), "organization:policy".into()]),
         default_provider: "stripe".into(),
         return_origin: "https://api.example.test".into(),
         automatic_tax: false,
         signer: Some(signer()),
         portal_configuration: None,
     };
-    let control = BillingControl::from_pool(pool.clone(), vec!["user-native".into()])
-        .with_native_billing(native);
+    let control = BillingControl::from_pool(
+        pool.clone(),
+        vec!["user-native".into(), "organization:policy".into()],
+    )
+    .with_native_billing(native);
     control.publish_native_catalog(json!({"features":[{"id":CREDIT_WALLET,"kind":"consumable"}],"plans":[{"id":CLOUD_PLAN,"name":"Cloud","kind":"subscription","currency":"usd","amount":"20","interval":"month","stripePriceId":"price_native","items":[]}]}),0).await.unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     control
@@ -714,6 +722,26 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
     );
     sqlx::query("UPDATE zuse_rust_control_owners SET backend='legacy' WHERE resource_kind='billing' AND resource_id='user-native'").execute(&pool).await.unwrap();
     assert!(control.native_portal("user-native").await.is_err());
+    sqlx::query(
+        "INSERT INTO zuse_rust_control_owners VALUES('billing','organization:policy','rust',1,0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    control
+        .enroll_native("organization:policy", false, now)
+        .await
+        .unwrap();
+    engine.call("credits.grant",json!({"customerId":"organization:policy","feature":CREDIT_WALLET,"amount":"1","origin":"purchase","sourceId":"policy-fixture","idempotencyKey":"policy-fixture"})).await.unwrap();
+    let store = crate::store::Store::from_pool(pool.clone()).with_billing_control(control.clone());
+    crate::inference::tests::policy_withdrawal_during_reservation(store, &pool).await;
+    assert_eq!(
+        control
+            .wallet_available_micros("organization:policy")
+            .await
+            .unwrap(),
+        1_000_000
+    );
     control.close_native_billing().await.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, i32>("SELECT 1")

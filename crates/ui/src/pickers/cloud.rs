@@ -73,6 +73,7 @@ pub(super) struct TaskBinding {
     pub(super) target: crate::state::CloudTarget,
     pub(super) provider: String,
     connection_id: Option<String>,
+    pub(super) managed_models: std::collections::HashSet<String>,
     pub(super) choice: Option<ChatConfig>,
 }
 impl Cloud {
@@ -242,6 +243,7 @@ impl Pickers {
         target: crate::state::CloudTarget,
         provider: String,
         connection_id: Option<String>,
+        managed_models: std::collections::HashSet<String>,
         seed: Option<ChatConfig>,
         cx: &mut Context<Self>,
     ) {
@@ -264,12 +266,21 @@ impl Pickers {
                 target,
                 provider,
                 connection_id,
+                managed_models,
                 choice: None,
             });
-        } else if let Some(binding) = self.cloud.task_binding.as_mut()
-            && connection_id.is_some()
-        {
-            binding.connection_id = connection_id;
+        } else if let Some(binding) = self.cloud.task_binding.as_mut() {
+            if connection_id.is_some() {
+                binding.connection_id = connection_id;
+            }
+            if binding.managed_models != managed_models {
+                binding.managed_models = managed_models;
+                let catalog =
+                    self.cloud.context["providerAgentCatalogs"][&binding.provider].clone();
+                if catalog.is_object() {
+                    self.receive_cloud_models(catalog, cx);
+                }
+            }
         }
         let seed = seed.filter(|seed| {
             seed.model
@@ -447,21 +458,32 @@ impl Pickers {
             let same = current
                 .model
                 .as_deref()
-                .filter(|_| current.harness == Some(provider.id))
+                .filter(|id| {
+                    current.harness == Some(provider.id)
+                        && (!super::is_billed_by_zuse(id)
+                            || self.config.model.as_deref() == Some(*id))
+                })
                 .and_then(|model| provider.resolve_model(model));
             let model = same
                 .or_else(|| {
                     crate::settings::default_model(cx)
-                        .filter(|model| model.provider == provider.id)
+                        .filter(|model| {
+                            model.provider == provider.id && !super::is_billed_by_zuse(&model.model)
+                        })
                         .and_then(|model| provider.resolve_model(&model.model))
                 })
                 .or_else(|| {
                     self.defaults
                         .model_for(provider.id)
+                        .filter(|model| !super::is_billed_by_zuse(&model.id))
                         .and_then(|model| provider.resolve_model(&model.id))
                 })
-                .map(|model| model.id.clone())
-                .unwrap_or_else(|| provider.default_model.clone());
+                .or_else(|| {
+                    provider
+                        .resolve_model(&provider.default_model)
+                        .filter(|model| !super::is_billed_by_zuse(&model.id))
+                })
+                .map(|model| model.id.clone());
             self.config.reasoning = if same.is_some() {
                 current.reasoning
             } else {
@@ -470,12 +492,12 @@ impl Pickers {
             // `current` is this computer's selection: its saved account and
             // Claude connection, and any pick the cloud catalog lacks, stay
             // behind.
-            if same.is_some() {
-                *self.defaults.model_options_mut(provider.id, &model) =
+            if let (Some(_), Some(id)) = (same, &model) {
+                *self.defaults.model_options_mut(provider.id, id) =
                     super::cloud_options(same, current.model_options);
             }
             self.config.harness = Some(provider.id);
-            self.config.model = Some(model);
+            self.config.model = model;
         } else {
             self.config.harness = None;
             self.config.model = None;
@@ -763,7 +785,14 @@ impl Pickers {
                 .providers
                 .iter()
                 .find(|provider| provider.id == config.harness)
-                .filter(|provider| self.cloud_connection_for(provider.id).is_some())
+                .filter(|provider| {
+                    self.cloud_connection_for(provider.id).is_some()
+                        || (provider.id == HarnessId::Zuse
+                            && config
+                                .model
+                                .as_deref()
+                                .is_some_and(|model| provider.resolve_model(model).is_some()))
+                })
         });
         let agent = same
             .or_else(|| {
@@ -778,7 +807,13 @@ impl Pickers {
             .and_then(|(provider, config)| provider.resolve_model(config.model.as_deref()?));
         let model = picked
             .map(|model| model.id.clone())
-            .unwrap_or_else(|| agent.default_model.clone());
+            .or_else(|| {
+                agent
+                    .resolve_model(&agent.default_model)
+                    .filter(|model| !super::is_billed_by_zuse(&model.id))
+                    .map(|model| model.id.clone())
+            })
+            .ok_or_else(|| "Choose a Cloud model before handing off this chat.".to_owned())?;
         let connection = self.cloud_connection_for(agent.id);
         let size = self.cloud_launch_size(&provider, cx)?;
         let runtime_mode = match config.map(|config| config.sandbox) {

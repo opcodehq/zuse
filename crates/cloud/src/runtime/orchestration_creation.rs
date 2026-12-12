@@ -54,7 +54,7 @@ fn inherited_request(
         ))
     );
     Ok(CloudWorkspaceCreateRequest {
-        agent_connection_id: Some(policy.connection_id.clone()),
+        agent_connection_id: policy.connection_id.clone(),
         environment_revision: config["environmentRevision"].as_i64(),
         attachments: vec![],
         pending_attachments: vec![],

@@ -572,6 +572,47 @@ mod capacity_tests {
 pub struct SessionRoom(Arc<Room>);
 impl SessionRoom {
     async fn forward_received(&self, id: &str, payload: Payload) {
+        if let Payload::Text(text) = &payload {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+                if value["type"] == zuse_protocol::cloud_gateway::INFERENCE_REQUEST {
+                    let runtime = {
+                        let state = lock(&self.0.state);
+                        state
+                            .peers
+                            .get(id)
+                            .filter(|p| {
+                                p.grant.runtime
+                                    && !p.detached
+                                    && state.runtime.as_deref() == Some(id)
+                                    && !state.closed
+                                    && *lock(&self.0.lease_valid_until) > Instant::now()
+                            })
+                            .map(|p| (p.grant.clone(), p.tx.clone()))
+                    };
+                    if let (Some((grant, sender)), Some(control)) =
+                        (runtime, self.0.control.clone())
+                    {
+                        if text.len() <= crate::inference::BODY_LIMIT {
+                            if let Ok(request) = serde_json::from_value(value["request"].clone()) {
+                                let bytes = self.0.bytes.clone();
+                                tokio::spawn(async move {
+                                    crate::inference::relay::serve(control, grant, request, move |reply| {
+                                        let sender = sender.clone();
+                                        let bytes = bytes.clone();
+                                        async move {
+                                            let text = json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":reply}).to_string();
+                                            let Ok(budget) = bytes.acquire_many_owned(text.len() as u32).await else {return false};
+                                            matches!(tokio::time::timeout(FORWARD_WAIT, sender.send(Buffered {message:Message::Text(text.into()), _budget:budget})).await, Ok(Ok(())))
+                                        }
+                                    }).await;
+                                });
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         let grant = {
             let state = lock(&self.0.state);
             state

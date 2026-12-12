@@ -640,6 +640,7 @@ enum ModelRail {
 /// list's CONTENT (not its highlight/selection, which render per-row).
 #[derive(Clone, PartialEq, Eq)]
 struct ModelRowsKey {
+    cloud: bool,
     query: String,
     rail: ModelRail,
     scope: Option<HarnessId>,
@@ -1080,7 +1081,12 @@ impl Pickers {
                         this.setting_menu = None;
                         this.setting_bounds = None;
                         this.active = 0;
-                        this.model_scroll_base().set_offset(gpui::Point::default());
+                        this.model_menu.hover.reset();
+                        if this.compact_model_picker(cx) {
+                            this.reset_reference_scroll();
+                        } else {
+                            this.model_scroll_base().set_offset(gpui::Point::default());
+                        }
                     }
                 }
                 cx.notify();
@@ -1997,7 +2003,10 @@ impl Pickers {
                         // Display hygiene for catalogs from older engines
                         // (`default` alias rows, orphan `[1m]` variants,
                         // version-less alias labels).
-                        Ok(models) => Loadable::Ready(normalize_model_rows(harness, models)),
+                        Ok(mut models) => {
+                            models.retain(|model| !is_billed_by_zuse(&model.id));
+                            Loadable::Ready(normalize_model_rows(harness, models))
+                        }
                         Err(err) => Loadable::Error(err.to_string()),
                     },
                     Err(err) => Loadable::Error(err.to_string()),
@@ -2528,14 +2537,14 @@ impl Pickers {
             return Vec::new();
         };
         let mut descriptors = run_selection::offered(list, self.title.is_some());
-        if let Some(effective) = self.selection(cx).harness
+        let effective = self.selection(cx).harness;
+        if let Some(effective) = effective
             && !descriptors.iter().any(|d| d.id == effective)
             && let Some(descriptor) = list.iter().find(|d| d.id == effective && d.installed)
         {
             descriptors.insert(0, descriptor.clone());
         }
         if self.harness_locked(cx) {
-            let effective = self.selection(cx).harness;
             descriptors.retain(|d| Some(d.id) == effective);
         }
         // CLIProxyAPI is one more way to run Claude Code's models, so the
@@ -2566,16 +2575,18 @@ impl Pickers {
     /// Cached [`Self::visible_model_rows`]: selection/highlight changes and
     /// re-renders share one flattened list until an input actually changes.
     fn model_rows(&self, cx: &App) -> std::sync::Arc<Vec<ModelRowData>> {
+        let selection = self.selection(cx);
         let key = ModelRowsKey {
+            cloud: self.cloud_models_active(cx),
             query: self.search.read(cx).text().trim().to_string(),
             rail: self.model_rail,
             scope: self.model_scope,
             account: self.model_account.clone(),
             maker: self.model_maker,
-            effective: self.selection(cx).harness,
+            effective: selection.harness,
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
-            selected: self.selection(cx).model_id.map(str::to_owned),
+            selected: selection.model_id.map(str::to_owned),
         };
         if let Some((cached_key, rows)) = self.model_rows_cache.borrow().as_ref()
             && *cached_key == key
@@ -2684,9 +2695,11 @@ impl Pickers {
     /// model's index in the VISIBLE rows (the favorites/search views may not
     /// contain it — then 0), 0 while the list is loading.
     fn selected_model_index(&self, cx: &App) -> usize {
+        // Resolving the selection can itself scan the entire catalog.
+        let selection = self.selection(cx);
         self.model_rows(cx)
             .iter()
-            .position(|row| self.row_is_selected(row, cx))
+            .position(|row| self.row_matches_selection(row, &selection, cx))
             .unwrap_or(0)
     }
 
@@ -3549,6 +3562,7 @@ impl Pickers {
             // Escape only steps back a page or closes a submenu: it should
             // not light focus rings on the controls it returns to. The next
             // navigation key brings them back.
+            self.model_menu.hover.reset();
             self.compact_keyboard = event.keystroke.key != "escape";
             if self.compact_model_list
                 && event.keystroke.modifiers.platform
@@ -3742,8 +3756,8 @@ impl Pickers {
         let settings_height = this_setting.then(|| self.settings_menu_height(cx));
         // New-thread model and workspace menus open down, matching the
         // centered composer's layout. In-thread menus retain adaptive placement.
-        let below = (self.title.is_some() || self.state.read(cx).selected_chat.is_none())
-            && matches!(kind, PickerKind::Branch | PickerKind::Space);
+        let centered = self.title.is_some() || self.state.read(cx).selected_chat.is_none();
+        let below = centered && matches!(kind, PickerKind::Branch | PickerKind::Space);
         gpui::canvas(
             move |bounds, window, cx| {
                 let mut geometry = popover::menu_geometry(
@@ -3766,10 +3780,13 @@ impl Pickers {
                 }
                 // The compact card opens down on the new-chat canvas like the
                 // standard menu, and up from the docked composer.
-                if compact && !prefer_below && !this_setting {
+                if compact && !this_setting {
+                    let above = (f32::from(bounds.top()) - 14.).clamp(0., 640.);
+                    let below = (centered && space_below >= model_menu::MENU_HEIGHT)
+                        || (above < model_menu::MENU_HEIGHT && space_below > above);
                     geometry = popover::MenuGeometry {
-                        height: (f32::from(bounds.top()) - 14.0).clamp(0.0, 640.0),
-                        below: false,
+                        height: if below { space_below } else { above },
+                        below,
                     };
                 }
                 if let Some(required) = settings_height {
@@ -4329,8 +4346,22 @@ impl Pickers {
         content: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = Theme::of(cx).for_popup();
-        popover::popover_card_flush(&theme)
+        self.model_popover_frame(
+            popover::popover_card_flush(&Theme::of(cx).for_popup()),
+            width,
+            content,
+            cx,
+        )
+    }
+
+    fn model_popover_frame(
+        &self,
+        frame: gpui::Div,
+        width: f32,
+        content: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        frame
             .w(px(width))
             .h(px(self.menu_geometry().height.min(self.open_model_height)))
             .when(self.compact_model_picker(cx), |el| {
@@ -5342,16 +5373,24 @@ impl Pickers {
     }
 
     fn row_is_selected(&self, row: &ModelRowData, cx: &App) -> bool {
-        let selection = self.selection(cx);
+        self.row_matches_selection(row, &self.selection(cx), cx)
+    }
+
+    fn row_matches_selection(
+        &self,
+        row: &ModelRowData,
+        selection: &run_selection::Selection<'_>,
+        cx: &App,
+    ) -> bool {
         Some(row.harness) == selection.harness
-            && row
-                .account_id
-                .as_deref()
-                .is_none_or(|id| self.effective_account_id(row.harness, cx).as_deref() == Some(id))
             && selection
                 .model_id
                 .or_else(|| selection.model.map(|m| m.id.as_str()))
                 == Some(row.model.id.as_str())
+            && row
+                .account_id
+                .as_deref()
+                .is_none_or(|id| self.effective_account_id(row.harness, cx).as_deref() == Some(id))
     }
 
     /// The card's settings: the live ones when its model is the selected
@@ -6894,6 +6933,14 @@ impl Render for Pickers {
                 ModelName::None { .. } if selection.harness.is_some() => "Choose a model".into(),
                 ModelName::Loading | ModelName::None { .. } => SharedString::default(),
             }
+        };
+        let model_label = match selection.model {
+            Some(model)
+                if !self.is_settings_model() && model_label.as_ref() == model.label.as_str() =>
+            {
+                model_menu::display_label(model).0.to_owned().into()
+            }
+            _ => model_label,
         };
         // Harness unknown while the catalog resolves: the pixel-glyph loader
         // instead of guessing a brand mark.

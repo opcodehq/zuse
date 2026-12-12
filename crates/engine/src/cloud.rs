@@ -274,6 +274,9 @@ fn task_rejection(code: &str) -> Option<&'static str> {
         "cloud_task_model_not_installed" | "cloud_task_model_catalog_missing" => {
             "This computer doesn't have that model. Pick another model and send again."
         }
+        "managed_inference_subscription_required" => {
+            "Zuse credit models require a paid Cloud or Cloud Max subscription for this workspace."
+        }
         "cloud_task_model_required" | "cloud_task_agent_required" => {
             "Choose an agent and model for this task, then send again."
         }
@@ -1038,6 +1041,14 @@ impl CloudApi {
                     ) if creating => Some(CREATE_GITHUB_REJECTED),
                     Some("cloud_project_not_ready" | "managed_base_unavailable") => Some(
                         "This service has no compatible computer environment for the repository yet. Your draft is preserved.",
+                    ),
+                    Some("managed_inference_subscription_required") => Some(
+                        "Zuse credit models require a paid Cloud or Cloud Max subscription for this workspace.",
+                    ),
+                    Some(
+                        "managed_inference_launch_unavailable" | "managed_inference_not_enabled",
+                    ) => Some(
+                        "This Zuse credit model is unavailable for this computer. Refresh the model picker and choose an available model.",
                     ),
                     Some("agent_connection_required") => {
                         Some("Choose a connected coding-agent account before starting this task.")
@@ -3387,7 +3398,7 @@ fn task_history_query(before: Option<i64>, include_projection: bool) -> Vec<(Str
 }
 
 fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &Value) -> Value {
-    json!({
+    let mut reply = json!({
         "accountId": account,
         "workspace": workspace,
         "commandDeliveryMode": command_metadata["commandDeliveryMode"],
@@ -3395,7 +3406,11 @@ fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &V
         "queueRunSelectionVersion": command_metadata["queueRunSelectionVersion"],
         "messageAttachmentLimit": command_metadata["messageAttachmentLimit"],
         "taskCommandCanEdit": command_metadata["taskCommandCanEdit"],
-    })
+    });
+    if let Some(models) = command_metadata.get("managedInferenceModelIds") {
+        reply["managedInferenceModelIds"] = models.clone();
+    }
+    reply
 }
 
 fn decode_runtime_head(

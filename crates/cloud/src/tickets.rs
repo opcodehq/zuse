@@ -18,7 +18,49 @@ pub struct TicketSigner {
     issuer: reqwest::Url,
 }
 
+pub(crate) const INFERENCE_GRANT_PREFIX: &str = "zuse-inference.";
+
 impl TicketSigner {
+    pub(crate) fn inference_grant(
+        &self,
+        claims: &crate::runtime::workload_secrets::InferenceGrant,
+    ) -> Result<String, ApiError> {
+        let mut claims = serde_json::to_value(claims)
+            .map_err(|_| ApiError::unavailable("inference_grant_unavailable"))?;
+        claims["iss"] = json!(self.issuer());
+        claims["aud"] = json!("zuse-managed-inference");
+        let mut header = Header::new(Algorithm::EdDSA);
+        header.typ = Some("inference-grant+jwt".into());
+        jsonwebtoken::encode(&header, &claims, &self.key)
+            .map(|token| format!("{INFERENCE_GRANT_PREFIX}{token}"))
+            .map_err(|_| ApiError::unavailable("inference_grant_unavailable"))
+    }
+
+    pub(crate) fn verify_inference_grant(
+        &self,
+        token: &str,
+    ) -> Result<crate::runtime::workload_secrets::InferenceGrant, ApiError> {
+        let rejected = || ApiError::unauthorized("inference_workload_grant_rejected");
+        let token = token
+            .strip_prefix(INFERENCE_GRANT_PREFIX)
+            .filter(|token| token.len() <= 4096)
+            .ok_or_else(rejected)?;
+        let mut validation = jsonwebtoken::Validation::new(Algorithm::EdDSA);
+        validation.set_issuer(&[self.issuer()]);
+        validation.set_audience(&["zuse-managed-inference"]);
+        validation.leeway = 0;
+        let decoded = jsonwebtoken::decode::<crate::runtime::workload_secrets::InferenceGrant>(
+            token,
+            &self.verify,
+            &validation,
+        )
+        .map_err(|_| rejected())?;
+        if decoded.header.typ.as_deref() != Some("inference-grant+jwt") {
+            return Err(rejected());
+        }
+        Ok(decoded.claims)
+    }
+
     /// A purpose-specific inference credential never authenticates workspace RPCs.
     pub(crate) fn model_proxy(&self, mut claims: Value, now: i64) -> Result<String, ApiError> {
         claims["iss"] = json!(self.issuer());

@@ -586,6 +586,16 @@ impl RuntimeControl {
             result["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
             result["queueRunSelectionVersion"] =
                 json!(zuse_protocol::cloud_task_commands::QUEUE_RUN_SELECTION_VERSION);
+            if let Some(models) =
+                row["request_config"]["managedInferenceCatalog"]["models"].as_array()
+            {
+                result["managedInferenceModelIds"] = json!(
+                    models
+                        .iter()
+                        .filter_map(|model| model["id"].as_str())
+                        .collect::<Vec<_>>()
+                );
+            }
             result[zuse_protocol::cloud_assets::MESSAGE_LIMIT_FIELD] =
                 json!(zuse_protocol::cloud_assets::MAX_ASSETS);
             result["commandAdmissionVersion"] = json!(zuse_protocol::cloud_task_commands::VERSION);
