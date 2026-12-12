@@ -260,7 +260,7 @@ function PickerBody(props: { account?: ChatAccount; close: () => void }) {
   createEffect(rows, (list) => { void (setActive(Math.max(0, list.findIndex(isSelected)))); });
   createEffect(active, (index) => { void (keyboard() && listEl?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" })); });
   focusModelSearch = () => {
-    if (window.matchMedia("(hover: none), (pointer: coarse)").matches) {
+    if (navigator.maxTouchPoints > 0 && window.matchMedia("(hover: none), (pointer: coarse)").matches) {
       search?.closest<HTMLElement>(".cmp-models-frame")?.focus({ preventScroll: true });
     } else {
       search?.focus({ preventScroll: true });

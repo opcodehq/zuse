@@ -96,10 +96,11 @@ try {
   await step("access, plan and model choices shape the new chat", async () => {
     await page.press(`[aria-label^="Permission mode"]`);
     await pick("[role=menuitemradio]", "Full access");
-    await page.waitFor(`document.querySelector('[aria-label^="Permission mode"]').innerText.includes("Full access")`);
+    await page.waitFor(`document.querySelector('[aria-label^="Permission mode"]').getAttribute("aria-label").includes("Full access")`);
     await page.press(`[aria-label="Add to message"]`);
     await pick("[role^=menuitem]", "Plan mode");
     await page.waitFor(`!!document.querySelector('[aria-label="Exit plan mode"]')`);
+    await page.waitFor(`!document.querySelector(".cmp-menu")`);
     await focusInput();
     await page.key("p", "KeyP", 80, 1);
     await page.waitFor(`document.activeElement?.getAttribute("aria-label") === "Search models"`);
