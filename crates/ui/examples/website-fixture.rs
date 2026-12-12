@@ -313,6 +313,7 @@ impl Scenario {
         let status = serde_json::to_value(self.core.account.status()).unwrap();
         self.state.update(cx, |state, cx| {
             state.apply_cloud_account(status);
+            assert!(state.zappers_enabled(cx));
             cx.notify();
         });
         self.frame(cx).await;
@@ -921,7 +922,12 @@ fn main() -> anyhow::Result<()> {
         .run(move |cx| {
             gpui_tokio::init_from_handle(cx, handle.clone());
             gpui_base::init(cx);
-            let prefs = settings::UiSettings::default();
+            let auth = core.auth().state();
+            let mut prefs = settings::UiSettings::default();
+            prefs.onboarding_completed = true;
+            prefs
+                .experimental_zappers
+                .insert(format!("user:{}", auth.user().unwrap().id));
             settings::init(prefs.clone(), data.clone(), cx);
             let fonts = typography::register_fonts(cx);
             typography::init(
@@ -947,7 +953,7 @@ fn main() -> anyhow::Result<()> {
             let state = cx.new(|_| {
                 let mut state = state::AppState::new();
                 state.fixture_attachment_engine(engine);
-                state.apply_auth(core.auth().state().to_proto());
+                state.apply_auth(auth.to_proto());
                 assert!(state.auth_user().is_some());
                 state.connection = zuse_protocol::view::ConnectionStatus::Ready;
                 state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);

@@ -1,6 +1,6 @@
 # Private website forms in Zappers
 
-Open the requesting Zapper’s chat in the desktop app on its home device. Check the Zapper’s name, its reason for asking and the HTTPS address that will receive the form. A field shows the website’s name or label. If the Zapper suggested a different label, you’ll see that too.
+On the Zapper’s home device, turn on **Settings → Experimental → Zappers** in the desktop app. Open the requesting Zapper’s chat. Check the Zapper’s name, its reason for asking and the HTTPS address that will receive the form. A field shows the website’s name or label. If the Zapper suggested a different label, you’ll see that too.
 
 - Choose **Review form** to check the destination and the text from the website. If a login or ordinary form asks you to authorize a purchase, choose **Decline**. For payments, use **Private checkout** and **Review purchase** to check the merchant, order, currency and total.
 - Click **CONFIRM** to send once. Enter won’t confirm. **Back** returns to the masked fields. **Decline** closes the request. Leaving the chat cancels a pending review. Requests expire after ten minutes.
