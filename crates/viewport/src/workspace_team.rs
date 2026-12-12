@@ -87,6 +87,24 @@ pub struct TeamCard {
 impl EventEmitter<Request> for TeamCard {}
 impl TeamCard {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.selected_org().is_some() && this.pending.is_none() {
+                            this.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let (name, name_submit) = Self::name_input(window, cx);
         Self {
             automation: automation::Form::new(window, cx),
@@ -291,6 +309,9 @@ impl TeamCard {
     /// The role confirmed for the selected workspace's current identity.
     pub fn selected_workspace_role(&self) -> Option<&str> {
         self.data["role"].as_str()
+    }
+    pub fn billing_required(&self) -> bool {
+        self.selected_org().is_some() && self.data["billingRequired"] == true
     }
     pub fn billing_restricted(&self) -> bool {
         self.selected_workspace_role()

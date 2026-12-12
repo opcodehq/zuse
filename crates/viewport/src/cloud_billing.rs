@@ -435,6 +435,8 @@ impl WorkspaceView {
                     Some("The provider returned an invalid credit checkout link.".into());
             }
         } else if kind == "entitlements" {
+            self.team_card
+                .update(cx, |card, cx| card.refresh_workspace_settings(cx));
             self.billing.subscribed = zuse_model::cloud_billing::cloud_subscribed(
                 &value["data"],
                 chrono::Utc::now().timestamp_millis(),
