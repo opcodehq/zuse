@@ -41,6 +41,18 @@ pub struct ScopeAuthority {
         tokio::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<Option<Observation>>>>>,
 }
 impl RuntimeControl {
+    pub(crate) async fn require_workspace_plan(
+        &self,
+        owner: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        if !owner.starts_with("organization:") {
+            return Ok(());
+        }
+        crate::billing::workspace_plan::require_plan(&mut *self.pool.acquire().await?, owner, now)
+            .await
+    }
+
     pub(crate) fn scope_authority_configured(&self) -> bool {
         self.scope_authority.get().is_some()
     }

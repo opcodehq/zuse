@@ -464,6 +464,7 @@ impl RuntimeControl {
             }
             return Ok((create_response(row), false));
         }
+        crate::billing::workspace_plan::require_plan(&mut *tx, owner, now).await?;
         if credits {
             self.require_managed_inference_tx(&mut tx, owner, now)
                 .await?;

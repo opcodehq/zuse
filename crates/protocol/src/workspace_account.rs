@@ -2,6 +2,8 @@
 //! Every account works inside a workspace: see docs/adr/0001.
 use serde::{Deserialize, Serialize};
 
+pub const WORKSPACE_PLAN_REQUIRED: &str = "workspace_plan_required";
+
 /// The engine's reply when the cloud has team workspaces turned off. Clients
 /// match it to hide workspace creation instead of showing an error.
 pub const WORKSPACES_UNAVAILABLE: &str = "Team workspaces aren't available on this server yet.";

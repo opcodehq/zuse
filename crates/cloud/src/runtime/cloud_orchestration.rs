@@ -212,6 +212,9 @@ impl RuntimeControl {
                     ..
                 }
         );
+        if sends {
+            self.require_workspace_plan(&access.owner_id, now).await?;
+        }
         if sends && source_id == target_id && request.session_id == chat {
             return Err(ApiError::forbidden("cloud_orchestration_self_message"));
         }

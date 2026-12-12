@@ -194,6 +194,9 @@ fn forbidden_message(code: &str) -> Option<&'static str> {
         "cloud_usage_hold" => {
             "You've used all your Cloud machine minutes for this period. Upgrade or add overage in Settings → Billing."
         }
+        "workspace_plan_required" => {
+            "This workspace needs a paid plan. Open Settings → Billing to upgrade."
+        }
         "cloud_entitlement_required" => {
             "Your Cloud plan has ended. Renew it in Settings → Billing to use cloud computers."
         }
@@ -3796,6 +3799,7 @@ mod context_failure_tests {
         assert!(!withdraws_access(&refusal(None)));
         assert!(withdraws_access(&refusal(Some("workspace_access_denied"))));
         for code in [
+            "workspace_plan_required",
             "cloud_usage_hold",
             "cloud_entitlement_required",
             "agent_connection_owner_mismatch",
@@ -3806,6 +3810,13 @@ mod context_failure_tests {
         }
         let conflict = CloudHttpFailure(reqwest::StatusCode::CONFLICT, None);
         assert!(!withdraws_access(&conflict));
+    }
+    #[test]
+    fn workspace_plan_refusal_has_an_upgrade_message() {
+        assert_eq!(
+            forbidden_message("workspace_plan_required"),
+            Some("This workspace needs a paid plan. Open Settings → Billing to upgrade.")
+        );
     }
     #[test]
     fn lifecycle_refusals_name_their_real_reason() {

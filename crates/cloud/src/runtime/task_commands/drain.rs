@@ -218,6 +218,7 @@ impl RuntimeControl {
         }
         let access = fresh.as_ref().map_or(&personal, |(a, _)| a);
         self.authorize_task_command_row(&workspace, access, true)?;
+        crate::billing::workspace_plan::require_plan(&mut *tx, &access.owner_id, now).await?;
         crate::billing::require_member_capacity(
             &mut tx,
             &access.owner_id,

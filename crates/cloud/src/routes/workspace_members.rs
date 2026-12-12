@@ -392,11 +392,19 @@ async fn list_workspaces(
         workspaces.push(legacy_personal_row());
     }
     if state.organizations_enabled {
-        for workspace in user_workspaces(directory(&state)?, &access.actor.account_id).await? {
+        for mut workspace in user_workspaces(directory(&state)?, &access.actor.account_id).await? {
             let id = workspace["id"].as_str().unwrap_or("");
             if state.organization_ids.iter().any(|p| p == id)
                 || state.store.registered_workspace_organization(id).await?
             {
+                workspace["billingRequired"] = json!(
+                    crate::billing::workspace_plan::billing_required(
+                        &mut *state.store.pool.acquire().await?,
+                        &format!("organization:{id}"),
+                        chrono::Utc::now().timestamp_millis()
+                    )
+                    .await?
+                );
                 workspaces.push(workspace);
             }
         }
@@ -609,6 +617,12 @@ async fn migrate_personal(
 }
 async fn team(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Membership).await?;
+    let billing_required = crate::billing::workspace_plan::billing_required(
+        &mut *state.store.pool.acquire().await?,
+        &access.owner_id,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await?;
     let role = access.membership.as_ref().map(|m| m.role.slug.clone());
     let membership_id = access.membership.as_ref().map(|m| m.id.clone());
     // Everyone sees how new chats start; owners and admins change it.
@@ -643,7 +657,7 @@ async fn team(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<
             })
             .collect();
         return Ok(Json(json!({
-            "role": role, "membershipId": membership_id, "members": [],
+            "billingRequired": billing_required, "role": role, "membershipId": membership_id, "members": [],
             "invitations": [], "resources": [], "defaults": defaults,
             "billingMembers": billing_members,
         })));
@@ -653,14 +667,14 @@ async fn team(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<
         .is_some_and(|r| matches!(r, "owner" | "admin"))
     {
         return Ok(Json(
-            json!({"role":role,"membershipId":membership_id,"members":[],"invitations":[],"resources":[],"defaults":defaults}),
+            json!({"billingRequired":billing_required,"role":role,"membershipId":membership_id,"members":[],"invitations":[],"resources":[],"defaults":defaults}),
         ));
     }
     let Json(m) = members(State(state.clone()), headers.clone()).await?;
     let Json(i) = invitations(State(state.clone()), headers.clone()).await?;
     let Json(r) = resources(State(state), headers).await?;
     Ok(Json(
-        json!({"role":role,"membershipId":membership_id,"members":m["members"],"invitations":i["invitations"],"resources":r["resources"],"defaults":defaults}),
+        json!({"billingRequired":billing_required,"role":role,"membershipId":membership_id,"members":m["members"],"invitations":i["invitations"],"resources":r["resources"],"defaults":defaults}),
     ))
 }
 
@@ -706,6 +720,8 @@ async fn agreement(
 #[serde(deny_unknown_fields)]
 struct Admission {
     capability: String,
+    #[serde(default)]
+    observation: bool,
 }
 async fn admission(
     State(state): State<AppState>,
@@ -715,6 +731,18 @@ async fn admission(
     let access = state.access(&headers, AccessKind::Content).await?;
     super::workspace_administration::require_open(&state.store.pool, org(&access)?).await?;
     org(&access)?;
+    let billing_required = crate::billing::workspace_plan::billing_required(
+        &mut *state.store.pool.acquire().await?,
+        &access.owner_id,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await?;
+    // Lease observations preserve existing execution; only new admission requires payment.
+    if billing_required && !body.observation {
+        return Err(ApiError::forbidden(
+            zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED,
+        ));
+    }
     if !matches!(body.capability.as_str(), "own-machines" | "byok") {
         return Err(ApiError::bad_request("invalid_workspace_capability"));
     }
@@ -727,7 +755,7 @@ async fn admission(
         )
         .await?;
     Ok(Json(
-        json!({"allowed":true,"workspaceId":org(&access)?,"userId":access.actor.account_id,"membershipId":access.membership.as_ref().map(|m|&m.id),"capability":body.capability}),
+        json!({"billingRequired":billing_required,"allowed":true,"workspaceId":org(&access)?,"userId":access.actor.account_id,"membershipId":access.membership.as_ref().map(|m|&m.id),"capability":body.capability}),
     ))
 }
 
