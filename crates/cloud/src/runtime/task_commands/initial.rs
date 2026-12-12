@@ -73,7 +73,7 @@ impl RuntimeControl {
         let catalog: zuse_protocol::cloud_catalog::CloudAgentModels =
             serde_json::from_value(harness["catalog"].clone())
                 .map_err(|_| error("cloud_task_model_catalog_missing"))?;
-        let policy = Policy {
+        let mut policy = Policy {
             agent: configured.into(),
             connection_id: required(&row["request_config"], "agentConnectionId")?.into(),
             connection_owner_id: required(&row["request_config"], "agentConnectionOwnerId")?.into(),
@@ -89,6 +89,12 @@ impl RuntimeControl {
             catalog,
             catalogs: agents::installed_catalogs(release)?,
         };
+        agents::native_launch_catalogs(
+            &mut policy.catalog,
+            &mut policy.catalogs,
+            &policy.agent,
+            &policy.initial_model,
+        )?;
         let model = policy
             .catalog
             .launch_model(&policy.initial_model)
@@ -117,7 +123,7 @@ impl RuntimeControl {
             zuse_protocol::cloud::CloudRuntimeMode::Auto => ("auto", false),
             _ => ("workspace-write", false),
         };
-        let config = json!({"harness":if canonical=="claude"{"claude-code"}else{canonical},"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":sandbox});
+        let config = json!({"harness":policy.catalog.id,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":sandbox});
         let seal = |kind: &str, key: &str, value: &Value| {
             self.master
                 .seal_api(&context(owner, id, session, kind, key), &value.to_string())

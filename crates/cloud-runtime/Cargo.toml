@@ -6,10 +6,11 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-engine = ["dep:zuse-engine", "dep:zuse-doc", "dep:zuse-providers", "dep:loro", "dep:zuse-preview"]
+engine = ["dep:zuse-harness", "dep:zuse-engine", "dep:zuse-doc", "dep:zuse-providers", "dep:loro", "dep:zuse-preview"]
 local-acceptance = []
 
 [dependencies]
+zuse-harness = { workspace = true, optional = true }
 axum.workspace = true
 futures.workspace = true
 tracing.workspace = true

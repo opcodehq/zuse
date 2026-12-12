@@ -6,7 +6,7 @@ use sqlx::Row;
 use zuse_protocol::cloud_task_commands as wire;
 mod admission;
 pub use admission::Submit;
-mod agents;
+pub(in crate::runtime) mod agents;
 pub(super) mod dispatch;
 mod drain;
 pub(super) mod initial;

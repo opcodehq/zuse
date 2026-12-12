@@ -783,7 +783,31 @@ impl Pickers {
             "initialMessageDelivery": "server-admitted-v2",
         }))
     }
+    fn cloud_credential_harness(&self, harness: HarnessId) -> HarnessId {
+        if harness != HarnessId::Zuse {
+            return harness;
+        }
+        let provider = self
+            .config
+            .model
+            .as_deref()
+            .and_then(zuse_protocol::cloud_catalog::native_provider)
+            .or_else(|| {
+                self.cloud
+                    .catalog
+                    .as_ref()?
+                    .providers
+                    .iter()
+                    .find(|p| p.id == HarnessId::Zuse)
+                    .and_then(|p| zuse_protocol::cloud_catalog::native_provider(&p.default_model))
+            });
+        match provider {
+            Some("grok") => HarnessId::Grok,
+            _ => HarnessId::Codex,
+        }
+    }
     pub(crate) fn cloud_connection_for(&self, agent: HarnessId) -> Option<String> {
+        let agent = self.cloud_credential_harness(agent);
         self.cloud.connection_choices.borrow_mut().resolve(
             &self.cloud.context,
             self.cloud.owner.as_deref()?,
@@ -794,6 +818,7 @@ impl Pickers {
     /// The connections a new cloud draft for `harness` can run on. Empty
     /// for an existing cloud chat: the server keeps its bound connection.
     pub(super) fn cloud_connection_choices(&self, harness: HarnessId) -> Vec<ConnectionChoice> {
+        let harness = self.cloud_credential_harness(harness);
         if self.cloud.task_binding.is_some() {
             return vec![];
         }
@@ -809,6 +834,7 @@ impl Pickers {
     }
     /// Run new cloud drafts for `harness` on connection `id`.
     pub(super) fn choose_cloud_connection(&self, harness: HarnessId, id: &str) -> bool {
+        let harness = self.cloud_credential_harness(harness);
         if self.cloud.task_binding.is_some() {
             return false;
         }
@@ -841,8 +867,18 @@ impl Pickers {
         &self,
         harness: HarnessId,
         connection: Option<&str>,
+        model: &str,
     ) -> Option<zuse_viewport::model_runs_on::RunsOn> {
+        let harness = if harness == HarnessId::Zuse {
+            match zuse_protocol::cloud_catalog::native_provider(model) {
+                Some("grok") => HarnessId::Grok,
+                _ => HarnessId::Codex,
+            }
+        } else {
+            harness
+        };
         let connection_id = self.cloud_connection_in_use(harness, connection)?;
+        let harness = self.cloud_credential_harness(harness);
         let agent = if harness == HarnessId::ClaudeCode {
             "claude".to_owned()
         } else {

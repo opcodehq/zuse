@@ -185,6 +185,27 @@ impl Transport {
             );
             return tokio::select! {biased; _=lifetime.cancelled()=>Err(Error::Interrupted),result=request=>result};
         }
+        if input.model.starts_with("cloud/") {
+            let hosted = self.hosted.get().ok_or(Error::AccountsUnavailable)?;
+            let (model, credential) = hosted.credential(&input.model).await?;
+            if credential.connection_id != connection_id {
+                return Err(Error::AccountsUnavailable);
+            }
+            input.model = model;
+            return self
+                .wire
+                .request(
+                    input,
+                    AccountCredential {
+                        connection_id: credential.connection_id,
+                        provider: "cloud".into(),
+                        access_token: credential.access_token,
+                        authorization_generation: credential.authorization_generation,
+                        route: Some(credential.route),
+                    },
+                )
+                .await;
+        }
         if input.model.starts_with("local/") {
             let local = self.local.get().ok_or(Error::AccountsUnavailable)?;
             let (model, credential) = local.credential(&input.model).await?;
@@ -269,6 +290,15 @@ impl BrokerHost for Transport {
         if input.model.starts_with("workspace/") {
             let workspace = self.workspace.get().ok_or(Error::AccountsUnavailable)?;
             let (_, credential) = workspace.credential(&input.model, &input.root_id).await?;
+            return Ok(vec![BrokerConnection {
+                id: credential.connection_id,
+                authorized: true,
+                preferred: true,
+            }]);
+        }
+        if input.model.starts_with("cloud/") {
+            let hosted = self.hosted.get().ok_or(Error::AccountsUnavailable)?;
+            let (_, credential) = hosted.credential(&input.model).await?;
             return Ok(vec![BrokerConnection {
                 id: credential.connection_id,
                 authorized: true,

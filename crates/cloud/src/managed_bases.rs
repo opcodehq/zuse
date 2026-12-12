@@ -226,6 +226,7 @@ impl crate::store::Store {
             return Ok(catalogs);
         }
         let records:Vec<(String,Value)>=sqlx::query_as("SELECT provider,runtime_manifest FROM cloud_managed_bases WHERE state='verified' AND runtime_manifest IS NOT NULL ORDER BY created_at DESC,release_id DESC").fetch_all(&self.pool).await?;
+        let mut architectures = std::collections::BTreeMap::new();
         let mut seen = std::collections::HashSet::new();
         for (provider, record) in records {
             let release: ManagedBaseRelease = serde_json::from_value(record)
@@ -246,6 +247,9 @@ impl crate::store::Store {
             {
                 continue;
             }
+            architectures
+                .entry(provider.clone())
+                .or_insert_with(|| release.architecture.clone());
             let Some(catalog) = catalogs.get_mut(&provider) else {
                 continue;
             };
@@ -277,6 +281,10 @@ impl crate::store::Store {
             }
         }
         if let Some((pin, candidate)) = candidate {
+            architectures.insert(
+                pin.provider.as_str().to_owned(),
+                candidate.architecture.clone(),
+            );
             let providers = candidate
                 .harnesses
                 .into_iter()
@@ -294,6 +302,7 @@ impl crate::store::Store {
                 zuse_protocol::cloud_catalog::CloudAgentCatalog { providers },
             );
         }
+        let native = crate::model_catalog::native_models_available(&self.pool).await?;
         // Discovery uses only the member-visible connected rows passed by the
         // launch-context route. Never probe an unrelated provider/account.
         if let Some(control) = &self.connections {
@@ -317,6 +326,7 @@ impl crate::store::Store {
                     c.providers.iter().any(|p| match (p.id, agent) {
                         (zuse_protocol::HarnessId::Codex, "codex")
                         | (zuse_protocol::HarnessId::ClaudeCode, "claude") => true,
+                        (zuse_protocol::HarnessId::Grok, "grok") => native,
                         _ => false,
                     })
                 }) {
@@ -326,10 +336,13 @@ impl crate::store::Store {
                 let owner = owner.to_owned();
                 let id = connection.connection_id.clone();
                 let agent_owned = agent.to_owned();
-                let probe =
-                    tokio::spawn(
-                        async move { control.live_models(&owner, &id, &agent_owned).await },
-                    );
+                let probe = tokio::spawn(async move {
+                    if native && matches!(agent_owned.as_str(), "codex" | "grok") {
+                        control.live_native_models(&owner, &id, &agent_owned).await
+                    } else {
+                        control.live_models(&owner, &id, &agent_owned).await
+                    }
+                });
                 // Return the certified fallback promptly. A slow probe finishes
                 // in the background and is available on the next context refresh.
                 if let Ok(Ok(Ok(models))) =
@@ -341,11 +354,42 @@ impl crate::store::Store {
                                 (provider.id, agent),
                                 (zuse_protocol::HarnessId::Codex, "codex")
                                     | (zuse_protocol::HarnessId::ClaudeCode, "claude")
+                                    | (zuse_protocol::HarnessId::Grok, "grok")
                             ) {
                                 provider.merge_live(models.clone());
                             }
                         }
                     }
+                }
+            }
+        }
+        if native {
+            for (provider_id, catalog) in catalogs.iter_mut() {
+                if !crate::model_catalog::native_models_available_for(
+                    &self.pool,
+                    architectures.get(provider_id).map(String::as_str),
+                )
+                .await?
+                {
+                    continue;
+                }
+                let mut native: Option<zuse_protocol::cloud_catalog::CloudAgentModels> = None;
+                catalog.providers.retain(|provider| {
+                    let name = match provider.id {
+                        zuse_protocol::HarnessId::Codex => "codex",
+                        zuse_protocol::HarnessId::Grok => "grok",
+                        _ => return true,
+                    };
+                    let added =
+                        zuse_protocol::cloud_catalog::native_catalog(provider.clone(), name);
+                    match &mut native {
+                        Some(catalog) => catalog.models.extend(added.models),
+                        None => native = Some(added),
+                    }
+                    false
+                });
+                if let Some(native) = native {
+                    catalog.providers.push(native);
                 }
             }
         }

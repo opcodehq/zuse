@@ -27,7 +27,11 @@ impl CloudAgentModels {
         }
         if !matches!(
             self.id,
-            HarnessId::Codex | HarnessId::ClaudeCode | HarnessId::Grok | HarnessId::Antigravity
+            HarnessId::Codex
+                | HarnessId::ClaudeCode
+                | HarnessId::Grok
+                | HarnessId::Antigravity
+                | HarnessId::Zuse
         ) {
             return None;
         }
@@ -73,6 +77,39 @@ impl CloudAgentModels {
                 .find(|model| model.id.starts_with(family))
         })
     }
+}
+
+/// The execution harness is native, while the grant remains provider-scoped.
+/// Tested catalog metadata compatibility; unrelated to any installed CLI binary.
+/// The control plane may advance it independently when the provider gates listings.
+pub const CODEX_CATALOG_VERSION: &str = "0.177.1";
+pub const NATIVE_MODELS_CAPABILITY: &str = "rust-native-models-v1";
+pub fn native_provider(model: &str) -> Option<&'static str> {
+    let rest = model.strip_prefix("cloud/")?;
+    let (provider, id) = rest.split_once('/')?;
+    if !valid_model_id(id) {
+        return None;
+    }
+    match provider {
+        "codex" => Some("codex"),
+        "grok" => Some("grok"),
+        _ => None,
+    }
+}
+pub fn native_catalog(mut catalog: CloudAgentModels, provider: &str) -> CloudAgentModels {
+    catalog.id = HarnessId::Zuse;
+    catalog.name = "Zuse".into();
+    catalog.default_model = format!("cloud/{provider}/{}", catalog.default_model);
+    for model in &mut catalog.models {
+        model.id = format!("cloud/{provider}/{}", model.id);
+        model.options.clear();
+        model.reasoning_levels = vec![
+            crate::ReasoningLevel::Low,
+            crate::ReasoningLevel::Medium,
+            crate::ReasoningLevel::High,
+        ];
+    }
+    catalog
 }
 
 /// Model ids are passed as arguments/protocol strings, never shell text.

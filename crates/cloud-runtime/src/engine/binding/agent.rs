@@ -5,6 +5,7 @@ use zuse_protocol::{HarnessId, RunRequest, cloud::CloudRuntimeBootstrap};
 
 fn agent_key(harness: HarnessId) -> Option<&'static str> {
     match harness {
+        HarnessId::Zuse => Some("zuse"),
         HarnessId::ClaudeCode => Some("claude"),
         HarnessId::Codex => Some("codex"),
         HarnessId::Grok => Some("grok"),
@@ -19,6 +20,9 @@ pub(super) fn needs_tools_refresh(boot: &CloudRuntimeBootstrap, request: &RunReq
     let (Some(harness), Some(model)) = (request.harness, request.model.as_deref()) else {
         return false;
     };
+    if harness == HarnessId::Zuse {
+        return false;
+    }
     let Some(value) = boot.extra.get("managedAgentCatalogs") else {
         return false;
     };
@@ -80,6 +84,20 @@ pub(super) fn resolve(
         // A legacy guest/task with no sealed catalogue remains single-agent.
         require(selected == initial, "cloud_command_agent_changed")?;
     }
+    if selected == HarnessId::Zuse {
+        let provider = request
+            .model
+            .as_deref()
+            .and_then(zuse_protocol::cloud_catalog::native_provider)
+            .ok_or_else(|| reject("cloud_command_model_changed"))?;
+        require(
+            boot.extra
+                .get("managedAgentCatalogs")
+                .and_then(|c| c.get(provider))
+                .is_some(),
+            "cloud_command_agent_changed",
+        )?;
+    }
     // Resolve/check only the requested installed harness, never other credentials.
     require(installed(selected), "cloud_command_agent_not_installed")?;
     Ok(selected)
@@ -99,6 +117,31 @@ mod tests {
     }
     fn request(harness: HarnessId, model: &str) -> RunRequest {
         serde_json::from_value(json!({"prompt":"controlled","harness":harness,"model":model,"cwd":".","sandbox":"workspace-write"})).unwrap()
+    }
+    #[test]
+    fn native_executor_keeps_provider_grants_and_never_requests_cli_update() {
+        let mut boot = boot();
+        boot.extra.get_mut("managedAgentCatalogs").unwrap()["zuse"] = serde_json::to_value(
+            zuse_protocol::cloud_catalog::native_catalog(catalog(HarnessId::Codex, "old"), "codex"),
+        )
+        .unwrap();
+        let run = request(HarnessId::Zuse, "cloud/codex/future");
+        assert_eq!(resolve(&boot, &run, |_| true).unwrap(), HarnessId::Zuse);
+        assert!(!needs_tools_refresh(&boot, &run));
+        boot.extra
+            .get_mut("managedAgentCatalogs")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("grok");
+        assert!(
+            resolve(
+                &boot,
+                &request(HarnessId::Zuse, "cloud/grok/future"),
+                |_| true
+            )
+            .is_err()
+        );
     }
     #[test]
     fn authenticated_new_model_passes_through_to_installed_harness() {

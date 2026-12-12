@@ -152,14 +152,17 @@ delivering a newer CLI when its protocol/model support requires it. This is an
 architectural inference from the provider and platform mechanisms above; no
 claim about another tool's undocumented internals is needed.
 
-## Implemented change and deployment
+## Live CLI catalog change and deployment
 
-The launch-context API now discovers Codex and Claude models with its installed
-authority CLI binaries and the first member-visible connected account for each
-agent, using the same personal/member-first ordering as the picker. It merges
+The launch-context API uses the first member-visible connected account for each
+provider, in the same personal/member-first ordering as the picker. When a
+capable native runtime is published for the base architecture, OpenAI and Grok
+inventories come directly from the shared native discovery implementation; their
+new chats execute under Zuse. Claude uses live authority-CLI discovery. Without
+the native capability, the legacy Codex CLI path remains available. It merges
 additional IDs into each eligible certified provider catalog. Certified labels,
 defaults and option metadata remain unchanged; added rows have a `New`
-description. Other harnesses retain their static fallback catalog in this change.
+description. Other CLI harnesses retain their static fallback catalogs.
 
 Successful API discovery is cached for sixty seconds by owner, connection, agent
 and credential authority epoch. A probe checks that epoch again before caching.
@@ -195,6 +198,111 @@ bundle through the existing update pipeline. This change does not automatically
 promote upstream releases, bypass signed-bundle compatibility checks, or ask an
 agent to update itself. No new base image is required.
 
+## Native cloud execution: separate provider login from agent execution
+
+The cloud catalog repair above also serves legacy chats. The new-chat routing
+contract is narrower: OpenAI and Grok models run through `HarnessId::Zuse` on a
+capable hosted engine, using the workspace's existing connected Codex/Grok
+accounts. Claude continues through Claude Code. Existing cloud Codex/Grok
+conversations retain their original CLI execution and state; discovering a newer
+model must not silently migrate their conversation runtime. Credits inference
+remains a separate catalog and billing route.
+
+The local implementation reused is `crates/engine/src/harness_local.rs`,
+integrated by `harness_models.rs` and `native_harness/mod.rs`. It discovers model
+metadata through `HarnessRegistry::discover_models_force` and obtains active CLI
+tokens through `AgentAccounts`. Hosted engines use the same native model loop
+with an injected `HostedModels` implementation, `NativeModels` in
+`crates/cloud-runtime/src/native_models.rs`. Its inventory is discovered directly
+from the provider account endpoints; its credentials come from sealed workload
+grants. It creates no desktop Zuse account session or local OAuth vault.
+
+Implementation paths:
+
+- `EngineCore` creates `HarnessModels` and registers the native harness in
+  `crates/engine/src/lib.rs`. `HarnessModels` owns a shared `Arc<Transport>`;
+  `install_hosted` installs the resolver once before execution, retaining the
+  native harness's existing clone. `apps/cloud-runtime/src/main.rs` installs
+  `NativeModels` when the sealed bootstrap has a `zuse` catalog. The registry
+  already contains the native harness on hosted engines.
+- `harness_local.rs` supplies the correct CLI OAuth native routes: Codex uses
+  `chatgpt.com/backend-api/codex/responses` with `Authentication::CodexOauth`;
+  Grok uses `cli-chat-proxy.grok.com/v1/chat/completions` with `GrokOauth`.
+  The generic `ModelConnections`/`ModelAccounts` route is a distinct registered
+  direct-token-sharing flow (`api.openai.com` / `api.x.ai`), and cannot safely be
+  substituted for those CLI tokens. See `crates/harness/src/transport/mod.rs`.
+- The hosted resolver uses `ProviderBroker` in
+  `crates/cloud-runtime/src/grants.rs`. It opens sealed workload credentials,
+  renews them through the existing authority and retains workspace/account/key/
+  generation binding and secret redaction. Subscription, API-key and proxy
+  grants require their matching native routes; provider token kinds cannot be
+  treated interchangeably.
+- `cloud_computers::AgentId` currently describes provider connections, with
+  `Codex` and `Grok` identities used throughout connection/grant selection.
+  Execution `HarnessId::Zuse` is a different choice. The sealed launch/task policy
+  preserves the provider agent and adds a native execution catalog. In particular,
+  `runtime/grants/agents.rs::bind_task_agent_tx`, task `Policy::catalog_for`,
+  and guest `engine/binding/agent.rs` must agree on it.
+- `native_harness/mod.rs::options` requires the selected qualified ID in the
+  live native inventory. The picker, API policy and hosted resolver must use
+  the same ID prefix: `cloud/codex/<model>` or `cloud/grok/<model>`. A bare legacy
+  CLI ID does not select a native model. `cloud_catalog::native_provider` resolves
+  the credential provider without conflating it with the execution harness.
+
+The runtime advertises `rust-native-models-v1` from
+`cloud-runtime/src/identity.rs::bootstrap_capabilities`.
+`cloud/src/model_catalog.rs::native_models_available` checks for a published
+capable release in the deployment's channel before exposing native launch rows.
+`runtime/task_commands/admission.rs` checks the serving computer's capability,
+and `runtime/mailbox.rs` also holds the initially admitted native command until
+the runtime is capable. `runtime/runtime_updates.rs::demand_runtime_update`
+requests the existing signed update path when needed.
+A fresh computer initially boots its base runtime, even when a newer release is
+available: hold native execution until the capable runtime is attested rather
+than assuming that registering a release upgraded the base. An unsupported
+runtime must not receive an executable Zuse command. These are deployment and
+acceptance requirements for native cloud routing, separate from live CLI catalog
+refresh.
+
+### Direct inventory endpoints for hosted CLI-account tokens
+
+Native hosted discovery fetches the provider account catalog directly,
+without starting its CLI. Token provenance determines the endpoint:
+
+| Connected credential | Catalog endpoint | Authentication |
+| --- | --- | --- |
+| Codex ChatGPT OAuth | `https://chatgpt.com/backend-api/codex/models?client_version=<compatible-version>` | Bearer token; `ChatGPT-Account-Id` from the grant when present; explicit catalog originator |
+| Grok CLI session OAuth | `https://cli-chat-proxy.grok.com/v1/models` | Bearer token; `X-XAI-Token-Auth: xai-grok-cli`; user ID from the provider account binding |
+| Grok API key | `https://api.x.ai/v1/models` | Bearer API key |
+
+These URLs come from primary upstream implementation, not inferred endpoint
+compatibility. Codex's [provider configuration](https://github.com/openai/codex/blob/main/codex-rs/model-provider-info/src/lib.rs)
+selects its backend for ChatGPT auth. Its [models client](https://github.com/openai/codex/blob/main/codex-rs/codex-api/src/endpoint/models.rs)
+adds `client_version`; [bearer authentication](https://github.com/openai/codex/blob/main/codex-rs/model-provider/src/bearer_auth_provider.rs)
+adds the account header. Its [models endpoint](https://github.com/openai/codex/blob/main/codex-rs/model-provider/src/models_endpoint.rs)
+explicitly distinguishes Codex metadata from the public API catalog. The supplied
+version must reflect supported compatibility; do not fabricate a future version
+to obtain models whose protocol the native engine cannot run. Account visibility
+still applies regardless of version.
+
+Catalog compatibility and inference acceptance can differ: upstream's current
+[bundled catalog](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json)
+records `minimal_client_version: 0.177.0` for `gpt-6.3-astra`, while the
+[official help page](https://help.openai.com/en/articles/11165333-chatgpt-enterprise-and-edu-models-and-limits)
+recommends CLI 0.177.1 or later. An older CLI accepting an explicitly supplied ID
+does not establish that its version receives that ID in discovery. The native
+catalog request's compatibility version must therefore stay current independently
+of the base image and installed CLI.
+
+Grok's [model source](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/remote/model_source/oai.rs)
+separates session and API-key inventory endpoints in code and tests. Session
+requests also supply `x-grok-client-version`, a client-mode header and optional
+email. Its response has a `data` array; Codex returns a `models` array with slug,
+visibility and context metadata. Preserve provider visibility/picker filtering,
+bound response sizes and account-scoped cache invalidation. API-key or workspace
+proxy connections must retain their selected endpoint/policy contract rather
+than sending a proxy ticket to either provider's public endpoint.
+
 ## Concrete comparison with an observed tools-bundle design
 
 The owner supplied sandbox evidence of another tool's implementation: binaries
@@ -220,7 +328,7 @@ tools directory:
 | Content-addressed storage | `<data>/harnesses/bundles/<sha256>/` plus `<sha256>.json`; the digest covers the uncompressed tar, with a domain-separated signature. Download, decompress, hash-check, safely extract and version-probe before staging (`harness_updates/agent.rs`, `store.rs`). |
 | Atomic activation | `store.rs::update` writes a temporary `state.json` then renames it before publishing the in-memory active map. `Harnesses::executable` selects the active executable path for each new CLI process, retaining the previous bundle. No global symlink is required for these launches. |
 | Boot / periodic fetch | `agent.rs::Updater::run` calls `cycle` before waiting, then polls every ten minutes. Download/adoption retain first-turn and quiescent-boundary safeguards. Wake uses renewed credentials. |
-| Selection-triggered fetch | Added here: after authentication and binding checks, a run with a model absent from the certified snapshot wakes the existing updater to check signed offers immediately. Notifications coalesce during an existing poll/download. |
+| Selection-triggered fetch | Added here: after authentication and binding checks, a CLI-backed run with a model absent from the certified snapshot wakes the existing updater to check signed offers immediately. Notifications coalesce during an existing poll/download. |
 | Scope / remaining differences | Bundles contain agent CLIs, not an aggregate `gh`/`rg` toolchain. The image CLI remains a fallback. We do not add a second manifest format or global symlink updater. |
 
 An early refresh cannot invent a compatible CLI release: operators must publish
@@ -228,3 +336,25 @@ its signed bundle. It also does not delay an admitted turn or replace the binary
 of a running process; an incompatible first attempt may need retrying after
 safe adoption. This preserves the existing session and first-turn guarantees.
 The agent never downloads or activates its own replacement.
+
+The native catalog compatibility default is `0.177.1`; the API's
+`ZUSE_CODEX_CATALOG_VERSION` overrides it and supplies `nativeCatalogVersion` in
+authenticated bootstrap data. Both API discovery and hosted discovery use that
+value. Advancing tested provider catalog metadata therefore does not require
+replacing a guest CLI, rebuilding a base, or replacing the guest runtime. This
+version describes the provider catalog protocol, not a claim that a CLI process
+is running. Explicit inference uses the requested model ID unchanged.
+
+Native discovery rechecks the selected grant authority at every inventory/turn
+boundary, even while caching successful inventory for sixty seconds. Within a
+turn the broker retains its checked credential, so synthetic proxy-ticket renewal
+does not break account affinity between account selection and request dispatch.
+Usage-resume and retained-turn wake paths map native model metadata back to the
+Codex/Grok broker for the same authority revalidation as legacy adapters.
+
+Native creation and subsequent message admission also apply workspace and
+connection model allowlists to the bare provider model ID, including subscription
+models. API-key inference continues through the existing per-request policy proxy.
+Child creation keeps the inherited provider connection and falls back to that
+provider's original model when the source thread switched providers. Existing
+unqualified Codex/Grok task policies are not rewritten.

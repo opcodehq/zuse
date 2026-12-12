@@ -48,6 +48,25 @@ New chats no longer offer the separate Codex and Grok agents; their models run
 inside the Zuse agent on the same sign-in. Chats already using those agents
 continue unchanged, and sign-in stays under Settings → Providers.
 
+For cloud computers, native OpenAI/Grok execution requires a runtime capability
+for the hosted Zuse harness and a resolver for the workspace's connected
+Codex/Grok account grants. It does not require a desktop Zuse account session.
+Provider account identity and execution harness are separate: the selected
+connection remains Codex or Grok, while new capable chats execute
+`HarnessId::Zuse`. Claude continues through Claude Code, and existing cloud
+Codex/Grok chats retain their original CLI runtime and conversation state.
+An older computer must receive and attest a compatible signed runtime update
+before native execution is admitted. Live CLI model discovery alone does not
+enable that execution capability.
+
+Those connected-account model calls consume the connected provider plan or key;
+they are separate from `managed/` models billed to Zuse credits. Hosted model
+discovery and credential injection must preserve that separation. Subscription
+tokens use the matching native Codex/Grok protocol routes, API-key restrictions
+continue through the existing workspace inference proxy, and model-policy checks
+remain enforced. See [cloud model catalogs](cloud-model-catalogs.md) for the
+source paths, resolver seams and runtime capability requirements.
+
 ## Enable after live acceptance
 
 Apply cloud migration `0095_managed_inference.sql` through the normal database

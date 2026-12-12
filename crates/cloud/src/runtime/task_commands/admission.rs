@@ -52,7 +52,7 @@ impl RuntimeControl {
         let catalog: zuse_protocol::cloud_catalog::CloudAgentModels =
             serde_json::from_value(native["catalog"].clone())
                 .map_err(|_| error("cloud_task_model_catalog_missing"))?;
-        let policy = Policy {
+        let mut policy = Policy {
             agent: required(&row["request_config"], "agent")?.into(),
             connection_id: required(&row["request_config"], "agentConnectionId")?.into(),
             connection_owner_id: required(&row["request_config"], "agentConnectionOwnerId")?.into(),
@@ -68,6 +68,12 @@ impl RuntimeControl {
             catalog,
             catalogs: agents::installed_catalogs(&record)?,
         };
+        agents::native_launch_catalogs(
+            &mut policy.catalog,
+            &mut policy.catalogs,
+            &policy.agent,
+            &policy.initial_model,
+        )?;
         let ciphertext = self
             .master
             .seal_api(
@@ -713,6 +719,21 @@ impl RuntimeControl {
                 .harness
                 .as_ref()
                 .ok_or_else(|| error("cloud_task_agent_required"))?;
+            if *harness == zuse_protocol::HarnessId::Zuse
+                && !super::super::runtime_capable(
+                    row,
+                    zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY,
+                )
+            {
+                return Err(self
+                    .demand_runtime_update(
+                        tx,
+                        row,
+                        zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY,
+                        now,
+                    )
+                    .await);
+            }
             let catalog = policy.catalog_for(harness)?;
             let model = catalog
                 .launch_model(
@@ -800,13 +821,33 @@ impl RuntimeControl {
                 self.set_task_runtime_mode_tx(tx, row, &policy, revision, mode, now)
                     .await?;
             }
-            let requested =
-                agents::agent(harness).ok_or_else(|| error("cloud_task_agent_not_installed"))?;
+            let requested = if *harness == zuse_protocol::HarnessId::Zuse {
+                zuse_protocol::cloud_catalog::native_provider(
+                    request.model.as_deref().unwrap_or(""),
+                )
+                .ok_or_else(|| error("cloud_task_agent_not_installed"))?
+            } else {
+                agents::agent(harness).ok_or_else(|| error("cloud_task_agent_not_installed"))?
+            };
             let initial = if policy.agent == "claude-code" {
                 "claude"
             } else {
                 &policy.agent
             };
+            if *harness == zuse_protocol::HarnessId::Zuse {
+                let binding = self
+                    .bind_task_agent_tx(tx, row, requested)
+                    .await?
+                    .ok_or_else(|| error("agent_connection_required"))?;
+                agents::require_native_model_policy(
+                    tx,
+                    required(row, "account_id")?,
+                    &binding.owner_id,
+                    &binding.connection_id,
+                    request.model.as_deref().unwrap_or(""),
+                )
+                .await?;
+            }
             let member_only = zuse_protocol::cloud_computers::AgentId::member_only_id(requested);
             if requested != initial || shared_edit || member_only {
                 let binding = self.bind_task_agent_tx(tx, row, requested).await?;
@@ -999,7 +1040,13 @@ impl RuntimeControl {
                     };
                     let agent = selected
                         .as_ref()
-                        .and_then(|selection| agents::agent(&selection.harness))
+                        .and_then(|selection| {
+                            if selection.harness == zuse_protocol::HarnessId::Zuse {
+                                zuse_protocol::cloud_catalog::native_provider(&selection.model)
+                            } else {
+                                agents::agent(&selection.harness)
+                            }
+                        })
                         .ok_or_else(missing)?;
                     let binding = super::super::grants::agents::selected(
                         &row["request_config"],

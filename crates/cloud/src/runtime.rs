@@ -898,6 +898,13 @@ impl RuntimeControl {
             .unwrap_or(Value::Null);
         if task_commands::command_mode(&row) {
             let (policy, _) = self.task_policy_tx(&mut tx, &row).await?;
+            if policy.catalog.id == zuse_protocol::HarnessId::Zuse {
+                response["nativeCatalogVersion"] = json!(
+                    std::env::var("ZUSE_CODEX_CATALOG_VERSION").unwrap_or_else(|_| {
+                        zuse_protocol::cloud_catalog::CODEX_CATALOG_VERSION.into()
+                    })
+                );
+            }
             let mut catalogs = policy.catalogs.clone();
             let initial = if policy.agent == "claude-code" {
                 "claude"

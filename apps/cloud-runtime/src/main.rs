@@ -604,6 +604,11 @@ async fn run() -> Result<()> {
                 "claude"
             }
         });
+    let native_execution = bootstrap
+        .extra
+        .get("managedAgentCatalogs")
+        .and_then(|c| c.get("zuse"))
+        .is_some();
     // Agent CLIs installed from harness bundles, adopted independently of
     // the image. Opening adopts anything staged: no harness process exists yet.
     #[cfg(unix)]
@@ -616,10 +621,12 @@ async fn run() -> Result<()> {
         .and_then(|h| h.executable(provider_id(selected_agent)));
     #[cfg(not(unix))]
     let selected_executable = None;
-    if !args.test_harness {
+    if !args.test_harness && !native_execution {
         agent_warmup::spawn(selected_agent, &directory, selected_executable);
     }
-    let default_harness = if args.test_harness {
+    let default_harness = if native_execution {
+        HarnessId::Zuse
+    } else if args.test_harness {
         HarnessId::Mock
     } else if selected_agent == "codex" {
         HarnessId::Codex
@@ -689,6 +696,44 @@ async fn run() -> Result<()> {
     core.sessions.set_secret_filter(secret_filter.clone());
     core.doc_host.set_secret_filter(secret_filter.clone());
     core.doc_host.disable_native_provider_import();
+    if let Some(native) = bootstrap
+        .extra
+        .get("managedAgentCatalogs")
+        .and_then(|c| c.get("zuse"))
+    {
+        let catalog: zuse_protocol::cloud_catalog::CloudAgentModels =
+            serde_json::from_value(native.clone())?;
+        let mut native_brokers = Vec::new();
+        for provider in [
+            zuse_protocol::cloud_auth::CloudAuthProvider::Codex,
+            zuse_protocol::cloud_auth::CloudAuthProvider::Grok,
+        ] {
+            if bootstrap.extra["managedAgentCatalogs"]
+                .get(provider.id())
+                .is_none()
+            {
+                continue;
+            }
+            let broker = zuse_cloud_runtime::grants::ProviderBroker::new(
+                identity.grant_recipient(&bootstrap)?,
+                provider,
+                authority.clone(),
+                updates.clone(),
+            );
+            broker.set_secret_filter(secret_filter.clone())?;
+            native_brokers.push((provider.id().into(), broker));
+        }
+        core.harness_models
+            .install_hosted(Arc::new(
+                zuse_cloud_runtime::native_models::NativeModels::new(
+                    native_brokers,
+                    catalog.models,
+                    updates.clone(),
+                ),
+            ))
+            .map_err(|_| anyhow::anyhow!("native_models_unavailable"))?;
+    }
+
     core.require_github_launcher();
     let canonical_task = bootstrap.extra.get("commandDeliveryMode")
         == Some(&serde_json::json!(zuse_protocol::cloud_task_commands::MODE))
@@ -1389,7 +1434,7 @@ async fn run() -> Result<()> {
         }
         let brokers = zuse_cloud_runtime::grants::ProviderBrokers::new(brokers);
         if bootstrap.zuse_account_id.starts_with("organization:") {
-            brokers.bind_usage_resume(&core.sessions);
+            brokers.bind_usage_resume(&core);
         }
         resume_brokers = Some(brokers);
         registry
@@ -1826,12 +1871,16 @@ async fn adopt(
         intent.permissions.is_empty(),
         "runtime_permission_import_required"
     );
-    let harness = HarnessId::try_from(if intent.agent == "claude" {
-        "claude-code".into()
+    let harness = if zuse_protocol::cloud_catalog::native_provider(&intent.model).is_some() {
+        HarnessId::Zuse
     } else {
-        intent.agent.clone()
-    })
-    .map_err(|_| anyhow::anyhow!("runtime_agent_unsupported"))?;
+        HarnessId::try_from(if intent.agent == "claude" {
+            "claude-code".into()
+        } else {
+            intent.agent.clone()
+        })
+        .map_err(|_| anyhow::anyhow!("runtime_agent_unsupported"))?
+    };
     ensure!(
         harness != HarnessId::Mock || allow_test,
         "runtime_test_harness_disabled"

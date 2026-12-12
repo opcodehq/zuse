@@ -87,3 +87,6 @@ pub mod preview_startup;
 pub mod previews;
 #[cfg(feature = "engine")]
 pub mod publications;
+
+#[cfg(feature = "engine")]
+pub mod native_models;

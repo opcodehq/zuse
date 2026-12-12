@@ -650,7 +650,7 @@ impl Pickers {
         .then(|| self.account_tag(row, cx))
         .flatten();
         let runs_on = if self.cloud_models_active(cx) {
-            self.cloud_model_runs_on(row.harness, row.account_id.as_deref())
+            self.cloud_model_runs_on(row.harness, row.account_id.as_deref(), &row.model.id)
         } else {
             zuse_viewport::model_runs_on::harness(&String::from(row.harness), &row.model.id, None)
         };

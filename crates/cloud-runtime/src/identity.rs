@@ -423,6 +423,7 @@ impl Identity {
 pub fn bootstrap_capabilities() -> Vec<String> {
     #[allow(unused_mut)]
     let mut capabilities = vec![
+        zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY.into(),
         zuse_protocol::cloud_computers::WORKSPACE_FORK_SENDER_CAPABILITY.into(),
         "rust-fast-start-v1".into(),
         zuse_protocol::cloud::STARTUP_BIND_CAPABILITY.into(),

@@ -14916,6 +14916,7 @@ dependencies = [
  "zuse-doc",
  "zuse-engine",
  "zuse-handoff",
+ "zuse-harness",
  "zuse-preview",
  "zuse-protocol",
  "zuse-providers",

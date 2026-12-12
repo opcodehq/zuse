@@ -226,6 +226,82 @@ type CacheKey = (String, String, String, i64);
 type Cache = std::collections::BTreeMap<CacheKey, (std::time::Instant, Vec<zuse_protocol::Model>)>;
 static LIVE: std::sync::OnceLock<tokio::sync::Mutex<Cache>> = std::sync::OnceLock::new();
 impl ConnectionControl {
+    pub(crate) async fn live_native_models(
+        self: &Arc<Self>,
+        owner: &str,
+        connection: &str,
+        agent: &str,
+    ) -> Result<Vec<zuse_protocol::Model>, ApiError> {
+        let epoch = self.delivery_binding(owner, connection, agent).await?.1;
+        let key = (
+            owner.into(),
+            connection.into(),
+            format!("native:{agent}"),
+            epoch,
+        );
+        if let Some((_, models)) = LIVE
+            .get_or_init(Default::default)
+            .lock()
+            .await
+            .get(&key)
+            .filter(|(until, _)| *until > std::time::Instant::now())
+        {
+            return Ok(models.clone());
+        }
+        if !INFLIGHT
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.clone())
+        {
+            return Err(failed());
+        }
+        let _probe = Probe(key.clone());
+        let script = std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "/usr/local/lib/zuse/auth-driver.py".into());
+        let driver = CommandDriver::new(&script).map_err(|_| failed())?;
+        let access = self
+            .credential(owner, connection, agent, false, &driver)
+            .await?;
+        let credential = zuse_cloud_runtime::grants::Credential {
+            method: access.method,
+            kind: access.kind,
+            secret: access.secret,
+            expires_at: access.expires_at.unwrap_or(0),
+            account_id: access.account_id,
+            plan_type: None,
+            proxy_base_url: None,
+        };
+        let mut models = zuse_cloud_runtime::native_models::discover(
+            agent,
+            &credential,
+            &std::env::var("ZUSE_CODEX_CATALOG_VERSION")
+                .unwrap_or_else(|_| zuse_protocol::cloud_catalog::CODEX_CATALOG_VERSION.into()),
+        )
+        .await
+        .map_err(|_| failed())?;
+        if self.delivery_binding(owner, connection, agent).await?.1 != epoch {
+            return Err(failed());
+        }
+        let prefix = format!("cloud/{agent}/");
+        for model in &mut models {
+            model.id = model.id.strip_prefix(&prefix).ok_or_else(failed)?.into();
+        }
+        let mut cache = LIVE.get_or_init(Default::default).lock().await;
+        cache.retain(|_, (until, _)| *until > std::time::Instant::now());
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(
+            key,
+            (
+                std::time::Instant::now() + std::time::Duration::from_secs(60),
+                models.clone(),
+            ),
+        );
+        Ok(models)
+    }
     /// Caller supplies only connections already scoped to the requesting member.
     /// Successes are short lived and partitioned by credential authority epoch.
     pub(crate) async fn live_models(

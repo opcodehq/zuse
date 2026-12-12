@@ -234,7 +234,19 @@ struct Transport {
     local: OnceLock<crate::harness_local::LocalModels>,
     workspace: OnceLock<crate::workspace_models::WorkspaceModels>,
     managed: OnceLock<crate::harness_managed::ManagedModels>,
+    hosted: OnceLock<Arc<dyn HostedModels>>,
 }
+/// A hosted engine's sealed workload credentials and live provider inventory.
+/// Implementations must retain account affinity and enforce credential policy.
+#[async_trait]
+pub trait HostedModels: Send + Sync {
+    async fn models(&self, force: bool) -> Result<Vec<HarnessModel>, Error>;
+    async fn credential(
+        &self,
+        model: &str,
+    ) -> Result<(String, zuse_harness::transport::Credential), Error>;
+}
+
 #[derive(Clone)]
 pub struct HarnessModels {
     transport: Arc<Transport>,
@@ -294,6 +306,7 @@ impl HarnessModels {
             local: OnceLock::new(),
             workspace: OnceLock::new(),
             managed: OnceLock::new(),
+            hosted: OnceLock::new(),
         });
         let broker = Arc::new(AccountBroker::new(transport.clone()));
         let _ = transport.broker.set(Arc::downgrade(&broker));
@@ -330,6 +343,14 @@ impl HarnessModels {
     pub(crate) fn api_keys(&self) -> crate::harness_vendors::ApiKeys {
         self.transport.api.keys()
     }
+    /// Install before admitting hosted work; clones used by the native harness
+    /// share this resolver. No desktop login or credential file is imported.
+    pub fn install_hosted(&self, hosted: Arc<dyn HostedModels>) -> Result<(), Error> {
+        self.transport
+            .hosted
+            .set(hosted)
+            .map_err(|_| Error::AccountsUnavailable)
+    }
     pub fn subscribe(&self) -> broadcast::Receiver<AccountNotice> {
         self.transport.notices.subscribe()
     }
@@ -341,6 +362,9 @@ impl HarnessModels {
         force: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<HarnessModel>, Error> {
+        if let Some(hosted) = self.transport.hosted.get() {
+            return tokio::select! { biased; _=cancel.cancelled()=>Err(Error::Interrupted), result=hosted.models(force)=>result };
+        }
         if force {
             lock(&self.transport.caches).clear();
         }
