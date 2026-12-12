@@ -1187,6 +1187,7 @@ impl Composer {
                 // computer's state alive.
                 let target = self.state.downgrade();
                 tray_text_action("tray-device-offline-retry", "Retry", None, theme)
+                    .debug_selector(|| "tray-device-offline-retry".into())
                     .on_click(move |_, _, cx| {
                         if let Some(target) = target.upgrade() {
                             crate::state::AppState::retry_computer(target, cx)
