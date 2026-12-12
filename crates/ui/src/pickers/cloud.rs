@@ -88,7 +88,7 @@ pub(super) struct Cloud {
     pub(super) task_binding: Option<TaskBinding>,
     owner: Option<String>,
     organization: Option<String>,
-    context: Value,
+    pub(super) context: Value,
     loaded: bool,
     task: Option<Task<()>>,
     rows: Vec<Value>,
