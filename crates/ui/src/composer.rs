@@ -7594,6 +7594,12 @@ impl Composer {
             input.copies_transcript_selection = true;
             input
         });
+        let plugins = crate::settings::plugins::PluginsCard::shared(state.clone(), cx);
+        cx.observe(&plugins, |this: &mut Self, _, cx| {
+            // A cold account snapshot may arrive after the @ token opened.
+            this.refresh_mention_plugins(cx);
+        })
+        .detach();
         let pickers = cx.new(|cx| Pickers::new(state.clone(), cx));
         let account_usage = cx.new(|cx| crate::account_usage::AccountUsage::new(state.clone(), cx));
         // The footer toolbar (checkout kind + ref picker) is rendered INLINE
@@ -9139,14 +9145,8 @@ impl Composer {
         // response lands — clearing here made the popup bounce through the
         // skeleton (and a different height) on every keystroke.
         let refining = self.mention.token.is_some() && token.is_some();
-        self.mention.plugins = if token.is_some() {
-            crate::settings::plugins::connected_mention_plugins(self.state.clone(), cx)
-        } else {
-            Vec::new()
-        };
-        // Chips for these plugins find their logo by id from here on.
-        crate::plugin_logos::remember(&self.mention.plugins);
         self.mention.token = token.clone();
+        self.refresh_mention_plugins(cx);
         if !refining {
             self.mention.results.clear();
             self.mention.active = (!self.mention_attachment_matches().is_empty()).then_some(0);
@@ -9228,6 +9228,23 @@ impl Composer {
             })
             .ok();
         }));
+        cx.notify();
+    }
+
+    fn refresh_mention_plugins(&mut self, cx: &mut Context<Self>) {
+        self.mention.plugins = if self.mention.token.is_some() {
+            crate::settings::plugins::connected_mention_plugins(self.state.clone(), cx)
+        } else {
+            Vec::new()
+        };
+        crate::plugin_logos::remember(&self.mention.plugins);
+        let count = self.mention_attachment_matches().len() + self.mention.results.len();
+        self.mention.active = if count == 0 {
+            None
+        } else {
+            Some(self.mention.active.unwrap_or(0).min(count - 1))
+        };
+        self.sync_mention_controls(cx);
         cx.notify();
     }
 

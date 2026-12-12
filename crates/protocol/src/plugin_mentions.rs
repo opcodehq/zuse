@@ -109,3 +109,19 @@ pub fn plugin_mention_prompt(text: &str) -> String {
     out.push_str(&text[at..]);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_app_chip_reaches_agent_and_file_links_stay_intact() {
+        let chip = plugin_mention_link("posthog", "PostHog · Production").unwrap();
+        let file = "[main.rs](zuse-file:src/main.rs)";
+        let prompt = plugin_mention_prompt(&format!("Use {chip} with {file}"));
+        assert!(prompt.contains("@PostHog · Production (connected Zuse plugin id posthog;"));
+        assert!(prompt.contains("plugins_search"));
+        assert!(prompt.contains("plugins_call"));
+        assert!(prompt.ends_with(file));
+    }
+}
