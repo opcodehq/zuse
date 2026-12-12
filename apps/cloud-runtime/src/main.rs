@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use std::{path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 use zuse_cloud_runtime::{Authority, DataLock, Identity, IdentityBinding, Storage, supervisor};
-use zuse_engine::{EngineCore, EngineProfile, InstanceLock, ProfileWorkspace, default_registry};
+use zuse_engine::{EngineCore, EngineProfile, InstanceLock, default_registry};
 use zuse_protocol::{
     HarnessId, SandboxLevel,
     cloud::{CloudRuntimeBootstrap, CloudRuntimeMode},
@@ -521,10 +521,9 @@ async fn run() -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("workspace_root_required"))?,
     )?;
     ensure!(checkout.is_dir(), "workspace_checkout_missing");
-    let profile = EngineProfile::new(
+    let profile = EngineProfile::hosted(
         &directory,
-        ProfileWorkspace::CloudComputer(bootstrap.workspace_id.clone()),
-        &bootstrap.zuse_account_id,
+        &bootstrap.workspace_id,
         &bootstrap.zuse_account_id,
     )
     .with_durable_command_commits()

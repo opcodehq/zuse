@@ -147,7 +147,7 @@ async fn loopback_native_proxy_keeps_wallet_empty_and_revokes_live_byok() {
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }
-    sqlx::raw_sql("CREATE TABLE cloud_agent_connections(owner_id text,connection_id text,agent text,method text,state text,credential_ciphertext text,version bigint,authority_epoch bigint,expires_at bigint,created_at bigint)").execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE TABLE cloud_agent_connections(owner_id text,connection_id text,agent text,method text,state text,credential_ciphertext text,version bigint,authority_epoch bigint,expires_at bigint,created_at bigint,member_id text)").execute(&pool).await.unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     let terms = zuse_protocol::workspace_agreement::WorkspaceAgreement {
         max_concurrent_machines: None,
