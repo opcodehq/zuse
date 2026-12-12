@@ -344,6 +344,7 @@ impl crate::store::Store {
                 if let Some(native) = native {
                     if let Some(existing) = catalog.providers.iter_mut().find(|p| p.id == native.id)
                     {
+                        existing.default_model = native.default_model;
                         existing.merge_live(native.models);
                     } else {
                         catalog.providers.push(native);
