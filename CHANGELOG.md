@@ -35,6 +35,7 @@
 - Pick which agent account a new cloud chat runs on from the model picker when you have more than one.
 - Revyl cloud phones in the Simulator pane, paid with Zuse credit or your own key.
 - A resolved question shows its question and answer in the transcript.
+- Run nearly 200 models from the major model makers on your workspace's Zuse credits, at provider prices. Credit models carry a Credits tag with their price in the model picker. Enabled for selected workspaces first.
 
 ### Changed
 
@@ -53,6 +54,7 @@
 - Cloud chats with images, and large files such as videos and PDFs, load instead of reconnecting every few seconds.
 - Reconnecting Codex for cloud chats no longer hangs on "Getting a sign-in code", and a cloud login refresh that never reached the provider is retried.
 - Failed turns pause the queue instead of skipping ahead, short provider outages are retried, and agents can read uploaded images after a restart.
+- A sleeping cloud computer shows Sleeping with a Wake button instead of retrying every few seconds, and the sidebar keeps your saved cloud chats while it reconnects.
 - The "Thread archived" toast stays open while you hover it.
 - Automations pick the right cloud project.
 
