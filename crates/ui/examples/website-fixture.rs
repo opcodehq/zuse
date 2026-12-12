@@ -95,7 +95,7 @@ impl Scenario {
         let kind = match path {
             "missing" | "unclear" => "checkout",
             "contact" => "fields",
-            "verify" | "sms" => "login",
+            "verify" | "sms" | "continue" => "login",
             _ => path,
         };
         let fields = match kind {
@@ -405,10 +405,12 @@ impl Scenario {
         self.click("website-decline", cx).await;
         assert_eq!(other.await.unwrap(), "cancelled");
         self.frame(cx).await;
-        let requests = self
-            .merchant
-            .requests
-            .load(std::sync::atomic::Ordering::Relaxed);
+        let request_count = || {
+            self.merchant
+                .requests
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let requests = request_count();
         self.click("website-vault", cx).await;
         self.ready("website-forget-checkout", cx).await;
         self.ready("website-forget-fields", cx).await;
@@ -416,12 +418,7 @@ impl Scenario {
         self.click("website-forget-login", cx).await;
         self.click("website-forget-login", cx).await;
         self.click("website-close", cx).await;
-        assert_eq!(
-            self.merchant
-                .requests
-                .load(std::sync::atomic::Ordering::Relaxed),
-            requests
-        );
+        assert_eq!(request_count(), requests);
         let reopen = self.open("shop.test", "login", cx).await;
         assert!(composer::website_target("website-unlock").is_none());
         self.click("website-decline", cx).await;
@@ -430,7 +427,7 @@ impl Scenario {
             self.open("shop.test", "missing", cx).await.await.unwrap(),
             "unsupported"
         );
-        for path in ["register", "details", "submit", "checkout"] {
+        for path in ["register", "details", "submit", "saved", "checkout"] {
             for kind in ["fields", "login"] {
                 let result = self
                     .call(self.tools.clone(), self.request(path, kind))
@@ -439,6 +436,25 @@ impl Scenario {
                 assert_eq!(result, "unsupported");
             }
         }
+        for notice in [
+            "<p>Garden apron <strong>24.95 EUR</strong></p>",
+            "<p>Continuing authorises a payment on the card on file.</p>",
+            "<p>We will bill your stored card when you sign in.</p>",
+        ] {
+            *self.merchant.notice.lock().unwrap() = notice;
+            let result = self.call(self.tools.clone(), self.request("continue", "login"));
+            assert_eq!(result.await.unwrap(), "unsupported");
+        }
+        *self.merchant.notice.lock().unwrap() = "<p>Sign in to view your order history</p>";
+        let changed = self.open("shop.test", "continue", cx).await;
+        self.type_in("website-field-0", "gardener", cx).await;
+        self.type_in("website-field-1", "syntheticpass", cx).await;
+        *self.merchant.notice.lock().unwrap() = "<p>Your saved card will be charged $24.95.</p>";
+        let requests = request_count();
+        self.click("website-send", cx).await;
+        assert_eq!(changed.await.unwrap(), "unavailable");
+        assert_eq!(request_count(), requests + 1);
+        assert_eq!(posts.lock().unwrap().len(), 1);
         for parts in [
             &["4242424242424242"][..],
             &["2222-2222-2222-2224"],

@@ -2,7 +2,7 @@ use super::Secret;
 use dom_query::{Document, Selection};
 use reqwest::{Client, StatusCode, Url, header};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::LazyLock};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -213,6 +213,26 @@ fn payment(text: &str) -> bool {
     ]
     .iter()
     .any(|part| words.contains(*part))
+}
+
+fn purchase_terms(text: &str) -> bool {
+    static TERMS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?ix)
+            \p{Sc}\s*\d | \d\s*\p{Sc}
+            | \b(?:USD|EUR|GBP|CAD|AUD|JPY|INR|CHF)\s*\d
+            | \d\s*(?:USD|EUR|GBP|CAD|AUD|JPY|INR|CHF)\b
+            | \b(?:total|amount|price|balance\s+due)(?:\s+(?:due|is|of|today))*\s*[:=-]?\s*\d
+            | \b(?:charge[ds]?|charging|debit(?:s|ed|ing)?|billed|pay|buy)\b
+            | \b(?:bill|use|using)\s+(?:(?:the|your|my|saved|stored|default|credit|debit)\s+)*
+              (?:card|payment\s+method)\b
+            | \b(?:authori[sz]e|approve|place|submit|complete|confirm|make|process|collect)s?
+              \s+(?:(?:a|an|the|this|your|my|our|new)\s+)*(?:order|payment|purchase|transaction)\b
+            | \b(?:order|payment|purchase|transaction)\s+will\s+be\s+(?:placed|processed|completed|taken)\b",
+        )
+        .unwrap()
+    });
+    TERMS.is_match(text)
 }
 
 fn labels(doc: &Document, form: &Selection<'_>, input: &Selection<'_>, name: &str) -> Vec<String> {
@@ -441,7 +461,16 @@ impl Form {
             .iter()
             .filter_map(|form| Self::candidate(&doc, form, url, kind, requested, etag.as_deref()));
         let form = matches.next()?;
-        matches.next().is_none().then_some(form)
+        if matches.next().is_some() {
+            return None;
+        }
+        if kind != "checkout" {
+            doc.select("script, style, template").remove();
+            if purchase_terms(&doc.select("body").formatted_text()) {
+                return None;
+            }
+        }
+        Some(form)
     }
 
     fn candidate(

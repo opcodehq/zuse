@@ -67,6 +67,7 @@ rcgen = "0.14"
 reqwest.workspace = true
 ring = "0.17"
 dom_query = { version = "0.28", default-features = false }
+regex = "1"
 ignore.workspace = true
 fff-search.workspace = true
 
