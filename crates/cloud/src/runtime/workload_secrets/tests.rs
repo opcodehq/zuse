@@ -259,7 +259,6 @@ async fn exercise_inference_grant(
 ) {
     use crate::inference::{self, Inference};
     use axum::{
-        Json,
         extract::{Path, State},
         http::{HeaderMap, StatusCode},
     };

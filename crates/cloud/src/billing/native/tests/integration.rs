@@ -36,8 +36,13 @@ async fn create_customer(
     Form(form): Form<HashMap<String, String>>,
 ) -> Json<Value> {
     assert_eq!(headers["authorization"], "Bearer sk_test_fixture");
+    let id = if form["metadata[brokeboy_customer]"] == "organization:policy" {
+        "cus_policy"
+    } else {
+        "cus_native"
+    };
     Json(
-        json!({"id":"cus_native","livemode":false,"metadata":{"brokeboy_customer":form["metadata[brokeboy_customer]"],"brokeboy_environment":"test"}}),
+        json!({"id":id,"livemode":false,"metadata":{"brokeboy_customer":form["metadata[brokeboy_customer]"],"brokeboy_environment":"test"}}),
     )
 }
 async fn customer() -> Json<Value> {
@@ -717,14 +722,6 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
     );
     sqlx::query("UPDATE zuse_rust_control_owners SET backend='legacy' WHERE resource_kind='billing' AND resource_id='user-native'").execute(&pool).await.unwrap();
     assert!(control.native_portal("user-native").await.is_err());
-    control.close_native_billing().await.unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, i32>("SELECT 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        1
-    );
     sqlx::query(
         "INSERT INTO zuse_rust_control_owners VALUES('billing','organization:policy','rust',1,0)",
     )
@@ -744,6 +741,14 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
             .await
             .unwrap(),
         1_000_000
+    );
+    control.close_native_billing().await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
     );
     pool.close().await;
     task.abort();
