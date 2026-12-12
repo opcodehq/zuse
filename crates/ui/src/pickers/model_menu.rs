@@ -1449,12 +1449,16 @@ impl Pickers {
         if card.is_none() {
             self.model_menu.card_bounds = None;
         }
+        // An automation's menu opens up from its form field: the card sits
+        // at the menu's bottom, beside the field, not up at its top.
+        let bottom = self.is_automation() && !self.menu_geometry().below;
         let card = card.map(|card| {
-            popover::nested_menu_with_gutter(
+            popover::nested_menu_aligned(
                 "model-detail",
                 card,
                 self.model_menu.card_left,
                 CARD_WINDOW_GUTTER,
+                bottom,
             )
         });
         let entity = cx.entity().downgrade();

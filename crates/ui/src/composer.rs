@@ -2214,6 +2214,9 @@ pub struct ComposerInput {
     follow_cursor: bool,
     text_size: f32,
     configured_line_height: f32,
+    /// Typed text in the muted foreground, for secondary fields such as a
+    /// description under a title.
+    muted_text: bool,
     single_line: bool,
     enter_inserts_newline: bool,
     overflow_fade: bool,
@@ -2339,6 +2342,7 @@ impl ComposerInput {
             follow_cursor: true,
             text_size: INPUT_TEXT_SIZE,
             configured_line_height: INPUT_LINE_HEIGHT,
+            muted_text: false,
             single_line: false,
             enter_inserts_newline: false,
             overflow_fade: true,
@@ -2401,6 +2405,13 @@ impl ComposerInput {
         let height = height.max(self.configured_line_height);
         self.viewport_height = Some(height);
         self.settled_viewport_height = Some(height);
+        self
+    }
+
+    /// Render typed text in the muted foreground (placeholders go a step
+    /// quieter still), for a secondary line such as a description.
+    pub(crate) fn with_muted_text(mut self) -> Self {
+        self.muted_text = true;
         self
     }
 
@@ -5878,8 +5889,12 @@ impl Render for ComposerInput {
         // Placeholders read in the muted foreground; search fields a step
         // quieter so the typed query stands apart.
         let text_color = if !self.content.is_empty() {
-            theme.text
-        } else if search {
+            if self.muted_text {
+                theme.text_muted
+            } else {
+                theme.text
+            }
+        } else if search || self.muted_text {
             theme.text_muted.opacity(0.7)
         } else {
             theme.text_muted

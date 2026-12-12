@@ -416,6 +416,20 @@ impl Pickers {
         {
             return Some(id.clone());
         }
+        if let Some(choice) = self.automation.as_ref().map(|b| &b.choice) {
+            return choice
+                .model_options
+                .get(OPTION)
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.accounts
+                        .rows
+                        .iter()
+                        .find(|a| a.harness == harness && a.active)
+                        .map(|a| a.id.clone())
+                });
+        }
         if let Some(chat) = self.state.read(cx).selected_chat_row()
             && let Some(id) = chat
                 .config
@@ -448,7 +462,7 @@ impl Pickers {
                 config.model_options.insert(OPTION.into(), id.into());
             });
         }
-        if self.state.read(cx).selected_chat.is_some() {
+        if self.state.read(cx).selected_chat.is_some() || self.is_automation() {
             self.accounts.selected = None;
         }
         self.catalog_rev += 1;

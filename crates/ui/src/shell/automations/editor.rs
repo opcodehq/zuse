@@ -7,9 +7,8 @@ use super::controls::{self as c, Variant};
 use super::format as f;
 use super::*;
 use crate::settings::widgets::{self as w, SelectOption};
-use std::collections::{BTreeMap, HashMap};
-use zuse_engine::registry::HarnessDescriptor;
-use zuse_protocol::{ChatConfig, HarnessId, Model, SandboxLevel};
+use std::collections::BTreeMap;
+use zuse_protocol::{ChatConfig, HarnessId, SandboxLevel};
 
 mod cloud_project;
 mod options;
@@ -23,6 +22,10 @@ const PERMISSIONS: &[(SandboxLevel, &str)] = &[
 ];
 
 const ENDPOINT_TRIGGERS: &[&str] = &["webhook", "security_scan", "snapshot_build"];
+
+/// The automation title's type size and line height in the dialog header.
+const TITLE_TEXT: f32 = 17.0;
+const TITLE_LINE: f32 = 24.0;
 
 /// Which input changed, so its value lands in the right config field.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -81,28 +84,20 @@ pub(super) enum Menu {
     Events(u64),
 }
 
-/// One computer's agents and their models, as the Agent and Model selects
-/// offer them. `None` while loading; `Err` when the computer didn't answer.
-#[derive(Default)]
-struct Catalog {
-    harnesses: Option<Result<Vec<HarnessDescriptor>, String>>,
-    models: HashMap<HarnessId, Option<Result<Vec<Model>, String>>>,
-    tasks: Vec<Task<()>>,
-}
-
 pub(super) struct Editor {
     pub(super) project: String,
     pub(super) device: String,
     /// The computer the automation is saved on ([`crate::computers::LOCAL`]
     /// or another computer's key).
     host: String,
-    catalog: Catalog,
     pub(super) record: Option<a::Automation>,
     config: a::AutomationConfig,
     initial: a::AutomationConfig,
     name: Entity<ComposerInput>,
     description: Entity<ComposerInput>,
     prompt: Entity<ComposerInput>,
+    /// The composer's model menu, bound to this draft's agent.
+    model_picker: Entity<crate::pickers::Pickers>,
     rate: Entity<ComposerInput>,
     concurrency: Entity<ComposerInput>,
     triggers: Vec<TriggerDraft>,
@@ -310,38 +305,6 @@ fn set_schedule_kind(
     }
 }
 
-fn harness_label(harness: &HarnessId) -> &'static str {
-    crate::pickers::harness_display_name(harness.clone())
-}
-
-/// The agent as the composer names it: Claude Code through CLIProxyAPI is
-/// its own entry there, saved as Claude Code with the proxy connection.
-fn picked_harness(agent: &ChatConfig) -> HarnessId {
-    use zuse_providers::claude::{CONNECTION_OPTION, PROXY_CONNECTION};
-    if agent.harness == HarnessId::ClaudeCode
-        && agent
-            .model_options
-            .get(CONNECTION_OPTION)
-            .and_then(|v| v.as_str())
-            == Some(PROXY_CONNECTION)
-    {
-        HarnessId::ClaudeProxy
-    } else {
-        agent.harness
-    }
-}
-
-/// Run `picked` with `model`, dropping settings that belonged to the old
-/// agent or model.
-fn set_agent(agent: &mut ChatConfig, picked: HarnessId, model: Option<String>) {
-    let mut harness = picked;
-    agent.model = model;
-    agent.reasoning = None;
-    agent.model_options.clear();
-    crate::pickers::to_wire(&mut harness, &mut agent.model_options);
-    agent.harness = harness;
-}
-
 fn slack_only(config: &a::AutomationConfig) -> bool {
     !config.triggers.is_empty()
         && config
@@ -413,8 +376,22 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Entity<ComposerInput> {
         let placeholder: SharedString = placeholder.to_owned().into();
+        // Size each field to its frame: the title leads, the description
+        // and prompt read as body copy, and the compact controls match
+        // their 12px labels instead of the chat composer's 14px.
+        let (size, line_height) = match field {
+            Field::Name => (TITLE_TEXT, TITLE_LINE),
+            Field::Description => (13.0, 18.0),
+            Field::Prompt => (13.0, 20.0),
+            _ => (12.0, 18.0),
+        };
         let input = cx.new(|cx| {
-            let input = ComposerInput::new(placeholder, cx);
+            let input = ComposerInput::new(placeholder, cx).with_text_metrics(size, line_height);
+            let input = if field == Field::Description {
+                input.with_muted_text()
+            } else {
+                input
+            };
             if single_line {
                 input.with_single_line()
             } else {
@@ -563,6 +540,8 @@ impl Shell {
             &mut subs,
             cx,
         );
+        let model_picker =
+            self.automation_model_picker(&c.agent, &host.key, &device, &mut subs, cx);
         let rate = self.automation_input(
             "50",
             true,
@@ -601,7 +580,6 @@ impl Shell {
             project: c.project_id.clone(),
             device: device.clone(),
             host: host.key.clone(),
-            catalog: Catalog::default(),
             focus_pending: record.is_none(),
             record,
             more_open: !c.notifications.is_empty(),
@@ -610,6 +588,7 @@ impl Shell {
             name,
             description,
             prompt,
+            model_picker,
             rate,
             concurrency,
             triggers,
@@ -628,7 +607,6 @@ impl Shell {
             _subscriptions: subs,
         };
         self.automations.editor = Some(editor);
-        self.load_automation_catalog(cx);
         cx.notify();
         if wants_hook && let Some(id) = record_id {
             self.load_automation_hook(id, device, cx);
@@ -731,6 +709,45 @@ impl Shell {
         cx.notify();
     }
 
+    fn automation_picker_state(&self, host: &str, cx: &App) -> Entity<AppState> {
+        self.computer_sources(cx)
+            .into_iter()
+            .find(|source| source.key == host)
+            .map(|source| source.data.client(cx))
+            .unwrap_or_else(|| self.state.clone())
+    }
+
+    fn automation_model_picker(
+        &mut self,
+        agent: &zuse_protocol::ChatConfig,
+        host: &str,
+        device: &str,
+        subscriptions: &mut Vec<Subscription>,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::pickers::Pickers> {
+        let target = self.catalog_target(host, device, cx);
+        let state = self.automation_picker_state(host, cx);
+        let agent = agent.clone();
+        let picker =
+            cx.new(|cx| crate::pickers::Pickers::new_for_automation(state, agent, target, cx));
+        subscriptions.push(cx.subscribe(
+            &picker,
+            |this, _, picked: &crate::pickers::AutomationModelPicked, cx| {
+                let choice = picked.0.clone();
+                this.update_editor(cx, move |e, _| {
+                    // The menu owns agent, model, reasoning and options; the
+                    // form keeps its own permissions.
+                    let agent = &mut e.config.agent;
+                    agent.harness = choice.harness;
+                    agent.model = choice.model;
+                    agent.reasoning = choice.reasoning;
+                    agent.model_options = choice.model_options;
+                });
+            },
+        ));
+        picker
+    }
+
     /// The device a catalog request targets: only a project reached through
     /// this computer's engine on another device needs one.
     fn catalog_target(&self, host: &str, device: &str, cx: &App) -> Option<String> {
@@ -739,114 +756,12 @@ impl Shell {
         .then(|| device.to_owned())
     }
 
-    /// Load the agents the editor's computer can run, then the picked
-    /// agent's models.
-    fn load_automation_catalog(&mut self, cx: &mut Context<Self>) {
-        let Some((host, device)) = self
-            .automations
-            .editor
-            .as_ref()
-            .map(|e| (e.host.clone(), e.device.clone()))
-        else {
-            return;
-        };
-        let engine = self.automation_engine(&host, cx);
-        let target = self.catalog_target(&host, &device, cx);
-        let Some(editor) = self.automations.editor.as_mut() else {
-            return;
-        };
-        editor.catalog = Catalog::default();
-        let Some(engine) = engine else {
-            editor.catalog.harnesses = Some(Err("This computer isn't connected.".into()));
-            return;
-        };
-        let task = cx.spawn(async move |this, cx| {
-            let mut params = serde_json::json!({});
-            if let Some(target) = target {
-                params["targetDeviceId"] = target.into();
-            }
-            let result = engine
-                .client()
-                .call(zuse_protocol::methods::LIST_HARNESSES, params)
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|v| {
-                    serde_json::from_value::<Vec<HarnessDescriptor>>(v).map_err(|e| e.to_string())
-                });
-            let _ = this.update(cx, |shell, cx| {
-                let Some(editor) = shell
-                    .automations
-                    .editor
-                    .as_mut()
-                    .filter(|e| e.host == host && e.device == device)
-                else {
-                    return;
-                };
-                editor.catalog.harnesses = Some(result);
-                let harness = picked_harness(&editor.config.agent);
-                shell.load_automation_models(harness, cx);
-                cx.notify();
-            });
-        });
-        editor.catalog.tasks.push(task);
-    }
-
-    /// Load `harness`'s models on the editor's computer, once.
-    fn load_automation_models(&mut self, harness: HarnessId, cx: &mut Context<Self>) {
-        let Some((host, device)) = self
-            .automations
-            .editor
-            .as_ref()
-            .filter(|e| !e.catalog.models.contains_key(&harness))
-            .map(|e| (e.host.clone(), e.device.clone()))
-        else {
-            return;
-        };
-        let Some(engine) = self.automation_engine(&host, cx) else {
-            return;
-        };
-        let target = self.catalog_target(&host, &device, cx);
-        let Some(editor) = self.automations.editor.as_mut() else {
-            return;
-        };
-        editor.catalog.models.insert(harness, None);
-        let task = cx.spawn(async move |this, cx| {
-            let mut params = serde_json::json!({"harness": harness, "force": false});
-            if let Some(target) = target {
-                params["targetDeviceId"] = target.into();
-            }
-            let result = engine
-                .client()
-                .call(zuse_protocol::methods::LIST_MODELS, params)
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|v| serde_json::from_value::<Vec<Model>>(v).map_err(|e| e.to_string()));
-            let _ = this.update(cx, |shell, cx| {
-                if let Some(editor) = shell
-                    .automations
-                    .editor
-                    .as_mut()
-                    .filter(|e| e.host == host && e.device == device)
-                {
-                    if let Ok(models) = &result {
-                        crate::pickers::remember_model_labels(models);
-                    }
-                    editor.catalog.models.insert(harness, Some(result));
-                    cx.notify();
-                }
-            });
-        });
-        editor.catalog.tasks.push(task);
-    }
-
     /// Runs on: another computer holding the project. The automation then
     /// lives in that computer's engine, against its copy of the project.
     fn set_automation_host(&mut self, host: super::hosts::AutomationHost, cx: &mut Context<Self>) {
-        let mut moved = false;
         self.update_editor(cx, |e, _| {
             e.config.cloud_machine = None;
             if e.host != host.key || e.project != host.project {
-                moved = true;
                 e.host = host.key.clone();
                 e.project = host.project.clone();
                 e.device = host.device.clone();
@@ -854,9 +769,6 @@ impl Shell {
                 e.config.session_id = None;
             }
         });
-        if moved {
-            self.load_automation_catalog(cx);
-        }
     }
 
     /// Runs on: a new cloud agent for each run.
@@ -914,6 +826,13 @@ impl Shell {
             cx.notify();
             return;
         }
+        let picker = editor.model_picker.clone();
+        if picker.update(cx, |picker, cx| picker.dismiss_settings_menu(true, cx)) {
+            return;
+        }
+        let Some(editor) = self.automations.editor.as_mut() else {
+            return;
+        };
         if editor.dirty() && !editor.confirm_discard {
             editor.confirm_discard = true;
             cx.notify();
@@ -1043,6 +962,22 @@ impl Shell {
         on_select: impl Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.editor_select_sized(theme, key, label, options, selected, 240.0, on_select, cx)
+    }
+
+    /// [`Self::editor_select`] with a menu sized to short options.
+    #[allow(clippy::too_many_arguments)]
+    fn editor_select_sized(
+        &mut self,
+        theme: &Theme,
+        key: String,
+        label: &str,
+        options: Vec<SelectOption>,
+        selected: usize,
+        menu_width: f32,
+        on_select: impl Fn(&mut Shell, usize, &mut Window, &mut Context<Shell>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let key: SharedString = format!("automation-select-{key}").into();
         self.automations.selects.entry(key.clone()).or_default();
         let reach_key = key.clone();
@@ -1059,7 +994,8 @@ impl Shell {
             },
         )
         .options(options, selected)
-        .menu_width(240.0)
+        .menu_width(menu_width)
+        .dense()
         .on_select(on_select);
         let Some(state) = self.automations.selects.get(&key) else {
             return div().into_any_element();
@@ -1070,6 +1006,25 @@ impl Shell {
             .h(px(28.0))
             .text_size(c::xs())
             .into_any_element()
+    }
+
+    /// Escape closes (asking first when there are edits); ⌘/Ctrl-Enter saves.
+    fn automation_editor_keys(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        if keystroke.key == "escape" {
+            cx.stop_propagation();
+            self.close_automation_editor(cx);
+        } else if keystroke.key == "enter"
+            && (keystroke.modifiers.platform || keystroke.modifiers.control)
+        {
+            cx.stop_propagation();
+            self.save_automation(cx);
+        }
     }
 
     pub(super) fn render_automation_editor(
@@ -1091,34 +1046,77 @@ impl Shell {
         let description = editor.description.clone();
         let name_error = editor.shown("name");
 
+        // Header: a quiet eyebrow, the title, then the muted description —
+        // three steps of hierarchy that stay put while the form scrolls.
         let header = c::sheet_header()
+            .on_key_down(cx.listener(Self::automation_editor_keys))
+            .items_start()
             .border_b_1()
-            .border_color(theme.border.opacity(0.6))
+            .border_color(theme.hairline(0.08))
             .child(
-                c::sheet_title(
-                    &theme,
-                    if editing {
-                        "Edit automation"
-                    } else {
-                        "New automation"
-                    },
-                )
-                .flex_1(),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(c::xxs())
+                            .line_height(px(16.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.text_muted)
+                            .child(if editing {
+                                "Edit automation"
+                            } else {
+                                "New automation"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.0))
+                            .h(px(TITLE_LINE))
+                            .w_full()
+                            .overflow_hidden()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.0))
+                            .h(px(18.0))
+                            .w_full()
+                            .overflow_hidden()
+                            .child(description),
+                    )
+                    .when_some(name_error, |el, e| {
+                        el.child(c::field_error(&theme, e).mt(px(4.0)))
+                    }),
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(c::xs())
-                    .text_color(theme.text_muted)
-                    .child(if enabled { "On" } else { "Off" })
+                    .child(
+                        div()
+                            .text_size(c::xxs())
+                            .text_color(theme.text_muted)
+                            .child(if enabled { "On" } else { "Off" }),
+                    )
                     .child(
                         c::switch(&theme, "automation-enabled", enabled, "Enabled").on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.update_editor(cx, |e, _| e.config.enabled = !e.config.enabled)
                             }),
                         ),
+                    )
+                    .child(
+                        c::icon_btn(&theme, "automation-editor-close", icons::CLOSE, "Close")
+                            .ml(px(4.0))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.close_automation_editor(cx)),
+                            ),
                     ),
             );
 
@@ -1126,58 +1124,14 @@ impl Shell {
         let instructions = self.render_editor_instructions(&theme, cx);
         let options = self.render_editor_options(&theme, cx);
         let body = c::sheet_body("automation-editor-body", &scroll)
-            .pt(px(16.0))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                let keystroke = &event.keystroke;
-                if keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.close_automation_editor(cx);
-                } else if keystroke.key == "enter"
-                    && (keystroke.modifiers.platform || keystroke.modifiers.control)
-                {
-                    cx.stop_propagation();
-                    this.save_automation(cx);
-                }
-            }))
+            .pt(px(18.0))
+            .on_key_down(cx.listener(Self::automation_editor_keys))
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(24.0))
                     .text_size(c::xs())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .h(px(32.0))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(16.0))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .child(
-                                        div().w_full().h(px(22.0)).overflow_hidden().child(name),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .h(px(24.0))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(c::xs())
-                                    .text_color(theme.text_muted)
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(px(18.0))
-                                            .overflow_hidden()
-                                            .child(description),
-                                    ),
-                            )
-                            .when_some(name_error, |el, e| el.child(c::field_error(&theme, e))),
-                    )
                     .child(triggers)
                     .child(instructions)
                     .child(options),
@@ -1289,20 +1243,25 @@ impl Shell {
             .into_any_element()
     }
 
-    /// "Instructions": the prompt, then the Runs on / Action / Agent or
-    /// Session / Model / Permissions grid.
+    /// "Instructions" (the prompt), then "Run settings": Project / Runs on,
+    /// Action / Agent or Session, Model / Reasoning, Permissions.
     fn render_editor_instructions(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let editor = self.automations.editor.as_ref().unwrap();
         let prompt = editor.prompt.clone();
         let prompt_error = editor.shown("prompt");
         let config = editor.config.clone();
         let device = editor.device.clone();
+        let host = editor.host.clone();
         let project = editor.project.clone();
+        let model_picker = editor.model_picker.clone();
         let cloud_project_error = editor.shown("cloudProject");
         let existing = config.action == a::AutomationAction::ExistingSession;
         let machine = config.cloud_machine.clone();
 
         let mut cells: Vec<AnyElement> = Vec::new();
+        let project_control = self.render_editor_project(theme, cx);
+        cells.push(c::field(theme, "Project", project_control, None).into_any_element());
+        cells.push(div().into_any_element());
         let runs_on = self.render_runs_on(theme, cx);
         cells.push(c::field(theme, "Runs on", runs_on, None).into_any_element());
         cells.push(if machine.is_some() {
@@ -1340,7 +1299,8 @@ impl Shell {
                 for (_, title, chat_config) in &sessions {
                     let mut option = SelectOption::new(title.clone());
                     if let Some(config) = chat_config {
-                        option = option.leading(harness_mark(config.harness));
+                        let mark = harness_mark(config.harness, theme);
+                        option = option.leading(mark);
                     }
                     options.push(option);
                 }
@@ -1369,21 +1329,19 @@ impl Shell {
                 )
             };
             cells.push(c::field(theme, "Session", session, None).into_any_element());
-        } else {
-            let agent = self.render_agent_select(theme, &config, cx);
-            cells.push(c::field(theme, "Agent", agent, None).into_any_element());
         }
 
+        // The prompt box's own model menu: agent, model and reasoning in one
+        // trigger, the same rows and brand marks, from the host's catalog.
         let model = if existing {
-            let model = config.agent.model.as_deref();
-            disabled_select(
-                theme,
-                &model
-                    .map(|id| crate::pickers::known_model_label(id).unwrap_or_else(|| id.into()))
-                    .unwrap_or_else(|| "Default".into()),
-            )
+            disabled_select(theme, &saved_model_label(&config.agent))
         } else {
-            self.render_model_select(theme, &config, cx)
+            let target = self.catalog_target(&host, &device, cx);
+            let state = self.automation_picker_state(&host, cx);
+            model_picker.update(cx, |picker, cx| {
+                picker.set_automation_state(state, config.agent.clone(), target, cx)
+            });
+            div().w_full().child(model_picker).into_any_element()
         };
         cells.push(c::field(theme, "Model", model, None).into_any_element());
 
@@ -1413,7 +1371,7 @@ impl Shell {
         };
         cells.push(c::field(theme, "Permissions", permissions, None).into_any_element());
 
-        let mut grid = div().flex().flex_col().gap(px(10.0)).pt(px(4.0));
+        let mut grid = div().flex().flex_col().gap(px(10.0));
         let mut cells = cells.into_iter();
         while let Some(first) = cells.next() {
             let second = cells.next().unwrap_or_else(|| div().into_any_element());
@@ -1429,7 +1387,7 @@ impl Shell {
         // The prompt only spans its text lines; clicks anywhere in the box
         // should still place focus in it, as a multi-line field does.
         let focus_prompt = prompt.clone();
-        c::section(theme, "Instructions", None)
+        let instructions = c::section(theme, "Instructions", None)
             .child(
                 div()
                     .id("automation-prompt-frame")
@@ -1437,7 +1395,7 @@ impl Shell {
                     .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                         window.focus(&focus_prompt.focus_handle(cx), cx);
                     })
-                    .min_h(px(112.0))
+                    .min_h(px(96.0))
                     .w_full()
                     .px(px(10.0))
                     .py(px(8.0))
@@ -1450,10 +1408,16 @@ impl Shell {
                     })
                     .bg(theme.ink(0.02))
                     .text_size(c::xs())
-                    .child(div().min_h(px(94.0)).child(prompt)),
+                    .child(div().min_h(px(78.0)).child(prompt)),
             )
-            .when_some(prompt_error, |el, e| el.child(c::field_error(theme, e)))
-            .child(grid)
+            .when_some(prompt_error, |el, e| el.child(c::field_error(theme, e)));
+        // What the agent does, then where and with what it runs.
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(24.0))
+            .child(instructions)
+            .child(c::section(theme, "Run settings", None).child(grid))
             .into_any_element()
     }
 }
@@ -1667,152 +1631,30 @@ impl Shell {
             cx,
         )
     }
-
-    /// Agent: only agents this computer can run now (installed, enabled in
-    /// Settings → Providers, and signed in where they need it), as the
-    /// composer offers them. A saved agent that no longer qualifies stays
-    /// listed so the automation still reads truthfully.
-    fn render_agent_select(
-        &mut self,
-        theme: &Theme,
-        config: &a::AutomationConfig,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let editor = self.automations.editor.as_ref().unwrap();
-        let picked = picked_harness(&config.agent);
-        let list = match &editor.catalog.harnesses {
-            None => return disabled_select(theme, "Loading agents…"),
-            Some(Err(_)) => return disabled_select(theme, harness_label(&picked)),
-            Some(Ok(list)) => crate::pickers::offered_harnesses(list),
-        };
-        let mut harnesses: Vec<(HarnessId, bool)> = list.iter().map(|d| (d.id, true)).collect();
-        if !harnesses.iter().any(|(h, _)| *h == picked) {
-            harnesses.insert(0, (picked, false));
-        }
-        if harnesses.is_empty() {
-            return disabled_select(theme, "No agents set up");
-        }
-        let selected = harnesses
-            .iter()
-            .position(|(h, _)| *h == picked)
-            .unwrap_or(0);
-        let options = harnesses
-            .iter()
-            .map(|(harness, ready)| {
-                let option =
-                    SelectOption::new(harness_label(harness)).leading(harness_mark(*harness));
-                if *ready {
-                    option
-                } else {
-                    option.detail("Not set up on this computer")
-                }
-            })
-            .collect();
-        self.editor_select(
-            theme,
-            "agent".into(),
-            "Agent",
-            options,
-            selected,
-            move |this, index, _, cx| {
-                let Some((harness, _)) = harnesses.get(index).copied() else {
-                    return;
-                };
-                this.update_editor(cx, |e, _| {
-                    if picked_harness(&e.config.agent) != harness {
-                        set_agent(&mut e.config.agent, harness, None);
-                    }
-                });
-                this.load_automation_models(harness, cx);
-            },
-            cx,
-        )
-    }
-
-    /// Model: the picked agent's models on this computer, after its default.
-    fn render_model_select(
-        &mut self,
-        theme: &Theme,
-        config: &a::AutomationConfig,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let editor = self.automations.editor.as_ref().unwrap();
-        let picked = picked_harness(&config.agent);
-        let current = config.agent.model.clone();
-        let label = |id: &str| crate::pickers::known_model_label(id).unwrap_or_else(|| id.into());
-        let models: Vec<(String, String)> = match editor.catalog.models.get(&picked) {
-            Some(Some(Ok(models))) => models
-                .iter()
-                .filter(|m| m.id != "default")
-                .map(|m| (m.id.clone(), m.label.clone()))
-                .collect(),
-            Some(Some(Err(_))) => Vec::new(),
-            _ if editor
-                .catalog
-                .harnesses
-                .as_ref()
-                .is_some_and(|h| h.is_err()) =>
-            {
-                Vec::new()
-            }
-            _ => {
-                return disabled_select(
-                    theme,
-                    &current
-                        .as_deref()
-                        .map(label)
-                        .unwrap_or_else(|| "Loading models…".into()),
-                );
-            }
-        };
-        let mut choices: Vec<(Option<String>, String)> = vec![(None, "Default".into())];
-        choices.extend(models.into_iter().map(|(id, name)| (Some(id), name)));
-        if let Some(id) = &current
-            && !choices.iter().any(|(c, _)| c.as_ref() == Some(id))
-        {
-            choices.push((Some(id.clone()), label(id)));
-        }
-        let selected = choices
-            .iter()
-            .position(|(id, _)| *id == current)
-            .unwrap_or(0);
-        self.editor_select(
-            theme,
-            "model".into(),
-            "Model",
-            choices
-                .iter()
-                .map(|(_, name)| SelectOption::new(name.clone()))
-                .collect(),
-            selected,
-            move |this, index, _, cx| {
-                let Some((model, _)) = choices.get(index).cloned() else {
-                    return;
-                };
-                this.update_editor(cx, |e, _| {
-                    if e.config.agent.model != model {
-                        let picked = picked_harness(&e.config.agent);
-                        set_agent(&mut e.config.agent, picked, model);
-                    }
-                });
-            },
-            cx,
-        )
-    }
 }
 
-fn harness_mark(harness: HarnessId) -> impl Fn() -> AnyElement + 'static {
-    move || {
-        let (mark, tint) = crate::pickers::harness_brand_icon(harness);
-        icon(mark)
-            .size(px(14.0))
-            .when_some(tint, |el, tint| el.text_color(tint))
-            .into_any_element()
-    }
+/// An agent's brand mark for a select row, drawn as the composer's agent
+/// picker draws it (monochrome marks in the popup's muted ink, which
+/// otherwise draw invisibly), in a fixed 16px slot so labels align.
+fn harness_mark(harness: HarnessId, theme: &Theme) -> impl Fn() -> AnyElement + 'static {
+    let (mark, tint) = crate::pickers::harness_brand_icon(harness);
+    let ink = tint.unwrap_or(theme.for_popup().text_muted);
+    // `brand_icon` is what the composer's agent picker draws: the full-colour
+    // Codex and Oh My Pi artwork, tinted glyphs for the rest.
+    move || popover::picker_icon_slot(crate::icons::brand_icon(mark, 14.0, ink)).into_any_element()
 }
 
 fn slack_only_config(config: &a::AutomationConfig) -> bool {
     slack_only(config)
+}
+
+/// A saved agent as text, for a session-bound automation's locked field.
+fn saved_model_label(agent: &zuse_protocol::ChatConfig) -> String {
+    let model = agent.model.as_deref().unwrap_or("Agent default");
+    match agent.reasoning {
+        Some(level) => format!("{model} · {}", crate::pickers::reasoning_label(level)),
+        None => model.to_owned(),
+    }
 }
 
 /// A select-shaped value that can't be changed here.
@@ -1832,4 +1674,128 @@ fn disabled_select(theme: &Theme, value: &str) -> AnyElement {
         .child(w::select_value(value.to_owned()))
         .child(w::select_chevron(theme, false))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> a::AutomationConfig {
+        serde_json::from_value(serde_json::json!({
+            "projectId":"p","name":"Daily","enabled":false,"action":"new_session","prompt":"Do it",
+            "agent":{"harness":"claude-code","model":null,"reasoning":null,"modelOptions":{},"sandbox":"workspace-write"},
+            "triggers":[{"_tag":"schedule","cron":"0 9 * * *","timezone":"UTC"}],
+            "rateLimit":{"count":50,"windowSeconds":3600},"queue":{"enabled":true,"maxConcurrency":1}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn form_errors_use_the_pr_copy_and_keys() {
+        let mut c = config();
+        assert!(form_errors(&c).is_empty());
+        c.name = "  ".into();
+        c.prompt.clear();
+        c.triggers = vec![
+            a::AutomationTrigger::Schedule {
+                cron: "* *".into(),
+                timezone: "UTC".into(),
+                once_at: None,
+            },
+            a::AutomationTrigger::Slack {
+                events: vec![],
+                channel_ids: vec![],
+                keywords: vec![],
+                include_bot_messages: false,
+                bot_ids: vec![],
+                alerts_only: false,
+            },
+        ];
+        c.notifications = vec![a::AutomationNotification {
+            channel: a::NotificationChannel::Email,
+            destination: " ".into(),
+        }];
+        c.rate_limit.count = 0;
+        c.queue.max_concurrency = 21;
+        let errors = form_errors(&c);
+        assert_eq!(errors["name"], "Name the automation.");
+        assert_eq!(errors["prompt"], "Describe what the agent should do.");
+        assert!(errors.contains_key("trigger-0"));
+        assert_eq!(errors["trigger-1"], "Choose at least one event.");
+        assert_eq!(errors["notification-0"], "Enter an email address.");
+        assert_eq!(errors["rateLimit"], "Allow between 1 and 10,000 runs.");
+        assert_eq!(errors["queue"], "Allow between 1 and 20 concurrent runs.");
+        c.triggers.clear();
+        assert_eq!(form_errors(&c)["triggers"], "Add at least one trigger.");
+    }
+
+    #[test]
+    fn custom_choice_on_a_preset_cron_edits_the_cron() {
+        let mut t = a::AutomationTrigger::Schedule {
+            cron: "0 9 * * *".into(),
+            timezone: "UTC".into(),
+            once_at: None,
+        };
+        let custom = set_schedule_kind(&t, f::ScheduleKind::Custom);
+        assert_eq!(
+            schedule_form(&custom, false).unwrap().kind,
+            f::ScheduleKind::Daily
+        );
+        assert_eq!(
+            schedule_form(&custom, true).unwrap().kind,
+            f::ScheduleKind::Custom
+        );
+        apply_schedule_inputs(&mut t, true, "", "09:00", "", "*/5 * * * *", "UTC");
+        assert!(matches!(&t, a::AutomationTrigger::Schedule { cron, .. } if cron == "*/5 * * * *"));
+    }
+
+    #[test]
+    fn schedule_inputs_follow_the_visible_frequency() {
+        let mut t = a::AutomationTrigger::Schedule {
+            cron: "0 9 * * *".into(),
+            timezone: "UTC".into(),
+            once_at: None,
+        };
+        apply_schedule_inputs(&mut t, false, "15", "18:30", "", "ignored", "Europe/London");
+        assert!(
+            matches!(&t, a::AutomationTrigger::Schedule { cron, timezone, .. }
+            if cron == "30 18 * * *" && timezone == "Europe/London")
+        );
+        // An invalid time keeps the previous cron.
+        apply_schedule_inputs(&mut t, false, "", "25:00", "", "", "UTC");
+        assert!(matches!(&t, a::AutomationTrigger::Schedule { cron, .. } if cron == "30 18 * * *"));
+        let hourly = set_schedule_kind(&t, f::ScheduleKind::Hourly);
+        assert!(
+            matches!(&hourly, a::AutomationTrigger::Schedule { cron, .. } if cron == "30 * * * *")
+        );
+        let weekly = set_schedule_kind(&t, f::ScheduleKind::Weekly);
+        assert!(
+            matches!(&weekly, a::AutomationTrigger::Schedule { cron, .. } if cron == "30 18 * * 1")
+        );
+        let once = set_schedule_kind(&t, f::ScheduleKind::Once);
+        assert!(matches!(
+            &once,
+            a::AutomationTrigger::Schedule {
+                once_at: Some(_),
+                ..
+            }
+        ));
+        let mut custom = set_schedule_kind(&once, f::ScheduleKind::Custom);
+        assert!(
+            matches!(&custom, a::AutomationTrigger::Schedule { cron, once_at: None, .. } if cron == "30 9 * * 1-5")
+        );
+        apply_schedule_inputs(&mut custom, false, "", "", "", " 0 7 * * 2 ", "UTC");
+        assert!(
+            matches!(&custom, a::AutomationTrigger::Schedule { cron, .. } if cron == "0 7 * * 2")
+        );
+    }
+
+    #[gpui::test]
+    fn single_line_list_inputs_split_like_the_pr(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let input = cx.new(|cx| ComposerInput::new("x", cx).with_single_line());
+            input.update(cx, |input, cx| input.set_text("C1, C2 ,".to_owned(), cx));
+            assert_eq!(f::split_list(input.read(cx).text()), ["C1", "C2"]);
+        });
+    }
 }

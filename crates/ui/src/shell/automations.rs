@@ -10,6 +10,7 @@ use zuse_protocol::automation as a;
 mod controls;
 mod editor;
 mod format;
+use crate::settings::plugins::catalog_ui;
 mod hosts;
 use controls::{NoticeTone, Variant};
 use editor::Editor;
@@ -55,6 +56,7 @@ pub(super) struct AutomationsUi {
     category: String,
     search: Option<Entity<ComposerInput>>,
     selects: HashMap<SharedString, crate::settings::widgets::SelectState>,
+    /// Each agent's model list per device, loaded on first use by the editor.
     pending: HashMap<String, Pending>,
     run_requests: HashMap<String, String>,
     new_menu: popover::Popup<()>,
@@ -71,7 +73,7 @@ pub(super) struct AutomationsUi {
 }
 
 fn harness_label(config: &a::AutomationConfig) -> &'static str {
-    crate::pickers::harness_display_name(config.agent.harness.clone())
+    crate::pickers::harness_display_name(config.agent.harness)
 }
 
 fn provider_label(id: &str) -> String {
@@ -829,7 +831,11 @@ impl Shell {
 
     // ── Page ────────────────────────────────────────────────────────────
 
-    pub(super) fn render_automations_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_automations_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.ensure_automations_loaded(cx);
         self.start_automation_polling(cx);
         let theme = Theme::of(cx).clone();
@@ -855,6 +861,14 @@ impl Shell {
                 ),
             )
         });
+        // Same column, gutter and top inset as the Plugins page.
+        let prefs = crate::settings::current(cx);
+        let sidebar = if prefs.sidebar_collapsed {
+            0.0
+        } else {
+            prefs.sidebar_width
+        };
+        let padding = catalog_ui::page_padding(f32::from(window.viewport_size().width) - sidebar);
         div()
             .id("automations-page")
             .flex_1()
@@ -868,12 +882,13 @@ impl Shell {
                 div()
                     .mx_auto()
                     .w_full()
-                    .max_w(px(768.0))
+                    .max_w(px(catalog_ui::PAGE_MAX_WIDTH))
                     .flex()
                     .flex_col()
-                    .gap(px(40.0))
-                    .px(px(32.0))
-                    .py(px(40.0))
+                    .gap(px(32.0))
+                    .px(px(padding))
+                    .pt(px(32.0))
+                    .pb(px(40.0))
                     .text_size(controls::xs())
                     .child(header)
                     .children(error)
@@ -926,23 +941,14 @@ impl Shell {
             .items_start()
             .justify_between()
             .gap(px(16.0))
-            .px(px(8.0))
+            // The Plugins page's heading, so the two library pages read alike.
             .child(
-                div()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(20.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_strong)
-                            .child("Automations"),
-                    )
-                    .child(
-                        div()
-                            .mt(px(4.0))
-                            .text_color(theme.text_muted)
-                            .child("Run agents on a schedule or when something happens."),
-                    ),
+                catalog_ui::page_heading(
+                    theme,
+                    "Automations",
+                    "Run agents on a schedule or when something happens.",
+                )
+                .flex_1(),
             )
             .child(trigger)
     }
@@ -1176,12 +1182,7 @@ impl Shell {
                 .gap(px(12.0))
                 .px(px(8.0))
                 .pb(px(4.0))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child("Your automations"),
-                )
+                .child(catalog_ui::section_label(theme, "Your automations").p_0())
                 .children(search),
         );
         let filtered: Vec<a::Automation> = format::filter_automations(&rows, &query)
@@ -1506,6 +1507,7 @@ impl Shell {
             )
             .options(options, selected)
             .width(176.0)
+            .dense()
             .on_select(move |shell, ix, _, cx| {
                 if let Some(category) = picks.get(ix) {
                     shell.automations.category = category.clone();
@@ -1524,12 +1526,7 @@ impl Shell {
             .gap(px(8.0))
             .px(px(8.0))
             .pb(px(4.0))
-            .child(
-                div()
-                    .text_size(px(13.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .child("Templates"),
-            )
+            .child(catalog_ui::section_label(theme, "Templates").p_0())
             .children(select);
         let mut section = div().flex().flex_col().gap(px(4.0)).child(header);
         if templates.is_empty()
@@ -1600,24 +1597,13 @@ impl Shell {
                 }))
             })
             .child(controls::trigger_glyph(theme, &kind))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.0))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(SharedString::from(name)),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(description)),
-                    ),
-            )
+            .child(catalog_ui::title_block(
+                theme,
+                name,
+                description,
+                crate::typography::TEXT_SM,
+                crate::typography::TEXT_XS,
+            ))
             .into_any_element()
     }
 
