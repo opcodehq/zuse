@@ -6,6 +6,7 @@ mod notifications;
 mod store;
 #[cfg(test)]
 mod tests;
+mod zapper;
 
 use crate::{DocHost, SessionsEngine, WorkspaceHost};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -227,6 +228,9 @@ impl Automations {
             }
         }
         zuse_automations::validate_config(config)?;
+        if config.action == AutomationAction::Zapper && config.enabled {
+            self.validate_zapper(config)?;
+        }
         if config.action == AutomationAction::ExistingSession {
             let id = config
                 .session_id
@@ -625,6 +629,9 @@ impl Automations {
         })
     }
     async fn launch(&self, mut r: StoredRun) -> Result<()> {
+        if r.config.action == AutomationAction::Zapper {
+            return self.send_to_zapper(&r);
+        }
         if r.config.cloud_machine.is_some() {
             return self.launch_cloud(r).await;
         }
@@ -944,7 +951,10 @@ fn admit(state: &mut State, event: AutomationDispatch, scheduled: bool) -> Resul
         } else {
             AutomationRunStatus::Queued
         },
-        chat_id: if a.config.action == AutomationAction::ExistingSession {
+        chat_id: if a.config.action == AutomationAction::Zapper {
+            // Resolved on handoff, after any Fresh conversation.
+            String::new()
+        } else if a.config.action == AutomationAction::ExistingSession {
             a.config
                 .session_id
                 .clone()

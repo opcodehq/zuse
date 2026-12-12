@@ -349,6 +349,7 @@ impl Shell {
             }],
             action: a::AutomationAction::NewSession,
             session_id: None,
+            zapper_id: None,
             worktree: false,
             reuse_session: false,
             prompt: String::new(),
@@ -767,6 +768,7 @@ impl Shell {
                 e.device = host.device.clone();
                 e.config.project_id = host.project.clone();
                 e.config.session_id = None;
+                e.config.zapper_id = None;
             }
         });
     }
@@ -793,10 +795,13 @@ impl Shell {
             e.config.reuse_session = false;
             if matches!(
                 e.config.action,
-                a::AutomationAction::ExistingSession | a::AutomationAction::CodeScan
+                a::AutomationAction::ExistingSession
+                    | a::AutomationAction::Zapper
+                    | a::AutomationAction::CodeScan
             ) {
                 e.config.action = a::AutomationAction::NewSession;
                 e.config.session_id = None;
+                e.config.zapper_id = None;
             }
         });
     }
@@ -1255,46 +1260,66 @@ impl Shell {
         let project = editor.project.clone();
         let model_picker = editor.model_picker.clone();
         let cloud_project_error = editor.shown("cloudProject");
-        let existing = config.action == a::AutomationAction::ExistingSession;
+        let zapper = config.action == a::AutomationAction::Zapper;
+        let existing = zapper || config.action == a::AutomationAction::ExistingSession;
         let machine = config.cloud_machine.clone();
 
         let mut cells: Vec<AnyElement> = Vec::new();
         let project_control = self.render_editor_project(theme, cx);
         cells.push(c::field(theme, "Project", project_control, None).into_any_element());
-        cells.push(div().into_any_element());
+        if !zapper {
+            cells.push(div().into_any_element());
+        }
         let runs_on = self.render_runs_on(theme, cx);
         cells.push(c::field(theme, "Runs on", runs_on, None).into_any_element());
-        cells.push(if machine.is_some() {
-            let picker = self.render_automation_cloud_project(theme, cx);
-            c::field(theme, "Cloud project", picker, None)
-                .when_some(cloud_project_error, |el, error| {
-                    el.child(c::field_error(theme, error))
-                })
-                .into_any_element()
-        } else if existing {
-            div().into_any_element()
-        } else {
-            let run_in = self.render_run_in(theme, &config, cx);
-            c::field(theme, "Run in", run_in, None).into_any_element()
-        });
-
+        if !zapper {
+            cells.push(if machine.is_some() {
+                let picker = self.render_automation_cloud_project(theme, cx);
+                c::field(theme, "Cloud project", picker, None)
+                    .when_some(cloud_project_error, |el, error| {
+                        el.child(c::field_error(theme, error))
+                    })
+                    .into_any_element()
+            } else if existing {
+                div().into_any_element()
+            } else {
+                let run_in = self.render_run_in(theme, &config, cx);
+                c::field(theme, "Run in", run_in, None).into_any_element()
+            });
+        }
         let action = self.render_action_select(theme, &config, cx);
         cells.push(c::field(theme, "Action", action, None).into_any_element());
 
         if existing {
-            let sessions: Vec<(String, String, Option<ChatConfig>)> =
-                self.automation_sessions(&project, &device, config.session_id.as_deref(), cx);
-            let selected = config
-                .session_id
+            let saved = if zapper {
+                &config.zapper_id
+            } else {
+                &config.session_id
+            };
+            let label = if zapper { "Zapper" } else { "Session" };
+            let sessions =
+                self.automation_destinations(&project, &device, zapper, saved.as_deref(), cx);
+            let selected = saved
                 .as_ref()
                 .and_then(|id| sessions.iter().position(|(sid, ..)| sid == id));
             let session = if sessions.is_empty() {
-                disabled_select(theme, "No sessions yet")
+                disabled_select(
+                    theme,
+                    if zapper {
+                        "No Zappers for this project"
+                    } else {
+                        "No sessions yet"
+                    },
+                )
             } else {
                 let offset = usize::from(selected.is_none());
                 let mut options: Vec<SelectOption> = Vec::new();
                 if selected.is_none() {
-                    options.push(SelectOption::new("Choose a session…"));
+                    options.push(SelectOption::new(if zapper {
+                        "Choose a Zapper…"
+                    } else {
+                        "Choose a session…"
+                    }));
                 }
                 for (_, title, chat_config) in &sessions {
                     let mut option = SelectOption::new(title.clone());
@@ -1306,8 +1331,8 @@ impl Shell {
                 }
                 self.editor_select(
                     theme,
-                    "session".into(),
-                    "Session",
+                    if zapper { "zapper" } else { "session" }.into(),
+                    label,
                     options,
                     selected.map(|i| i + offset).unwrap_or(0),
                     move |this, index, _, cx| {
@@ -1319,7 +1344,11 @@ impl Shell {
                             return;
                         };
                         this.update_editor(cx, |e, _| {
-                            e.config.session_id = Some(id);
+                            if zapper {
+                                e.config.zapper_id = Some(id);
+                            } else {
+                                e.config.session_id = Some(id);
+                            }
                             if let Some(agent) = chat_config {
                                 e.config.agent = agent;
                             }
@@ -1328,49 +1357,50 @@ impl Shell {
                     cx,
                 )
             };
-            cells.push(c::field(theme, "Session", session, None).into_any_element());
+            cells.push(c::field(theme, label, session, None).into_any_element());
         }
 
-        // The prompt box's own model menu: agent, model and reasoning in one
-        // trigger, the same rows and brand marks, from the host's catalog.
-        let model = if existing {
-            disabled_select(theme, &saved_model_label(&config.agent))
-        } else {
-            let target = self.catalog_target(&host, &device, cx);
-            let state = self.automation_picker_state(&host, cx);
-            model_picker.update(cx, |picker, cx| {
-                picker.set_automation_state(state, config.agent.clone(), target, cx)
-            });
-            div().w_full().child(model_picker).into_any_element()
-        };
-        cells.push(c::field(theme, "Model", model, None).into_any_element());
+        if !zapper {
+            // The prompt box's own model menu: agent, model and reasoning in one
+            // trigger, the same rows and brand marks, from the host's catalog.
+            let model = if existing {
+                disabled_select(theme, &saved_model_label(&config.agent))
+            } else {
+                let target = self.catalog_target(&host, &device, cx);
+                let state = self.automation_picker_state(&host, cx);
+                model_picker.update(cx, |picker, cx| {
+                    picker.set_automation_state(state, config.agent.clone(), target, cx)
+                });
+                div().w_full().child(model_picker).into_any_element()
+            };
+            cells.push(c::field(theme, "Model", model, None).into_any_element());
 
-        let permission_index = PERMISSIONS
-            .iter()
-            .position(|(level, _)| *level == config.agent.sandbox)
-            .unwrap_or(1);
-        let permissions = if existing {
-            disabled_select(theme, PERMISSIONS[permission_index].1)
-        } else {
-            self.editor_select(
-                theme,
-                "permissions".into(),
-                "Permissions",
-                PERMISSIONS
-                    .iter()
-                    .map(|(_, label)| SelectOption::new(*label))
-                    .collect(),
-                permission_index,
-                |this, index, _, cx| {
-                    if let Some((level, _)) = PERMISSIONS.get(index).copied() {
-                        this.update_editor(cx, move |e, _| e.config.agent.sandbox = level);
-                    }
-                },
-                cx,
-            )
-        };
-        cells.push(c::field(theme, "Permissions", permissions, None).into_any_element());
-
+            let permission_index = PERMISSIONS
+                .iter()
+                .position(|(level, _)| *level == config.agent.sandbox)
+                .unwrap_or(1);
+            let permissions = if existing {
+                disabled_select(theme, PERMISSIONS[permission_index].1)
+            } else {
+                self.editor_select(
+                    theme,
+                    "permissions".into(),
+                    "Permissions",
+                    PERMISSIONS
+                        .iter()
+                        .map(|(_, label)| SelectOption::new(*label))
+                        .collect(),
+                    permission_index,
+                    |this, index, _, cx| {
+                        if let Some((level, _)) = PERMISSIONS.get(index).copied() {
+                            this.update_editor(cx, move |e, _| e.config.agent.sandbox = level);
+                        }
+                    },
+                    cx,
+                )
+            };
+            cells.push(c::field(theme, "Permissions", permissions, None).into_any_element());
+        }
         let mut grid = div().flex().flex_col().gap(px(10.0));
         let mut cells = cells.into_iter();
         while let Some(first) = cells.next() {
@@ -1381,6 +1411,15 @@ impl Shell {
                     .gap(px(12.0))
                     .child(div().flex_1().min_w_0().child(first))
                     .child(div().flex_1().min_w_0().child(second)),
+            );
+        }
+
+        if zapper {
+            grid = grid.child(
+                div()
+                    .text_size(c::xs())
+                    .text_color(theme.text_muted)
+                    .child("Uses the Zapper’s model and permissions. The run ends on delivery."),
             );
         }
 
@@ -1423,11 +1462,12 @@ impl Shell {
 }
 
 impl Shell {
-    /// Unarchived sessions of `project` on its computer, plus the saved one.
-    fn automation_sessions(
+    /// Project Zappers or unarchived sessions on the selected computer.
+    fn automation_destinations(
         &self,
         project: &str,
         device: &str,
+        zapper: bool,
         saved: Option<&str>,
         cx: &App,
     ) -> Vec<(String, String, Option<ChatConfig>)> {
@@ -1441,6 +1481,18 @@ impl Shell {
                 .unwrap_or_else(|| self.state.clone()),
             _ => self.state.clone(),
         };
+        if zapper {
+            return state
+                .read(cx)
+                .zappers
+                .iter()
+                .filter(|z| {
+                    z.hosts_project(device, project)
+                        && z.status != zuse_protocol::zappers::ZapperStatus::Archived
+                })
+                .map(|z| (z.id.clone(), z.config.name.clone(), None))
+                .collect();
+        }
         state
             .read(cx)
             .chats_in_space(project)
@@ -1554,7 +1606,14 @@ impl Shell {
     ) -> AnyElement {
         let slack_only = slack_only(config);
         let cloud = config.cloud_machine.is_some();
-        let selected = f::ACTIONS
+        let show_zappers =
+            config.action == a::AutomationAction::Zapper || self.state.read(cx).zappers_enabled(cx);
+        let actions: Vec<_> = f::ACTIONS
+            .iter()
+            .copied()
+            .filter(|(action, ..)| show_zappers || *action != a::AutomationAction::Zapper)
+            .collect();
+        let selected = actions
             .iter()
             .position(|(action, reuse, ..)| {
                 *action == config.action
@@ -1569,7 +1628,9 @@ impl Shell {
                 && (reuse
                     || matches!(
                         action,
-                        a::AutomationAction::ExistingSession | a::AutomationAction::CodeScan
+                        a::AutomationAction::ExistingSession
+                            | a::AutomationAction::Zapper
+                            | a::AutomationAction::CodeScan
                     ))
             {
                 Some("Not on cloud agents")
@@ -1577,7 +1638,7 @@ impl Shell {
                 None
             }
         };
-        let options = f::ACTIONS
+        let options = actions
             .iter()
             .map(|(action, reuse, label, _)| {
                 let option = SelectOption::new(*label);
@@ -1594,7 +1655,7 @@ impl Shell {
             options,
             selected,
             move |this, index, _, cx| {
-                let Some((action, reuse, ..)) = f::ACTIONS.get(index).copied() else {
+                let Some((action, reuse, ..)) = actions.get(index).copied() else {
                     return;
                 };
                 this.update_editor(cx, |e, cx| {
@@ -1608,6 +1669,7 @@ impl Shell {
                                     || matches!(
                                         action,
                                         a::AutomationAction::ExistingSession
+                                            | a::AutomationAction::Zapper
                                             | a::AutomationAction::CodeScan
                                     ))))
                     {
@@ -1617,7 +1679,14 @@ impl Shell {
                     e.config.reuse_session = reuse;
                     if action != a::AutomationAction::ExistingSession {
                         e.config.session_id = None;
-                    } else {
+                    }
+                    if action != a::AutomationAction::Zapper {
+                        e.config.zapper_id = None;
+                    }
+                    if matches!(
+                        action,
+                        a::AutomationAction::ExistingSession | a::AutomationAction::Zapper
+                    ) {
                         e.config.worktree = false;
                     }
                     // One chat takes one run at a time.

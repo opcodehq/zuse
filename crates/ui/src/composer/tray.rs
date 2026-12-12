@@ -75,9 +75,23 @@ pub(crate) enum ProviderErrorKind {
     Generic,
 }
 
+pub(crate) fn interrupted_tool(message: &str) -> Option<&str> {
+    message
+        .trim()
+        .strip_prefix("Tool ")?
+        .strip_suffix(" has an unknown outcome. Inspect it before retrying.")
+}
+
+pub(crate) fn interrupted_zapper_ack(message: &str) -> bool {
+    interrupted_tool(message) == Some("zuse_zapper_acknowledge")
+}
+
 /// Harnesses only report failures as text, so classify by the phrases they
 /// use for limits, reconnects and lost credentials.
 pub(crate) fn classify_provider_error(message: &str) -> ProviderErrorKind {
+    if interrupted_tool(message).is_some() {
+        return ProviderErrorKind::Generic;
+    }
     let text = message.to_ascii_lowercase();
     let any = |needles: &[&str]| needles.iter().any(|needle| text.contains(needle));
     if any(&[
@@ -2284,21 +2298,34 @@ impl Composer {
                 );
             }
         }
-        if let Some(prompt) = entries_prompt
-            .filter(|_| draft_empty && kind != ProviderErrorKind::Reconnecting && !has_pending)
+        // The harness already queued the owner's message before recovering
+        // the interrupted call. Sending the original prompt again duplicates it.
+        let resume_ack = interrupted_zapper_ack(&message);
+        let retry = if resume_ack {
+            Some("Continue".to_string())
+        } else {
+            entries_prompt.filter(|_| interrupted_tool(&message).is_none())
+        };
+        if let Some(prompt) =
+            retry.filter(|_| draft_empty && kind != ProviderErrorKind::Reconnecting && !has_pending)
         {
             let retry_chat = chat.clone();
             let retry_id = error_id.clone();
             actions.push(
-                tray_text_action("tray-error-retry", "Retry", None, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tray
-                            .dismissed_errors
-                            .insert(retry_chat.clone(), retry_id.clone());
-                        let queue = this.run_live(cx);
-                        this.send(prompt.clone(), queue, false, false, cx);
-                    }))
-                    .into_any_element(),
+                tray_text_action(
+                    "tray-error-retry",
+                    if resume_ack { "Continue" } else { "Retry" },
+                    None,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tray
+                        .dismissed_errors
+                        .insert(retry_chat.clone(), retry_id.clone());
+                    let queue = this.run_live(cx);
+                    this.send(prompt.clone(), queue, false, false, cx);
+                }))
+                .into_any_element(),
             );
         }
         let proxy = (harness == Some(HarnessId::ClaudeProxy))
@@ -2325,7 +2352,12 @@ impl Composer {
         }
         let dismiss_chat = chat.clone();
         let dismiss_id = error_id.clone();
-        let (title, subtitle) = if let Some((title, subtitle)) = proxy {
+        let (title, subtitle) = if resume_ack {
+            (
+                "Paused".into(),
+                "Continue to pick up your last request.".to_string(),
+            )
+        } else if let Some((title, subtitle)) = proxy {
             (title, subtitle.to_string())
         } else if signed_in {
             let next = if actions.is_empty() {
@@ -3531,6 +3563,21 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    #[test]
+    fn interrupted_actions_are_not_connection_retries() {
+        let ack =
+            "Tool zuse_zapper_acknowledge has an unknown outcome. Inspect it before retrying.";
+        assert_eq!(classify_provider_error(ack), ProviderErrorKind::Generic);
+        assert!(interrupted_zapper_ack(ack));
+        let command = ack.replace("acknowledge", "command");
+        assert!(!interrupted_zapper_ack(&command));
+        assert_eq!(interrupted_tool(&command), Some("zuse_zapper_command"));
+        assert_eq!(
+            classify_provider_error("Retrying connection"),
+            ProviderErrorKind::Reconnecting
+        );
     }
 
     #[test]

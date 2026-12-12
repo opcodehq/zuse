@@ -718,8 +718,9 @@ impl Engine {
                 }
             };
             if !calls.is_empty() {
-                // Commit every admission before launching any operation. Existing
-                // Started receipts always require review, even for read batches.
+                // Commit every admission before launching any operation.
+                // Parallel reads do not imply replay safety. Require both an
+                // exact receipt signature and explicit host support to resume.
                 {
                     let mut state = self.0.state.lock().await;
                     for call in &calls {
@@ -731,7 +732,10 @@ impl Engine {
                                     "Tool call identity changed. Inspect the execution journal.",
                                 ));
                             }
-                            if matches!(receipt.status, ReceiptStatus::Started) {
+                            if matches!(receipt.status, ReceiptStatus::Started)
+                                && (receipt.signature.is_none()
+                                    || !self.0.host.replay_safe(&call.name))
+                            {
                                 return Err(Error::paused(format!(
                                     "Tool {} has an unknown outcome. Inspect it before retrying.",
                                     call.name

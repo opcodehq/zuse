@@ -172,6 +172,7 @@ impl Shell {
                         e.project = id.clone();
                         e.config.project_id = id;
                         e.config.session_id = None;
+                        e.config.zapper_id = None;
                     })
                 },
                 cx,

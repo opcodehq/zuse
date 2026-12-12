@@ -372,6 +372,62 @@ impl Render for Board {
     }
 }
 
+struct Discussion(Entity<IssuePanel>);
+impl Render for Discussion {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .bg(rgb(0x101010))
+            .p(px(16.))
+            .child(self.0.clone())
+    }
+}
+
+fn discussion() -> Zapper {
+    let mut task = issue(
+        1,
+        "Check queued uploads after reconnect",
+        ZapperIssueStatus::InProgress,
+        true,
+        false,
+    );
+    task.details.description =
+        "Verify that a dropped connection never sends the same file twice.".into();
+    let now = chrono::Utc::now().timestamp_millis();
+    let message = |id: &str, text: &str, worker: bool, age: i64| ZapperIssueActivity {
+        id: id.into(),
+        actor: worker.then(|| "zapper-worker-1".into()),
+        kind: if worker { "workerReport" } else { "comment" }.into(),
+        text: text.into(),
+        created_at: now - age * 60_000,
+        reply_to: (id != "first").then(|| "first".into()),
+        delivery: None,
+        thread: None,
+        changes: vec![],
+    };
+    task.activity = vec![
+        message(
+            "first",
+            "The upload resumed once after reconnecting. The checksum matched.",
+            true,
+            9,
+        ),
+        message(
+            "question",
+            "What happens if I restart the app offline?",
+            false,
+            5,
+        ),
+        message(
+            "update",
+            "The file stays queued. I’m checking whether the retry count survives a restart.",
+            true,
+            2,
+        ),
+    ];
+    sample_zapper(vec![task], 1)
+}
+
 fn main() -> anyhow::Result<()> {
     let output = PathBuf::from(std::env::args().nth(1).expect("capture directory"));
     std::fs::create_dir_all(&output)?;
@@ -445,7 +501,7 @@ fn main() -> anyhow::Result<()> {
                         let make = |zapper: Zapper, overview: bool, cx: &mut gpui::App| {
                             let states = states.clone();
                             cx.new(|cx| {
-                                let mut panel = IssuePanel::new(zapper, overview);
+                                let mut panel = IssuePanel::desktop(zapper, overview);
                                 panel.thread_states(states, cx);
                                 panel
                             })
@@ -496,6 +552,31 @@ fn main() -> anyhow::Result<()> {
                             .await?;
                         }
                     }
+                    let detail = cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                                gpui::point(px(20.), px(30.)),
+                                size(px(520.), px(840.)),
+                            ))),
+                            ..Default::default()
+                        },
+                        |_, cx| {
+                            let issue = cx.new(|cx| {
+                                let mut panel = IssuePanel::desktop(discussion(), false);
+                                panel.show_issue("issue-1".into(), cx);
+                                panel
+                            });
+                            cx.new(|_| Discussion(issue))
+                        },
+                    )?;
+                    window.update(cx, |_, w, _| w.remove_window())?;
+                    pause(cx).await;
+                    capture(detail.into(), cx, &output.join("discussion.png")).await?;
+                    // Release any focused text input before quitting the fixture.
+                    detail.update(cx, |view, _, cx| {
+                        view.0.update(cx, |panel, cx| panel.show_list(cx));
+                    })?;
+                    pause(cx).await;
                     Ok(())
                 }
                 .await;

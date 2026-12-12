@@ -265,6 +265,9 @@ impl ChatSurface {
     /// The strip of the conversation in front: its cloud computer's, else
     /// the selected local thread's. `None` on the new-chat canvas.
     pub(super) fn front_strip(&self, cx: &App) -> Option<FrontStrip> {
+        if self.source().read(cx).selected_chat_is_zapper_coordinator() {
+            return None;
+        }
         match self.chat.front.cloud() {
             Some(view) => self.computer_strip(view, cx),
             None => self.thread_strip(cx),

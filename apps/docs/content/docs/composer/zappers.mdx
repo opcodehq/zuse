@@ -20,18 +20,18 @@ Zappers appear under their own **Zappers** heading in the sidebar.
 
 ## Create a Zapper
 
-Choose **New Zapper** and fill in:
+On desktop, click **+** beside **Zappers**, give your Zapper a name in the dialog and select **Create Zapper**. You can also press Enter in the name field. **What should it do?** is optional. Try “Review new pull requests and flag risky changes,” or start with a name and explain the job in chat.
 
-- **Name** and **What should it do?**: its purpose. Leave the purpose blank and the Zapper asks you after it starts.
-- **Repositories**: the projects its threads work in. Search by name or path.
-- **Runs on**: where the Zapper itself lives.
-- **Threads run on**: the default computer for new threads.
-- **Model**: the agent and model the coordinator uses.
-- A **Character** avatar, or your own picture with **Upload image**.
+- Click the character beside the name to pick a different one, change its color or upload a picture.
+- Choose the coordinator’s computer under **Run on**. When you switch to another connected computer, choose projects from its catalog.
+- Click the folder row to review the current project, search by name or path, or add a project. You can start without a project.
+- Open **Advanced** to check the model, limit parallel threads and set the number of automatic follow-ups. When multiple devices are available, **Threads run on** sets the default for new threads.
 
-Under **Advanced**, **Threads at once** limits how many threads it runs in parallel, and **Follow-ups per thread** limits how many times it can message a thread on its own before stopping to ask you.
+On desktop, a new Zapper asks what it should take care of. If you already described its job, it asks what a good first result looks like. Answer in chat to refine its goal and confirm what to save in `INSTRUCTIONS.md`. You can also skip setup and give it a task right away.
 
-On its first run, the Zapper interviews you and writes its own `INSTRUCTIONS.md`.
+The desktop coordinator has one conversation at a time. It shows messages and short updates when it creates an issue or delegates work. Routine tool calls stay hidden. The empty message box stays on one line and expands when you type or attach a file. Use **Stop** to interrupt the current turn. Select the Zapper’s name at the top to open or close the overview. Hover over a message and choose **Reply** to attach it to your draft, or **React** to give feedback. Click your emoji to remove it. Zapper sees recent reactions with short message excerpts on its next turn. Reacting never starts work or grants approval. For a simple “thanks” or “ok,” Zapper can respond with a reaction on your message.
+
+When the Zapper waits for an answer, choose an option above the message box or type your own answer and press **Enter**. Background decisions have their own reply field so you can keep chatting. If you already have a draft, the question stays inline and your draft stays in the message box. Permission requests have separate buttons. Typing a message never approves an action.
 
 A character's face shows what the Zapper is doing: calm and glancing around when idle, focused and bouncing while it works, scanning while only its threads work, wide-eyed and hopping when it needs you, worried after a failed turn, smiling when it has finished and you haven't looked yet, and asleep when paused. A Zapper whose computer is offline closes its eyes and fades, so old status never looks live. Screen readers announce the state with the Zapper's name, and in the web app hovering a Zapper in the sidebar shows it. With reduced motion on, each state holds a still face.
 
@@ -57,6 +57,16 @@ Threads the Zapper starts or adopts appear in its **Threads** list with their st
 
 Worker reports, questions, and failures wake an idle Zapper once each, so it can react without being polled.
 
+On desktop, open **Details** to edit issue properties, scope and linked work. Use the reply arrow on a specific message to quote it. Later updates leave the selected message in place.
+
+## Send a project automation to a Zapper
+
+In the desktop **Automations** editor, choose a project and its computer, add a schedule or another available trigger, then choose **Send to Zapper** under **Action**. Pick a Zapper that runs on that computer and manages the project. The coordinator uses its own model and permissions.
+
+For example, schedule a weekday morning review with the instruction “Check open pull requests for failing checks. Update the existing issue for each failure and tell me only what changed.”
+
+The automation run finishes when the request reaches the Zapper. Open the coordinator conversation to follow the work. Starting a fresh conversation keeps the automation connected. Runs that reach a paused, stopped or archived Zapper are skipped. Resume the Zapper and use **Run now** to send a new request.
+
 ## Control a Zapper
 
 - **Pause** stops new automatic work; **Resume** continues it.
@@ -68,6 +78,8 @@ Worker reports, questions, and failures wake an idle Zapper once each, so it can
 To post a Zapper's updates in Slack, right-click it and link it to a Slack channel. It then posts under its own name and avatar, and its threads get their own Slack threads in the same channel. This needs Slack connected in Settings.
 
 ## Permissions
+
+The desktop coordinator uses automatic review where the selected agent supports it. If an action still needs your approval, you can inspect the full request above the message box before deciding. The choices depend on the agent and the action.
 
 The coordinator works in its own private folder and delegates repository edits to threads through Zapper-scoped tools. Threads use the normal conversation queue, worktrees, and access levels, and a report from a model never grants new authority. Plan mode is not available in a Zapper coordinator chat.
 

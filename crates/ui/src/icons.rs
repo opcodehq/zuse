@@ -80,6 +80,8 @@ icon_assets![
     (PANEL_BOTTOM, "panel-bottom"),
     // The fork action's split-arrow glyph (a branch that leaves the line).
     (FORK, "fork-split"),
+    (REPLY, "message-reply"),
+    (REACT, "message-react"),
     (GIT_BRANCH, "git-lane-branch"),
     (GIT_COMPARE, "git-compare"),
     (PULL_REQUEST, "git-lane-pr"),
@@ -357,6 +359,42 @@ pub fn claude_brand() -> Hsla {
 /// does not provide the paint input. Always set `.text_color(..)` on the icon.
 pub fn icon(path: &'static str) -> Svg {
     svg().path(path).flex_none()
+}
+
+/// Render the same color artwork in the picker and on the message, even
+/// when the platform's default font supplies a monochrome emoji glyph.
+pub(crate) fn reaction(emoji: &str, size: f32) -> gpui::AnyElement {
+    use gpui::{IntoElement as _, StyledImage as _};
+    macro_rules! bitmap {
+        ($name:literal) => {{
+            static IMAGE: OnceLock<Arc<gpui::Image>> = OnceLock::new();
+            IMAGE.get_or_init(|| {
+                Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    include_bytes!(concat!("../assets/reactions/", $name, ".png")).to_vec(),
+                ))
+            })
+        }};
+    }
+    let image = match emoji {
+        "👍" => bitmap!("like"),
+        "👎" => bitmap!("dislike"),
+        "❤️" | "❤" => bitmap!("love"),
+        "😂" => bitmap!("laugh"),
+        "🎉" => bitmap!("celebrate"),
+        "👀" => bitmap!("eyes"), // Reactions saved by earlier desktop builds.
+        _ => {
+            return div()
+                .text_size(px(size))
+                .child(emoji.to_owned())
+                .into_any_element();
+        }
+    };
+    gpui::img(image.clone())
+        .size(px(size))
+        .object_fit(gpui::ObjectFit::Contain)
+        .flex_none()
+        .into_any_element()
 }
 
 fn codex_brand_image() -> &'static Arc<gpui::Image> {
