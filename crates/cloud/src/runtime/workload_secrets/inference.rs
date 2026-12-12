@@ -45,6 +45,19 @@ impl RuntimeControl {
         Ok(())
     }
 
+    pub(in crate::runtime) async fn require_managed_inference_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        self.inference
+            .get()
+            .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?
+            .authorize(owner)?;
+        crate::inference::require_paid_subscription(tx, owner, now).await
+    }
+
     pub(super) async fn issue_inference_token(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -55,14 +68,10 @@ impl RuntimeControl {
         now: i64,
     ) -> Result<zeroize::Zeroizing<String>, ApiError> {
         let owner = required(row, "account_id")?;
-        self.inference
-            .get()
-            .ok_or_else(rejected_grant)?
-            .authorize(owner)?;
         if !eligible(row, now) {
             return Err(rejected_grant());
         }
-        crate::inference::require_paid_subscription(tx, owner, now).await?;
+        self.require_managed_inference_tx(tx, owner, now).await?;
         crate::billing::require_creator_capacity(tx, row, now).await?;
         let config = &row["request_config"];
         let claims = InferenceGrant {

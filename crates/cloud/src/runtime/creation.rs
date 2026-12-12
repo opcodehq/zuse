@@ -453,11 +453,8 @@ impl RuntimeControl {
             return Ok((create_response(row), false));
         }
         if credits {
-            self.inference
-                .get()
-                .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?
-                .authorize(owner)?;
-            crate::inference::require_paid_subscription(&mut tx, owner, now).await?;
+            self.require_managed_inference_tx(&mut tx, owner, now)
+                .await?;
         }
         let repository_authorization = repository_authorization.transpose()?;
         // Rollback may disable new version-two creation without stranding

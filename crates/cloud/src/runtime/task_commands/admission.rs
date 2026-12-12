@@ -359,9 +359,13 @@ impl RuntimeControl {
                 .as_ref()
                 .and_then(agents::agent)
                 .ok_or_else(missing)?;
-            self.bind_task_agent_tx(tx, row, agent)
-                .await?
-                .ok_or_else(missing)?;
+            if agent == "zuse" {
+                self.require_managed_inference_tx(tx, owner, now).await?;
+            } else {
+                self.bind_task_agent_tx(tx, row, agent)
+                    .await?
+                    .ok_or_else(missing)?;
+            }
         }
         let waiting_run = options.queue_while_waiting
             && matches!(
@@ -816,11 +820,7 @@ impl RuntimeControl {
                 &policy.agent
             };
             if requested == "zuse" {
-                self.inference
-                    .get()
-                    .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?
-                    .authorize(owner)?;
-                crate::inference::require_paid_subscription(tx, owner, now).await?;
+                self.require_managed_inference_tx(tx, owner, now).await?;
             }
             let member_only = zuse_protocol::cloud_computers::AgentId::member_only_id(requested);
             if requested != "zuse" && (requested != initial || shared_edit || member_only) {

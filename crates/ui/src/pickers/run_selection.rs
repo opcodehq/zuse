@@ -958,6 +958,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cloud_credits_require_an_explicit_model_choice() {
+        let mut world = World::cloud(Some(cloud_catalog(&[(
+            HarnessId::Zuse,
+            "",
+            &["managed/fixture"],
+        )])));
+        world.saved_default = Some(saved_default(HarnessId::Zuse, "managed/fixture", "Fixture"));
+        world
+            .sticky
+            .remember_model(HarnessId::Zuse, "managed/fixture".into(), "Fixture".into());
+        assert_eq!(world.new_chat().resolved().model, None);
+        world.draft.harness = Some(HarnessId::Zuse);
+        world.draft.model = Some("managed/fixture".into());
+        assert_eq!(
+            world.new_chat().resolved().model.as_deref(),
+            Some("managed/fixture")
+        );
+    }
+
     /// The copy-pasted cloud-binding check once missed a getter, so the chip
     /// read the draft while a send carried the stored choice. Whatever the
     /// catalog holds (a stale local list, a cloud catalogue still loading or
