@@ -273,6 +273,20 @@ impl AccountDeletions {
         }))
     }
 
+    pub async fn require_drive_cleanup(
+        &self,
+        runtime: Option<&crate::runtime::RuntimeControl>,
+    ) -> Result<(), ApiError> {
+        if !runtime.is_some_and(crate::runtime::RuntimeControl::supports_drive_cleanup)
+            && sqlx::query_scalar::<_, bool>("SELECT to_regclass('zuse_drive_items') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?
+        {
+            return Err(ApiError::unavailable("drive_storage_unconfigured"));
+        }
+        Ok(())
+    }
+
     /// Accounts whose tokens must be refused, loaded when the API starts.
     pub async fn refused(&self, now: i64) -> Result<Vec<String>, ApiError> {
         Ok(sqlx::query_scalar("SELECT account_id FROM zuse_rust_account_deletions WHERE completed_at IS NULL OR completed_at>$1")
@@ -440,7 +454,7 @@ impl AccountDeletions {
                 step,
                 "cloud-computers" | "cloud-phones" | "images" | "publications" | "drive"
             );
-            if external && claimed.done.iter().any(|d| d == step) {
+            if (external || step == "drive") && claimed.done.iter().any(|d| d == step) {
                 continue;
             }
             // Nobody is left without a sign-in while still being charged.
@@ -460,21 +474,15 @@ impl AccountDeletions {
                 "cloud-computers" => self.delete_computers(state, account, now).await,
                 "cloud-phones" => self.remove_phones(state, account, now).await,
                 "publications" => self.remove_publications(state, account, now).await,
-                "drive" => {
-                    self.remove_drive(state, claimed, now, !waiting.contains(&"cloud-computers"))
-                        .await
-                }
+                "drive" if waiting.contains(&"cloud-computers") => Ok(false),
+                "drive" => self.remove_drive(state, account).await,
                 // A computer may still be using its image.
                 _ if waiting.contains(&"cloud-computers") => Ok(false),
                 _ => self.remove_images(state, account, now).await,
             };
             match result {
                 Ok(true) if external => {
-                    sqlx::query("UPDATE zuse_rust_account_deletions SET done=array_append(done,$2) WHERE account_id=$1 AND NOT $2=ANY(done)")
-                        .bind(account)
-                        .bind(step)
-                        .execute(&self.pool)
-                        .await?;
+                    self.record_done(account, step).await?;
                 }
                 Ok(true) => {}
                 Ok(false) => waiting.push(step),
@@ -646,44 +654,6 @@ impl AccountDeletions {
             .await?)
     }
 
-    /// Purge both committed parts and incomplete uploads. Computers can
-    /// write Zapper files into Drive, and clients can use already issued PUT
-    /// links until they expire, so wait for both before counting the listing.
-    async fn remove_drive(
-        &self,
-        state: &AppState,
-        claimed: &Claimed,
-        now: i64,
-        computers_gone: bool,
-    ) -> Result<bool, ApiError> {
-        let account = &claimed.account;
-        let mut tx = self.pool.begin().await?;
-        if !present(&mut tx, "zuse_drive_uploads").await? {
-            return Ok(true);
-        }
-        let has_objects: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM zuse_drive_uploads WHERE owner_id=$1 UNION ALL SELECT 1 FROM zuse_drive_versions WHERE owner_id=$1)",
-        )
-        .bind(account)
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.rollback().await?;
-        if !has_objects {
-            return Ok(true);
-        }
-        let link_ms = i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS) * 1000;
-        if !computers_gone || now - claimed.requested_at < link_ms + SETTLE_MS {
-            return Ok(false);
-        }
-        state
-            .runtime
-            .as_ref()
-            .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?
-            .drive()?
-            .purge_scope(account)
-            .await
-    }
-
     /// The image and cache workers retire what no computer or repository
     /// uses, except project snapshots, which wait to be asked. `true` once
     /// none are left.
@@ -787,9 +757,48 @@ impl AccountDeletions {
         Ok(!remains)
     }
 
+    async fn record_done(&self, account: &str, step: &str) -> Result<(), ApiError> {
+        sqlx::query("UPDATE zuse_rust_account_deletions SET done=array_append(done,$2) WHERE account_id=$1 AND NOT $2=ANY(done)")
+            .bind(account)
+            .bind(step)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn remove_drive(&self, state: &AppState, account: &str) -> Result<bool, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        if !present(&mut tx, "zuse_drive_items").await? {
+            return Ok(true);
+        }
+        tx.rollback().await?;
+        // Always inspect the scoped object prefix, including when a sweep has
+        // removed the last upload row before a late part PUT completes.
+        if !state
+            .runtime
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?
+            .purge_personal_drive(account)
+            .await?
+        {
+            return Ok(false);
+        }
+        self.record_done(account, "drive").await?;
+        Ok(true)
+    }
+
     /// Removes the account's rows and marks the request complete, together.
     async fn finish(&self, account: &str, now: i64) -> Result<(), ApiError> {
         let mut tx = self.pool.begin().await?;
+        lock_account(&mut tx, account).await?;
+        if present(&mut tx, "zuse_drive_items").await? {
+            let remains: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_drive_items WHERE owner_id=$1) OR EXISTS(SELECT 1 FROM zuse_drive_uploads WHERE owner_id=$1)")
+                .bind(account).fetch_one(&mut *tx).await?;
+            if remains {
+                return Err(ApiError::conflict("drive_cleanup_pending"));
+            }
+        }
+
         if present(&mut tx, "zuse_rust_project_preparation_keys").await? {
             sqlx::query("DELETE FROM zuse_rust_project_preparation_keys WHERE request_id IN (SELECT request_id FROM zuse_rust_project_preparation_requests WHERE owner_id=$1) OR cache_key IN (SELECT cache_key FROM zuse_rust_project_cache_entries WHERE owner_id=$1)")
                 .bind(account).execute(&mut *tx).await?;

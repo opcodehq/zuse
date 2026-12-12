@@ -77,6 +77,7 @@ impl Pickers {
     fn import_target(&self, cx: &App) -> Option<Target> {
         let state = self.state.read(cx);
         if self.is_settings_model()
+            || self.is_automation()
             || state.selected_chat.is_some()
             || self.cloud_launch_frozen()
             || state

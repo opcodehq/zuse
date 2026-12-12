@@ -29,6 +29,7 @@ pub mod cloud_orchestration;
 pub(crate) mod cloud_orchestration_transcript;
 pub mod creation;
 pub mod deletion;
+mod drive_cleanup;
 pub mod due;
 mod effects;
 mod fast_start;

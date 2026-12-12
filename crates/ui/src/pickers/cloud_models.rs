@@ -56,6 +56,7 @@ impl Pickers {
     pub(super) fn cloud_models_active(&self, cx: &App) -> bool {
         let state = self.state.read(cx);
         !self.is_settings_model()
+            && !self.is_automation()
             && (self.cloud.task_binding.is_some()
                 || (state.selected_chat.is_none() && state.cloud_project.is_some()))
     }

@@ -134,6 +134,7 @@ fn sample_zapper(issues: Vec<ZapperIssue>, workers: usize) -> Zapper {
         decisions: vec![],
         issues,
         folders: vec![],
+        folder_ids: None,
     }
 }
 

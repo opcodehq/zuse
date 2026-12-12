@@ -18,6 +18,18 @@ impl std::fmt::Display for Failure {
     }
 }
 impl std::error::Error for Failure {}
+pub(crate) const DRIVE_REJECTIONS: &[&str] = &[
+    "zapper_folder_already_exists",
+    "zapper_file_not_found",
+    "zapper_file_version_conflict",
+    "zapper_file_identity_conflict",
+    "zapper_folder_version_conflict",
+    "zapper_file_parent_not_folder",
+    "drive_name_taken",
+    "drive_tree_too_deep",
+    "drive_upload_expired",
+    "drive_upload_changed",
+];
 /// HTTPS, or plain HTTP to this machine, without embedded credentials.
 pub(crate) fn secure_endpoint(url: &reqwest::Url) -> bool {
     let loopback = url.host_str().is_some_and(|h| {
@@ -483,12 +495,8 @@ impl Authority {
                 "automation_event_missing",
                 "automation_result_not_admitted",
                 // Why a Zapper file change was refused (see `zappers::DriveFiles`).
-                "zapper_file_version_conflict",
-                "zapper_file_not_found",
                 "zapper_file_invalid",
-                "zapper_file_parent_not_folder",
                 "zapper_file_not_text",
-                "drive_name_taken",
                 "drive_move_into_itself",
                 "invalid_preview_request_id",
                 "invalid_preview_configuration",
@@ -518,6 +526,7 @@ impl Authority {
             let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
             let code = CODES
                 .iter()
+                .chain(DRIVE_REJECTIONS)
                 .copied()
                 .find(|code| body["error"].as_str() == Some(*code))
                 .unwrap_or(if [401, 403, 409].contains(&status.as_u16()) {

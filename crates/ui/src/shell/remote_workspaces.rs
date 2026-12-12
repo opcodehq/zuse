@@ -967,15 +967,7 @@ impl Shell {
                     // row once above the list, including its return animation.
                     .children(moving_rows),
             )
-            .child(
-                div()
-                    .px(px(8.))
-                    .min_h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
-            )
+            .child(self.render_computer_sidebar_footer(theme, cx))
             .into_any_element()
     }
 
@@ -1444,15 +1436,7 @@ impl Shell {
                 crate::edge_fade::edge_faded(SIDEBAR_GLASS_FADE_BAND, true, true, list)
                     .fade_overflow_y(&self.sidebar_scroll),
             )
-            .child(
-                div()
-                    .px(px(8.))
-                    .min_h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
-            )
+            .child(self.render_computer_sidebar_footer(theme, cx))
             .into_any_element()
     }
 

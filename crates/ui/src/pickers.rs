@@ -15,6 +15,8 @@
 use crate::localization::message as tr;
 use zuse_i18n::messages as msg;
 mod accounts;
+mod automation;
+pub use automation::AutomationModelPicked;
 mod cloud;
 pub(crate) use cloud::CloudCanvasChoices;
 mod cloud_models;
@@ -904,6 +906,8 @@ pub struct Pickers {
     /// emits the local device's title settings instead of a composer draft.
     /// `config.harness` then only tracks the tab being browsed.
     title: Option<TitleSettings>,
+    /// Automation binding (Automations → editor): picks edit that agent.
+    automation: Option<automation::AutomationBinding>,
     settings_model: settings_models::State,
     /// Sticky last-used picks (zuse `zuse.composer.defaults:v1`): seeds the
     /// new-chat chips and is rewritten on every new-chat pick.
@@ -1040,7 +1044,7 @@ pub struct Pickers {
 
 impl Pickers {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        Self::build(state, None, false, cx)
+        Self::build(state, None, false, None, cx)
     }
 
     /// The model picker bound to thread naming: only title-capable agents,
@@ -1050,7 +1054,7 @@ impl Pickers {
         settings: TitleSettings,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(state, Some(settings), false, cx)
+        Self::build(state, Some(settings), false, None, cx)
     }
 
     pub fn set_title_settings(&mut self, settings: TitleSettings, cx: &mut Context<Self>) {
@@ -1064,6 +1068,7 @@ impl Pickers {
         state: Entity<AppState>,
         title: Option<TitleSettings>,
         default_settings: bool,
+        automation: Option<automation::AutomationBinding>,
         cx: &mut Context<Self>,
     ) -> Self {
         let source_picker = Self::new_creation_sources(cx);
@@ -1122,6 +1127,10 @@ impl Pickers {
         // only re-render on their own notify). A selection change also drops
         // the draft picks — they belonged to the previous chat/new-chat canvas.
         let state_observe = cx.observe(&state, |this: &mut Self, state, cx| {
+            if this.is_automation() {
+                cx.notify();
+                return;
+            }
             let selected = state.read(cx).selected_chat.clone();
             if selected != this.draft_owner {
                 this.draft_owner = selected;
@@ -1167,7 +1176,7 @@ impl Pickers {
             // screen, so the model chip never blanks; in-flight loads for
             // the old host are discarded by the generation bump and restart.
             // A settings picker's catalogs are always this device's.
-            if device_changed && !this.is_settings_model() {
+            if device_changed && !this.is_settings_model() && !this.is_automation() {
                 this.accounts = Default::default();
                 this.target_generation = this.target_generation.wrapping_add(1);
                 this.load_task = None;
@@ -1199,7 +1208,7 @@ impl Pickers {
         // with that popover open — synthetic input can't reach the app on
         // headless compositors, so captures need a data-side path.
         let boot_open = match std::env::var("ZUSE_OPEN_PICKER").ok().as_deref() {
-            _ if title.is_some() || default_settings => None,
+            _ if title.is_some() || default_settings || automation.is_some() => None,
             Some("model") => Some(PickerKind::HarnessModel),
             Some("traits") => Some(PickerKind::HarnessModel),
             Some("branch") => Some(PickerKind::Branch),
@@ -1224,6 +1233,7 @@ impl Pickers {
         // computer's view starts on its own device and never reads them, so
         // a new chat there can never target this computer's device.
         if title.is_none()
+            && automation.is_none()
             && !default_settings
             && crate::computers::is_this_computer(state.entity_id(), cx)
         {
@@ -1269,6 +1279,7 @@ impl Pickers {
             import_tasks: Default::default(),
             source_tasks: Default::default(),
             title,
+            automation,
             settings_model: settings_models::State::new(default_settings, cx),
             defaults,
             _settings_observe: settings_observe,
@@ -1334,7 +1345,7 @@ impl Pickers {
     /// Persist the sticky defaults (best-effort; picks are rare and tiny).
     fn save_defaults(&self) {
         // The title picker never writes run picks into the composer's memory.
-        if self.is_settings_model() {
+        if self.is_settings_model() || self.is_automation() {
             return;
         }
         self.persist_defaults();
@@ -1406,13 +1417,44 @@ impl Pickers {
         }
     }
 
+    /// Revalidate catalogs against a new host with the loaded rows still on
+    /// screen; in-flight loads for the old host are discarded by the
+    /// generation bump and restart.
+    fn invalidate_device_catalogs(&mut self) {
+        self.accounts = Default::default();
+        self.target_generation = self.target_generation.wrapping_add(1);
+        self.load_task = None;
+        self.harnesses_revalidating = false;
+        if matches!(self.harnesses, Loadable::Ready(_)) {
+            self.harnesses_stale = true;
+        } else {
+            self.harnesses = Loadable::Idle;
+        }
+        self.models
+            .retain(|_, slot| matches!(slot, Loadable::Ready(_)));
+        self.stale_models = self.models.keys().copied().collect();
+        self.revalidating.clear();
+        self.model_refresh_errors.clear();
+        self.last_menu_refresh = None;
+        self.catalog_rev += 1;
+    }
+
+    /// The choice picks edit in place: a bound cloud task's or automation's.
+    fn bound_choice(&self) -> Option<&ChatConfig> {
+        self.cloud
+            .task_binding
+            .as_ref()
+            .and_then(|binding| binding.choice.as_ref())
+            .or_else(|| self.automation.as_ref().map(|binding| &binding.choice))
+    }
+
     pub fn draft(&self) -> &DraftConfig {
         &self.config
     }
 
     /// Keep a first-send snapshot stable while it is being submitted.
     fn harness_locked(&self, cx: &App) -> bool {
-        if self.cloud.task_binding.is_some() {
+        if self.cloud.task_binding.is_some() || self.is_automation() {
             return false;
         }
         let state = self.state.read(cx);
@@ -1472,6 +1514,9 @@ impl Pickers {
         if self.is_settings_model() {
             return None;
         }
+        if let Some(device) = self.automation_device() {
+            return device;
+        }
         let state = self.state.read(cx);
         let device = state.effective_device_id()?;
         (state.local_device_id.as_deref() != Some(device.as_str())).then_some(device)
@@ -1503,6 +1548,8 @@ impl Pickers {
         let state = self.state.read(cx);
         let mode = if let Some(title) = &self.title {
             Mode::Titles(title)
+        } else if let Some(binding) = &self.automation {
+            Mode::Composer(Chat::Listed(Some(&binding.choice)))
         } else if self.settings_model.defaults {
             Mode::DefaultModel
         } else if let Some(binding) = &self.cloud.task_binding {
@@ -1587,8 +1634,8 @@ impl Pickers {
     /// Begin the exit animation (shared by every close path).
     fn animate_close(&mut self, cx: &mut Context<Self>) {
         if self.is_open() {
-            if self.is_settings_model() {
-                self.return_settings_focus(cx);
+            if self.is_settings_model() || self.is_automation() {
+                self.return_model_trigger_focus(cx);
             } else {
                 cx.emit(ReturnComposerFocus::default());
             }
@@ -1661,7 +1708,11 @@ impl Pickers {
         if self.open_kind() == Some(kind) || pressed_open {
             self.animate_close(cx);
             if pressed_open {
-                cx.emit(ReturnComposerFocus::default());
+                if self.is_automation() {
+                    self.return_model_trigger_focus(cx);
+                } else {
+                    cx.emit(ReturnComposerFocus::default());
+                }
             }
             cx.notify();
             return;
@@ -2325,6 +2376,22 @@ impl Pickers {
             cx.notify();
             return;
         }
+        if self.is_automation() {
+            if self.selection(cx).harness != Some(harness) {
+                // The new agent starts on its own default model and effort.
+                self.update_chat_config(cx, move |config| {
+                    config.harness = harness;
+                    config.model = None;
+                    config.reasoning = None;
+                    config.model_options.clear();
+                });
+            }
+            self.model_scroll_base().set_offset(gpui::Point::default());
+            self.ensure_models(harness, false, cx);
+            self.active = self.selected_model_index(cx);
+            cx.notify();
+            return;
+        }
         if self.edits_saved_choice(cx) && self.selection(cx).harness != Some(harness) {
             // Each conversation owns its provider and model settings.
             // Clear the old provider's traits before applying its replacement.
@@ -2483,17 +2550,24 @@ impl Pickers {
     /// task's (which the run selection reads first) — rather than
     /// the new-chat draft.
     fn edits_saved_choice(&self, cx: &App) -> bool {
-        self.state.read(cx).selected_chat.is_some() || self.cloud.task_binding.is_some()
+        self.state.read(cx).selected_chat.is_some()
+            || self.cloud.task_binding.is_some()
+            || self.is_automation()
     }
 
     /// Keep reasoning and options valid for whatever model `config` names —
     /// the same ladder resolution as the run selection's (model levels,
     /// else the provider's advertised ladder).
     fn clamp_to_catalog(&self, config: &mut ChatConfig, cx: &App) {
+        let harness = if self.is_automation() {
+            chat_provider(config)
+        } else {
+            config.harness
+        };
         let Some(models) = self
             .catalog(cx)
             .models
-            .get(&config.harness)
+            .get(&harness)
             .and_then(|l| l.ready())
         else {
             return;
@@ -2510,24 +2584,39 @@ impl Pickers {
                 .catalog(cx)
                 .harnesses
                 .ready()
-                .and_then(|list| list.iter().find(|d| d.id == config.harness))
+                .and_then(|list| list.iter().find(|d| d.id == harness))
         {
             ladder = descriptor.reasoning_levels.clone();
         }
-        if !ladder.is_empty() {
+        if !ladder.is_empty() && (!self.is_automation() || config.reasoning.is_some()) {
             config.reasoning = clamp_reasoning(config.reasoning, &ladder);
         }
         // A model switch must not carry picks the new model doesn't offer
         // (e.g. a 1M context onto Haiku).
         if let Some(model) = model {
-            config.model_options =
-                offered_options(model, std::mem::take(&mut config.model_options));
+            let mut options = std::mem::take(&mut config.model_options);
+            let connection = self
+                .is_automation()
+                .then(|| options.remove(zuse_providers::claude::CONNECTION_OPTION))
+                .flatten();
+            config.model_options = offered_options(model, options);
+            if let Some(connection) = connection {
+                config
+                    .model_options
+                    .insert(zuse_providers::claude::CONNECTION_OPTION.into(), connection);
+            }
         }
     }
 
     /// Stage model, reasoning and option fields with the shared coordinator.
     /// Reasoning and options are clamped to the chosen model's catalog.
     fn update_chat_config(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut ChatConfig)) {
+        if let Some(mut choice) = self.automation.as_ref().map(|b| b.choice.clone()) {
+            change(&mut choice);
+            self.clamp_to_catalog(&mut choice, cx);
+            self.pick_automation_choice(choice, cx);
+            return;
+        }
         if self.cloud.task_binding.is_some() {
             if let Some(mut choice) = self
                 .cloud
@@ -3848,7 +3937,8 @@ impl Pickers {
         // New-thread model and workspace menus open down, matching the
         // centered composer's layout. In-thread menus retain adaptive placement.
         let centered = self.title.is_some() || self.state.read(cx).selected_chat.is_none();
-        let below = centered && matches!(kind, PickerKind::Branch | PickerKind::Space);
+        let below = (self.is_automation() && kind == PickerKind::HarnessModel)
+            || centered && matches!(kind, PickerKind::Branch | PickerKind::Space);
         gpui::canvas(
             move |bounds, window, cx| {
                 let mut geometry = popover::menu_geometry(
@@ -7023,6 +7113,8 @@ impl Render for Pickers {
                 run_selection::SavedLabel::AgentDefault => "Agent default".into(),
                 run_selection::SavedLabel::SessionAgent => "Session agent".into(),
             }
+        } else if self.is_automation() && self.selection(cx).model_id.is_none() {
+            "Agent default".into()
         } else {
             match &model_name {
                 ModelName::Named(label) => label.clone().into(),
@@ -7049,7 +7141,8 @@ impl Render for Pickers {
             && selection.catalog().harnesses_loading();
         // Harness known but nothing names the model yet (fresh install, no
         // remembered pick): a ghost label instead of a bare icon.
-        let chip_label_loading = self.title.is_none() && model_name == ModelName::Loading;
+        let chip_label_loading =
+            !self.is_automation() && self.title.is_none() && model_name == ModelName::Loading;
         let chip_harness = selection.chip_harness();
         let harness_icon: (&'static str, Option<gpui::Hsla>) = match chip_harness {
             // The Zuse agent shows the model's maker, never a mark of its own.
@@ -7156,8 +7249,38 @@ impl Render for Pickers {
                     .ml_auto()
                     .text_color(theme.text_muted),
             );
+        let automation_open = self.is_automation() && self.is_open();
         let model_chip = model_chip
             .w(px(chip_width))
+            // An automation editor field: the form's select trigger, full width.
+            .when(self.is_automation(), |view| {
+                let fill = crate::settings::widgets::select_fill(&theme, automation_open);
+                let lifted = crate::settings::widgets::select_fill(&theme, true);
+                view.w_full()
+                    .max_w_full()
+                    .h(px(crate::settings::widgets::SELECT_HEIGHT))
+                    .pl(px(10.))
+                    .pr(px(8.))
+                    .rounded(px(7.))
+                    .bg(fill)
+                    .hover(move |view| view.bg(lifted))
+                    .font_weight(gpui::FontWeight::NORMAL)
+                    .text_size(crate::typography::text_xs())
+                    .track_focus(&self.settings_model.trigger)
+                    .role(gpui::Role::Button)
+                    .focus_visible(|view| view.border_1().border_color(theme.border_strong))
+                    .aria_label("Automation model")
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if this.settings_model.trigger.is_focused(window)
+                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            && !event.keystroke.modifiers.modified()
+                        {
+                            window.prevent_default();
+                            this.toggle(PickerKind::HarnessModel, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+            })
             .when(self.is_settings_model(), |view| {
                 view.w(px(256.))
                     .max_w(window.viewport_size().width * 0.4)
@@ -7208,6 +7331,7 @@ impl Render for Pickers {
             // labels paint over the attach/send buttons at narrow widths
             // instead of truncating (user report).
             .min_w_0()
+            .when(self.is_automation(), |row| row.w_full())
             .gap(px(4.0))
             .child(model_chip)
     }

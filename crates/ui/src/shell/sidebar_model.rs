@@ -480,10 +480,30 @@ impl Model {
                         _ => collapse.clone().map(|key| (key, PROJECT_PREVIEW)),
                     },
                 };
-                let (shown, toggle) = page(preview, expanded, &rows, keep);
+                let (shown, mut toggle) = page(preview, expanded, &rows, keep);
                 let total = rows.len();
                 let mut rows = rows;
-                rows.truncate(shown);
+                let stretched = organization == SidebarOrganization::InOneList
+                    && !matches!(toggle, Some((_, true)))
+                    && shown > list_limit;
+                if stretched {
+                    // The single list is sized to end on the footer line. A kept
+                    // row (the open thread) further down takes the preview's last
+                    // places instead of stretching it, so "Show more" stays in view.
+                    let kept = rows.iter().filter(|row| keep.contains(&row.id)).count();
+                    let mut others = list_limit.saturating_sub(kept);
+                    rows.retain(|row| {
+                        if keep.contains(&row.id) {
+                            return true;
+                        }
+                        let fits = others > 0;
+                        others = others.saturating_sub(1);
+                        fits
+                    });
+                    toggle = (rows.len() < total).then(|| (ALL_THREADS_KEY.to_owned(), false));
+                } else {
+                    rows.truncate(shown);
+                }
                 Group {
                     collapsed: shared.is_none()
                         && collapse.is_some_and(|key| collapsed.contains(&key)),
@@ -920,6 +940,33 @@ mod tests {
         assert_eq!(keys(&model.navigation()), ["b"]);
         assert!(model.groups[0].collapsed);
         assert_eq!(model.groups[0].rows.len(), 1);
+    }
+
+    // The single list is sized to the sidebar: an open thread below the
+    // preview takes its last place, so "Show more" stays in view.
+    #[test]
+    fn a_kept_row_takes_the_single_lists_last_place() {
+        let mut fixture = Fixture::new(SidebarOrganization::InOneList);
+        fixture.chats = (0..12)
+            .map(|index| chat(&format!("c{index}"), 20 - index, None))
+            .collect();
+        fixture.keep.insert(RowId::Chat("c10".into()));
+        let model = fixture.model();
+        assert_eq!(
+            keys(&model.navigation()),
+            ["c0", "c1", "c2", "c3", "c4", "c5", "c10"]
+        );
+        assert_eq!(
+            model.groups[0].toggle,
+            Some((ALL_THREADS_KEY.into(), false))
+        );
+        fixture.keep = [RowId::Chat("c11".into())].into();
+        let model = fixture.model();
+        assert_eq!(model.groups[0].rows.len(), 7);
+        assert_eq!(
+            model.groups[0].toggle,
+            Some((ALL_THREADS_KEY.into(), false))
+        );
     }
 
     // The open thread is never paged away: the preview grows to it, with

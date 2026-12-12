@@ -13,6 +13,18 @@ export const repo = join(here, "../../..");
 export const CHROME = process.env.ZUSE_CHROME ?? chromium.executablePath();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A script that is interrupted, times out or throws before its `finally` never calls close().
+// Keep every child we start here and stop them when this process ends, so none outlives the run.
+const children = new Set();
+const reap = () => {
+  for (const kill of children) { try { kill(); } catch {} }
+  children.clear();
+};
+process.once("exit", reap);
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143], ["SIGHUP", 129]]) process.once(signal, () => process.exit(code));
+/** Register a stop function; the returned function unregisters it once the child is stopped normally. */
+const track = (kill) => (children.add(kill), () => children.delete(kill));
+
 /** Build the app into a private directory so parallel runs never share output. */
 export function buildApp(outDir = mkdtempSync(join(tmpdir(), "zuse-solid-"))) {
   // Run Vite with this Node: tests may narrow PATH, and the shim would then find an older system node.
@@ -97,6 +109,8 @@ async function serve(root, { assets, server, extraArgs, agent, prepare, extraEnv
     stdio: ["ignore", "pipe", "pipe"],
   });
   spawned(child);
+  const untrack = track(() => { child.kill("SIGKILL"); rmSync(root, { recursive: true, force: true }); });
+  child.once("exit", untrack);
   let log = "";
   child.stdout.on("data", (d) => (log += d));
   child.stderr.on("data", (d) => (log += d));
@@ -140,7 +154,8 @@ export async function openBrowser(url, { width = 1440, height = 900, port = 2900
   const chrome = spawn(CHROME, ["--headless=new", "--no-sandbox", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-proxy-server", "--no-first-run", `--window-size=${width},${height}`, ...args, "about:blank"], { stdio: "ignore", detached: true });
   let failed;
   const exited = new Promise((resolve) => chrome.once("exit", resolve).once("error", (error) => resolve((failed = error))));
-  const stop = async () => { try { process.kill(-chrome.pid); } catch {} await exited; rmSync(profile, { recursive: true, force: true }); };
+  const untrack = track(() => { process.kill(-chrome.pid, "SIGKILL"); rmSync(profile, { recursive: true, force: true }); });
+  const stop = async () => { try { process.kill(-chrome.pid); } catch {} await exited; untrack(); rmSync(profile, { recursive: true, force: true }); };
   let ws;
   try {
     return await drive(url, { width, height, port }, () => failed, (socket) => (ws = socket), stop);

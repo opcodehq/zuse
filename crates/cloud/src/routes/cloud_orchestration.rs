@@ -40,6 +40,9 @@ pub(super) async fn handle(
                     "cloud_orchestration_create_source_required",
                 ));
             }
+            if let Some(link) = &zapper {
+                control.validate_zapper_thread(&id, link).await?;
+            }
             let (value, created) = control
                 .orchestration_create_thread(
                     &access,
@@ -58,7 +61,9 @@ pub(super) async fn handle(
                 let child = value["workspace"]["workspaceId"]
                     .as_str()
                     .ok_or_else(|| ApiError::unavailable("cloud_workspace_response_invalid"))?;
-                control.link_zapper_thread(&id, child, link, now).await?;
+                control
+                    .link_zapper_thread(&id, child, link, &request_id, now)
+                    .await?;
             }
             let mut response = Json(value.clone()).into_response();
             if created {
@@ -72,6 +77,22 @@ pub(super) async fn handle(
                 );
             }
             return Ok(response);
+        }
+        Action::ArchiveThread { request_id } => {
+            if !control.is_zapper_thread(&id, target).await? {
+                return Err(ApiError::forbidden(
+                    "cloud_orchestration_archive_target_invalid",
+                ));
+            }
+            control
+                .lifecycle_action(
+                    target,
+                    &access,
+                    zuse_protocol::cloud_lifecycle::Action::Archive,
+                    Some(&request_id),
+                    now,
+                )
+                .await?
         }
         Action::Discover { after_workspace_id } => {
             control

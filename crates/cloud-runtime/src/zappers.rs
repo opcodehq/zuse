@@ -3,14 +3,14 @@
 //! register those chats with the server, so people can read and message them
 //! like any other conversation here, and publish a read-only copy of every
 //! Zapper after each change, so people can read it while the computer sleeps.
-use crate::authority::Authority;
-use anyhow::Result;
+use crate::authority::{Authority, DRIVE_REJECTIONS, Failure};
+use anyhow::{Context as _, Result};
 use serde_json::json;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use zuse_engine::EngineCore;
-use zuse_engine::zappers::{RemoteFile, RemoteFiles, RemoteListing};
+use zuse_engine::zappers::{MigrationRejected, RemoteFile, RemoteFiles, RemoteListing};
 use zuse_protocol::cloud::CloudRuntimeBootstrap;
 use zuse_protocol::zappers::{SNAPSHOT_FILE_BYTES, ZapperSnapshot};
 
@@ -201,17 +201,30 @@ impl DriveFiles {
             handle: tokio::runtime::Handle::current(),
         }
     }
-    fn call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+    fn request(&self, zapper: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
         let boot = self.credentials.borrow().clone();
-        let result = tokio::task::block_in_place(|| {
+        tokio::task::block_in_place(|| {
             self.handle.block_on(self.authority.post(
                 &boot.workspace_id,
                 &["runtime", "zappers", zapper, "files"],
                 &boot.runtime_credential,
-                &body,
+                body,
             ))
-        });
-        result.map_err(|error| match error.to_string().as_str() {
+        })
+    }
+    fn migration_call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+        self.request(zapper, &body).map_err(|error| {
+            if error.downcast_ref::<Failure>().is_some_and(|failure| {
+                !failure.retryable && DRIVE_REJECTIONS.contains(&failure.code)
+            }) {
+                error.context(MigrationRejected)
+            } else {
+                error
+            }
+        })
+    }
+    fn call(&self, zapper: &str, body: serde_json::Value) -> Result<serde_json::Value> {
+        self.request(zapper, &body).map_err(|error| match error.to_string().as_str() {
             "zapper_file_version_conflict" => anyhow::anyhow!(
                 "file version conflict: re-read it with zapper_files and write with its current version"
             ),
@@ -230,6 +243,115 @@ fn version(value: &serde_json::Value) -> Result<u32> {
 }
 
 impl RemoteFiles for DriveFiles {
+    fn migration_write(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        content: &str,
+        expected: Option<&RemoteFile>,
+    ) -> Result<RemoteFile> {
+        let reply = self.migration_call(zapper,json!({"op":"write","commandId":change,"path":path,"content":content,
+            "expectedVersion":expected.map_or(0,|f|f.version),"expectedItemId":expected.and_then(|f|f.item_id.as_deref())}))?;
+        Ok(RemoteFile {
+            item_id: Some(
+                reply["itemId"]
+                    .as_str()
+                    .context("zapper_file_response_invalid")?
+                    .into(),
+            ),
+            path: path.into(),
+            version: version(&reply["version"])?,
+        })
+    }
+    fn migration_create_folder(&self, zapper: &str, change: &str, path: &str) -> Result<String> {
+        let reply = self.migration_call(
+            zapper,
+            json!({"op":"createFolder","commandId":change,"path":path,"mustBeNew":true}),
+        )?;
+        Ok(reply["itemId"]
+            .as_str()
+            .context("zapper_file_response_invalid")?
+            .into())
+    }
+    fn migration_delete(
+        &self,
+        zapper: &str,
+        change: &str,
+        item: &RemoteFile,
+        folder: bool,
+        files: &[zuse_protocol::zappers::ZapperFileVersion],
+    ) -> Result<()> {
+        self.migration_call(zapper,if folder {
+            json!({"op":"deleteFolder","commandId":change,"path":item.path,"files":files,"expectedItemId":item.item_id})
+        } else {
+            json!({"op":"delete","commandId":change,"path":item.path,"expectedVersion":item.version,"expectedItemId":item.item_id})
+        })?;
+        Ok(())
+    }
+    fn snapshot(&self, zapper: &str) -> Result<(Vec<zuse_protocol::zappers::ZapperFile>, usize)> {
+        let snapshot = self.call(zapper, json!({"op": "snapshot"}))?;
+        let files = snapshot["files"]
+            .as_array()
+            .context("zapper_file_response_invalid")?
+            .iter()
+            .map(|file| {
+                let item = file["itemId"]
+                    .as_str()
+                    .context("zapper_file_response_invalid")?;
+                let version = version(&file["version"])?;
+                let reply = self.call(
+                    zapper,
+                    json!({"op":"readItem","itemId":item,"version":version}),
+                )?;
+                Ok(zuse_protocol::zappers::ZapperFile {
+                    item_id: Some(item.into()),
+                    path: file["path"]
+                        .as_str()
+                        .context("zapper_file_response_invalid")?
+                        .into(),
+                    version,
+                    content: reply["content"]
+                        .as_str()
+                        .context("zapper_file_response_invalid")?
+                        .into(),
+                    deleted: false,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let others = snapshot["otherFileCount"]
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(|| anyhow::anyhow!("zapper_file_response_invalid"))?;
+        Ok((files, others))
+    }
+    fn delete_folder(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        files: &[zuse_protocol::zappers::ZapperFileVersion],
+    ) -> Result<()> {
+        self.call(
+            zapper,
+            json!({"op":"deleteFolder", "commandId":change, "path":path, "files":files}),
+        )?;
+        Ok(())
+    }
+    fn move_folder(
+        &self,
+        zapper: &str,
+        change: &str,
+        path: &str,
+        to: &str,
+        files: &[zuse_protocol::zappers::ZapperFileVersion],
+    ) -> Result<()> {
+        self.call(
+            zapper,
+            json!({"op":"moveFolder", "commandId":change, "path":path, "to":to, "files":files}),
+        )?;
+        Ok(())
+    }
     fn list(&self, zapper: &str) -> Result<RemoteListing> {
         let listing = self.call(zapper, json!({"op": "list"}))?;
         let files = listing["files"]
@@ -238,13 +360,19 @@ impl RemoteFiles for DriveFiles {
             .flatten()
             .map(|f| {
                 Ok(RemoteFile {
+                    item_id: f["itemId"].as_str().map(str::to_owned),
                     path: f["path"].as_str().unwrap_or_default().into(),
                     version: version(&f["version"])?,
                 })
             })
             .collect::<Result<_>>()?;
         let folders = serde_json::from_value(listing["folders"].clone())?;
-        Ok(RemoteListing { files, folders })
+        let folder_ids = serde_json::from_value(listing["folderIds"].clone()).unwrap_or_default();
+        Ok(RemoteListing {
+            files,
+            folders,
+            folder_ids,
+        })
     }
     fn read(
         &self,
@@ -254,6 +382,7 @@ impl RemoteFiles for DriveFiles {
     ) -> Result<zuse_protocol::zappers::ZapperFile> {
         let file = self.call(zapper, json!({"op": "read", "path": path, "version": at}))?;
         Ok(zuse_protocol::zappers::ZapperFile {
+            item_id: file["itemId"].as_str().map(str::to_owned),
             path: path.into(),
             version: version(&file["version"])?,
             content: file["content"].as_str().unwrap_or_default().into(),
@@ -331,6 +460,15 @@ mod tests {
             Json(body): Json<serde_json::Value>,
         ) -> (StatusCode, Json<serde_json::Value>) {
             assert_eq!(zapper, "release");
+            if body["commandId"] == "unavailable" {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error":"drive_upload_expired"})),
+                );
+            }
+            if body["op"] == "createFolder" {
+                return (StatusCode::CONFLICT, Json(json!({"error":body["path"]})));
+            }
             match body["op"].as_str() {
                 Some("list") => (
                     StatusCode::OK,
@@ -365,6 +503,7 @@ mod tests {
         assert_eq!(
             listing.files,
             [RemoteFile {
+                item_id: None,
                 path: "NOTES.md".into(),
                 version: 2
             }]
@@ -382,7 +521,25 @@ mod tests {
             .write("release", "c2", "NOTES.md", "stale", 1)
             .unwrap_err();
         assert!(conflict.to_string().contains("re-read it"), "{conflict}");
+        for code in DRIVE_REJECTIONS {
+            let error = drive
+                .migration_create_folder("release", "c3", code)
+                .unwrap_err();
+            assert!(error.is::<MigrationRejected>(), "{code}");
+            assert_eq!(error.downcast_ref::<Failure>().unwrap().code, *code);
+        }
+        for command in ["unknown", "unavailable"] {
+            let error = drive
+                .migration_create_folder("release", command, "reports")
+                .unwrap_err();
+            assert!(!error.is::<MigrationRejected>());
+        }
         server.abort();
+        let _ = server.await;
+        let error = drive
+            .migration_create_folder("release", "lost", "reports")
+            .unwrap_err();
+        assert!(!error.is::<MigrationRejected>());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -430,6 +587,7 @@ mod tests {
         );
         threads.message(&thread, "m1", "Also add a test").unwrap();
         threads.stop(&thread, "s1").unwrap();
+        threads.archive(&thread, "a1").unwrap();
         assert_eq!(
             threads.reply(&thread, "turn-one").unwrap().as_deref(),
             Some("Status: done\nPR #4")
@@ -442,6 +600,7 @@ mod tests {
             seen[0]["request"]["action"]["zapper"]["workerChatId"],
             "zapper-worker-1"
         );
+        assert_eq!(seen[3]["request"]["action"]["type"], "archive-thread");
         assert_eq!(seen[1]["request"]["workspaceId"], "child");
         assert_eq!(
             seen[1]["request"]["action"]["request"]["action"]["type"],
@@ -566,6 +725,15 @@ impl zuse_engine::zappers::RemoteThreads for OrchestrationThreads {
             json!({"type": "submit", "messageId": format!("{request}:message"), "payload": {"kind": "interrupt"}}),
             false,
         )
+    }
+    fn archive(&self, thread: &zuse_engine::zappers::RemoteThread, request: &str) -> Result<()> {
+        self.call(
+            Some(&thread.workspace),
+            zuse_protocol::cloud_orchestration::Action::ArchiveThread {
+                request_id: request.into(),
+            },
+        )?;
+        Ok(())
     }
     fn reply(
         &self,

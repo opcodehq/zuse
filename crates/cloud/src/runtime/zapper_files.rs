@@ -16,6 +16,11 @@ const ZAPPERS_FOLDER: &str = "zappers";
 pub enum Request {
     /// Every live file (path, version, size) and folder.
     List,
+    Snapshot,
+    ReadItem {
+        item_id: String,
+        version: u64,
+    },
     Read {
         path: String,
         #[serde(default)]
@@ -27,6 +32,8 @@ pub enum Request {
         path: String,
         content: String,
         expected_version: u64,
+        #[serde(default)]
+        expected_item_id: Option<String>,
     },
     /// Delete a file, or a folder with everything in it.
     Delete {
@@ -35,6 +42,8 @@ pub enum Request {
         /// For a file: the version being deleted.
         #[serde(default)]
         expected_version: Option<u64>,
+        #[serde(default)]
+        expected_item_id: Option<String>,
     },
     /// Move or rename a file or a folder.
     Move {
@@ -43,6 +52,21 @@ pub enum Request {
         to: String,
         #[serde(default)]
         expected_version: Option<u64>,
+        #[serde(default)]
+        expected_item_id: Option<String>,
+    },
+    DeleteFolder {
+        command_id: String,
+        path: String,
+        files: Vec<zuse_protocol::zappers::ZapperFileVersion>,
+        #[serde(default)]
+        expected_item_id: Option<String>,
+    },
+    MoveFolder {
+        command_id: String,
+        path: String,
+        to: String,
+        files: Vec<zuse_protocol::zappers::ZapperFileVersion>,
     },
     /// A file's versions, newest first.
     History {
@@ -51,17 +75,9 @@ pub enum Request {
     CreateFolder {
         command_id: String,
         path: String,
+        #[serde(default)]
+        must_be_new: bool,
     },
-}
-
-/// A change to a file names the version it changes; a folder has none.
-fn check_version(item: &wire::Item, expected: Option<u64>) -> Result<(), ApiError> {
-    match expected {
-        Some(expected) if item.version != Some(expected) => {
-            Err(ApiError::conflict("zapper_file_version_conflict"))
-        }
-        _ => Ok(()),
-    }
 }
 
 fn invalid() -> ApiError {
@@ -125,6 +141,7 @@ impl RuntimeControl {
     /// The Zapper's Drive folder, created the first time.
     async fn zapper_root(
         &self,
+        tx: &mut Transaction<'_, Postgres>,
         id: &str,
         zapper: &str,
         access: &Access,
@@ -135,21 +152,32 @@ impl RuntimeControl {
         )
         .bind(id)
         .bind(zapper)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut **tx)
         .await?;
         if let Some(root) = known {
             return Ok(root);
         }
         let drive = self.drive()?;
-        let top = match drive.child(access, None, ZAPPERS_FOLDER).await? {
+        let container = if access.scope.organization_id().is_some() {
+            format!(
+                "{ZAPPERS_FOLDER}-{}",
+                &self
+                    .master
+                    .digest_api("zapper-container", &access.actor.account_id)[..24]
+            )
+        } else {
+            ZAPPERS_FOLDER.into()
+        };
+        let top = match drive.child_tx(tx, access, None, &container).await? {
             Some(top) => top.id,
             None => {
                 drive
-                    .create_folder(
+                    .create_folder_tx(
+                        tx,
                         access,
                         wire::NewFolder {
                             parent_id: None,
-                            name: ZAPPERS_FOLDER.into(),
+                            name: container,
                         },
                         now,
                     )
@@ -157,11 +185,12 @@ impl RuntimeControl {
                     .id
             }
         };
-        let root = match drive.child(access, Some(&top), zapper).await? {
+        let root = match drive.child_tx(tx, access, Some(&top), zapper).await? {
             Some(root) => root.id,
             None => {
                 drive
-                    .create_folder(
+                    .create_folder_tx(
+                        tx,
                         access,
                         wire::NewFolder {
                             parent_id: Some(top),
@@ -179,14 +208,14 @@ impl RuntimeControl {
         .bind(id)
         .bind(zapper)
         .bind(&root)
-        .execute(&self.pool)
+        .execute(&mut **tx)
         .await?;
         Ok(sqlx::query_scalar(
             "SELECT item_id FROM zuse_rust_zapper_drive_roots WHERE workspace_id=$1 AND zapper_id=$2",
         )
         .bind(id)
         .bind(zapper)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut **tx)
         .await?)
     }
 
@@ -194,6 +223,7 @@ impl RuntimeControl {
     /// `create` is set. `None` when a folder is missing.
     async fn folder_of(
         &self,
+        tx: &mut Transaction<'_, Postgres>,
         access: &Access,
         root: &str,
         parts: &[&str],
@@ -203,12 +233,13 @@ impl RuntimeControl {
         let drive = self.drive()?;
         let mut folder = root.to_owned();
         for name in &parts[..parts.len() - 1] {
-            folder = match drive.child(access, Some(&folder), name).await? {
+            folder = match drive.child_tx(tx, access, Some(&folder), name).await? {
                 Some(item) if item.kind == wire::Kind::Folder => item.id,
                 Some(_) => return Err(ApiError::conflict("zapper_file_parent_not_folder")),
                 None if create => {
                     drive
-                        .create_folder(
+                        .create_folder_tx(
+                            tx,
                             access,
                             wire::NewFolder {
                                 parent_id: Some(folder.clone()),
@@ -227,18 +258,19 @@ impl RuntimeControl {
 
     async fn find(
         &self,
+        tx: &mut Transaction<'_, Postgres>,
         access: &Access,
         root: &str,
         path: &str,
         now: i64,
     ) -> Result<Option<(String, wire::Item)>, ApiError> {
         let parts = segments(path)?;
-        let Some(folder) = self.folder_of(access, root, &parts, false, now).await? else {
+        let Some(folder) = self.folder_of(tx, access, root, &parts, false, now).await? else {
             return Ok(None);
         };
         let item = self
             .drive()?
-            .child(access, Some(&folder), parts[parts.len() - 1])
+            .child_tx(tx, access, Some(&folder), parts[parts.len() - 1])
             .await?;
         Ok(item.map(|item| (folder, item)))
     }
@@ -246,26 +278,73 @@ impl RuntimeControl {
     /// Every live file under `folder`, with paths relative to the Zapper.
     async fn walk(
         &self,
+        tx: &mut Transaction<'_, Postgres>,
         access: &Access,
         folder: &str,
         prefix: &str,
         files: &mut Vec<Value>,
         folders: &mut Vec<String>,
+        folder_ids: &mut std::collections::BTreeMap<String, String>,
     ) -> Result<(), ApiError> {
-        for item in self.drive()?.list(access, Some(folder)).await? {
+        for item in self.drive()?.list_tx(tx, access, Some(folder)).await? {
             let path = format!("{prefix}{}", item.name);
             match item.kind {
                 wire::Kind::File => files.push(json!({
                     "path": path,
+                    "itemId": item.id,
                     "version": item.version,
                     "sizeBytes": item.size_bytes,
                 })),
                 wire::Kind::Folder => {
                     folders.push(path.clone());
-                    Box::pin(self.walk(access, &item.id, &format!("{path}/"), files, folders))
-                        .await?;
+                    folder_ids.insert(path.clone(), item.id.clone());
+                    Box::pin(self.walk(
+                        tx,
+                        access,
+                        &item.id,
+                        &format!("{path}/"),
+                        files,
+                        folders,
+                        folder_ids,
+                    ))
+                    .await?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    async fn check_folder_snapshot(
+        drive: &crate::drive::Drive<'_>,
+        tx: &mut Transaction<'_, Postgres>,
+        access: &Access,
+        item: &str,
+        path: &str,
+        expected: Vec<zuse_protocol::zappers::ZapperFileVersion>,
+        deleting: bool,
+    ) -> Result<(), ApiError> {
+        if zuse_protocol::zappers::RESERVED_FILES.contains(&path) {
+            return Err(invalid());
+        }
+        let actual = drive.folder_snapshot_tx(tx, access, item).await?;
+        let mut actual: std::collections::BTreeMap<_, _> = actual
+            .into_iter()
+            .filter(|entry| deleting || entry.version != 0)
+            .map(|file| {
+                (
+                    format!("{path}/{}", file.path),
+                    (file.version, file.item_id),
+                )
+            })
+            .collect();
+        actual.insert(path.to_owned(), (0, Some(item.to_owned())));
+        let count = expected.len();
+        let expected: std::collections::BTreeMap<_, _> = expected
+            .into_iter()
+            .map(|file| (file.path, (file.version, file.item_id)))
+            .collect();
+        if expected.len() != count || actual != expected {
+            return Err(ApiError::conflict("zapper_folder_version_conflict"));
         }
         Ok(())
     }
@@ -286,22 +365,52 @@ impl RuntimeControl {
         {
             return Err(invalid());
         }
-        let row = {
-            let mut tx = self.pool.begin().await?;
-            let (row, _, _) = locked_workspace(&mut tx, id).await?;
-            super::mailbox::runtime_auth(&row, credential, now)?;
-            tx.commit().await?;
-            row
-        };
-        let access = Self::computer_access(&row)?;
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ApiError::not_found("cloud_workspace_not_found"))?;
+        super::mailbox::runtime_auth(&row, credential, now)?;
+        let creator = Self::computer_access(&row)?;
+        let fresh = self
+            .scope_chat_access(
+                id,
+                Some(&creator.actor.account_id),
+                crate::access::ChatOperation::Write,
+            )
+            .await?;
+        let access = fresh
+            .as_ref()
+            .map_or(creator.clone(), |(access, _)| access.clone());
         let command = match &request {
             Request::Write { command_id, .. }
             | Request::Delete { command_id, .. }
             | Request::Move { command_id, .. }
-            | Request::CreateFolder { command_id, .. } => Some(command_id.clone()),
-            Request::List | Request::Read { .. } | Request::History { .. } => None,
+            | Request::CreateFolder { command_id, .. }
+            | Request::DeleteFolder { command_id, .. }
+            | Request::MoveFolder { command_id, .. } => Some(command_id.clone()),
+            Request::List
+            | Request::Snapshot
+            | Request::Read { .. }
+            | Request::ReadItem { .. }
+            | Request::History { .. } => None,
         };
         let mut tx = self.pool.begin().await?;
+        let (current, _, _) = locked_workspace(&mut tx, id).await?;
+        super::mailbox::runtime_auth(&current, credential, now)?;
+        if current["account_id"] != row["account_id"]
+            || Self::computer_access(&current)?.actor.account_id != access.actor.account_id
+        {
+            return Err(ApiError::conflict("workspace_sharing_changed"));
+        }
+        if fresh
+            .as_ref()
+            .is_some_and(|(_, revision)| !revision.matches(&current))
+        {
+            return Err(ApiError::conflict("workspace_sharing_changed"));
+        }
         // Serialize this computer's file commands, including concurrent retries,
         // until the mutation and its durable replay result commit together.
         if command.is_some() {
@@ -325,39 +434,106 @@ impl RuntimeControl {
                 return Ok(result);
             }
         }
-        let root = self.zapper_root(id, zapper, &access, now).await?;
         let drive = self.drive()?;
+        drive.lock_tree_tx(&mut tx, &access).await?;
+        let root = self.zapper_root(&mut tx, id, zapper, &access, now).await?;
         let result = match request {
             Request::List => {
-                let (mut files, mut folders) = (vec![], vec![]);
-                self.walk(&access, &root, "", &mut files, &mut folders)
+                let (mut files, mut folders, mut folder_ids) =
+                    (vec![], vec![], std::collections::BTreeMap::new());
+                self.walk(
+                    &mut tx,
+                    &access,
+                    &root,
+                    "",
+                    &mut files,
+                    &mut folders,
+                    &mut folder_ids,
+                )
+                .await?;
+                json!({"files": files, "folders": folders,"folderIds":folder_ids})
+            }
+            Request::Snapshot => {
+                let (mut listing, mut folders, mut folder_ids) =
+                    (vec![], vec![], std::collections::BTreeMap::new());
+                self.walk(
+                    &mut tx,
+                    &access,
+                    &root,
+                    "",
+                    &mut listing,
+                    &mut folders,
+                    &mut folder_ids,
+                )
+                .await?;
+                let other = listing
+                    .iter()
+                    .filter(|entry| {
+                        !zuse_protocol::zappers::RESERVED_FILES
+                            .contains(&entry["path"].as_str().unwrap_or_default())
+                    })
+                    .count();
+                listing.retain(|entry| {
+                    zuse_protocol::zappers::RESERVED_FILES
+                        .contains(&entry["path"].as_str().unwrap_or_default())
+                });
+                json!({"files":listing,"otherFileCount":other})
+            }
+            Request::ReadItem { item_id, version } => {
+                let resolved = drive
+                    .resolve_version(&mut tx, &access, Some(&root), &item_id, Some(version))
                     .await?;
-                json!({"files": files, "folders": folders})
+                tx.commit().await?;
+                let (bytes, version) = drive.read_resolved(resolved).await?;
+                return Ok(
+                    json!({"itemId":item_id,"version":version,"content":String::from_utf8(bytes).map_err(|_|invalid())?}),
+                );
             }
             Request::Read { path, version } => {
                 let (_, item) = self
-                    .find(&access, &root, &path, now)
+                    .find(&mut tx, &access, &root, &path, now)
                     .await?
                     .filter(|(_, item)| item.kind == wire::Kind::File)
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
-                let (bytes, version) = drive.get_bytes(&access, &item.id, version).await?;
+                let resolved = drive
+                    .resolve_version(
+                        &mut tx,
+                        &access,
+                        Some(&root),
+                        &item.id,
+                        version.or(item.version),
+                    )
+                    .await?;
+                tx.commit().await?;
+                let (bytes, version) = drive.read_resolved(resolved).await?;
                 let content = String::from_utf8(bytes)
                     .map_err(|_| ApiError::conflict("zapper_file_not_text"))?;
-                json!({"path": path, "version": version, "content": content})
+                return Ok(
+                    json!({"path": path, "itemId":item.id,"version": version, "content": content}),
+                );
             }
             Request::Write {
                 command_id,
                 path,
                 content,
                 expected_version,
+                expected_item_id,
             } => {
                 let parts = segments(&path)?;
                 let folder = self
-                    .folder_of(&access, &root, &parts, true, now)
+                    .folder_of(&mut tx, &access, &root, &parts, true, now)
                     .await?
                     .ok_or_else(invalid)?;
                 let name = parts[parts.len() - 1];
-                let existing = drive.child(&access, Some(&folder), name).await?;
+                let existing = drive
+                    .child_tx(&mut tx, &access, Some(&folder), name)
+                    .await?;
+                if expected_item_id
+                    .as_ref()
+                    .is_some_and(|id| existing.as_ref().map(|item| &item.id) != Some(id))
+                {
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
+                }
                 let current = existing.as_ref().and_then(|i| i.version).unwrap_or(0);
                 if current != expected_version {
                     return Err(ApiError::conflict("zapper_file_version_conflict"));
@@ -368,31 +544,112 @@ impl RuntimeControl {
                         .master
                         .digest_api("zapper-file", &format!("{id}\n{command_id}"))[..40]
                 );
-                let item = drive
-                    .put_bytes_tx(
+                let staged_item = existing.as_ref().map(|item| item.id.clone());
+                let staged = drive
+                    .start_upload_tx(
                         &mut tx,
                         &access,
-                        &upload,
-                        Some(&folder),
-                        existing.as_ref().map(|i| i.id.as_str()),
-                        name,
-                        content.as_bytes(),
-                        existing.as_ref().map(|_| expected_version),
+                        wire::StartUpload {
+                            upload_id: upload.clone(),
+                            parent_id: Some(folder.clone()),
+                            item_id: staged_item.clone(),
+                            name: name.into(),
+                            size_bytes: content.len(),
+                            expected_version: staged_item.as_ref().map(|_| expected_version),
+                        },
                         now,
                     )
                     .await?;
-                json!({"path": path, "version": item.version})
+                // The upload row must outlive an interrupted PUT. No pool connection
+                // or metadata lock is held while object storage receives the parts.
+                tx.commit().await?;
+                let digest = drive
+                    .put_upload_bytes(&access, &staged, content.as_bytes())
+                    .await?;
+                let finished = chrono::Utc::now().timestamp_millis();
+                let live = self
+                    .scope_chat_access(
+                        id,
+                        Some(&access.actor.account_id),
+                        crate::access::ChatOperation::Write,
+                    )
+                    .await?;
+                let final_access = live.as_ref().map_or(&access, |(fresh, _)| fresh);
+                tx = self.pool.begin().await?;
+                let (row, _, _) = locked_workspace(&mut tx, id).await?;
+                super::mailbox::runtime_auth(&row, credential, finished)?;
+                if row["account_id"].as_str() != Some(final_access.owner_id.as_str())
+                    || Self::computer_access(&row)?.actor.account_id
+                        != final_access.actor.account_id
+                {
+                    return Err(ApiError::conflict("workspace_sharing_changed"));
+                }
+                if live
+                    .as_ref()
+                    .is_some_and(|(_, revision)| !revision.matches(&row))
+                {
+                    return Err(ApiError::conflict("workspace_sharing_changed"));
+                }
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                    .bind(format!("zapper-files:{id}"))
+                    .execute(&mut *tx)
+                    .await?;
+                drive.lock_tree_tx(&mut tx, final_access).await?;
+                if let Some(done) = sqlx::query_scalar::<_,Value>("SELECT result FROM zuse_rust_zapper_drive_writes WHERE workspace_id=$1 AND command_id=$2").bind(id).bind(&command_id).fetch_optional(&mut *tx).await? {
+                    return Ok(done);
+                }
+                let current_root:Option<String> = sqlx::query_scalar("SELECT item_id FROM zuse_rust_zapper_drive_roots WHERE workspace_id=$1 AND zapper_id=$2").bind(id).bind(zapper).fetch_optional(&mut *tx).await?;
+                if current_root.as_deref() != Some(root.as_str()) {
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
+                }
+                let current_parent = self
+                    .folder_of(&mut tx, final_access, &root, &parts, false, finished)
+                    .await?;
+                if current_parent.as_deref() != Some(folder.as_str()) {
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
+                }
+                let current_item = drive
+                    .child_tx(&mut tx, final_access, Some(&folder), name)
+                    .await?;
+                if current_item.as_ref().map(|item| &item.id) != staged_item.as_ref()
+                    || current_item
+                        .as_ref()
+                        .and_then(|item| item.version)
+                        .unwrap_or(0)
+                        != expected_version
+                {
+                    return Err(ApiError::conflict("zapper_file_version_conflict"));
+                }
+                let item = drive
+                    .commit_upload_tx(
+                        &mut tx,
+                        final_access,
+                        wire::Commit {
+                            upload_id: upload,
+                            sha256: digest,
+                        },
+                        finished,
+                    )
+                    .await?;
+                json!({"path": path,"itemId":item.id, "version": item.version})
             }
             Request::Delete {
                 path,
                 expected_version,
+                expected_item_id,
                 ..
             } => {
+                drive.lock_tree_tx(&mut tx, &access).await?;
                 let (_, item) = self
-                    .find(&access, &root, &path, now)
+                    .find(&mut tx, &access, &root, &path, now)
                     .await?
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
-                check_version(&item, expected_version)?;
+                if expected_item_id.as_ref().is_some_and(|id| id != &item.id) {
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
+                }
+                drive
+                    .check_version_tx(&mut tx, &access, &item.id, expected_version)
+                    .await?;
                 drive.delete_tx(&mut tx, &access, &item.id, now).await?;
                 json!({"path": path, "deleted": true})
             }
@@ -400,16 +657,22 @@ impl RuntimeControl {
                 path,
                 to,
                 expected_version,
+                expected_item_id,
                 ..
             } => {
+                let parts = segments(&to)?;
                 let (_, item) = self
-                    .find(&access, &root, &path, now)
+                    .find(&mut tx, &access, &root, &path, now)
                     .await?
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
-                check_version(&item, expected_version)?;
-                let parts = segments(&to)?;
+                if expected_item_id.as_ref().is_some_and(|id| id != &item.id) {
+                    return Err(ApiError::conflict("zapper_file_identity_conflict"));
+                }
+                drive
+                    .check_version_tx(&mut tx, &access, &item.id, expected_version)
+                    .await?;
                 let folder = self
-                    .folder_of(&access, &root, &parts, true, now)
+                    .folder_of(&mut tx, &access, &root, &parts, true, now)
                     .await?
                     .ok_or_else(invalid)?;
                 drive
@@ -427,25 +690,111 @@ impl RuntimeControl {
                     .await?;
                 json!({"path": to})
             }
+            Request::DeleteFolder {
+                path,
+                mut files,
+                expected_item_id,
+                ..
+            } => {
+                drive.lock_tree_tx(&mut tx, &access).await?;
+                let (_, item) = self
+                    .find(&mut tx, &access, &root, &path, now)
+                    .await?
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
+                if let Some(id) = expected_item_id {
+                    if id != item.id {
+                        return Err(ApiError::conflict("zapper_file_identity_conflict"));
+                    }
+                    files.push(zuse_protocol::zappers::ZapperFileVersion {
+                        path: path.clone(),
+                        version: 0,
+                        item_id: Some(id),
+                    });
+                }
+                Self::check_folder_snapshot(&drive, &mut tx, &access, &item.id, &path, files, true)
+                    .await?;
+                drive.delete_tx(&mut tx, &access, &item.id, now).await?;
+                json!({"path":path,"deleted":true})
+            }
+            Request::MoveFolder {
+                path, to, files, ..
+            } => {
+                let parts = segments(&to)?;
+                let (_, item) = self
+                    .find(&mut tx, &access, &root, &path, now)
+                    .await?
+                    .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
+                Self::check_folder_snapshot(
+                    &drive, &mut tx, &access, &item.id, &path, files, false,
+                )
+                .await?;
+                let folder = self
+                    .folder_of(&mut tx, &access, &root, &parts, true, now)
+                    .await?
+                    .ok_or_else(invalid)?;
+                drive
+                    .change_tx(
+                        &mut tx,
+                        &access,
+                        &item.id,
+                        wire::Change {
+                            name: Some(parts[parts.len() - 1].into()),
+                            parent_id: Some(folder),
+                            move_to_top: false,
+                        },
+                        now,
+                    )
+                    .await?;
+                json!({"path":to})
+            }
             Request::History { path } => {
                 let (_, item) = self
-                    .find(&access, &root, &path, now)
+                    .find(&mut tx, &access, &root, &path, now)
                     .await?
                     .filter(|(_, item)| item.kind == wire::Kind::File)
                     .ok_or_else(|| ApiError::not_found("zapper_file_not_found"))?;
+                tx.commit().await?;
                 let versions: Vec<Value> = drive
                     .versions(&access, &item.id)
                     .await?
                     .into_iter()
                     .map(|(version, size, at)| json!({"version": version, "sizeBytes": size, "createdAt": at}))
                     .collect();
-                json!({"path": path, "versions": versions})
+                return Ok(json!({"path": path, "versions": versions}));
             }
-            Request::CreateFolder { path, .. } => {
-                let mut parts = segments(&path)?;
-                parts.push("");
-                self.folder_of(&access, &root, &parts, true, now).await?;
-                json!({"path": path})
+            Request::CreateFolder {
+                path, must_be_new, ..
+            } => {
+                let parts = segments(&path)?;
+                let folder = self
+                    .folder_of(&mut tx, &access, &root, &parts, true, now)
+                    .await?
+                    .ok_or_else(invalid)?;
+                let name = parts[parts.len() - 1];
+                let item = match drive
+                    .child_tx(&mut tx, &access, Some(&folder), name)
+                    .await?
+                {
+                    Some(_) if must_be_new => {
+                        return Err(ApiError::conflict("zapper_folder_already_exists"));
+                    }
+                    Some(item) if item.kind == wire::Kind::Folder => item,
+                    Some(_) => return Err(ApiError::conflict("zapper_file_parent_not_folder")),
+                    None => {
+                        drive
+                            .create_folder_tx(
+                                &mut tx,
+                                &access,
+                                wire::NewFolder {
+                                    parent_id: Some(folder),
+                                    name: name.into(),
+                                },
+                                now,
+                            )
+                            .await?
+                    }
+                };
+                json!({"path":path,"itemId":item.id})
             }
         };
         if let Some(command) = command {

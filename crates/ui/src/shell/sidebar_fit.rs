@@ -1,6 +1,6 @@
 //! Sizes the single Threads list so its "Show more" lands right above the
 //! sidebar footer at any window height: as many threads as fit, no scroll,
-//! and the button pushed down onto the footer line.
+//! and the height left over (under one row) spread between the rows.
 use std::cell::Cell;
 
 use gpui::{Pixels, ScrollHandle, Window, px};
@@ -12,8 +12,11 @@ const MIN_PREVIEW: usize = 3;
 #[derive(Default)]
 pub(super) struct SidebarFit {
     limit: Cell<Option<usize>>,
-    /// Space above "Show more" that pins it to the bottom of the list.
-    toggle_margin: Cell<f32>,
+    /// Height under one row that the collapsed list spreads between its rows.
+    spare: Cell<f32>,
+    /// The spread this frame drew in all, which [`Self::measure`] takes back
+    /// out so the list's natural height never depends on its own spacing.
+    drawn: Cell<f32>,
     shown: Cell<usize>,
     total: Cell<usize>,
     expanded: Cell<bool>,
@@ -25,9 +28,23 @@ impl SidebarFit {
         self.limit.get().unwrap_or(fallback)
     }
 
-    /// Space to leave above "Show more" so it sits on the footer line.
-    pub(super) fn toggle_margin(&self) -> f32 {
-        self.toggle_margin.get()
+    /// Extra space for each of the collapsed list's `gaps` (0 when it isn't
+    /// spread), so its rows fill the column down to "Show more". Whole pixels,
+    /// so layout draws exactly what was measured and the list never jitters.
+    pub(super) fn row_spread(&self, gaps: usize) -> f32 {
+        let spread = if gaps == 0 || self.expanded.get() || self.shown.get() >= self.total.get() {
+            0.
+        } else {
+            (self.spare.get() / gaps as f32).floor()
+        };
+        self.drawn.set(spread * gaps as f32);
+        spread
+    }
+
+    /// Whether the list is collapsed to fit its column ("Show more" drawn),
+    /// so it has nothing to scroll.
+    pub(super) fn collapsed(&self) -> bool {
+        !self.expanded.get() && self.shown.get() < self.total.get()
     }
 
     /// What the list drew this frame, for [`Self::measure`] to compare.
@@ -37,7 +54,7 @@ impl SidebarFit {
         self.expanded.set(expanded);
     }
 
-    /// Settles the limit and the button's margin from where the list ended
+    /// Settles the limit and the spare height from where the list ended
     /// (`list_bottom`, window coordinates) against the bottom of the scroll
     /// viewport. Asks for one more frame only when either moved, so it
     /// converges and stops.
@@ -52,26 +69,21 @@ impl SidebarFit {
         let (shown, total) = (self.shown.get(), self.total.get());
         let viewport = scroll.bounds();
         if self.expanded.get() || total == 0 || viewport.size.height <= px(0.) {
-            if self.toggle_margin.replace(0.) != 0. {
+            if self.spare.replace(0.) != 0. {
                 window.refresh();
             }
             return;
         }
-        // The button and its margin are drawn only while rows are hidden.
+        // The button is drawn only while rows are hidden.
         let toggle_drawn = shown < total;
-        let drawn_margin = if toggle_drawn {
-            self.toggle_margin.get()
-        } else {
-            0.
-        };
-        // Free space under the list, as if unscrolled and with no margin.
-        let bottom = f32::from(list_bottom - scroll.offset().y) - drawn_margin;
+        // Free space under the list, as if unscrolled and with no spread.
+        let bottom = f32::from(list_bottom - scroll.offset().y) - self.drawn.get();
         let free = f32::from(viewport.bottom()) - bottom;
         // Room for rows if no button were drawn.
         let open = free + if toggle_drawn { toggle_pitch } else { 0. };
         let hidden = (total - shown) as f32 * row_pitch;
         let current = self.limit.get();
-        let (limit, margin) = if open >= hidden {
+        let (limit, spare) = if open >= hidden {
             // The whole list fits: no button, and a larger limit is kept so
             // it never creeps.
             (current.map_or(total, |limit| limit.max(total)), 0.)
@@ -84,10 +96,10 @@ impl SidebarFit {
             let leftover = room - (fit as f32 - shown as f32) * row_pitch;
             (fit, leftover.max(0.).floor())
         };
-        let moved = current != Some(limit) || (self.toggle_margin.get() - margin).abs() >= 1.;
+        let moved = current != Some(limit) || (self.spare.get() - spare).abs() >= 1.;
         if moved {
             self.limit.set(Some(limit));
-            self.toggle_margin.set(margin);
+            self.spare.set(spare);
             window.refresh();
         }
     }

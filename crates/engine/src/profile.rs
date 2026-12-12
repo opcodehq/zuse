@@ -495,6 +495,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hosted_profile_preserves_enrolled_paths_without_fabricating_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = EngineProfile::hosted(dir.path(), "computer", "account");
+        assert_eq!(
+            profile.store_root(),
+            dir.path().join("orgs/computer/account")
+        );
+        assert_eq!(
+            profile.uploads_root(),
+            dir.path().join("orgs/computer/account/uploads")
+        );
+        assert_eq!(profile.user_id(), "account");
+        assert!(profile.chat_ownership().is_none());
+    }
+
+    #[test]
     fn only_organization_workspaces_stamp_ownership() {
         let root = tempfile::tempdir().unwrap();
         assert!(

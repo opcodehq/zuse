@@ -19,7 +19,7 @@ impl State {
 }
 impl Pickers {
     pub fn new_for_defaults(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        Self::build(state, None, true, cx)
+        Self::build(state, None, true, None, cx)
     }
     pub(super) fn is_settings_model(&self) -> bool {
         self.title.is_some() || self.settings_model.defaults
@@ -42,7 +42,7 @@ impl Pickers {
         }
         open
     }
-    pub(super) fn return_settings_focus(&self, cx: &mut Context<Self>) {
+    pub(super) fn return_model_trigger_focus(&self, cx: &mut Context<Self>) {
         if let Some(window) = self.settings_model.window {
             let trigger = self.settings_model.trigger.clone();
             cx.defer(move |cx| {

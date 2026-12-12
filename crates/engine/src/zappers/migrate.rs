@@ -151,6 +151,7 @@ mod tests {
             decisions: vec![],
             issues: vec![],
             folders: vec![],
+            folder_ids: None,
         }
     }
 
@@ -307,6 +308,8 @@ mod tests {
             "zapper_folders",
             "zapper_file_deletions",
             "zapper_remote_threads",
+            "zapper_remote_reports",
+            "zapper_pending_repairs",
         ];
         assert_eq!(
             tables

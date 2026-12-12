@@ -1,12 +1,19 @@
-//! Native equivalents of the automations PR's shared controls: the right
-//! side Sheet, `AutomationSection`/`Row`/`Field`/`Notice`, `TriggerIcon` and
-//! the 28px buttons. Sizes follow the PR's Tailwind classes (`text-xs` = 12px,
-//! `text-[11px]`, `h-7` = 28px, `size-8` glyph tiles).
+//! Shared automation controls: the centered editor/history dialog,
+//! `AutomationSection`/`Row`/`Field`/`Notice`, `TriggerIcon` and buttons on
+//! Zuse's shared action faces. Field sizes follow the automations PR's
+//! Tailwind classes (`text-xs` = 12px, `text-[11px]`, `h-7` = 28px).
 use super::*;
 
-/// `w-[min(560px,100vw)]`; history uses 480.
-pub(super) const SHEET_WIDTH: f32 = 560.0;
-pub(super) const HISTORY_WIDTH: f32 = 480.0;
+/// The editor and run-history dialogs' widths; both shrink to the window.
+pub(super) const SHEET_WIDTH: f32 = 640.0;
+pub(super) const HISTORY_WIDTH: f32 = 560.0;
+
+/// Breathing room kept between a dialog and the window edges.
+const DIALOG_GUTTER: f32 = 32.0;
+/// Tallest a dialog grows before its body scrolls.
+const DIALOG_MAX_HEIGHT: f32 = 760.0;
+/// Matches [`popover::dialog_card`]'s rounding.
+const DIALOG_RADIUS: f32 = 16.0;
 
 pub(super) fn xs() -> Pixels {
     px(12.0)
@@ -15,9 +22,9 @@ pub(super) fn xxs() -> Pixels {
     px(11.0)
 }
 
-/// The fixed right-edge Sheet: scrim (`bg-black/24`), panel with a left
-/// hairline, header/body/footer supplied by the caller. Clicking the scrim
-/// calls `on_dismiss`.
+/// A centered dialog on the shared glass surface: scrim, then a card with a
+/// fixed header, a scrolling body and an optional footer band. Clicking the
+/// scrim calls `on_dismiss`. Its dropdowns paint above it on the menu layer.
 pub(super) fn sheet(
     id: &'static str,
     theme: &Theme,
@@ -28,7 +35,25 @@ pub(super) fn sheet(
     footer: Option<AnyElement>,
     on_dismiss: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let width = px(width.min(f32::from(viewport.width)));
+    let gutter = DIALOG_GUTTER * 2.0;
+    let width = px(width.min((f32::from(viewport.width) - gutter).max(320.0)));
+    let max_height = px(DIALOG_MAX_HEIGHT.min((f32::from(viewport.height) - gutter).max(240.0)));
+    let card = popover::glass_surface(theme, div())
+        .w(width)
+        .max_h(max_height)
+        .rounded(px(DIALOG_RADIUS))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .text_color(theme.text)
+        .text_size(xs())
+        .occlude()
+        .child(header)
+        .child(body)
+        .children(footer);
+    let card = crate::frost::floating_glass(DIALOG_RADIUS, crate::frost::MENU_BLUR, card);
+    // Mounted in the shell's overlay stack, not a deferred layer: the
+    // dropdowns inside open on the menu layer, which must paint above it.
     div()
         .id(id)
         .absolute()
@@ -37,35 +62,26 @@ pub(super) fn sheet(
         .occlude()
         .child(
             div()
+                .id(SharedString::from(format!("{id}-scrim")))
                 .absolute()
                 .inset_0()
-                .bg(gpui::black().opacity(0.24))
+                .bg(popover::scrim_alpha(0.35))
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .on_mouse_down(gpui::MouseButton::Left, on_dismiss),
         )
         .child(
             div()
                 .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(width)
+                .inset_0()
                 .flex()
-                .flex_col()
-                .bg(popover::surface_bg(theme))
-                .border_l_1()
-                .border_color(theme.border)
-                .shadow_lg()
-                .text_color(theme.text)
-                .text_size(xs())
-                .occlude()
-                .child(header)
-                .child(body)
-                .children(footer),
+                .items_center()
+                .justify_center()
+                .child(crate::motion::dialog_in(id, div().child(card))),
         )
         .into_any_element()
 }
 
-/// `SheetHeader`: `flex items-center gap-3 px-5 pt-4 pb-3`.
+/// The dialog's fixed header row.
 pub(super) fn sheet_header() -> gpui::Div {
     div()
         .flex_none()
@@ -73,8 +89,8 @@ pub(super) fn sheet_header() -> gpui::Div {
         .items_center()
         .gap(px(12.0))
         .px(px(20.0))
-        .pt(px(16.0))
-        .pb(px(12.0))
+        .pt(px(18.0))
+        .pb(px(14.0))
 }
 
 /// `SheetTitle`: `font-semibold text-sm`.
@@ -82,20 +98,22 @@ pub(super) fn sheet_title(theme: &Theme, title: impl Into<SharedString>) -> gpui
     div()
         .min_w_0()
         .truncate()
-        .text_size(px(14.0))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_size(px(15.0))
+        .line_height(px(20.0))
+        .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(theme.text_strong)
         .child(title.into())
 }
 
-/// `SheetBody`: scrolling `px-5 pb-6`.
+/// The dialog's scrolling body.
 pub(super) fn sheet_body(
     id: &'static str,
     scroll: &gpui::ScrollHandle,
 ) -> gpui::Stateful<gpui::Div> {
+    // Content-sized up to the card's max height, then it scrolls.
     div()
         .id(id)
-        .flex_1()
+        .flex_auto()
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(scroll)
@@ -103,7 +121,7 @@ pub(super) fn sheet_body(
         .pb(px(24.0))
 }
 
-/// `SheetFooter`: `flex items-center gap-2 border-t px-5 py-3`.
+/// The dialog's action band, tinted like every other Zuse dialog footer.
 pub(super) fn sheet_footer(theme: &Theme) -> gpui::Div {
     div()
         .flex_none()
@@ -111,7 +129,8 @@ pub(super) fn sheet_footer(theme: &Theme) -> gpui::Div {
         .items_center()
         .gap(px(8.0))
         .border_t_1()
-        .border_color(theme.border.opacity(0.6))
+        .border_color(theme.hairline(0.08))
+        .bg(popover::dialog_footer_fill(theme))
         .px(px(20.0))
         .py(px(12.0))
 }
@@ -298,15 +317,16 @@ pub(super) fn trigger_glyph(theme: &Theme, kind: &str) -> gpui::Div {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Variant {
-    /// Solid foreground fill (the PR's default `Button`).
+    /// The commit key: the dither face that follows the user's theme.
     Primary,
     Outline,
     Ghost,
     Destructive,
 }
 
-/// The PR's `Button className="h-7"` in each variant: 28px, 12px medium
-/// text, optional leading icon.
+/// Zuse's shared action button (the Pull Requests page's Merge key) in each
+/// variant: 26px tall, 13px leading glyph. Faces come from
+/// [`crate::settings::widgets::action_button`], so they track the theme.
 pub(super) fn btn(
     theme: &Theme,
     id: impl Into<gpui::ElementId>,
@@ -314,36 +334,23 @@ pub(super) fn btn(
     leading: Option<&'static str>,
     label: impl Into<SharedString>,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.ink(0.07);
-    let (bg, fg, border) = match variant {
-        Variant::Primary => (theme.text, theme.on_solid, None),
-        Variant::Outline => (theme.ink(0.0), theme.text, Some(theme.border)),
-        Variant::Ghost => (theme.ink(0.0), theme.text, None),
-        Variant::Destructive => (theme.danger_strong, gpui::white(), None),
+    use crate::settings::widgets::{ActionTone, action_button};
+    let (tone, glyph) = match variant {
+        Variant::Primary => (ActionTone::Solid, gpui::white()),
+        Variant::Destructive => (ActionTone::Danger, gpui::white()),
+        Variant::Outline => (ActionTone::Outlined, theme.text),
+        Variant::Ghost => (ActionTone::Quiet, theme.text_muted),
     };
-    div()
+    action_button(theme, tone)
         .id(id)
         .flex_none()
-        .h(px(28.0))
+        .min_h(px(26.0))
         .px(px(10.0))
-        .rounded(px(7.0))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .text_size(xs())
-        .font_weight(gpui::FontWeight::MEDIUM)
-        .bg(bg)
-        .text_color(fg)
-        .cursor_pointer()
+        .py_0()
         .role(gpui::Role::Button)
         .tab_index(0)
-        .when_some(border, |el, border| el.border_1().border_color(border))
-        .map(|el| match variant {
-            Variant::Primary | Variant::Destructive => el.hover(|s| s.opacity(0.9)),
-            _ => el.hover(move |s| s.bg(hover)),
-        })
         .when_some(leading, |el, path| {
-            el.child(icon(path).size(px(14.0)).text_color(fg))
+            el.child(icon(path).size(px(13.0)).flex_none().text_color(glyph))
         })
         .child(label.into())
 }
@@ -372,12 +379,10 @@ pub(super) fn icon_btn(
         .child(icon(path).size(px(14.0)).text_color(theme.text_muted))
 }
 
-/// The send key's dither ink (`rgb(151 183 76)`), shared by the switch.
-const DITHER_RGB: [u8; 3] = [151, 183, 76];
-
-/// The dither switch: a 32×20 pill whose "on" track is the send key's olive
-/// ordered-dither texture; off it rests on the muted fill. The 14px thumb
-/// sits left when off and right when on.
+/// The dither switch: a 32×20 pill whose "on" track is the primary key's
+/// ordered-dither texture in the user's theme colour (the same ink as the
+/// Create button); off it rests on the muted fill. The 14px thumb sits left
+/// when off and right when on.
 pub(super) fn switch(
     theme: &Theme,
     id: impl Into<SharedString>,
@@ -386,6 +391,7 @@ pub(super) fn switch(
 ) -> gpui::Stateful<gpui::Div> {
     let id: SharedString = id.into();
     let light = theme.appearance == crate::theme::Appearance::Light;
+    let ink = popover::dither_ink(theme);
     let track = div()
         .relative()
         .w(px(32.0))
@@ -394,11 +400,9 @@ pub(super) fn switch(
         .overflow_hidden()
         .border_1()
         .when(on, |el| {
-            el.border_color(theme.accent.opacity(0.45))
-                // A light card gets the send key's deep olive base so the
-                // texture and thumb keep their contrast.
-                .when(light, |el| el.bg(gpui::hsla(80.0 / 360.0, 0.28, 0.2, 1.0)))
-                .child(zuse_viewport::dither::fill(DITHER_RGB, 10.0))
+            el.border_color(ink.opacity(0.5))
+                .bg(popover::dither_plate(theme, ink))
+                .child(zuse_viewport::dither::fill_color(ink, 10.0))
         })
         .when(!on, |el| {
             el.border_color(theme.border).bg(theme.muted_fill())
@@ -410,9 +414,7 @@ pub(super) fn switch(
                 .left(px(if on { 15.0 } else { 2.0 }))
                 .size(px(14.0))
                 .rounded_full()
-                .bg(if on {
-                    gpui::white()
-                } else if light {
+                .bg(if on || light {
                     gpui::white()
                 } else {
                     theme.text
