@@ -241,7 +241,7 @@ impl RuntimeControl {
                 presentation_ciphertext: seal(
                     "presentation",
                     cid,
-                    &json!({"messageId":mid,"text":prompt,"attachments":assets}),
+                    &json!({"messageId":mid,"text":prompt,"attachments":assets,"runCatalog":policy.catalog}),
                 )?,
                 acceptance: json!({"commandId":cid,"durablyAdmitted":true,"workspaceSequence":1,"revision":1,"acceptedAt":now,"state":"waiting-for-runtime","deliveryState":"waiting-for-runtime","executionState":"queued"}),
             })
