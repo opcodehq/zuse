@@ -170,12 +170,13 @@ fn apply_workspace_upsert(mut saved: Value, row: &Value, hidden: &dyn Fn(&str) -
     saved
 }
 pub(super) fn upsert_workspace(
+    revision: u64,
     origin: &str,
     account: &str,
     organization: Option<&str>,
     row: &Value,
 ) {
-    edit_workspaces(origin, account, organization, |saved| {
+    edit_workspaces(Some(revision), origin, account, organization, |saved| {
         apply_workspace_upsert(saved, row, &recently_archived)
     });
 }
@@ -185,17 +186,21 @@ pub(super) fn remove_workspace(
     organization: Option<&str>,
     workspace: &str,
 ) {
-    edit_workspaces(origin, account, organization, |saved| {
+    edit_workspaces(None, origin, account, organization, |saved| {
         without_workspace(saved, workspace)
     });
 }
 fn edit_workspaces(
+    expected_revision: Option<u64>,
     origin: &str,
     account: &str,
     organization: Option<&str>,
     edit: impl FnOnce(Value) -> Value,
 ) {
-    let _revision = REVISION.lock().unwrap();
+    let revision = REVISION.lock().unwrap();
+    if expected_revision.is_some_and(|expected| expected != *revision) {
+        return;
+    }
     let key = namespace(origin, account, organization, LIST);
     if let Some(saved) = zuse_cloud_projection::protected_metadata::read(&key) {
         zuse_cloud_projection::protected_metadata::write(&key, &edit(saved));
@@ -215,7 +220,7 @@ pub(super) fn read(origin: &str, account: &str, organization: Option<&str>, meth
     value["provisional"] = json!(true);
     value
 }
-// A list already in flight when access is withdrawn must not repopulate disk.
+// Reads already in flight when access is withdrawn must not repopulate disk.
 static REVISION: Mutex<u64> = Mutex::new(0);
 
 pub(super) fn revision() -> u64 {

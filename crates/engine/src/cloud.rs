@@ -96,6 +96,10 @@ fn scope_refused(status: u16, code: Option<&str>) -> bool {
                     | "cloud_workspace_access_denied"
                     | "organization_access_denied"
                     | "organization_workspaces_disabled"
+                    // Older cloud APIs return the enrollment-specific codes.
+                    | "github_installation_unavailable"
+                    | "github_enrollment_identity_mismatch"
+                    | "github_organization_membership_required"
                     | "account_event_scope_changed"
                     | "workspace_closing"
             )
@@ -2676,6 +2680,8 @@ impl CloudApi {
                         && params["expectedOrganizationId"].as_str() == organization.as_deref(),
                     "The account changed. Select the workspace again."
                 );
+                #[cfg(not(target_arch = "wasm32"))]
+                let catalog_revision = (!self.hosted).then(sidebar_cache::revision);
                 let value = match self
                     .request_scoped(
                         &token,
@@ -2718,8 +2724,9 @@ impl CloudApi {
                 };
                 let workspace_row = value.get("workspace").unwrap_or(&value);
                 #[cfg(not(target_arch = "wasm32"))]
-                if !self.hosted {
+                if let Some(revision) = catalog_revision {
                     sidebar_cache::upsert_workspace(
+                        revision,
                         self.origin.as_str(),
                         &account,
                         organization.as_deref(),
@@ -4222,19 +4229,32 @@ mod etag_cache_tests {
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[test]
-    fn catalog_lists_distinguish_scope_refusals_from_proxy_errors() {
-        const CHILD: &str = "ZUSE_TEST_CATALOG_LISTS_CHILD";
-        if std::env::var_os(CHILD).is_none() {
+    struct Controller(CloudApi, Auth);
+
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for Controller {
+        async fn handle(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> std::result::Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            let result = self
+                .0
+                .handle(&self.1, method, params)
+                .await
+                .map_err(rpc_error)?;
+            zuse_rpc::RpcReply::value(&result)
+        }
+    }
+
+    fn with_isolated_catalog(name: &str, test: impl std::future::Future<Output = ()>) {
+        const CHILD: &str = "ZUSE_TEST_CATALOG_CHILD";
+        if std::env::var(CHILD).as_deref() != Ok(name) {
             let keys = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .env(CHILD, "1")
+                .env(CHILD, name)
                 .env("ZUSE_SECURE_CACHE_DIR", keys.path())
-                .args([
-                    "--exact",
-                    "cloud::etag_cache_tests::catalog_lists_distinguish_scope_refusals_from_proxy_errors",
-                    "--nocapture",
-                ])
+                .args(["--exact", name, "--nocapture"])
                 .output()
                 .unwrap();
             assert!(
@@ -4249,7 +4269,15 @@ mod etag_cache_tests {
             .enable_all()
             .build()
             .unwrap()
-            .block_on(catalog_response_matrix());
+            .block_on(test);
+    }
+
+    #[test]
+    fn catalog_lists_distinguish_scope_refusals_from_proxy_errors() {
+        with_isolated_catalog(
+            "cloud::etag_cache_tests::catalog_lists_distinguish_scope_refusals_from_proxy_errors",
+            catalog_response_matrix(),
+        );
     }
 
     async fn catalog_response_matrix() {
@@ -4259,42 +4287,54 @@ mod etag_cache_tests {
             methods::CLOUD_PROJECTS,
         };
 
-        struct Controller(CloudApi, Auth);
+        const REFUSALS: &[(StatusCode, Option<&str>, Option<&str>)] = &[
+            (StatusCode::FORBIDDEN, None, None),
+            (
+                StatusCode::FORBIDDEN,
+                Some("organization_workspaces_disabled"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                Some("organization_access_denied"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                Some("github_installation_unavailable"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                Some("github_enrollment_identity_mismatch"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                Some("github_organization_membership_required"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::UNAUTHORIZED,
+                Some("invalid_workos_token"),
+                Some(CATALOG_SESSION_REFUSED),
+            ),
+        ];
 
-        #[async_trait::async_trait]
-        impl zuse_rpc::RpcService for Controller {
-            async fn handle(
-                &self,
-                method: &str,
-                params: Value,
-            ) -> std::result::Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
-                let result = self
-                    .0
-                    .handle(&self.1, method, params)
-                    .await
-                    .map_err(rpc_error)?;
-                zuse_rpc::RpcReply::value(&result)
-            }
-        }
-
-        async fn list(State(response): State<Arc<AtomicUsize>>) -> axum::response::Response {
-            match response.load(Ordering::SeqCst) {
-                1 => (
-                    StatusCode::FORBIDDEN,
-                    axum::response::Html("<h1>Forbidden</h1>"),
-                )
-                    .into_response(),
-                2 => (
-                    StatusCode::FORBIDDEN,
-                    axum::Json(json!({"error":"organization_workspaces_disabled"})),
-                )
-                    .into_response(),
-                3 => (
-                    StatusCode::UNAUTHORIZED,
-                    axum::Json(json!({"error":"invalid_workos_token"})),
-                )
-                    .into_response(),
-                _ => axum::Json(json!({"workspaces":[],"projects":[]})).into_response(),
+        async fn list(
+            State(response): State<Arc<AtomicUsize>>,
+            headers: HeaderMap,
+        ) -> axum::response::Response {
+            assert_eq!(headers["x-zuse-workspace"], "organization:team");
+            let case = response.load(Ordering::SeqCst);
+            match case.checked_sub(1).and_then(|i| REFUSALS.get(i)) {
+                Some((status, Some(code), _)) => {
+                    (*status, axum::Json(json!({"error":code}))).into_response()
+                }
+                Some((status, None, _)) => {
+                    (*status, axum::response::Html("<h1>Forbidden</h1>")).into_response()
+                }
+                None => axum::Json(json!({"workspaces":[],"projects":[]})).into_response(),
             }
         }
 
@@ -4312,20 +4352,17 @@ mod etag_cache_tests {
             directory.path(),
             crate::account::API_URL.into(),
             "owner",
-        );
+        )
+        .for_workspace("team".into(), "member".into());
         let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
             .with_account(Some(account));
         let client = zuse_rpc::memory_client(Arc::new(Controller(api, auth)));
-        let params = json!({"expectedAccountId":"owner","expectedOrganizationId":null});
+        let params = json!({"expectedAccountId":"owner","expectedOrganizationId":"team"});
         let saved =
-            json!({"expectedAccountId":"owner","expectedOrganizationId":null,"cacheOnly":true});
+            json!({"expectedAccountId":"owner","expectedOrganizationId":"team","cacheOnly":true});
 
         for method in [CLOUD_PROJECTS, LIST] {
-            for (mode, refusal) in [
-                (1, None),
-                (2, Some(CATALOG_SCOPE_REFUSED)),
-                (3, Some(CATALOG_SESSION_REFUSED)),
-            ] {
+            for (case, &(_, _, refusal)) in REFUSALS.iter().enumerate() {
                 response.store(0, Ordering::SeqCst);
                 for part in [CLOUD_PROJECTS, LIST] {
                     client.call(part, params.clone()).await.unwrap();
@@ -4333,7 +4370,7 @@ mod etag_cache_tests {
                     assert_ne!(cached["cacheMiss"], true, "{part} should be saved");
                 }
                 let revision = sidebar_cache::revision();
-                response.store(mode, Ordering::SeqCst);
+                response.store(case + 1, Ordering::SeqCst);
                 let error = client.call(method, params.clone()).await.unwrap_err();
                 match refusal {
                     Some(expected) => assert!(matches!(
@@ -4350,7 +4387,7 @@ mod etag_cache_tests {
                         revision,
                         &origin,
                         "owner",
-                        None,
+                        Some("team"),
                         LIST,
                         &json!({"workspaces":[]}),
                     );
@@ -4361,6 +4398,121 @@ mod etag_cache_tests {
                 }
             }
         }
+        task.abort();
+    }
+
+    #[test]
+    fn stale_workspace_detail_cannot_restore_a_revoked_catalog_row() {
+        with_isolated_catalog(
+            "cloud::etag_cache_tests::stale_workspace_detail_cannot_restore_a_revoked_catalog_row",
+            delayed_workspace_detail(),
+        );
+    }
+
+    async fn delayed_workspace_detail() {
+        use axum::{Json, extract::State};
+        use std::sync::atomic::AtomicBool;
+        use tokio::sync::Notify;
+
+        #[derive(Default)]
+        struct Server {
+            revoked: AtomicBool,
+            detail_started: Notify,
+            finish_detail: Notify,
+        }
+
+        fn workspace(id: &str) -> Value {
+            json!({
+                "workspaceId": id, "chatId": "session", "initialSessionId": "session",
+                "branch": "feature", "state": "paused", "desiredState": "paused",
+                "statusCode": "paused", "revision": 1, "rpcProtocol": "zuse-rpc-v1"
+            })
+        }
+
+        let server = Arc::new(Server::default());
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces",
+                get(|State(server): State<Arc<Server>>| async move {
+                    let mut rows = vec![workspace("kept")];
+                    if !server.revoked.load(Ordering::SeqCst) {
+                        rows.push(workspace("revoked"));
+                    }
+                    Json(json!({"workspaces": rows}))
+                }),
+            )
+            .route(
+                "/v1/cloud/workspaces/revoked",
+                get(|State(server): State<Arc<Server>>| async move {
+                    // The old request has passed authorization before the event.
+                    assert!(!server.revoked.load(Ordering::SeqCst));
+                    server.detail_started.notify_one();
+                    server.finish_detail.notified().await;
+                    Json(json!({"workspace": workspace("revoked")}))
+                }),
+            )
+            .route(
+                "/v1/cloud/workspaces/kept",
+                get(|| async {
+                    let mut row = workspace("kept");
+                    row["title"] = json!("Refreshed detail");
+                    Json(json!({"workspace": row}))
+                }),
+            )
+            .with_state(server.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let directory = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            directory.path(),
+            crate::account::API_URL.into(),
+            "owner",
+        )
+        .for_workspace("team".into(), "member".into());
+        let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+            .with_account(Some(account));
+        let api = CloudApi::new(&origin).unwrap();
+        let client = zuse_rpc::memory_client(Arc::new(Controller(api, auth)));
+        let scope = json!({"expectedAccountId":"owner","expectedOrganizationId":"team"});
+        let mut saved = scope.clone();
+        saved["cacheOnly"] = json!(true);
+        let detail = |id: &str| {
+            let mut params = scope.clone();
+            params["workspaceId"] = json!(id);
+            params
+        };
+        client.call(LIST, scope.clone()).await.unwrap();
+        let before = client.call(LIST, saved.clone()).await.unwrap();
+        assert_eq!(before["workspaces"][1]["workspaceId"], "revoked");
+
+        let (stale, ()) = tokio::join!(
+            client.call(zuse_protocol::methods::CLOUD_WORKSPACE, detail("revoked")),
+            async {
+                tokio::time::timeout(Duration::from_secs(5), server.detail_started.notified())
+                    .await
+                    .unwrap();
+                server.revoked.store(true, Ordering::SeqCst);
+                // Same disk invalidation as an account-event workspace revocation.
+                sidebar_cache::clear_all();
+                client.call(LIST, scope.clone()).await.unwrap();
+                let clean = client.call(LIST, saved.clone()).await.unwrap();
+                assert_eq!(clean["workspaces"].as_array().unwrap().len(), 1);
+                assert_eq!(clean["workspaces"][0]["workspaceId"], "kept");
+                server.finish_detail.notify_one();
+            },
+        );
+        assert_eq!(stale.unwrap()["workspace"]["workspaceId"], "revoked");
+        let after = client.call(LIST, saved.clone()).await.unwrap();
+        assert_eq!(after["workspaces"].as_array().unwrap().len(), 1);
+        assert_eq!(after["workspaces"][0]["workspaceId"], "kept");
+
+        client
+            .call(zuse_protocol::methods::CLOUD_WORKSPACE, detail("kept"))
+            .await
+            .unwrap();
+        let after = client.call(LIST, saved).await.unwrap();
+        assert_eq!(after["workspaces"][0]["title"], "Refreshed detail");
         task.abort();
     }
 

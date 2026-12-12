@@ -636,6 +636,78 @@ mod tests {
         assert!(Arc::ptr_eq(&manager.get(api, team).unwrap(), &other));
         assert!(!other.cancel.is_cancelled());
     }
+    #[tokio::test]
+    async fn ticket_reports_confirmed_enrollment_refusals() {
+        use axum::{
+            Router, extract::State, http::StatusCode, response::IntoResponse, routing::post,
+        };
+
+        async fn ticket(
+            State(code): State<Arc<Mutex<Option<&'static str>>>>,
+            headers: axum::http::HeaderMap,
+        ) -> axum::response::Response {
+            assert_eq!(headers["x-zuse-workspace"], "organization:team");
+            match *code.lock().unwrap() {
+                Some(code) => {
+                    (StatusCode::FORBIDDEN, axum::Json(json!({"error":code}))).into_response()
+                }
+                None => (
+                    StatusCode::FORBIDDEN,
+                    axum::response::Html("<h1>Forbidden</h1>"),
+                )
+                    .into_response(),
+            }
+        }
+
+        let response = Arc::new(Mutex::new(None));
+        let app = Router::new()
+            .route("/v1/cloud/events/ticket", post(ticket))
+            .with_state(response.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let directory = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            directory.path(),
+            crate::account::API_URL.into(),
+            "owner",
+        )
+        .for_workspace("team".into(), "member".into());
+        let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+            .with_account(Some(account));
+        let api = CloudApi::hosted(&origin).unwrap();
+        let scope = Scope::current(&auth).unwrap();
+        for (code, expected) in [
+            (Some("organization_access_denied"), Failure::Denied),
+            (Some("github_installation_unavailable"), Failure::Denied),
+            (Some("github_enrollment_identity_mismatch"), Failure::Denied),
+            (
+                Some("github_organization_membership_required"),
+                Failure::Denied,
+            ),
+            (Some("github_repository_access_denied"), Failure::Transient),
+            (None, Failure::Transient),
+        ] {
+            *response.lock().unwrap() = code;
+            assert_eq!(
+                connect(
+                    &api,
+                    &auth,
+                    &scope,
+                    uuid::Uuid::nil(),
+                    &mut None,
+                    false,
+                    &std::sync::Weak::new(),
+                    &CancellationToken::new(),
+                )
+                .await,
+                Err(expected),
+                "{code:?}"
+            );
+        }
+        server.abort();
+    }
+
     #[test]
     fn only_confirmed_account_refusals_are_denials() {
         for code in [
