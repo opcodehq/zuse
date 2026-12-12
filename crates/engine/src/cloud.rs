@@ -2627,15 +2627,10 @@ impl CloudApi {
                         .await
                     {
                         Ok(task) => task,
-                        Err(error)
-                            if error.downcast_ref::<CloudHttpFailure>().is_some_and(|e| {
-                                e.status() == 404
-                                    && e.code() == Some("cloud_task_command_not_found")
-                            }) =>
-                        {
+                        Err(error) => {
+                            tracing::warn!(workspace, %error, "cloud task model catalog unavailable; using legacy account catalog");
                             json!({"catalog":value["agentCatalog"],"legacy":true})
                         }
-                        Err(error) => return Err(error),
                     };
                     context["taskLegacyCatalog"] = task["legacy"].clone();
                     context["taskWorkspaceId"] = json!(workspace);
@@ -3527,6 +3522,79 @@ mod tests {
         assert!(CloudApi::new("https://api-rust.zuse.sh").is_ok());
         assert!(CloudApi::new("http://127.0.0.1:27655").is_ok());
     }
+    #[tokio::test]
+    async fn task_catalog_failures_preserve_cloud_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            dir.path(),
+            crate::account::API_URL.into(),
+            "general-account",
+        );
+        let identity = Auth::new(crate::auth::AuthConfig::new(
+            "http://127.0.0.1:1",
+            dir.path(),
+        ))
+        .with_account(Some(account));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut api = CloudApi::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        api.http = reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let context = json!({
+            "ownerId":"general-account","projects":[{"projectId":"project"}],
+            "agentCatalog":{"providers":[{"id":"codex","models":[{"id":"account-model"}]}]},
+            "providerAgentCatalogs":{"boxd":{"providers":[]}},
+            "agentConnections":[{"connectionId":"connection"}],
+            "computerCapabilities":{"fixture":true}
+        });
+        let response = context.clone();
+        let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let response = response.clone();
+            async move {
+                use axum::response::IntoResponse;
+                match request.uri().path() {
+                    "/v1/cloud/context" => axum::Json(response).into_response(),
+                    "/v1/cloud/workspaces/missing/model-catalog" => {
+                        (axum::http::StatusCode::NOT_FOUND, "Not Found").into_response()
+                    }
+                    "/v1/cloud/workspaces/unavailable/model-catalog" => {
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    }
+                    "/v1/cloud/workspaces/timeout/model-catalog" => {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        axum::Json(json!({})).into_response()
+                    }
+                    _ => panic!("unexpected request"),
+                }
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for workspace in ["missing", "unavailable", "timeout"] {
+            let value = api
+                .handle(
+                    &identity,
+                    zuse_protocol::methods::CLOUD_CONTEXT,
+                    json!({"expectedAccountId":"general-account","workspaceId":workspace}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(value["taskWorkspaceId"], workspace);
+            assert_eq!(value["taskLegacyCatalog"], true);
+            assert_eq!(value["taskAgentCatalog"], context["agentCatalog"]);
+            assert_eq!(value["accountId"], "general-account");
+            for field in [
+                "projects",
+                "agentConnections",
+                "providerAgentCatalogs",
+                "computerCapabilities",
+            ] {
+                assert_eq!(value[field], context[field], "{workspace}: {field}");
+            }
+        }
+        server.abort();
+    }
+
     #[tokio::test]
     async fn legacy_context_keeps_picker_and_retires_after_sign_out() {
         let dir = tempfile::tempdir().unwrap();

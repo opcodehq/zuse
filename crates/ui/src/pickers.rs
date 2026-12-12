@@ -4759,6 +4759,10 @@ impl Pickers {
         match kind {
             PickerKind::Branch | PickerKind::Checkout => self.ensure_refs(true, cx),
             PickerKind::HarnessModel => {
+                if self.cloud_models_active(cx) {
+                    self.refresh_cloud_models(cx);
+                    return;
+                }
                 self.harnesses = Loadable::Idle;
                 self.models.clear();
                 self.model_refresh_errors.clear();
