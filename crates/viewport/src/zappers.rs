@@ -1220,6 +1220,7 @@ impl WorkspaceView {
                     quiet_icon("zapper-new-document", "document-add", "New document").on_click(
                         cx.listener(move |this, _, window, cx| {
                             let file = ZapperFile {
+                                item_id: None,
                                 path: String::new(),
                                 version: 0,
                                 content: String::new(),

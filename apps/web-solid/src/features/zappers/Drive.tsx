@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, createStore, For, Show } from "
 import type { Zapper, ZapperAction, ZapperFile } from "@/core/zapper-types";
 import { Button, Dialog, IconButton, Menu } from "@/ui/primitives";
 import { closePage, panelFor, pageKey, showPage } from "./panel";
-import { ancestors, buildTree, filesUnder, foldersUnder, isReserved, latestFiles, parentOf, pathProblem, RESERVED, reservedRole, rowKey, visibleRows, type TreeNode, type TreeRow } from "./files-model";
+import { ancestors, buildTree, folderReview, isReserved, latestFiles, parentOf, pathProblem, RESERVED, reservedRole, rowKey, visibleRows, type TreeNode, type TreeRow } from "./files-model";
 import { command, commandState, loadResources, resources } from "./state";
 
 // Per Zapper: which folders are open and which row is selected, kept while the inspector changes pages.
@@ -27,10 +27,15 @@ type Draft = { path: string; content: string; version: number; latest?: ZapperFi
 type Pending =
   | { kind: "edit"; draft: Draft }
   | { kind: "folder"; path: string; error?: string }
-  | { kind: "move"; node: TreeNode; to: string; error?: string }
-  | { kind: "delete"; node: TreeNode; error?: string };
+  | { kind: "move"; node: TreeNode; to: string; review?: ReturnType<typeof folderReview>; error?: string }
+  | { kind: "delete"; node: TreeNode; review?: ReturnType<typeof folderReview>; error?: string };
 
 const [pending, setPending] = createSignal<Pending | null>(null);
+
+function confirmAction(zapper: Zapper, node: TreeNode, kind: "move" | "delete") {
+  const review = node.kind === "folder" ? folderReview(resources.files, zapper.folders ?? [], zapper.folderIds, node.path, kind === "delete") : undefined;
+  setPending(kind === "move" ? { kind, node, review, to: node.path } : { kind, node, review });
+}
 
 async function run(zapper: Zapper, action: ZapperAction) {
   await command(zapper.id, action);
@@ -123,9 +128,9 @@ function FileTree(props: { zapper: Zapper; onOpen?: (path: string) => void }) {
       },
       Enter: () => row && activate(row),
       " ": () => row && activate(row),
-      F2: () => editable && setPending({ kind: "move", node: row.node, to: row.node.path }),
-      Delete: () => editable && setPending({ kind: "delete", node: row.node }),
-      Backspace: () => editable && setPending({ kind: "delete", node: row.node }),
+      F2: () => editable && confirmAction(props.zapper, row.node, "move"),
+      Delete: () => editable && confirmAction(props.zapper, row.node, "delete"),
+      Backspace: () => editable && confirmAction(props.zapper, row.node, "delete"),
       ContextMenu: () => row && openMenu(rowKey(row.node)),
       Escape: () => onTrigger && row && rowElement(rowKey(row.node))?.focus(),
     };
@@ -239,8 +244,8 @@ function rowActions(zapper: Zapper, node: TreeNode, onOpen?: (path: string) => v
     return [
       { label: "New file here", icon: "document-add", onSelect: () => newFile(node.path) },
       { label: "New folder here", icon: "folder-add", onSelect: () => setPending({ kind: "folder", path: prefix(node.path) }) },
-      { label: "Rename or move…", icon: "pen", onSelect: () => setPending({ kind: "move", node, to: node.path }) },
-      { label: "Delete folder…", icon: "trash-bin-minimalistic", danger: true, onSelect: () => setPending({ kind: "delete", node }) },
+      { label: "Rename or move…", icon: "pen", onSelect: () => confirmAction(zapper, node, "move") },
+      { label: "Delete folder…", icon: "trash-bin-minimalistic", danger: true, onSelect: () => confirmAction(zapper, node, "delete") },
     ];
   return [
     { label: "Open", icon: "document", onSelect: () => onOpen?.(node.path) },
@@ -440,7 +445,10 @@ export function FileDialogs(props: { zapper: Zapper }) {
     const problem = to === p.node.path ? "Choose a different name or folder." : pathProblem(to);
     if (problem) return patch({ error: problem });
     try {
-      if (p.node.kind === "folder") await run(props.zapper, { type: "moveFolder", path: p.node.path, to, files: filesUnder(resources.files, p.node.path) });
+      if (p.node.kind === "folder") {
+        if (!p.review) return;
+        await run(props.zapper, { type: "moveFolder", path: p.node.path, to, files: p.review.snapshot });
+      }
       else await run(props.zapper, { type: "moveFile", path: p.node.path, to, expectedVersion: p.node.file?.version ?? 0 });
       close();
       reopen(p.node.path, to, p.node.kind === "folder");
@@ -452,8 +460,10 @@ export function FileDialogs(props: { zapper: Zapper }) {
     const p = pending();
     if (p?.kind !== "delete") return;
     try {
-      if (p.node.kind === "folder") await run(props.zapper, { type: "deleteFolder", path: p.node.path, files: filesUnder(resources.files, p.node.path) });
-      else await run(props.zapper, { type: "deleteFile", path: p.node.path, expectedVersion: p.node.file?.version ?? 0 });
+      if (p.node.kind === "folder") {
+        if (!p.review) return;
+        await run(props.zapper, { type: "deleteFolder", path: p.node.path, files: p.review.snapshot });
+      } else await run(props.zapper, { type: "deleteFile", path: p.node.path, expectedVersion: p.node.file?.version ?? 0 });
       const page = panelFor(props.zapper.id).open.find((page) => pageKey(page) === "file:" + p.node.path);
       if (page) closePage(props.zapper.id, page);
       close();
@@ -464,7 +474,7 @@ export function FileDialogs(props: { zapper: Zapper }) {
   const scope = createMemo(() => {
     const p = pending();
     if (p?.kind !== "delete" || p.node.kind !== "folder") return null;
-    return { files: filesUnder(resources.files, p.node.path), folders: foldersUnder(props.zapper.folders ?? [], p.node.path) };
+    return p.review;
   });
   return (
     <>

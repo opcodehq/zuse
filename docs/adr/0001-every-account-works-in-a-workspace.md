@@ -27,3 +27,4 @@ We decided there is one kind of workspace:
 - Personal plugins no longer appear in another workspace's chats. Members add a plugin to a workspace explicitly.
 - A member's cloud subscription has to be connected again in each workspace that uses it.
 - Moving desktop data into per-workspace folders happens once and never deletes anything. It leaves a pointer at each old path so the move can be undone.
+- Enrolled cloud computers retain their existing database paths because those paths are part of the storage identity and signed recovery grants. Changing the profile API does not move that data; a path change requires a verified storage-format migration.

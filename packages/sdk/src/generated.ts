@@ -88,14 +88,22 @@ export type Zapper = { id: string, revision: number, activityRevision: number, c
  * A folder also exists while any file sits under it. The engine derives
  * this when it reports the Zapper and ignores it on commands.
  */
-folders: Array<string>, };
-export type ZapperFile = { path: string, version: number, content: string,
+folders: Array<string>, folderIds?: { [key in string]?: string }, };
+export type ZapperFile = {
+/**
+ * Stable Drive identity. Local files omit it.
+ */
+itemId?: string, path: string, version: number, content: string,
 /**
  * This version deleted the file. Only file histories list deletions;
  * restoring an earlier version brings the file back.
  */
 deleted?: boolean, };
-export type ZapperFileVersion = { path: string, version: number, };
+export type ZapperFileVersion = {
+/**
+ * Stable Drive identity. Local files omit it.
+ */
+itemId?: string, path: string, version: number, };
 export type ZapperAction = { "type": "create", config: ZapperConfig, } | { "type": "configure", config: ZapperConfig, } | { "type": "setStatus", status: ZapperStatus, } | { "type": "adoptWorker", worker: ZapperWorker, } | { "type": "delegate",
 /**
  * Atomically link the new thread and mark this issue in progress.

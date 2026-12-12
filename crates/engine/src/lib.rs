@@ -391,6 +391,9 @@ impl EngineCore {
         boot.mark("docs_store");
         let zappers = zappers::Zappers::open(profile.store_root(), &device_id)
             .map_err(|e| EngineError::Other(e.to_string()))?;
+        if let Some(thread) = automation_thread {
+            zappers.set_hosted(thread);
+        }
         let mcp_access = rpc::mcp_access::Access::open(profile.store_root())
             .map_err(|e| EngineError::Other(e.to_string()))?;
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
@@ -472,6 +475,9 @@ impl EngineCore {
             sessions.clone(),
         )
         .map_err(EngineError::Other)?;
+        if let Some(thread) = automation_thread {
+            automations.set_hosted(thread);
+        }
         let project_creation =
             project_creation::ProjectCreationService::open(profile.store_root(), device_id.clone())
                 .map_err(EngineError::Other)?;

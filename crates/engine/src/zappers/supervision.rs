@@ -6,15 +6,16 @@ use sha2::{Digest, Sha256};
 use zuse_doc::SessionCommandPayload;
 use zuse_protocol::{ChatConfig, SandboxLevel, SessionStatus, WorktreeSpec};
 
-pub struct ZapperSupervisor(tokio::task::JoinHandle<()>);
+pub struct ZapperSupervisor(tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>);
 impl Drop for ZapperSupervisor {
     fn drop(&mut self) {
-        self.0.abort();
+        self.stop();
     }
 }
 impl ZapperSupervisor {
     pub fn stop(&self) {
         self.0.abort();
+        self.1.abort();
     }
     pub fn start(
         zappers: Zappers,
@@ -24,6 +25,15 @@ impl ZapperSupervisor {
         chats: ChatRuntime,
     ) -> Option<Self> {
         let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let reports = zappers.clone();
+        let recover = runtime.spawn(async move {
+            loop {
+                if let Err(error) = reports.retry_remote_reports().await {
+                    tracing::warn!(%error, "Worker report reconciliation deferred");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+        });
         Some(Self(runtime.spawn(async move {
             let mut changed = zappers.watch();
             let mut statuses = sessions.watch_sessions();
@@ -39,7 +49,7 @@ impl ZapperSupervisor {
                     tracing::warn!(%error, "Zapper supervision needs reconciliation");
                 }
             }
-        })))
+        }), recover))
     }
 }
 
@@ -90,6 +100,24 @@ fn config(model: &ZapperModel, sandbox: Option<SandboxLevel>) -> Result<ChatConf
         plan: false,
         sandbox: sandbox.unwrap_or(SandboxLevel::Auto),
     })
+}
+impl Zappers {
+    pub(crate) fn coordinator_config(
+        zapper: &Zapper,
+        workspace: &WorkspaceHost,
+    ) -> Result<ChatConfig> {
+        let mut initial = config(&zapper.config.coordinator_model, None)?;
+        if let Some(previous) = zapper
+            .previous_coordinator_chats
+            .last()
+            .and_then(|chat| workspace.chat_config(chat))
+        {
+            initial.harness = previous.harness;
+            initial.model = previous.model;
+            initial.model_options = previous.model_options;
+        }
+        Ok(initial)
+    }
 }
 /// A Zapper message to a coordinator or worker, keyed by its outbox or wake
 /// id. It always starts a turn, so the outbox can wait for that turn, and
@@ -255,7 +283,7 @@ fn reconcile_with_pending(
             &zapper.coordinator_chat_id,
             None,
             Some(&zapper.config.home_device_id),
-            Some(config(&zapper.config.coordinator_model, None)?),
+            Some(Zappers::coordinator_config(zapper, workspace)?),
             Some(
                 zappers
                     .workspace(&zapper.id)?

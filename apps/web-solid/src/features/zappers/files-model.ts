@@ -90,12 +90,23 @@ export function visibleRows(nodes: readonly TreeNode[], expanded: ReadonlySet<st
 export function filesUnder(files: readonly ZapperFile[], folder: string): ZapperFileVersion[] {
   return latestFiles(files)
     .filter((file) => file.path.startsWith(folder + "/"))
-    .map((file) => ({ path: file.path, version: file.version }))
+    .map((file) => ({ path: file.path, version: file.version, ...(file.itemId ? { itemId: file.itemId } : {}) }))
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 
 /** Created folders strictly under `folder`. */
 export const foldersUnder = (folders: readonly string[], folder: string) => folders.filter((path) => path.startsWith(folder + "/"));
+
+export function folderReview(files: readonly ZapperFile[], folders: readonly string[], ids: Record<string, string> | undefined, path: string, deleting: boolean) {
+  const shown = filesUnder(files, path);
+  const nested = foldersUnder(folders, path);
+  const confirmed = deleting ? [path, ...nested] : [path];
+  const snapshot = shown.concat(confirmed.flatMap((folder) => {
+    const itemId = ids?.[folder];
+    return typeof itemId === "string" ? [{ path: folder, version: 0, itemId }] : [];
+  }));
+  return { files: shown, folders: nested, snapshot };
+}
 
 export const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 
