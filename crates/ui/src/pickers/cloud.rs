@@ -1742,6 +1742,7 @@ mod selection_tests {
     fn task_catalog_falls_back_without_losing_destinations(cx: &mut gpui::TestAppContext) {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _entered = runtime.enter();
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
         let (send, _receive) = tokio::sync::mpsc::channel(1);
         let (_replies, replies) = tokio::sync::mpsc::channel(1);
         let controller =
