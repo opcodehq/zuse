@@ -1,19 +1,16 @@
-import assert from 'node:assert/strict';
-import { createServer } from 'vite';
-import { openBrowser } from './harness.mjs';
-const root=new URL('..',import.meta.url).pathname;
-const server=await createServer({root,configFile:`${root}/vite.config.ts`,server:{host:'127.0.0.1',port:0,hmr:{overlay:false},watch:{usePolling:true,interval:2000}}});
-await server.listen();
-let page;
+import assert from "node:assert/strict";
+import { openPickerFixture } from "./model-picker-fixture.mjs";
+
+const { page, close } = await openPickerFixture();
 try {
- page=await openBrowser(`http://127.0.0.1:${server.httpServer.address().port}/e2e/web-parity/fixture.html`);
- await page.waitFor('!!window.parity');
  await page.eval('parity.workspace(); parity.newChatPicker()');
  await page.waitFor("!!document.querySelector('.cmp-model')");
  await page.click('.cmp-model');
  await page.waitFor("document.querySelectorAll('.cmp-model-row').length === 4 && !!document.querySelector('.cmp-model-detail')");
  assert.equal(await page.eval("document.querySelectorAll('.cmp-detail-context').length"),0,'no context switch without an offered context option');
  await page.eval("[...document.querySelectorAll('.cmp-model-row')].find(row=>row.textContent.includes('Opus 4.6')).dispatchEvent(new MouseEvent('mousemove',{bubbles:true}))");
+ assert.equal(await page.eval("document.querySelector('.cmp-detail-header').textContent.includes('Opus 4.6')"), false);
+ await page.eval("[...document.querySelectorAll('.cmp-model-row')].find(row=>row.textContent.includes('Opus 4.6')).click()");
  await page.waitFor("document.querySelector('.cmp-detail-header')?.textContent.includes('Opus 4.6') && document.querySelectorAll('.cmp-detail-context button').length === 2");
  assert.equal(await page.eval("Math.round(document.querySelector('.cmp-model-detail').getBoundingClientRect().width)"),240);
  await page.eval("[...document.querySelectorAll('.cmp-detail-context button')].find(button=>button.textContent==='1M').click()");
@@ -40,5 +37,5 @@ try {
  assert.equal(geometry.height,66);
  await page.key('End','End',35);
  await page.waitFor("parity.pickerState().draft.reasoning === 'high'");
- console.log('PASS desktop model detail width, hovered model settings, catalog-only context, fast switch, favorite action, default selection, default clearing and reasoning keyboard control');
-} finally {await page?.close(); await server.close();}
+ console.log('PASS desktop model detail width, selected model settings, catalog-only context, fast switch, favorite action, default selection, default clearing and reasoning keyboard control');
+} finally { await close(); }

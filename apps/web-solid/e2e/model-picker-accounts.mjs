@@ -1,14 +1,9 @@
-import assert from 'node:assert/strict';
-import { createServer } from 'vite';
-import { openBrowser } from './harness.mjs';
-const root = new URL('..', import.meta.url).pathname;
-const server = await createServer({root, configFile:`${root}/vite.config.ts`, server:{host:'127.0.0.1',port:0,hmr:{overlay:false},watch:{usePolling:true,interval:2000}}});
-await server.listen();
-let page;
+import assert from "node:assert/strict";
+import { openPickerFixture } from "./model-picker-fixture.mjs";
+
+const { page, close } = await openPickerFixture();
 try {
-  page = await openBrowser(`http://127.0.0.1:${server.httpServer.address().port}/e2e/web-parity/fixture.html`);
-  await page.waitFor('!!window.parity');
-  await page.eval(`parity.workspace(); parity.newChatPicker(); parity.pickerAccounts([
+ await page.eval(`parity.workspace(); parity.newChatPicker(); parity.pickerAccounts([
     {id:'aaaaaaaaaaaaaaaa',harness:'codex',email:'personal@example.test',active:true,switchable:true},
     {id:'bbbbbbbbbbbbbbbb',harness:'codex',email:'work@example.test',active:false,switchable:true}
   ])`);
@@ -27,16 +22,19 @@ try {
   await pickModel();
   await page.waitFor("parity.pickerState().resolved.options.zuseAgentAccount === 'bbbbbbbbbbbbbbbb'");
   await page.waitFor("document.querySelector('.cmp-model .cmp-account-badge')?.textContent === 'W'");
+  await page.click('.cmp-model-close');
   await page.eval("parity.pickerChat('account-a')");
   await page.click('.cmp-model');
   await browse('personal@example.test');
   await pickModel();
   await page.waitFor("parity.pickerState().resolved.options.zuseAgentAccount === 'aaaaaaaaaaaaaaaa'");
+  await page.click('.cmp-model-close');
   await page.eval("parity.pickerChat('account-b')");
   await page.click('.cmp-model');
   await browse('work@example.test');
   await page.key('Enter');
   await page.waitFor("parity.pickerState().resolved.options.zuseAgentAccount === 'bbbbbbbbbbbbbbbb'");
+  await page.click('.cmp-model-close');
   await page.eval("parity.pickerChat('account-a')");
   await page.waitFor("document.querySelector('.cmp-model .cmp-account-badge')?.textContent === 'P'");
   assert.equal(await page.eval('parity.pickerState().resolved.options.zuseAgentAccount'), 'aaaaaaaaaaaaaaaa');
@@ -50,4 +48,4 @@ try {
   await page.waitFor("[...document.querySelectorAll('.cmp-models-rail .cmp-account-badge')].some(badge=>badge.textContent==='ME')");
   assert.equal(await page.eval('parity.pickerState().resolved.options.zuseAgentAccount'), 'aaaaaaaaaaaaaaaa');
   console.log('PASS sidebar account labels, label editing, and badges, one model list per account, keyboard picks, and independent chat selections');
-} finally { await page?.close(); await server.close(); }
+} finally { await close(); }

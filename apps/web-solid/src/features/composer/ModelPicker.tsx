@@ -11,7 +11,7 @@ import { type JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { BrandMark, ditherBackground } from "./assets";
 import { PreviewSlider } from "./PreviewSlider";
-import { pickerLabels, pickerLabelKey, setPickerLabel, ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, clampReasoning, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
+import { pickerLabels, pickerLabelKey, setPickerLabel, ACCOUNT_OPTION, accountList, accountLabel, type ChatAccount, catalog, changeConfig, defaults, effortOption, fastModeValues, harnessList, modelList, offeredHarnesses, pinnedDefault, reasoningLabel, rememberHarness, resolve, revalidateCatalog, selectedChat, setCatalog, targetDeviceId, updateDefaults, type HarnessInfo, type Model, type ModelOption, type Resolved, } from "./catalog";
 import { focusComposer } from "./drafts";
 
 const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -38,7 +38,7 @@ interface Row { account?: ChatAccount; harness: HarnessInfo; model: Model; selec
 
 const [open, setOpen] = createSignal(false);
 let focusModelSearch = () => {};
-// A pick or Escape hands the caret back to the prompt; clicking elsewhere leaves focus there.
+// Explicit dismissal hands the caret back to the prompt; clicking elsewhere leaves focus there.
 let returnFocus = false;
 /** Open the picker from a shortcut, a slash command or the palette. */
 export const openModelPicker = () => { returnFocus = false; setOpen(true); };
@@ -147,7 +147,7 @@ export function ModelPill() {
             focusComposer();
           }}
         >
-          <PickerBody close={() => setOpen(false)} />
+          <PickerBody account={selectedAccount()} close={() => setOpen(false)} />
         </Popover.Content>
       </Popover.Portal>
     </Popover>
@@ -167,7 +167,7 @@ function makeDefault(row: Row) {
   });
 }
 
-function PickerBody(props: { close: () => void }) {
+function PickerBody(props: { account?: ChatAccount; close: () => void }) {
   const r = createMemo(resolve);
   const device = () => targetDeviceId();
   const list = () => harnessList(device());
@@ -259,21 +259,38 @@ function PickerBody(props: { close: () => void }) {
 
   createEffect(rows, (list) => { void (setActive(Math.max(0, list.findIndex(isSelected)))); });
   createEffect(active, (index) => { void (keyboard() && listEl?.querySelector(`[data-index="${index}"]`)?.scrollIntoView({ block: "nearest" })); });
-  focusModelSearch = () => search?.focus();
-  queueMicrotask(() => search?.focus());
+  focusModelSearch = () => {
+    if (window.matchMedia("(hover: none), (pointer: coarse)").matches) {
+      search?.closest<HTMLElement>(".cmp-models-frame")?.focus({ preventScroll: true });
+    } else {
+      search?.focus({ preventScroll: true });
+    }
+  };
+  queueMicrotask(() => focusModelSearch());
 
+  // Search and provider filters only affect the list, never the configured model.
+  const selectedRow = createMemo<Row | undefined>(() => {
+    const { harnessInfo, model, modelId, modelLabel } = r();
+    if (!harnessInfo || !modelId) return;
+    return { harness: harnessInfo, account: props.account, model: model ?? { id: modelId, label: modelLabel ?? modelId } };
+  });
+  const mobile = window.matchMedia("(max-width: 620px)");
+  const [horizontal, setHorizontal] = createSignal(mobile.matches);
+  onSettled(() => {
+    const sync = () => setHorizontal(mobile.matches);
+    mobile.addEventListener("change", sync);
+    return () => mobile.removeEventListener("change", sync);
+  });
   const pick = (row: Row | undefined) => {
     if (!row || row.selectedOnly) return;
     if (locked() && row.harness.id !== r().harness) return;
     apply({ harness: row.harness.id, model: row.model.id, accountId: row.account?.id ?? (row.harness.id === r().harness ? r().options[ACCOUNT_OPTION] ?? null : null) });
-    returnFocus = true;
-    props.close();
-    requestAnimationFrame(focusComposer);
+    focusModelSearch();
   };
   const chooseScope = (next: string | null) => {
     setScope(next);
     setKeyboard(false);
-    search?.focus();
+    focusModelSearch();
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -282,7 +299,7 @@ function PickerBody(props: { close: () => void }) {
       event.preventDefault();
       setKeyboard(true);
       if (total) setActive((i) => (i + (event.key === "ArrowDown" ? 1 : -1) + total) % total);
-    } else if (event.key === "Enter" && (event.target === search || event.target === document.body)) {
+    } else if (event.key === "Enter" && (event.target === search || event.target === event.currentTarget || event.target === document.body)) {
       event.preventDefault();
       pick(rows()[active()]);
     } else if ((mac ? event.metaKey : event.ctrlKey) && /^[1-9]$/.test(event.key)) {
@@ -309,7 +326,11 @@ function PickerBody(props: { close: () => void }) {
     return () => window.removeEventListener("keydown", recover);
   });
   return (
-    <div class="cmp-models-frame" onKeyDown={onKeyDown}>
+    <div class="cmp-models-frame" tabindex={-1} onKeyDown={onKeyDown}>
+      <button type="button" class="cmp-model-close" aria-label="Close model picker" onClick={() => {
+        returnFocus = true;
+        props.close();
+      }}><Icon name="close" size={16} /></button>
       <div class="cmp-model-list-card"><Show
         when={list().status !== "error"}
         fallback={
@@ -319,7 +340,7 @@ function PickerBody(props: { close: () => void }) {
         }
       >
         <Show when={list().status === "loading" || providers().length} fallback={<NoAgents close={props.close} />}>
-          <div class="cmp-models-rail" role="tablist" aria-label="Agents" aria-orientation="vertical">
+          <div class="cmp-models-rail" role="tablist" aria-label="Agents" aria-orientation={horizontal() ? "horizontal" : "vertical"}>
             <button type="button" role="tab" class="cmp-rail-tab" aria-label="All models" aria-selected={(selectedScope() === null) ? "true" : "false"} onClick={() => chooseScope(null)}>
               All
             </button>
@@ -364,7 +385,7 @@ function PickerBody(props: { close: () => void }) {
               <label class="cmp-models-field">
                 <Icon name="magnifer" size={14} />
                 <input
-                  ref={element => { search = element; queueMicrotask(() => element.focus()); }}
+                  ref={element => { search = element; queueMicrotask(() => focusModelSearch()); }}
                   value={query()}
                   placeholder="Search models…"
                   aria-label="Search models"
@@ -429,7 +450,7 @@ function PickerBody(props: { close: () => void }) {
                           }}
                           onClick={() => pick(row)}
                         >
-                          <span class="cmp-model-glyph"><BrandMark harness={row.harness.id} size={16} /></span>
+                          <Show when={!grouped() || row.favoriteSection}><span class="cmp-model-glyph"><BrandMark harness={row.harness.id} size={16} /></span></Show>
                           <div class="cmp-model-text">
                             <span class="cmp-model-name">{row.model.label}</span>
                             <Show when={row.account && (needle() || row.favoriteSection)}><span class="cmp-row-account" title={accountLabel(row.account!)}>{accountBadge(row.account!)}</span></Show>
@@ -453,7 +474,8 @@ function PickerBody(props: { close: () => void }) {
           </div>
         </Show>
       </Show>
-      </div><Show when={rows()[active()]}>{row => <ModelDetail row={row()} selected={isSelected(row())} />}</Show>
+      </div>
+      <Show when={selectedRow()}>{row => <ModelDetail row={row()} />}</Show>
     </div>
   );
 }
@@ -616,21 +638,10 @@ function contextOf(model: Model, options: Record<string,string>) {
   }
   return null;
 }
-function ModelDetail(props: { row: Row; selected: boolean }) {
-  const resolved = createMemo<Resolved>(() => {
-    const current = resolve();
-    if (current.harness === props.row.harness.id && current.modelId === props.row.model.id) return current;
-    const memory = defaults();
-    const key = `${props.row.harness.id}|${props.row.model.id}`;
-    const ladder = props.row.model.reasoningLevels?.length ? props.row.model.reasoningLevels : props.row.harness.reasoningLevels ?? [];
-    return {...current,harness:props.row.harness.id,harnessInfo:props.row.harness,model:props.row.model,modelId:props.row.model.id,modelLabel:props.row.model.label,ladder,reasoning:clampReasoning(memory.reasoning[key] ?? memory.reasoning[props.row.harness.id],ladder),options:memory.options[key] ?? {}};
-  });
-  const change: typeof apply = value => {
-    if (!props.selected) return;
-    apply(value);
-  };
-  const effort = createMemo(() => effortOf(resolved(), change));
-  const fast = createMemo(() => fastOf(resolved(), change));
+function ModelDetail(props: { row: Row }) {
+  const resolved = createMemo(resolve);
+  const effort = createMemo(() => effortOf(resolved()));
+  const fast = createMemo(() => fastOf(resolved()));
   const context = createMemo(() => contextOf(props.row.model,resolved().options));
   const favorite = () => defaults().favorites.includes(`${props.row.harness.id}|${props.row.model.id}`);
   const toggleFavorite = () => { const key=`${props.row.harness.id}|${props.row.model.id}`; updateDefaults(draft => { draft.favorites = draft.favorites.includes(key) ? draft.favorites.filter(item=>item!==key) : [...draft.favorites,key]; }); };
@@ -645,16 +656,15 @@ function ModelDetail(props: { row: Row; selected: boolean }) {
   return <aside class="cmp-model-detail" aria-label="Model details">
     <header class="cmp-detail-header"><BrandMark harness={props.row.harness.id} size={16} /><strong>{props.row.model.label}</strong><span title={props.row.account ? accountLabel(props.row.account) : undefined}>{props.row.account ? accountName(props.row.account) : harnessName(props.row.harness)}</span></header>
     <div class="cmp-detail-body">
-      <Show when={!props.selected}><p class="cmp-detail-reasoning">Select this model to change its settings.</p></Show>
-      <Show when={props.selected && effort()}>{e => <><div class="cmp-detail-reasoning"><span>Reasoning</span></div><PreviewSlider labels={e().labels} selected={e().selected} onChange={i=>e().pick(i)} /></>}</Show>
-      <Show when={props.selected && fast()}>{f => <button type="button" class="cmp-fast-switch" role="switch" aria-label="Fast mode" aria-checked={f().on ? "true" : "false"} onClick={()=>f().flip()}>
+      <Show when={effort()}>{e => <><div class="cmp-detail-reasoning"><span>Reasoning</span></div><PreviewSlider labels={e().labels} selected={e().selected} onChange={i=>e().pick(i)} /></>}</Show>
+      <Show when={fast()}>{f => <button type="button" class="cmp-fast-switch" role="switch" aria-label="Fast mode" aria-checked={f().on ? "true" : "false"} onClick={()=>f().flip()}>
         <span>Fast mode</span><span class="toggle" data-on={f().on ? "true" : "false"} style={{"background-image":f().on ? ditherBackground([137,202,33],32,20,10) : undefined}} aria-hidden="true" />
       </button>}</Show>
       <div class="cmp-detail-controls">
         <Tip content={isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model · New chats start here" : "Set as default"}><button type="button" class="cmp-detail-default" aria-label="Default model" aria-pressed={isDefaultModel(props.row.harness.id,props.row.model.id)?"true":"false"} onClick={toggleDefault}><Icon name="dither-flag" size={14} /><span>{isDefaultModel(props.row.harness.id,props.row.model.id) ? "Default model" : "Use as default"}</span></button></Tip>
-        <Show when={props.selected && context()}>{c => <div class="cmp-detail-context" role="radiogroup" aria-label="Context window" onKeyDown={event => { const value = ({ArrowLeft:c().off,ArrowRight:c().on,Home:c().off,End:c().on} as Record<string,string>)[event.key]; if (value) { event.preventDefault(); event.stopPropagation(); change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}}); } }}><For each={[c().off,c().on]}>{value=><button type="button" role="radio" aria-checked={c().selected===value?"true":"false"} onClick={()=>change({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}})}>{c().option.choices.find(choice=>choice.id===value)?.label ?? value.toUpperCase()}</button>}</For></div>}</Show>
+        <Show when={context()}>{c => <div class="cmp-detail-context" role="radiogroup" aria-label="Context window" onKeyDown={event => { const value = ({ArrowLeft:c().off,ArrowRight:c().on,Home:c().off,End:c().on} as Record<string,string>)[event.key]; if (value) { event.preventDefault(); event.stopPropagation(); apply({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}}); } }}><For each={[c().off,c().on]}>{value=><button type="button" role="radio" aria-checked={c().selected===value?"true":"false"} onClick={()=>apply({option:{id:c().option.id,value,isDefault:value===c().option.defaultChoice}})}>{c().option.choices.find(choice=>choice.id===value)?.label ?? value.toUpperCase()}</button>}</For></div>}</Show>
       </div>
-      <Show when={props.selected}><Settings resolved={resolved()} change={change} /></Show>
+      <Settings resolved={resolved()} change={apply} />
       <button type="button" class="cmp-favorite-action" aria-label="Favorite" aria-pressed={favorite()?"true":"false"} onClick={toggleFavorite}><Icon name="dither-bookmark" size={16}/><span>{favorite()?"Favorited":"Favorite"}</span></button>
     </div>
   </aside>;
