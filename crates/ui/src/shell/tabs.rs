@@ -295,6 +295,11 @@ impl ChatSurface {
 
     /// Open a session from the sidebar: select it, the main area follows.
     pub(crate) fn open_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        if !self.local_state.read(cx).zappers_enabled(cx)
+            && self.source().read(cx).is_zapper_chat(&chat_id)
+        {
+            return;
+        }
         // A cloud row's id opens its cloud chat.
         let row = RowId::parse(&chat_id);
         if row.is_cloud() {
@@ -1370,7 +1375,79 @@ impl Shell {
         // Open in, the environment summary, then the bottom terminal; the
         // right pane's toggle anchors the far edge.
         // A Zapper's coordinator has no repository, branch or environment to show.
-        let zapper_coordinator = self.state.read(cx).selected_chat_is_zapper_coordinator();
+        let source = self.front_source(cx).read(cx);
+        let zapper_coordinator = source.selected_chat_is_zapper_coordinator();
+        let zapper_identity = (!takeover && !on_canvas)
+            .then(|| {
+                if !self.state.read(cx).zappers_enabled(cx) {
+                    return None;
+                }
+                let id = source.selected_chat.as_deref()?;
+                let owner = source.coordinator_for_chat(id).or_else(|| {
+                    source
+                        .zappers
+                        .iter()
+                        .find(|z| z.workers.iter().any(|worker| worker.chat_id == id))
+                })?;
+                let target = owner.coordinator_chat_id.clone();
+                let available =
+                    self.viewport_width - row_left - self.right_visible_width(cx) - right_pad;
+                let role = if zapper_coordinator {
+                    "Coordinator"
+                } else {
+                    "Thread"
+                };
+                Some(
+                    div()
+                        .id("zapper-identity")
+                        .role(gpui::Role::Button)
+                        .aria_label(format!("{} · {role}", owner.config.name))
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .min_w_0()
+                        .max_w(px((available - 176.).clamp(80., 320.)))
+                        .h(px(34.))
+                        .pl(px(9.))
+                        .pr(px(14.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.hairline(0.1))
+                        .bg(theme.surface_raised)
+                        .cursor_pointer()
+                        .hover(|d| d.border_color(theme.hairline(0.22)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.open_chat(target.clone(), cx)),
+                        )
+                        .child(
+                            zapper_avatar::zapper_mascot(
+                                &zapper_avatar::zapper_face_in(source, owner),
+                                24.,
+                            )
+                            .flex_none(),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.text)
+                                .text_size(px(14.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(owner.config.name.clone()),
+                        )
+                        .when(available >= 390., |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme.text_muted)
+                                    .text_size(px(13.))
+                                    .child(format!("· {role}")),
+                            )
+                        }),
+                )
+            })
+            .flatten();
+        let has_zapper = zapper_identity.is_some();
         // Neither does a Zapper thread that hasn't created its worktree yet.
         let no_checkout =
             zapper_coordinator || self.state.read(cx).selected_chat_awaits_zapper_worktree();
@@ -1480,9 +1557,11 @@ impl Shell {
                 )
             })
             .when(takeover, |d| d.child(div().flex_1()))
+            .children(zapper_identity)
             .child(
                 div()
                     .flex_none()
+                    .when(has_zapper, |d| d.flex_1().min_w_0().justify_end())
                     .flex()
                     .items_center()
                     .gap(px(4.))
