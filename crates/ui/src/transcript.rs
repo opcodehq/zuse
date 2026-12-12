@@ -4994,9 +4994,6 @@ impl Transcript {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.pinned {
-            return div().h(px(HISTORY_LOADER_HEIGHT)).into_any_element();
-        }
         let auto = !self.history_loading && self.history_auto_from.as_ref() != Some(first_row);
         if auto {
             self.history_auto_from = Some(first_row.clone());
@@ -13973,7 +13970,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn saved_history_loads_only_above_messages_after_scrolling_up(cx: &mut gpui::TestAppContext) {
+    fn visible_history_loads_while_pinned_and_deduplicates_requests(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             gpui_base::init(cx);
@@ -14012,14 +14009,14 @@ mod tests {
             );
             drop(view.render_history_loader(&first, &Theme::dark(), cx));
             assert!(
-                view.history_auto_from.is_none(),
-                "opening at the bottom must not request earlier messages"
+                view.history_auto_from.is_some(),
+                "a visible history strip must load even while pinned to the bottom"
             );
         });
         cx.run_until_parked();
-        assert_eq!(*requests.borrow(), 0);
+        assert_eq!(*requests.borrow(), 1);
         view.update(cx, |view, cx| {
-            view.pinned = false; // The user's upward scroll releases the bottom pin.
+            view.pinned = false; // Scrolling must not duplicate the pending request.
             let first = view.history_loader.clone().unwrap();
             drop(view.render_history_loader(&first, &Theme::dark(), cx));
         });
