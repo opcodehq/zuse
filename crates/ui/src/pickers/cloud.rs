@@ -510,7 +510,9 @@ impl Pickers {
             .get(&(owner.clone(), organization.clone()))
             .cloned();
         let had_cache = cached.is_some();
-        if let Some(value) = cached {
+        if self.cloud.context.is_null()
+            && let Some(value) = cached
+        {
             self.apply_cloud_context(value, &owner, cx);
         }
         let request_owner = owner.clone();
@@ -558,6 +560,7 @@ impl Pickers {
     /// models. Fresh replies and the cached copy shown before them both land
     /// here.
     fn apply_cloud_context(&mut self, value: Value, owner: &str, cx: &mut Context<Self>) {
+        let previous_provider = providers::select(&self.cloud.context).ok();
         self.cloud.context = value.clone();
         let provider = self
             .cloud
@@ -582,11 +585,13 @@ impl Pickers {
             });
         }
         let catalog = if value["providerAgentCatalogs"].is_object() {
-            value["providerAgentCatalogs"][provider].clone()
+            value["providerAgentCatalogs"][provider.as_str()].clone()
         } else {
             value["agentCatalog"].clone()
         };
-        if self.cloud.task_binding.is_none() {
+        if self.cloud.task_binding.is_none()
+            && previous_provider.is_some_and(|previous| previous != provider)
+        {
             self.cloud.catalog = None;
             self.cloud.models.clear();
             self.cloud.harnesses = Loadable::Idle;
@@ -1315,7 +1320,11 @@ impl Pickers {
     }
     /// The computer picker's Cloud part: one Cloud row (size inline, with
     /// its submenu), and Cloud setup only while Cloud isn't set up.
-    pub(super) fn cloud_rows(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn cloud_rows(
+        &mut self,
+        computer_count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.ensure_cloud(cx);
         let theme = Theme::of(cx).for_popup();
         let selected = self
@@ -1331,7 +1340,7 @@ impl Pickers {
         let size_notice = (on_repository && self.cloud.task_binding.is_none())
             .then(|| self.cloud_launch_provider(cx).err())
             .flatten();
-        let active = self.active == self.filtered_device_rows(cx).len();
+        let active = self.active == computer_count;
         let choices = (matches!(offer, CloudOffer::ChooseRepository)
             && self.cloud.choose_repository)
             .then(|| self.cloud_repository_choices(cx));
