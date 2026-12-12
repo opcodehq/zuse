@@ -15,9 +15,9 @@
 //! - `EngineInfo` → `{deviceId, workspaceScope}` — this runtime's fixed identity
 //!   and data boundary (never forwarded)
 //! - `LocalDevice` → `{deviceId}` — legacy engine identity (never forwarded)
-//! - AuthRpc (feature-inventory §2): `AuthStatus` (stream), `SignIn`/`SignInHeadless` →
-//!   `{url}`, `CompleteSignIn {code}`, `SignOut`, `ListOrgs`, `CreateOrg {name}`,
-//!   `SelectOrg {organizationId}`
+//! - AuthRpc: the account's cloud API, `AuthStatus` (stream), `SignOut`, and
+//!   `SelectOrg {organizationId}` (`personal` or an organization id). Sign-in
+//!   itself is `CloudAccountSignIn` (see `crate::account`).
 //! - Repos (§3.5): `ListRepos`, `AddRepo {path}`, `CloneRepo {url}`,
 //!   `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
 //!   `ListFolders {path?}`, `CreateWorktree {repoPath, branch}`, `DeleteWorktree
@@ -816,7 +816,6 @@ pub struct EngineRpc {
     links: Option<std::sync::Arc<LinkCache>>,
     updater: Option<zuse_update::Updater>,
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
-    local_import: Option<crate::local_import::LocalImporter>,
     engine_info: EngineInfo,
     desktop_import_profile: Option<std::path::PathBuf>,
 }
@@ -895,7 +894,6 @@ impl EngineRpc {
             links: None,
             updater: None,
             harness_updates: None,
-            local_import: None,
             engine_info,
             desktop_import_profile: None,
         }
@@ -1102,12 +1100,6 @@ impl EngineRpc {
         self
     }
 
-    /// Attach the local→synced profile importer (synced runtimes only).
-    pub fn with_local_import(mut self, importer: crate::local_import::LocalImporter) -> Self {
-        self.local_import = Some(importer);
-        self
-    }
-
     pub fn with_pr_watches(mut self, watches: crate::pr_watch::PrWatches) -> Self {
         if let Some(github) = watches.github() {
             self.github = github.with_store(self.repos.data_dir());
@@ -1142,12 +1134,6 @@ impl EngineRpc {
         self.harness_updates
             .as_ref()
             .ok_or_else(|| RpcError::Failed("agent updates unavailable".into()))
-    }
-
-    fn local_importer(&self) -> Result<&crate::local_import::LocalImporter, RpcError> {
-        self.local_import
-            .as_ref()
-            .ok_or_else(|| RpcError::Failed("local import requires a synced workspace".into()))
     }
 
     fn local_project_action_space(&self, space_id: &str) -> Result<Space, RpcError> {
@@ -2374,52 +2360,8 @@ impl RpcService for AuthRpc {
         }
         match method {
             methods::AUTH_STATUS => Ok(RpcReply::Stream(watch_stream(self.auth.watch_state()))),
-            methods::SIGN_IN => {
-                let url = self
-                    .auth
-                    .start_sign_in()
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "url": url }))
-            }
-            methods::SIGN_IN_HEADLESS => {
-                let url = self.auth.start_headless_sign_in();
-                RpcReply::value(&serde_json::json!({ "url": url }))
-            }
-            methods::COMPLETE_SIGN_IN => {
-                #[derive(Deserialize)]
-                struct P {
-                    code: String,
-                }
-                let p: P = parse_params(params)?;
-                self.auth
-                    .complete_sign_in(&p.code)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ok": true }))
-            }
             methods::SIGN_OUT => {
                 self.auth.sign_out();
-                RpcReply::value(&serde_json::json!({ "ok": true }))
-            }
-            methods::LIST_ORGS => {
-                let orgs = self
-                    .auth
-                    .list_orgs()
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "orgs": orgs }))
-            }
-            methods::CREATE_ORG => {
-                #[derive(Deserialize)]
-                struct P {
-                    name: String,
-                }
-                let p: P = parse_params(params)?;
-                self.auth
-                    .create_org(&p.name)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::SELECT_ORG => {
@@ -2429,19 +2371,15 @@ impl RpcService for AuthRpc {
                     organization_id: String,
                 }
                 let p: P = parse_params(params)?;
-                if self
+                if !self
                     .cloud
                     .select_workspace(&p.organization_id)
                     .await
                     .map_err(|error| RpcError::Failed(error.to_string()))?
                 {
-                    return RpcReply::value(&serde_json::json!({"ok":true,"restartRequired":true}));
+                    return Err(RpcError::Failed("Sign in to choose a workspace.".into()));
                 }
-                self.auth
-                    .select_org(&p.organization_id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ok": true }))
+                RpcReply::value(&serde_json::json!({"ok":true,"restartRequired":true}))
             }
             _ => Err(RpcError::UnknownMethod(method.to_string())),
         }
@@ -2539,17 +2477,7 @@ impl RpcService for EngineRpc {
             let id = self
                 .account
                 .as_ref()
-                .and_then(|account| account.status().user.map(|user| user.id))
-                .or_else(|| {
-                    if matches!(
-                        self.engine_info.workspace_scope,
-                        WorkspaceScope::Local | WorkspaceScope::Development
-                    ) {
-                        None
-                    } else {
-                        self.auth.as_ref().and_then(|auth| auth.user_id())
-                    }
-                });
+                .and_then(|account| account.status().user.map(|user| user.id));
             analytics.set_account(id.as_deref());
         }
         if method == methods::RECORD_DESKTOP_EVENT {
@@ -4091,7 +4019,15 @@ impl EngineRpc {
                         .status_stream(),
                     Err(_) => watch_stream(account.watch()),
                 };
-                Ok(RpcReply::Stream(stream))
+                let origin = crate::cloud::shared_api_origin();
+                Ok(RpcReply::Stream(
+                    stream
+                        .map(move |mut value| {
+                            value["apiOrigin"] = serde_json::json!(origin);
+                            value
+                        })
+                        .boxed(),
+                ))
             }
             methods::CLOUD_ACCOUNT_SIGN_IN => {
                 let account = self
@@ -5399,42 +5335,6 @@ impl EngineRpc {
                         .await
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "servers": servers }))
-            }
-            methods::LOCAL_IMPORT_STATUS => {
-                let importer = self.local_importer()?.clone();
-                let status = tokio::task::spawn_blocking(move || importer.status())
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&status)
-            }
-            methods::IMPORT_LOCAL_WORKSPACE => {
-                let importer = self.local_importer()?.clone();
-                // Progress rides an unbounded channel: the importer is
-                // blocking (sqlite + fs) and must never wedge on a slow
-                // viewer; items are tiny and bounded by the chat count.
-                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
-                tokio::task::spawn_blocking(move || {
-                    let emit = |event: crate::local_import::ImportEvent| {
-                        if let Ok(item) = serde_json::to_value(&event) {
-                            let _ = tx.send(item);
-                        }
-                    };
-                    if let Err(err) = importer.run(emit) {
-                        tracing::error!(error = %err, "local import failed");
-                        let _ = tx.send(serde_json::json!({
-                            "kind": "summary",
-                            "importedChats": 0, "importedSpaces": 0,
-                            "skippedChats": 0, "skippedSpaces": 0,
-                            "journalsCopied": 0, "ledgerRowsMerged": 0,
-                            "errors": [format!("{err}")],
-                        }));
-                    }
-                    // tx drops here — the stream ends after the summary item.
-                });
-                Ok(RpcReply::Stream(Box::pin(futures::stream::poll_fn(
-                    move |cx| rx.poll_recv(cx),
-                ))))
             }
             methods::UPDATE_STATUS => Ok(RpcReply::Stream(watch_stream(self.updater()?.watch()))),
             methods::APPLY_UPDATE => {

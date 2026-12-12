@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { pluginErrorCode, pluginErrorDetails } from "./errors.ts";
+
+const serialized = (error: unknown) =>
+	JSON.parse(JSON.stringify(pluginErrorDetails(error)));
+
+test("evaluation diagnostics retain SDK categories and correlation ids", () => {
+	const error = {
+		_tag: "AppEvaluationFailed",
+		reason: "App evaluation failed",
+		app: "app_fixture",
+		deployment: "dpl_fixture",
+		mcp: { phase: "call", reason: "invalid_response", status: 502 },
+		skills: { reason: "request", status: 503 },
+		failure: { source: "app", errorName: "TypeError", code: "E_SCHEMA" },
+	};
+	assert.equal(pluginErrorCode(error), "app_evaluation_failed");
+	const { _tag, ...details } = error;
+	assert.deepEqual(serialized(error), details);
+});
+
+test("diagnostics drop payloads and free-form text at every level", () => {
+	const secret = "https://example.test/?token=DO_NOT_LOG";
+	const error = {
+		message: secret,
+		reason: secret,
+		arguments: { token: secret },
+		outputs: secret,
+		app: secret,
+		deployment: secret,
+		cause: { message: secret },
+		mcp: { phase: secret, reason: secret, status: secret, message: secret },
+		skills: { reason: secret, status: Infinity, message: secret },
+		failure: {
+			source: secret,
+			errorName: secret,
+			code: secret,
+			message: secret,
+		},
+	};
+	assert.deepEqual(serialized(error), { mcp: {}, skills: {}, failure: {} });
+	for (const value of [undefined, null, "error", new Error(secret)]) {
+		assert.deepEqual(serialized(value), {});
+	}
+});

@@ -29,6 +29,16 @@ impl BillingControl {
         }
         Ok(self)
     }
+    /// The GitHub authority a cutover proves installation ownership with,
+    /// acting as `access` (an administrator of the destination workspace).
+    pub(crate) fn with_workspace_cutover_github(
+        mut self,
+        authority: Arc<crate::github::native::NativeGithub>,
+        access: crate::access::Access,
+    ) -> Self {
+        self.cutover_github = Some((authority, access));
+        self
+    }
     /// Only operator cutover commands install this key. Ordinary financial
     /// service instances never gain credential-vault decryption capability.
     pub fn with_workspace_cutover_key(mut self, key: MasterKey) -> Self {

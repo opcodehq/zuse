@@ -79,7 +79,7 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
             .unwrap();
     assert_eq!(state, ("preparing".into(), true));
     let connection = AgentConnection {
-        owner_scope: None,
+        owner: None,
         connection_id: "selected".into(),
         agent: AgentId::Codex,
         method: ConnectionMethod::DeviceCode,
@@ -94,8 +94,9 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
     let public = crate::store::Store::from_pool(pool.clone());
     assert!(
         public
-            .managed_launch_catalog_for("owner", &[connection.clone()])
+            .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .is_empty()
@@ -103,16 +104,18 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
     let store = public.with_staging_base_pin(Some(pin.clone()));
     assert!(
         store
-            .managed_launch_catalog_for("other", &[connection.clone()])
+            .provider_launch_catalogs_for("other", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .is_empty()
     );
     assert_eq!(
         store
-            .managed_launch_catalog_for("owner", &[connection.clone()])
+            .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .len(),
@@ -146,8 +149,9 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
     assert!(enforced);
     assert_eq!(
         readonly
-            .managed_launch_catalog_for("owner", &[connection.clone()])
+            .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .len(),
@@ -189,7 +193,8 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
         !unpinned
             .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
-            .unwrap()["boxd"]
+            .map(|c| crate::routes::merged_launch_catalog(&c))
+            .unwrap()
             .providers
             .is_empty()
     );
@@ -220,14 +225,16 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
             selected
                 .provider_launch_catalogs_for("owner", &[connection.clone()])
                 .await
-                .unwrap()["boxd"]
+                .map(|c| crate::routes::merged_launch_catalog(&c))
+                .unwrap()
                 .providers
                 .is_empty()
         );
         assert!(
             selected
-                .managed_launch_catalog_for("owner", &[connection.clone()])
+                .provider_launch_catalogs_for("owner", &[connection.clone()])
                 .await
+                .map(|c| crate::routes::merged_launch_catalog(&c))
                 .unwrap()
                 .providers
                 .is_empty()
@@ -327,16 +334,18 @@ async fn staging_candidate_is_owner_only_uncertified_and_fenced() {
         .with_staging_base_pin(Some(revision_pin.clone()));
     assert!(
         revised
-            .managed_launch_catalog_for("owner", &[connection.clone()])
+            .provider_launch_catalogs_for("owner", &[connection.clone()])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .is_empty()
     );
     assert_eq!(
         revised
-            .managed_launch_catalog_for("owner", &[claude_connection])
+            .provider_launch_catalogs_for("owner", &[claude_connection])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .len(),

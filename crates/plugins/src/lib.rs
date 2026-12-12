@@ -24,7 +24,7 @@ pub enum PluginError {
     #[error("Plugin service is unavailable. Check the account connection and try again.")]
     Unavailable,
     /// `code` is the API's stable error code, or `http_<status>` without one.
-    #[error("Plugin request failed ({code}). Check Plugins in the workspace this chat belongs to.")]
+    #[error("Plugin request failed ({code}). {}", rejection_help(*status, code))]
     Rejected { status: u16, code: String },
     #[error("Plugin service returned an invalid response.")]
     InvalidResponse,
@@ -376,3 +376,11 @@ fn scoped_route(
 
 #[cfg(test)]
 mod tests;
+
+fn rejection_help(status: u16, code: &str) -> &'static str {
+    if status >= 500 || code == "cloud_database_unavailable" {
+        "The cloud plugin service has a server-side problem. Please try again later; contact support if it persists."
+    } else {
+        "Check Plugins in the workspace this chat belongs to."
+    }
+}

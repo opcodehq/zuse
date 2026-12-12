@@ -555,6 +555,70 @@ async fn credentials_execute_and_isolate(listen: bool) {
         StatusCode::UNAUTHORIZED
     );
 
+    // Schema can succeed while the next Call fails during fresh MCP setup.
+    // Keep the safe evaluation details in the executor log, without a mutation.
+    let address = format!(
+        "tools.{}.user.{oauth_connection}.echo",
+        oauth["pluginId"].as_str().unwrap()
+    );
+    let calls = p.calls.load(Ordering::SeqCst);
+    let (status, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"schema","address":address}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    p.invalid_init.store(true, Ordering::SeqCst);
+    let (_, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"call","address":address,"arguments":{"n":1}}),
+    )
+    .await;
+    assert_eq!(result["error"], "plugin_app_evaluation_failed", "{result}");
+    assert_eq!(p.calls.load(Ordering::SeqCst), calls);
+    p.invalid_init.store(false, Ordering::SeqCst);
+    // Output validation failures instead map to ToolCallFailed in this SDK.
+    p.invalid_output_schema.store(true, Ordering::SeqCst);
+    let (status, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"schema","address":address}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let (_, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"call","address":address,"arguments":{"n":1}}),
+    )
+    .await;
+    assert_eq!(result["error"], "plugin_tool_execution_failed", "{result}");
+    assert_eq!(p.calls.load(Ordering::SeqCst), calls);
+    p.invalid_output_schema.store(false, Ordering::SeqCst);
+    // A valid schema with an invalid response fails after the provider ran.
+    p.invalid_output.store(2, Ordering::SeqCst);
+    let (_, result) = send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"call","address":address,"arguments":{"n":1}}),
+    )
+    .await;
+    assert_eq!(result["error"], "plugin_tool_execution_failed", "{result}");
+    assert_eq!(p.calls.load(Ordering::SeqCst), calls + 1);
+    p.invalid_output.store(0, Ordering::SeqCst);
+
     // A failure after the provider receives a mutation must not replay the call.
     p.fail_calls.store(true, Ordering::SeqCst);
     let calls = p.calls.load(Ordering::SeqCst);
@@ -579,6 +643,27 @@ async fn credentials_execute_and_isolate(listen: bool) {
     p.fail_calls.store(false, Ordering::SeqCst);
 
     p.reject_refresh.store(true, Ordering::SeqCst);
+    // Discovery must publish the same reconnect state as a direct call.
+    send(
+        &app,
+        "/v1/plugins/tools",
+        "alice",
+        "personal",
+        json!({"action":"search","query":"echo"}),
+    )
+    .await;
+    let discovered_state: String = sqlx::query_scalar(
+        "SELECT state FROM zuse_plugin_connections WHERE tenant_id=$1 AND connection_id=$2",
+    )
+    .bind(tenant)
+    .bind(oauth_connection)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(discovered_state, "needs-auth");
+    sqlx::query("UPDATE zuse_plugin_connections SET state='connected' WHERE tenant_id=$1 AND connection_id=$2")
+        .bind(tenant).bind(oauth_connection).execute(&pool).await.unwrap();
+
     assert_ne!(
         send(
             &app,
@@ -655,11 +740,11 @@ fn configuration() -> PluginConfig {
 }
 
 /// Personal and workspace plugins: sharing with a unique name, sign-in modes,
-/// who may make a plugin personal or remove it, the merged tool set in which
-/// personal plugins win, and a sharer leaving the workspace.
+/// who may make a plugin personal or remove it, team chats that use only
+/// workspace plugins, and a sharer leaving the workspace.
 #[tokio::test]
 #[ignore = "requires isolated localhost PostgreSQL"]
-async fn native_plugins_share_with_workspace_and_merge_personal_first() {
+async fn native_plugins_share_with_workspace_and_keep_personal_plugins_out_of_team_chats() {
     let (admin_pool, pool, schema) = fixture().await;
     PluginControl::migrate(&pool, &configuration().key)
         .await
@@ -864,16 +949,16 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     assert_eq!(status, StatusCode::OK, "{result}");
     assert_eq!(result["content"][0]["text"], "executed");
 
-    // A chat uses workspace plugins plus its creator's personal ones;
-    // personal wins on a name clash.
+    // A team chat uses the workspace's plugins only: its creator's personal
+    // plugins stay in their personal space, even with the same name.
     let admins = add_personal("admin", "fixture  TOOLS").await;
     let mut labels = tool_labels("admin").await;
     labels.sort();
-    assert_eq!(labels, ["Team tools:workspace", "fixture  TOOLS:personal"]);
+    assert_eq!(labels, ["Fixture tools:workspace", "Team tools:workspace"]);
     let mut labels = tool_labels("member").await;
     labels.sort();
     assert_eq!(labels, ["Fixture tools:workspace", "Team tools:workspace"]);
-    assert_eq!(row(&list("admin").await, "Fixture tools")["shadowed"], true);
+    assert!(row(&list("admin").await, "Fixture tools")["shadowed"].is_null());
     assert_eq!(
         send(
             &app,
@@ -1220,6 +1305,33 @@ async fn native_plugins_share_with_workspace_and_merge_personal_first() {
     pool.close().await;
     sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin_pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires isolated localhost PostgreSQL"]
+async fn plugin_schema_preflight_rejects_missing_sharing_columns() {
+    let (admin, pool, schema) = fixture().await;
+    sqlx::raw_sql(zuse_cloud::plugins::MIGRATION)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0081_plugin_revocations.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(PluginControl::check_schema(&pool).await.is_err());
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0084_workspace_plugin_sharing.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    PluginControl::check_schema(&pool).await.unwrap();
+    pool.close().await;
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
         .await
         .unwrap();
 }

@@ -7,9 +7,8 @@
 use super::*;
 use crate::tooltip::TooltipExt as _;
 
-pub(super) const CARD_WIDTH: f32 = 240.;
+pub(super) const CARD_WIDTH: f32 = 264.;
 const PAD: f32 = 12.;
-const HEADER: f32 = 40.;
 /// Option rows and toggle chips share one height.
 const ROW: f32 = 30.;
 /// Everything the card shows for one row.
@@ -267,16 +266,14 @@ impl Pickers {
         model: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        let row = self
-            .model_rows(cx)
+        let rows = self.model_rows(cx);
+        let active = rows.get(self.active);
+        let row = rows
             .iter()
             .find(|row| {
                 row.harness == harness
                     && row.model.id == model
-                    && self
-                        .model_rows(cx)
-                        .get(self.active)
-                        .is_none_or(|active| row.account_id == active.account_id)
+                    && active.is_none_or(|active| row.account_id == active.account_id)
             })
             .cloned();
         let Some(row) = row else {
@@ -285,14 +282,9 @@ impl Pickers {
         if self.row_is_selected(&row, cx) {
             return true;
         }
-        if self.selection(cx).harness != Some(harness) {
-            if self.harness_locked(cx) {
-                return false;
-            }
-            self.pick_harness(harness, cx);
+        if !self.pick_model_row(&row, cx) {
+            return false;
         }
-        self.pick_row_account(&row, cx);
-        self.pick_model(model.to_owned(), cx);
         self.follow_row(harness, model, row.account_id.as_deref(), cx);
         self.row_is_selected(&row, cx)
     }
@@ -394,14 +386,19 @@ impl Pickers {
         cx.notify();
     }
 
-    pub(super) fn render_model_detail(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_model_detail(
+        &mut self,
+        inline: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let detail = self.model_detail(cx)?;
         let theme = Theme::of(cx).for_popup();
-        let ink = popover::dither_ink(&theme);
         let harness = detail.row.harness;
         let model_id: SharedString = detail.row.model.id.clone().into();
-        let label: SharedString = detail.row.model.label.clone().into();
-        let (path, tint) = harness_brand_icon(harness);
+        let (name, source) = model_menu::display_label(&detail.row.model);
+        let label: SharedString = name.to_owned().into();
+        let group = super::ModelGroup::of(harness, &detail.row.model);
+        let (path, tint) = group.icon();
         let divider = || div().h(px(1.)).flex_none().bg(theme.border.opacity(0.5));
         let way = self.way_label(&detail.row, cx);
         let provider_name: SharedString = if harness == HarnessId::ClaudeProxy && way.is_some() {
@@ -409,86 +406,115 @@ impl Pickers {
         } else {
             detail.row.harness_name.clone()
         };
+        let provider = match group {
+            super::ModelGroup::Maker(maker) => SharedString::from(maker.name()),
+            super::ModelGroup::Agent(_) => provider_name,
+        };
+        let subtitle = match (source, way.as_ref()) {
+            (Some(source), Some(account))
+                if source.strip_suffix(" (local)") != Some(account.as_str()) =>
+            {
+                SharedString::from(format!("{provider} · {account} · {source}"))
+            }
+            (Some(source), _) => SharedString::from(format!("{provider} · {source}")),
+            (None, Some(account)) => SharedString::from(format!("{provider} · {account}")),
+            (None, None) => provider,
+        };
+        let billed = super::is_billed_by_zuse(&detail.row.model.id);
+        let description = detail
+            .row
+            .model
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !billed && !text.is_empty() && *text != name);
         let header = div()
-            .relative()
-            .h(px(HEADER))
-            .px(px(PAD))
+            .p(px(14.))
             .flex()
-            .items_center()
+            .flex_col()
+            .gap(px(6.))
             .child(
                 div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .w(px(130.))
-                    .h(px(HEADER))
-                    .child(zuse_viewport::dither::corner(
-                        ink.opacity(0.55),
-                        popover::CARD_RADIUS,
+                    .id("model-detail-name")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(crate::icons::brand_icon(path, 16., theme.text))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_strong)
+                            .child(label.clone()),
+                    )
+                    .tip(card_note(&detail.row).map_or_else(
+                        || label.clone(),
+                        |note| SharedString::from(format!("{label} — {note}")),
                     )),
             )
             .child(
                 div()
-                    .id("model-detail-name")
-                    .relative()
-                    .min_w_0()
+                    .id("model-detail-route")
                     .flex()
                     .items_center()
-                    .gap(px(8.))
-                    .child(crate::icons::brand_icon(
-                        path,
-                        16.,
-                        tint.unwrap_or(theme.text),
-                    ))
+                    .gap(px(6.))
+                    .tip(subtitle.clone())
                     .child(
                         div()
                             .flex_none()
-                            .max_w(px(CARD_WIDTH - 2. * PAD - 96.))
-                            .truncate()
-                            .text_size(crate::typography::text_sm())
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_strong)
-                            .child(label.clone()),
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(tint.unwrap_or(theme.accent)),
                     )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(crate::typography::text_xs())
+                            .text_size(px(11.))
                             .text_color(theme.text_muted)
-                            .child(provider_name),
-                    )
-                    .when_some(card_note(&detail.row), |el, note| el.tip(note)),
-            );
+                            .child(subtitle),
+                    ),
+            )
+            .when_some(description, |el, text| {
+                el.child(
+                    div()
+                        .line_clamp(2)
+                        .text_size(crate::typography::text_xs())
+                        .text_color(theme.text_muted)
+                        .child(text.to_owned()),
+                )
+            });
 
         let mut body = div()
             .px(px(PAD))
             .pt(px(10.))
-            .pb(px(PAD))
+            .pb(px(5.))
             .flex()
             .flex_col()
-            .gap(px(8.));
-        // Which of the provider's accounts (or CLIProxyAPI) the model runs
-        // on; the chips in its group heading switch it.
-        if let Some(way) = way {
-            body = body.child(
+            .gap(px(6.));
+        if billed {
+            let line = |name: &'static str, value: SharedString| {
                 div()
-                    .h(px(ROW - 6.))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
                     .text_size(crate::typography::text_xs())
-                    .child(div().text_color(theme.text_muted).child("Account"))
+                    .child(div().flex_none().text_color(theme.text_muted).child(name))
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_color(theme.text_strong)
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .child(way),
-                    ),
-            );
+                            .text_color(theme.text)
+                            .child(value),
+                    )
+            };
+            if let Some(price) = detail.row.model.description.clone() {
+                body = body.child(line("Price", price.into()));
+            }
+            body = body.child(line("Billing", "Zuse cloud credits".into()));
         }
         if let Some(effort) = detail.effort.as_ref() {
             let current = effort
@@ -638,61 +664,79 @@ impl Pickers {
 
         let favorite = detail.favorite;
         let favorite_model = model_id.clone();
-        let footer = div().p(px(8.)).child(
-            div()
-                .id("model-detail-favorite")
-                .role(gpui::Role::Button)
-                .aria_label("Favorite")
-                .aria_toggled(if favorite {
-                    gpui::Toggled::True
+        let star = div()
+            .id("model-detail-favorite")
+            .role(gpui::Role::Button)
+            .aria_label("Favorite")
+            .tip(if favorite {
+                "Remove from favorites"
+            } else {
+                "Add to favorites"
+            })
+            .aria_toggled(if favorite {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .tab_index(0)
+            .m(px(5.))
+            .h(px(33.))
+            .flex_none()
+            .rounded(px(7.))
+            .bg(theme.surface_raised)
+            .hover(|s| s.bg(theme.surface_raised_hover))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .cursor_pointer()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_size(crate::typography::text_sm())
+            .text_color(theme.text_strong)
+            .child(
+                crate::icons::icon(if favorite {
+                    crate::icons::STAR_BOLD
                 } else {
-                    gpui::Toggled::False
+                    crate::icons::STAR
                 })
-                .tab_index(0)
-                .h(px(34.))
-                .rounded(px(8.))
-                .bg(theme.muted_fill().opacity(0.8))
-                .hover(|s| s.bg(theme.muted_fill()))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(8.))
-                .cursor_pointer()
-                .text_size(crate::typography::text_sm())
-                .text_color(theme.text)
-                .child(
-                    crate::icons::icon(if favorite {
-                        crate::icons::DITHER_BOOKMARK
-                    } else {
-                        crate::icons::PLUS
-                    })
-                    .size(px(14.))
-                    .text_color(theme.text),
-                )
-                .child(if favorite {
-                    "Remove from favorites"
+                .size(px(16.))
+                .text_color(if favorite {
+                    theme.accent
                 } else {
-                    "Add to favorites"
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_detail_favorite(harness, &favorite_model, cx);
-                })),
-        );
+                    theme.text_muted
+                }),
+            )
+            .child("Favorite")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_detail_favorite(harness, &favorite_model, cx);
+            }));
 
         let entity = cx.entity().downgrade();
-        Some(
+        let container = if inline {
+            div().relative()
+        } else {
             popover::popover_card_flush(&theme)
+                .gap_0()
+                .when(!theme.is_frost(), |el| el.bg(theme.surface))
+        };
+        Some(
+            container
                 .id("model-detail-card")
                 .w(px(CARD_WIDTH))
                 .flex()
                 .flex_col()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(header)
-                .child(divider())
-                .child(body)
-                .child(divider())
-                .child(footer)
+                .when(
+                    detail.effort.is_some()
+                        || detail.fast.is_some()
+                        || detail.long_context.is_some()
+                        || !detail.options.is_empty()
+                        || billed,
+                    |el| el.child(divider()).child(body),
+                )
+                .child(star)
                 .child(
                     gpui::canvas(
                         move |bounds, _, cx| {
@@ -804,12 +848,12 @@ impl Pickers {
             )
             .child(preview_slider::PreviewTrack {
                 fraction,
+                preview: self.effort_dragging,
                 overshoot: if self.effort_dragging {
                     self.compact_motion.overshoot
                 } else {
                     0.
                 },
-                preview: self.effort_dragging,
                 steps: count,
                 theme: theme.clone(),
             })

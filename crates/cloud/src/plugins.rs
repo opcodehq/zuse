@@ -27,26 +27,14 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 use std::{sync::Arc, time::Duration};
 use zuse_protocol::plugins::{
     PluginConnection, PluginConnectionState, PluginDefinition, PluginRequest, PluginResponse,
-    PluginReturnTo, PluginSharer, PluginSignIn, PluginTenant, PluginToolRequest, plugin_name_key,
+    PluginReturnTo, PluginSharer, PluginSignIn, PluginTenant, PluginToolRequest,
     validate_workspace_plugin_name,
 };
 
 /// `plugin-migrate` runs with DDL rights, so the tables it creates belong to
 /// that role. The deployment's restricted application role (as in 0034) needs
 /// read/write on the plugin metadata and the Executor SDK's tables.
-const APP_ROLE_GRANTS: &str = r"DO $grants$
-DECLARE schema_name text := current_schema(); app_role text; item record;
-BEGIN
- app_role := CASE schema_name WHEN 'zuse_staging' THEN 'zuse_cloud_staging' WHEN 'zuse_production' THEN 'zuse_cloud_production' END;
- IF app_role IS NOT NULL AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=app_role) THEN
-  FOR item IN SELECT tablename FROM pg_tables WHERE schemaname=schema_name AND (tablename LIKE 'executor\_%' OR tablename LIKE 'zuse\_plugin\_%' OR tablename='zuse_executor_state') LOOP
-   EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE %I.%I TO %I',schema_name,item.tablename,app_role);
-  END LOOP;
-  FOR item IN SELECT sequencename FROM pg_sequences WHERE schemaname=schema_name AND (sequencename LIKE 'executor\_%' OR sequencename LIKE 'zuse\_plugin\_%') LOOP
-   EXECUTE format('GRANT USAGE,SELECT ON SEQUENCE %I.%I TO %I',schema_name,item.sequencename,app_role);
-  END LOOP;
- END IF;
-END $grants$;";
+const APP_ROLE_GRANTS: &str = include_str!("../migrations/0097_plugin_schema_grants.sql");
 pub const MIGRATION: &str = include_str!("../migrations/0009_plugins.sql");
 /// Change notifications that keep `serve`'s in-memory plugin views current.
 pub const WAKEUPS_MIGRATION: &str = include_str!("../migrations/0046_plugin_wakeups.sql");
@@ -172,9 +160,9 @@ pub struct PluginIdentity {
     pub subject: String,
     /// Verified subject used to select each-member sign-ins in this tenant.
     pub member: Option<String>,
-    /// The account whose personal plugins join an organization tenant's tools:
-    /// the chat's creator. Personal plugins win over workspace plugins with
-    /// the same name. `None` in Personal tenants (already personal).
+    /// The caller whose personal plugins an organization snapshot lists so
+    /// they can be shared into the workspace. They never join the
+    /// workspace's tools or chats. `None` in Personal tenants and for chats.
     pub personal: Option<String>,
 }
 impl PluginIdentity {
@@ -383,6 +371,22 @@ struct Admitted {
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
+/// The connection half of [`PluginControl::move_tenant`]. It needs no key:
+/// a connection's sealed sign-in names `credential_tenant`, which is pinned
+/// to the tenant that signed in before the row moves.
+pub(crate) async fn move_tenant_connections(
+    tx: &mut sqlx::PgConnection,
+    from: &str,
+    to: &str,
+) -> Result<u64, ApiError> {
+    let moved = sqlx::query("UPDATE zuse_plugin_connections SET tenant_id=$2,credential_tenant=COALESCE(credential_tenant,$1),updated_at=$3 WHERE tenant_id=$1")
+        .bind(from)
+        .bind(to)
+        .bind(now())
+        .execute(&mut *tx)
+        .await?;
+    Ok(moved.rows_affected())
+}
 fn digest(value: &str) -> String {
     let hash = Sha256::digest(value.as_bytes());
     hash.iter().map(|b| format!("{b:02x}")).collect()
@@ -478,6 +482,21 @@ impl PluginControl {
         Ok(())
     }
 
+    /// Read-only preflight: resolving these projections catches missing tables,
+    /// columns and application-role grants before any request is accepted.
+    pub async fn check_schema(pool: &PgPool) -> Result<(), ApiError> {
+        for query in [
+            "SELECT tenant_id,connection_id,subject,plugin_id,label,owner,state,enabled,auth,credential,credential_revision,created_at,updated_at,executor_ref,definition_hash,credential_tenant,shared_by,shared_by_subject,shared_by_name,sign_in,parent_id,sharer_departed FROM zuse_plugin_connections LIMIT 0",
+            "SELECT tenant_id,server_id,sealed,created_at FROM zuse_plugin_servers LIMIT 0",
+            "SELECT tenant_id,attempt_id,subject,plugin_id,state,error,authorization_url,sealed,state_digest,ticket_digest,expires_at,created_at,updated_at FROM zuse_plugin_attempts LIMIT 0",
+            "SELECT tenant_id,connection_id,credential_tenant,executor_ref,retry_at FROM zuse_plugin_revocations LIMIT 0",
+            "SELECT id,sealed FROM zuse_executor_state LIMIT 0",
+        ] {
+            sqlx::query(query).execute(pool).await?;
+        }
+        Ok(())
+    }
+
     pub fn from_pool(pool: PgPool, config: PluginConfig) -> anyhow::Result<Arc<Self>> {
         Ok(Arc::new(Self {
             http: config.policy.client()?,
@@ -561,15 +580,9 @@ impl PluginControl {
     }
 
     pub async fn ready(&self) -> Result<(), ApiError> {
-        let ready: bool = sqlx::query_scalar("SELECT to_regclass('zuse_plugin_connections') IS NOT NULL AND to_regclass('zuse_plugin_attempts') IS NOT NULL AND to_regclass('zuse_plugin_servers') IS NOT NULL")
-            .fetch_one(&self.pool)
-            .await?;
-        if ready {
-            self.engine(json!({"operation":"ready"})).await?;
-            Ok(())
-        } else {
-            Err(ApiError::unavailable("cloud_plugin_schema_not_ready"))
-        }
+        Self::check_schema(&self.pool).await?;
+        self.engine(json!({"operation":"ready"})).await?;
+        Ok(())
     }
 
     fn callback_url(&self) -> String {
@@ -886,8 +899,9 @@ impl PluginControl {
     }
 
     /// The tenant's plugins as the caller sees them. A workspace snapshot also
-    /// lists the caller's personal plugins (with their own `tenantId`): a chat
-    /// in the workspace uses both, and personal plugins win on a name clash.
+    /// lists the caller's personal plugins (with their own `tenantId`) so they
+    /// can be shared into the workspace; the workspace's chats use only its
+    /// own plugins.
     async fn snapshot(
         &self,
         identity: &PluginIdentity,
@@ -918,7 +932,6 @@ impl PluginControl {
                 public.can_unshare =
                     (sharer || actor.can_manage) && Self::unshare_source(&view.rows, row).is_some();
                 public.can_remove = actor.can_manage;
-                public.shadowed = effective.personal_override(&row.label);
                 connections.push(public);
             }
             for row in personal_rows {
@@ -1048,6 +1061,60 @@ impl PluginControl {
             .execute(&mut *tx)
             .await?;
         Ok(())
+    }
+
+    /// Moves every plugin of tenant `from` into tenant `to` inside the
+    /// caller's transaction, for the one-time personal workspace migration
+    /// (`crate::personal_migration`) and its reverse. As when a plugin is
+    /// shared, each sign-in stays sealed under the tenant that made it
+    /// (`credential_tenant`); custom server definitions are resealed. Rows
+    /// stay their member's own. Returns (servers, connections) moved; call
+    /// [`Self::forget_tenants`] once the transaction commits.
+    pub(crate) async fn move_tenant(
+        &self,
+        tx: &mut sqlx::PgConnection,
+        from: &str,
+        to: &str,
+    ) -> Result<(u64, u64), ApiError> {
+        // Workspace-then-personal, the order `fence` callers take them in.
+        let mut tenants = [from, to];
+        tenants.sort_by_key(|tenant| !tenant.starts_with("organization:"));
+        for tenant in tenants {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!("plugin-operation:{tenant}"))
+                .execute(&mut *tx)
+                .await?;
+        }
+        let servers: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT server_id,sealed,created_at FROM zuse_plugin_servers WHERE tenant_id=$1 ORDER BY server_id FOR UPDATE",
+        )
+        .bind(from)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, sealed, created) in &servers {
+            let server: CustomServer = self.open("server", from, id, sealed)?;
+            sqlx::query("INSERT INTO zuse_plugin_servers(tenant_id,server_id,sealed,created_at) VALUES($1,$2,$3,$4)")
+                .bind(to)
+                .bind(id)
+                .bind(self.seal("server", to, id, &server)?)
+                .bind(created)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("DELETE FROM zuse_plugin_servers WHERE tenant_id=$1")
+            .bind(from)
+            .execute(&mut *tx)
+            .await?;
+        let connections = move_tenant_connections(tx, from, to).await?;
+        Ok((servers.len() as u64, connections))
+    }
+
+    /// Drops cached views of `tenants` after their rows changed outside an
+    /// admitted operation.
+    pub(crate) fn forget_tenants(&self, tenants: &[&str]) {
+        for tenant in tenants {
+            self.views.invalidate(tenant);
+        }
     }
 
     /// Moves the caller's connected personal plugin into the workspace with
@@ -2175,13 +2242,25 @@ impl PluginControl {
                 let reference=self.reference(row,definition)?;
                 let (operation,arguments)=match &input {PluginToolRequest::Call{arguments,..}=>("call",Value::Object(arguments.clone())),_=>("schema",Value::Null)};
                 let result=self.engine(json!({"operation":operation,"owner":row.credential_tenant(),"ref":reference,"definition":definition,"tool":tool,"arguments":arguments})).await;
-                if result.as_ref().is_err_and(|error|error.code=="plugin_needs_auth") {
-                    let _changes = self.views.changes(&row.tenant);
-                    sqlx::query("UPDATE zuse_plugin_connections SET state='needs-auth',updated_at=$3 WHERE tenant_id=$1 AND connection_id=$2").bind(&row.tenant).bind(&row.id).bind(now()).execute(&self.pool).await?;
-                }
+                self.record_auth_failure(row, result.as_ref().err()).await?;
                 result
             }
         }
+    }
+
+    async fn record_auth_failure(
+        &self,
+        row: &ConnectionRow,
+        error: Option<&ApiError>,
+    ) -> Result<(), ApiError> {
+        if error.is_some_and(|error| error.code == "plugin_needs_auth") {
+            let _changes = self.views.changes(&row.tenant);
+            // A discovery result must not invalidate a concurrent reconnect.
+            sqlx::query("UPDATE zuse_plugin_connections SET state='needs-auth',updated_at=$3 WHERE tenant_id=$1 AND connection_id=$2 AND executor_ref IS NOT DISTINCT FROM $4")
+                .bind(&row.tenant).bind(&row.id).bind(now()).bind(&row.executor_ref)
+                .execute(&self.pool).await?;
+        }
+        Ok(())
     }
 
     fn target<'a>(
@@ -2239,6 +2318,7 @@ impl PluginControl {
             let list = match list {
                 Ok(Ok(list)) => list,
                 Ok(Err(error)) => {
+                    self.record_auth_failure(row, Some(&error)).await?;
                     tracing::warn!(plugin = %row.plugin_id, code = error.code, "Plugin tools unavailable");
                     failure.get_or_insert(error);
                     continue;
@@ -2350,24 +2430,15 @@ impl PluginControl {
         let request: PluginToolRequest =
             serde_json::from_value(command.clone()).map_err(|_| invalid())?;
         let result = self.tools(identity, request).await;
+        // Keep server database failures as HTTP failures, rather than turning
+        // them into an MCP tool error that asks the user to reconnect.
+        if let Err(error) = &result {
+            if error.code == "cloud_database_unavailable" {
+                return Err(error.clone());
+            }
+        }
         self.engine(json!({"operation":"mcp","message":message,"headers":headers,"result":result.as_ref().ok(),"failed":result.is_err()})).await
     }
-}
-
-/// Keeps every personal entry and the workspace entries whose name no
-/// personal entry uses: a chat's personal plugins win on a name clash.
-fn personal_first<T>(personal: Vec<T>, workspace: Vec<T>, label: impl Fn(&T) -> &str) -> Vec<T> {
-    let names: std::collections::HashSet<String> = personal
-        .iter()
-        .map(|entry| plugin_name_key(label(entry)))
-        .collect();
-    let mut merged = personal;
-    merged.extend(
-        workspace
-            .into_iter()
-            .filter(|entry| !names.contains(&plugin_name_key(label(entry)))),
-    );
-    merged
 }
 
 async fn record_revocation(

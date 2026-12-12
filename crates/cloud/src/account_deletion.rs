@@ -22,6 +22,54 @@ use std::{sync::Arc, time::Duration};
 pub const MIGRATION: &str = include_str!("../migrations/0065_account_deletions.sql");
 /// Refused by [`crate::auth::Identity::verify`] once deletion is requested.
 pub const DELETED: &str = "account_deleted";
+/// The accounts among `accounts` whose deletion has been requested.
+pub(crate) async fn deleted(
+    db: &mut sqlx::PgConnection,
+    accounts: &[&str],
+) -> Result<Vec<String>, ApiError> {
+    if !crate::db::schema::present_in(
+        &mut *db,
+        "SELECT to_regclass('zuse_rust_account_deletions') IS NOT NULL",
+    )
+    .await?
+    {
+        return Ok(vec![]);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT account_id FROM zuse_rust_account_deletions WHERE account_id=ANY($1)",
+    )
+    .bind(accounts)
+    .fetch_all(db)
+    .await?)
+}
+/// Refuses work for a person whose deletion has been requested.
+pub(crate) async fn ensure_active(
+    db: &mut sqlx::PgConnection,
+    account: &str,
+) -> Result<(), ApiError> {
+    if deleted(db, &[account]).await?.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden(DELETED))
+    }
+}
+/// Serialize a new resource or upload grant with the account deletion request.
+async fn lock_account(tx: &mut Transaction<'_, Postgres>, account: &str) -> Result<(), ApiError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,65001))")
+        .bind(account)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn lock_active_account(
+    tx: &mut Transaction<'_, Postgres>,
+    account: &str,
+) -> Result<(), ApiError> {
+    lock_account(tx, account).await?;
+    ensure_active(tx, account).await
+}
+
 const CLAIM_MS: i64 = 300_000;
 const IDLE: Duration = Duration::from_secs(3600);
 /// Nothing is final sooner than this, so work already on its way when the
@@ -32,7 +80,7 @@ const REFUSE_MS: i64 = 30 * 86_400_000;
 
 /// Removed before anything else: what could still reach the account or start
 /// new work for it.
-const ACCESS: &[(&str, &str)] = &[
+pub(crate) const ACCESS: &[(&str, &str)] = &[
     ("api_api_keys", "account_id"),
     ("api_api_webhook_deliveries", "account_id"),
     ("api_api_webhooks", "account_id"),
@@ -60,7 +108,12 @@ const ACCESS: &[(&str, &str)] = &[
 
 /// Removed last, once no computer, image or external grant needs them. Rows
 /// that others reference come after the rows that reference them.
-const RECORDS: &[(&str, &str)] = &[
+pub(crate) const RECORDS: &[(&str, &str)] = &[
+    ("zuse_drive_uploads", "owner_id"),
+    ("zuse_drive_versions", "owner_id"),
+    ("zuse_drive_items", "owner_id"),
+    ("zuse_cloud_phones", "owner_id"),
+    ("zuse_cloud_phone_settings", "owner_id"),
     ("zuse_rust_pull_request_inbox", "account_id"),
     ("zuse_rust_pull_request_mentions", "account_id"),
     ("zuse_rust_pull_request_owners", "account_id"),
@@ -70,7 +123,6 @@ const RECORDS: &[(&str, &str)] = &[
     ("zuse_rust_github_scopes", "owner_id"),
     ("zuse_rust_github_users", "actor_id"),
     ("zuse_rust_chat_handoffs", "owner_id"),
-    ("zuse_rust_publications", "owner_id"),
     ("zuse_rust_computer_recreations", "owner_id"),
     ("zuse_rust_provider_grant_receipts", "owner_id"),
     ("zuse_rust_credential_rotations", "owner_id"),
@@ -124,6 +176,7 @@ const RECORDS: &[(&str, &str)] = &[
 #[cfg(test)]
 const KEPT: &[&str] = &[
     // Money: charges, usage and what was paid for, kept for tax and disputes.
+    "zuse_inference_requests",
     "api_entitlements",
     "api_stripe_customers",
     "api_stripe_subscription_migrations",
@@ -144,6 +197,9 @@ const KEPT: &[&str] = &[
     "zuse_brokeboy_workspace_agreements",
     "zuse_brokeboy_model_requests",
     "zuse_rust_project_cache_resources",
+    // Which organization a legacy personal space moved into: billing follows
+    // it, and the operator reverse reads it.
+    "zuse_personal_workspace_migrations",
     // Content-free tombstones that billing rows reference; scrubbed below.
     "api_cloud_workspaces",
     "api_cloud_projects",
@@ -154,9 +210,11 @@ const KEPT: &[&str] = &[
     "zuse_rust_launch_staging",
     "zuse_rust_object_write_intents",
     "zuse_rust_project_source_bundles",
+    // Removed by the publications step once their objects are purged.
+    "zuse_rust_publications",
+    "zuse_rust_publication_audit",
     // Removed with their workspace's deletion, by `finish`, or with a listed
     // parent row.
-    "zuse_rust_publication_audit",
     "zuse_rust_task_command_policies",
     "zuse_rust_task_command_actions",
     "zuse_rust_task_command_queue",
@@ -229,11 +287,7 @@ impl AccountDeletions {
             return Err(ApiError::bad_request("invalid_account"));
         }
         let mut tx = self.pool.begin().await?;
-        // Serializes with new publication creation before the tombstone exists.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,65001))")
-            .bind(account)
-            .execute(&mut *tx)
-            .await?;
+        lock_account(&mut tx, account).await?;
         state
             .account_workspace_departures(&mut tx, account, now, true)
             .await?;
@@ -376,11 +430,16 @@ impl AccountDeletions {
             "plugins",
             "linked-computers",
             "cloud-computers",
+            "cloud-phones",
             "images",
             "publications",
+            "drive",
         ] {
             // Steps that reach another company's service stay done once done.
-            let external = !matches!(step, "cloud-computers" | "images" | "publications");
+            let external = !matches!(
+                step,
+                "cloud-computers" | "cloud-phones" | "images" | "publications" | "drive"
+            );
             if external && claimed.done.iter().any(|d| d == step) {
                 continue;
             }
@@ -399,7 +458,12 @@ impl AccountDeletions {
                 "plugins" => self.remove_plugins(state, account).await,
                 "linked-computers" => self.unlink_computers(state, account).await,
                 "cloud-computers" => self.delete_computers(state, account, now).await,
+                "cloud-phones" => self.remove_phones(state, account, now).await,
                 "publications" => self.remove_publications(state, account, now).await,
+                "drive" => {
+                    self.remove_drive(state, claimed, now, !waiting.contains(&"cloud-computers"))
+                        .await
+                }
                 // A computer may still be using its image.
                 _ if waiting.contains(&"cloud-computers") => Ok(false),
                 _ => self.remove_images(state, account, now).await,
@@ -435,6 +499,11 @@ impl AccountDeletions {
             sqlx::query("UPDATE cloud_agent_connections SET state='revoked',credential_ciphertext=NULL,version=version+1,authority_epoch=authority_epoch+1,refresh_lease_id=NULL,refresh_lease_expires_at=NULL,updated_at=$2 WHERE owner_id=$1 AND (state<>'revoked' OR credential_ciphertext IS NOT NULL)")
                 .bind(account).bind(now).execute(&mut *tx).await?;
             sqlx::query("UPDATE cloud_auth_operations SET state='cancelled',operation_ciphertext=NULL,updated_at=$2 WHERE owner_id=$1 AND state IN ('queued','authorizing')")
+                .bind(account).bind(now).execute(&mut *tx).await?;
+            // The account's own connections inside organization workspaces.
+            sqlx::query("UPDATE cloud_agent_connections SET state='revoked',credential_ciphertext=NULL,version=version+1,authority_epoch=authority_epoch+1,refresh_lease_id=NULL,refresh_lease_expires_at=NULL,updated_at=$2 WHERE member_id=$1 AND owner_id<>$1 AND (state<>'revoked' OR credential_ciphertext IS NOT NULL)")
+                .bind(account).bind(now).execute(&mut *tx).await?;
+            sqlx::query("UPDATE cloud_auth_operations o SET state='cancelled',operation_ciphertext=NULL,updated_at=$2 FROM cloud_agent_connections c WHERE c.connection_id=o.connection_id AND c.member_id=$1 AND o.owner_id<>$1 AND o.state IN ('queued','authorizing')")
                 .bind(account).bind(now).execute(&mut *tx).await?;
         }
         sqlx::query("UPDATE api_cloud_projects SET included=false,updated_at=$2 WHERE account_id=$1 AND included")
@@ -544,6 +613,77 @@ impl AccountDeletions {
         }
     }
 
+    /// Retain a phone's stop and settlement records and its credentials
+    /// until its worker has finished using them.
+    async fn remove_phones(
+        &self,
+        state: &AppState,
+        account: &str,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        let mut tx = self.pool.begin().await?;
+        if !present(&mut tx, "zuse_cloud_phones").await? {
+            return Ok(true);
+        }
+        let pending = "SELECT EXISTS(SELECT 1 FROM zuse_cloud_phones WHERE owner_id=$1 AND (state IN ('starting','running','stopping') OR (billing='credits' AND ended_at IS NOT NULL AND settled_at IS NULL)))";
+        let remains: bool = sqlx::query_scalar(pending)
+            .bind(account)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.rollback().await?;
+        if !remains {
+            return Ok(true);
+        }
+        state
+            .store
+            .phones()
+            .ok_or_else(|| ApiError::unavailable("cloud_phones_unavailable"))?
+            .stop_owner(account, None, "Account deletion requested", now)
+            .await?;
+        Ok(!sqlx::query_scalar::<_, bool>(pending)
+            .bind(account)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    /// Purge both committed parts and incomplete uploads. Computers can
+    /// write Zapper files into Drive, and clients can use already issued PUT
+    /// links until they expire, so wait for both before counting the listing.
+    async fn remove_drive(
+        &self,
+        state: &AppState,
+        claimed: &Claimed,
+        now: i64,
+        computers_gone: bool,
+    ) -> Result<bool, ApiError> {
+        let account = &claimed.account;
+        let mut tx = self.pool.begin().await?;
+        if !present(&mut tx, "zuse_drive_uploads").await? {
+            return Ok(true);
+        }
+        let has_objects: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM zuse_drive_uploads WHERE owner_id=$1 UNION ALL SELECT 1 FROM zuse_drive_versions WHERE owner_id=$1)",
+        )
+        .bind(account)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        if !has_objects {
+            return Ok(true);
+        }
+        let link_ms = i64::from(zuse_protocol::cloud_assets::LINK_EXPIRES_SECS) * 1000;
+        if !computers_gone || now - claimed.requested_at < link_ms + SETTLE_MS {
+            return Ok(false);
+        }
+        state
+            .runtime
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?
+            .drive()?
+            .purge_scope(account)
+            .await
+    }
+
     /// The image and cache workers retire what no computer or repository
     /// uses, except project snapshots, which wait to be asked. `true` once
     /// none are left.
@@ -618,51 +758,25 @@ impl AccountDeletions {
         if !present(&mut tx, "zuse_rust_publications").await? {
             return Ok(true);
         }
-        let rows:Vec<(String,i64)>=sqlx::query_as("SELECT publication_id,upload_expires_at FROM zuse_rust_publications WHERE owner_id=$1 ORDER BY publication_id LIMIT 16").bind(account).fetch_all(&mut *tx).await?;
+        let settled = now - SETTLE_MS;
+        let expired:Vec<String>=sqlx::query_scalar("SELECT publication_id FROM zuse_rust_publications WHERE owner_id=$1 AND upload_expires_at<=$2 ORDER BY publication_id LIMIT 16").bind(account).bind(settled).fetch_all(&mut *tx).await?;
         tx.rollback().await?;
-        if rows.is_empty() {
-            return Ok(true);
-        }
-        let objects = &state
-            .runtime
-            .as_ref()
-            .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?
-            .publication_config()?
-            .objects;
-        if !objects.supports_purge() {
-            return Err(ApiError::unavailable("cloud_object_purge_unsupported"));
-        }
-        for (id, expires) in rows {
-            if expires.saturating_add(SETTLE_MS) > now {
-                continue;
+        if !expired.is_empty() {
+            let objects = &state
+                .runtime
+                .as_ref()
+                .ok_or_else(|| ApiError::unavailable("cloud_runtime_disabled"))?
+                .publication_config()?
+                .objects;
+            for id in expired {
+                if objects.purge_prefix(&format!("publications/{id}/")).await? {
+                    sqlx::query("DELETE FROM zuse_rust_publications WHERE publication_id=$1 AND upload_expires_at<=$2")
+                        .bind(&id)
+                        .bind(settled)
+                        .execute(&self.pool)
+                        .await?;
+                }
             }
-            let parsed = uuid::Uuid::parse_str(&id)
-                .map_err(|_| ApiError::unavailable("invalid_publication_id"))?;
-            if parsed.to_string() != id {
-                return Err(ApiError::unavailable("invalid_publication_id"));
-            }
-            if !objects.purge_prefix(&format!("publications/{id}/")).await? {
-                continue;
-            }
-            let mut tx = self.pool.begin().await?;
-            // An API process that started before the request may still have
-            // completed a final row write; inspect the lease again under lock.
-            let current:Option<i64>=sqlx::query_scalar("SELECT upload_expires_at FROM zuse_rust_publications WHERE publication_id=$1 AND owner_id=$2 FOR UPDATE").bind(&id).bind(account).fetch_optional(&mut *tx).await?;
-            if current.is_some_and(|deadline| deadline.saturating_add(SETTLE_MS) <= now) {
-                sqlx::query("DELETE FROM zuse_rust_publication_audit WHERE publication_id=$1")
-                    .bind(&id)
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::query("DELETE FROM zuse_rust_publication_versions WHERE publication_id=$1")
-                    .bind(&id)
-                    .execute(&mut *tx)
-                    .await?;
-                sqlx::query("DELETE FROM zuse_rust_publications WHERE publication_id=$1")
-                    .bind(&id)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
         }
         let remains: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM zuse_rust_publications WHERE owner_id=$1)",
@@ -676,16 +790,6 @@ impl AccountDeletions {
     /// Removes the account's rows and marks the request complete, together.
     async fn finish(&self, account: &str, now: i64) -> Result<(), ApiError> {
         let mut tx = self.pool.begin().await?;
-        if present(&mut tx, "zuse_rust_publications").await?
-            && sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM zuse_rust_publications WHERE owner_id=$1)",
-            )
-            .bind(account)
-            .fetch_one(&mut *tx)
-            .await?
-        {
-            return Err(ApiError::conflict("publication_cleanup_pending"));
-        }
         if present(&mut tx, "zuse_rust_project_preparation_keys").await? {
             sqlx::query("DELETE FROM zuse_rust_project_preparation_keys WHERE request_id IN (SELECT request_id FROM zuse_rust_project_preparation_requests WHERE owner_id=$1) OR cache_key IN (SELECT cache_key FROM zuse_rust_project_cache_entries WHERE owner_id=$1)")
                 .bind(account).execute(&mut *tx).await?;
@@ -711,11 +815,20 @@ impl AccountDeletions {
             "zuse_rust_runtime_repairs",
             "zuse_rust_runtime_update_failures",
             "zuse_rust_runtime_updates",
+            "zuse_rust_zapper_snapshots",
+            "zuse_rust_zapper_drive_roots",
+            "zuse_rust_zapper_drive_writes",
         ] {
             if present(&mut tx, table).await? {
                 sqlx::query(&format!("DELETE FROM {table} WHERE workspace_id IN (SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1)"))
                     .bind(account).execute(&mut *tx).await?;
             }
+        }
+        // Thread reports cascade from their link. The computers themselves
+        // remain as billing tombstones and cannot trigger the cascade.
+        if present(&mut tx, "zuse_rust_zapper_threads").await? {
+            sqlx::query("DELETE FROM zuse_rust_zapper_threads WHERE parent_workspace IN (SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1) OR child_workspace IN (SELECT workspace_id FROM api_cloud_workspaces WHERE account_id=$1)")
+                .bind(account).execute(&mut *tx).await?;
         }
         // Billing rows reference these, so their names and settings go instead.
         sqlx::query("UPDATE api_cloud_projects SET repository_identity='deleted:'||project_id,repository_url='',display_name='',default_branch='',cloud_environment='{}',secret_bindings='[]',idempotency_key='deleted:'||project_id,last_error_code=NULL,updated_at=$2 WHERE account_id=$1")

@@ -268,3 +268,16 @@ pub(super) async fn asset_read(
             .await?,
     ))
 }
+
+pub(super) async fn catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let access = state.access(&headers, AccessKind::Content).await?;
+    let value = runtime(&state)?
+        .task_model_catalog(&id, &access, chrono::Utc::now().timestamp_millis())
+        .await?;
+    state.gateway.nudge_runtime_update(&id);
+    Ok(Json(value))
+}

@@ -65,17 +65,25 @@ pub fn activity_from(zapper: &Zapper, source: &str, body: &str) -> String {
 }
 
 fn attributed(zapper: &Zapper, name: &str, body: &str, activity: bool) -> String {
-    let sender = ZapperSender {
-        zapper_id: zapper.id.clone(),
-        chat_id: zapper.coordinator_chat_id.clone(),
-        name: name.to_owned(),
-        avatar: zapper.config.avatar.clone(),
-        activity,
-        person: None,
-    };
+    from_sender(
+        &ZapperSender {
+            zapper_id: zapper.id.clone(),
+            chat_id: zapper.coordinator_chat_id.clone(),
+            name: name.to_owned(),
+            avatar: zapper.config.avatar.clone(),
+            activity,
+            person: None,
+        },
+        body,
+    )
+}
+
+/// A message attributed to `sender`, for a sender that is not the Zapper
+/// itself: a worker thread on another computer reporting back.
+pub fn from_sender(sender: &ZapperSender, body: &str) -> String {
     format!(
         "{PREFIX}{}]\n\n{body}",
-        serde_json::to_string(&sender).expect("sender serializes")
+        serde_json::to_string(sender).expect("sender serializes")
     )
 }
 /// UI projection also recognizes the existing chat-to-chat routing envelope.

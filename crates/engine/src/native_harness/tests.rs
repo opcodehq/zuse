@@ -75,6 +75,8 @@ impl Models for ModelFixture {
         Ok(["chatgpt/fixture", "chatgpt/next"]
             .into_iter()
             .map(|id| HarnessModel {
+                description: None,
+                reasoning_levels: None,
                 id: id.into(),
                 label: id.into(),
                 context_window_tokens: Some(100000),
@@ -201,6 +203,125 @@ async fn retired(fixture: &ModelFixture) {
         .await
         .unwrap();
 }
+#[tokio::test]
+async fn native_uploaded_image_snapshots_are_readable_initially_and_after_steering() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let root = tempfile::tempdir().unwrap();
+    let uploads = tempfile::tempdir().unwrap();
+    let initial = uploads.path().join("initial.png");
+    let followup = uploads.path().join("followup.png");
+    let initial_bytes = b"\x89PNG\r\n\x1a\ninitial";
+    let followup_bytes = b"\x89PNG\r\n\x1a\nfollowup";
+    std::fs::write(&initial, initial_bytes).unwrap();
+    std::fs::write(&followup, followup_bytes).unwrap();
+    let fixture = ModelFixture::new(vec![
+        output(
+            "read initial",
+            vec![call("initial-image", "read_image", json!({"path":initial}))],
+        ),
+        output("initial done", vec![]),
+    ]);
+    let harness = harness(root.path(), fixture.clone());
+    let mut request = request(root.path());
+    request.attachments = vec![initial.to_string_lossy().into_owned()];
+    let (controls, steering, _) = run_controls();
+    let interrupt = controls.interrupt.clone();
+    let mut stream = harness.run(request.clone(), controls).await.unwrap();
+    // Registration is complete before run returns. The reader must return
+    // the original snapshot even if the upload is replaced before its call.
+    std::fs::write(&initial, b"replacement, not authorized").unwrap();
+    let events = turn(&mut stream).await;
+    let session = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::SessionStarted { session_id, .. } => Some(session_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    lock(&fixture.replies).extend([
+        output(
+            "read followup",
+            vec![call(
+                "followup-image",
+                "read_image",
+                json!({"path":followup}),
+            )],
+        ),
+        output("followup done", vec![]),
+    ]);
+    steering
+        .send(SteerMessage {
+            prompt: "Read this followup image".into(),
+            message_id: Some("image-followup".into()),
+            attachments: vec![followup.to_string_lossy().into_owned()],
+            config: None,
+        })
+        .await
+        .unwrap();
+    turn(&mut stream).await;
+    let seen = lock(&fixture.seen);
+    for (call_id, bytes) in [
+        ("initial-image", initial_bytes.as_slice()),
+        ("followup-image", followup_bytes.as_slice()),
+    ] {
+        let result = seen
+            .iter()
+            .flat_map(|input| input.messages.iter())
+            .filter_map(|message| message.content.as_array())
+            .flatten()
+            .find(|part| part["type"] == "tool-result" && part["toolCallId"] == call_id)
+            .unwrap_or_else(|| panic!("missing tool result for {call_id}"));
+        assert_eq!(result["output"]["type"], "content");
+        assert_eq!(result["output"]["value"][0]["mediaType"], "image/png");
+        assert_eq!(
+            result["output"]["value"][0]["data"]["data"],
+            STANDARD.encode(bytes)
+        );
+    }
+    drop(seen);
+    interrupt.cancel();
+    while stream.next().await.is_some() {}
+    retired(&fixture).await;
+    drop(stream);
+    // Restart without reattaching either file, and remove the source upload.
+    // The new runtime must recover only the persisted admitted snapshots.
+    std::fs::remove_file(&followup).unwrap();
+    lock(&fixture.replies).extend([
+        output(
+            "read saved upload",
+            vec![call(
+                "restored-image",
+                "read_image",
+                json!({"path":followup}),
+            )],
+        ),
+        output("restored done", vec![]),
+    ]);
+    request.resume = Some(session);
+    request.attachments.clear();
+    let (controls, _, _) = run_controls();
+    let resumed_interrupt = controls.interrupt.clone();
+    let mut resumed = harness.run(request, controls).await.unwrap();
+    turn(&mut resumed).await;
+    let seen = lock(&fixture.seen);
+    let restored = seen
+        .iter()
+        .flat_map(|input| input.messages.iter())
+        .filter_map(|message| message.content.as_array())
+        .flatten()
+        .find(|part| part["type"] == "tool-result" && part["toolCallId"] == "restored-image")
+        .expect("restored upload tool result");
+    assert_eq!(restored["output"]["type"], "content");
+    assert_eq!(
+        restored["output"]["value"][0]["data"]["data"],
+        STANDARD.encode(followup_bytes)
+    );
+    drop(seen);
+    resumed_interrupt.cancel();
+    while resumed.next().await.is_some() {}
+    retired(&fixture).await;
+}
+
 #[tokio::test]
 async fn native_session_streams_real_file_tools_children_attachments_steering_and_resume() {
     use sha2::{Digest, Sha256};
@@ -796,4 +917,106 @@ fn journal_files(directory: &std::path::Path) -> Vec<(String, Vec<u8>)> {
                 .map(|bytes| (name.to_owned(), bytes))
         })
         .collect()
+}
+
+struct Inventory(Vec<&'static str>);
+#[async_trait]
+impl Models for Inventory {
+    async fn inventory(&self, _: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+        Ok(self
+            .0
+            .iter()
+            .map(|id| HarnessModel {
+                description: None,
+                reasoning_levels: None,
+                id: (*id).into(),
+                label: (*id).into(),
+                context_window_tokens: Some(100000),
+                auto_compact_token_limit: None,
+                effective_context_window_percent: None,
+            })
+            .collect())
+    }
+    async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {
+        unreachable!("selection never calls the model")
+    }
+    fn remove_root(&self, _: &str) {}
+    fn supports_managed_inference(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn credit_billed_models_are_never_picked_automatically() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = CancellationToken::new();
+    let mut unpicked = request(root.path());
+    unpicked.model = None;
+    let with = |ids: Vec<&'static str>| NativeHarness {
+        models: Arc::new(Inventory(ids)),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    // A paid model listed first still yields to the user's own sign-in.
+    let mixed = with(vec!["managed/glm", "local/codex/gpt"]);
+    assert_eq!(
+        mixed.options(&unpicked, &cancel).await.unwrap().model,
+        "local/codex/gpt"
+    );
+    // Only paid models: the user must choose one.
+    let paid = with(vec!["managed/glm"]);
+    assert!(paid.options(&unpicked, &cancel).await.is_err());
+    let mut picked = unpicked.clone();
+    picked.model = Some("managed/glm".into());
+    assert_eq!(
+        paid.options(&picked, &cancel).await.unwrap().model,
+        "managed/glm"
+    );
+}
+
+#[tokio::test]
+async fn a_retained_local_credit_model_directs_the_user_to_cloud() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = harness(root.path(), ModelFixture::new(vec![]));
+    let mut request = request(root.path());
+    request.model = Some("managed/fixture".into());
+    let error = harness
+        .options(&request, &CancellationToken::new())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("Start a Cloud chat"));
+}
+
+#[tokio::test]
+async fn legacy_models_resolve_for_existing_turns_but_are_hidden_from_the_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = NativeHarness {
+        models: Arc::new(Inventory(vec![
+            "local/claude/fixture",
+            "local/codex/fixture",
+        ])),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    let mut request = request(root.path());
+    request.model = Some("local/claude/fixture".into());
+    assert_eq!(
+        harness
+            .options(&request, &CancellationToken::new())
+            .await
+            .unwrap()
+            .model,
+        "local/claude/fixture"
+    );
+    request.model = None;
+    assert_eq!(
+        harness
+            .options(&request, &CancellationToken::new())
+            .await
+            .unwrap()
+            .model,
+        "local/codex/fixture"
+    );
+    let catalog = harness.model_catalog(false).await.unwrap();
+    assert_eq!(catalog.models.len(), 1);
+    assert_eq!(catalog.models[0].id, "local/codex/fixture");
 }

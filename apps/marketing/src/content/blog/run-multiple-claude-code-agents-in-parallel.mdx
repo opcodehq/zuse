@@ -24,7 +24,7 @@ faq:
   - q: "Why do my parallel agents keep fighting over port 3000?"
     a: "Worktrees isolate files, not processes. Every checkout of the same app starts its dev server on the same default port. Give each worktree its own PORT value, for example derived from the worktree name, and tell Claude to use it."
   - q: "Why is my .env file missing in a Claude Code worktree?"
-    a: "A worktree is a fresh checkout, and gitignored files like .env are not part of it. List them in a .worktreeinclude file at the repo root and Claude Code copies them into every worktree it creates. Copy them out before you remove a worktree, because Claude Code does not count them as work at exit."
+    a: "A worktree is a fresh checkout, and gitignored files like .env are not part of it. List only the ignored files you need for local testing in .worktreeinclude at the repo root. Use dummy or test-only values, not production secrets. Claude Code copies matching files into the worktrees it creates."
   - q: "Should I use agent teams or separate worktree sessions?"
     a: "Use separate worktree sessions when you want to steer and review each task yourself. Agent teams are experimental, use significantly more tokens, and do not put teammates in separate worktrees, so they suit research, review and work split cleanly by file."
   - q: "Can I run parallel Claude Code agents in the cloud?"
@@ -147,20 +147,18 @@ Two agents running migrations against the same local Postgres database will brea
 - Give each worktree its own database name: `createdb app_fix_login` and a matching `DATABASE_URL`.
 - Set `COMPOSE_PROJECT_NAME` per worktree so Compose creates separate containers and volumes, and parameterize host ports in `compose.yaml` (`"${DB_PORT:-5432}:5432"`).
 - For SQLite, keep the file inside the worktree, not in a shared path.
-- If a task needs production-like data, script the seed so every worktree can recreate it.
+- Seed each worktree's database with synthetic test records rather than using production data.
 
 ### `.env` and other ignored files are missing
 
 A new worktree contains tracked files only. `.env`, `.env.local`, local certificates and secrets configs aren't there, and the agent's first run fails or, worse, falls back to defaults that hit the wrong service. Claude Code copies gitignored files that match a `.worktreeinclude` file at the repo root into every worktree it creates, including subagent and desktop worktrees ([docs](https://code.claude.com/docs/en/worktrees#copy-gitignored-files-into-worktrees)):
 
 ```text
-# .worktreeinclude
-.env
-.env.local
-config/secrets.json
+# .worktreeinclude (dummy or development-only values)
+.env.test.local
 ```
 
-Two caveats from the same page: a `WorktreeCreate` hook replaces this behavior, so copy files inside the hook instead, and ignored files don't count as work when you exit, so changes you made to a worktree's `.env` can disappear with it.
+A `WorktreeCreate` hook replaces this behavior, so copy only the intended test config in the hook instead. Changes to ignored files can disappear when a worktree is removed.
 
 ### `node_modules` and disk space
 
@@ -173,7 +171,7 @@ Worktrees share git history but not dependencies or build output. Five worktrees
 
 ### A shell function that sets all of this up
 
-Drop this in `~/.bashrc` or `~/.zshrc`. It creates a worktree from the latest `origin/main`, copies local env files, picks a free port derived from the task name, gives the task its own database name, installs dependencies and starts Claude with those variables set. Adjust the package manager and base branch.
+Drop this in `~/.bashrc` or `~/.zshrc` for a disposable development project. It creates a worktree from `origin/main`, copies only `.env.test.local` if present, reserves a port, and starts Claude with a separate test database. Put only test values in that file and configure your app to load it if needed. Set `pgport` to your disposable local Postgres instance, not a production tunnel.
 
 ```bash
 agent() {
@@ -185,10 +183,10 @@ agent() {
   git -C "$root" fetch origin main --quiet || return 1
   git -C "$root" worktree add --no-track -b "agent/$name" "$dir" origin/main || return 1
 
-  # Local-only files that a fresh checkout doesn't have
-  for f in .env .env.local; do
-    [ -f "$root/$f" ] && cp "$root/$f" "$dir/$f"
-  done
+  # Copy only the dedicated test config, not your general .env files.
+  if [ -f "$root/.env.test.local" ]; then
+    cp "$root/.env.test.local" "$dir/.env.test.local" || return 1
+  fi
 
   # Reserve a port in 3100-3999. mkdir is atomic, so two tasks started at
   # the same moment can't claim the same port. Free it when the task is done.
@@ -208,9 +206,9 @@ agent() {
   # One database per task. The checksum suffix keeps fix-login and fix_login
   # apart, and createdb fails instead of silently reusing a database.
   db="app_$(printf '%s' "$name" | tr -c 'a-zA-Z0-9' '_' | cut -c1-40)_$sum"
-  pghost="${PGHOST:-localhost}"; pgport="${PGPORT:-5432}"
+  pghost=127.0.0.1; pgport=5432  # Disposable local Postgres only.
   createdb -h "$pghost" -p "$pgport" "$db" || {
-    echo "createdb $db failed; drop it or pick another task name" >&2
+    echo "createdb $db failed; check your local test instance or pick another task name" >&2
     return 1
   }
 
@@ -224,7 +222,7 @@ agent() {
 
 Usage: `agent fix-login "Fix the redirect loop after login. Tests in src/auth only."`
 
-Commands Claude runs inherit `PORT`, `DATABASE_URL` and `COMPOSE_PROJECT_NAME`. Next.js and many Node servers read `PORT` on their own; Vite doesn't, so add a line to `CLAUDE.md` such as "Start dev servers on `$PORT` (`vite --port $PORT`). Never kill processes you didn't start." These worktrees live outside `.claude/worktrees/`, so Claude Code's exit cleanup won't remove them; use the [cleanup routine](/blog/clean-up-agent-worktrees), then free the port with `rm -r "$(git rev-parse --path-format=absolute --git-common-dir)/agent-ports/<port>"` and drop the database with `dropdb`. If you prefer `claude --worktree`, the same steps fit in a `.worktreeinclude` plus a setup script you run in the new folder.
+Commands Claude runs inherit `PORT`, `DATABASE_URL` and `COMPOSE_PROJECT_NAME`. Next.js and many Node servers read `PORT` on their own; Vite doesn't, so add a line to `CLAUDE.md` such as "Start dev servers on `$PORT` (`vite --port $PORT`). Never kill processes you didn't start." These worktrees live outside `.claude/worktrees/`, so Claude Code's exit cleanup won't remove them; use the [cleanup routine](/blog/clean-up-agent-worktrees), then free the port with `rm -r "$(git rev-parse --path-format=absolute --git-common-dir)/agent-ports/<port>"` and remove only that task's disposable database, using the same explicit local host and port. If you prefer `claude --worktree`, the same steps fit in a `.worktreeinclude` plus a setup script you run in the new folder.
 
 ### Merge conflicts, and the conflicts git can't see
 
@@ -286,7 +284,7 @@ Zuse is an open-source ([AGPL-3.0](https://github.com/opcodehq/zuse)) desktop ap
 What it does for this workflow:
 
 - **A worktree per chat.** Pick **Worktree** on the workspace chip before the first message and the chat gets its own checkout under `~/.zuse/worktrees/` on a `zuse/...` branch, started from the freshly fetched remote default branch ([worktrees](https://docs.zuse.sh/projects/worktrees)).
-- **A setup action per project.** One saved project action can run automatically whenever a worktree is created, with `ZUSE_PROJECT_ROOT` and `ZUSE_WORKTREE_PATH` set, so the `.env` copy, install and port steps above live in one script ([project actions](https://docs.zuse.sh/projects/scripts)). Zuse does not copy `.env` into new worktrees on its own, and it doesn't assign ports for you; your setup script does that.
+- **A setup action per project.** One saved project action can run automatically whenever a worktree is created, with `ZUSE_PROJECT_ROOT` and `ZUSE_WORKTREE_PATH` set, so the test config, install and port steps above live in one script ([project actions](https://docs.zuse.sh/projects/scripts)). Zuse does not copy `.env` into new worktrees on its own, and it doesn't assign ports for you; your setup script does that.
 - **Review per chat.** Each chat's Changes view shows its diff, and archiving a merged chat removes its worktree after saving a checkpoint ([cleanup post](/blog/clean-up-agent-worktrees)).
 - **Other agents on the same repo.** Codex, Cursor, OpenCode, Grok and others run in the same kind of chat with the same review flow ([providers](https://docs.zuse.sh/providers)).
 - **Optional cloud computers** at published prices on the [pricing page](/pricing), if you want sessions to keep running elsewhere.
@@ -296,7 +294,7 @@ Where Claude Code alone is the better fit: if you only use Claude Code, `claude 
 ## Bottom line
 
 - **New to this, on Pro:** one main session plus subagents, or two worktree sessions at most. Watch `/usage`.
-- **Comfortable in a terminal:** `claude --worktree` per task, `.worktreeinclude` for env files, and the `agent` function or a tmux script for ports and databases.
+- **Comfortable in a terminal:** `claude --worktree` per task, `.worktreeinclude` for test-only config, and the `agent` function or a tmux script for ports and databases.
 - **Want to hand off and check back:** `claude --bg` and `claude agents`, or `claude --cloud` if it should run with your laptop closed.
 - **Big mechanical change:** `/batch` before you reach for agent teams.
 - **Several agents and vendors on one repo, or you want setup and review in one UI:** try [Zuse](/).

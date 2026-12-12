@@ -275,10 +275,15 @@ pub(crate) enum Health {
     /// Answering is refused until something changes (access ended, the
     /// computer changed, its account is signed out). Says why.
     Blocked(String),
+    /// A cloud computer that went to sleep. Wake brings it back.
+    Asleep,
 }
 
 impl Health {
     pub(crate) fn of(state: &AppState) -> Self {
+        if state.computer_asleep() {
+            return Self::Asleep;
+        }
         if state.computer_offline() {
             return match state.computer_refusal() {
                 Some(reason) => Self::Blocked(reason.to_owned()),
@@ -311,6 +316,7 @@ impl Health {
             Self::Connecting => "Connecting…",
             Self::Offline => "Offline",
             Self::Blocked(_) => "Unavailable",
+            Self::Asleep => "Sleeping",
         }
     }
 }

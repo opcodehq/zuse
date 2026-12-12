@@ -9,6 +9,23 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
+/// Keep confirmed enrollment withdrawals on the account API's scope-denial
+/// contract. Provider outages and an account that needs reconnecting retain
+/// their own statuses and recovery paths.
+fn enrollment_access_error(error: ApiError) -> ApiError {
+    if error.status == reqwest::StatusCode::FORBIDDEN
+        && matches!(
+            error.code,
+            "github_installation_unavailable"
+                | "github_enrollment_identity_mismatch"
+                | "github_organization_membership_required"
+        )
+    {
+        ApiError::forbidden("organization_access_denied")
+    } else {
+        error
+    }
+}
 struct Observation {
     membership: crate::auth::Membership,
     until: Instant,
@@ -16,9 +33,9 @@ struct Observation {
     enrollment: Option<Value>,
 }
 pub struct ScopeAuthority {
-    identity: Arc<dyn Identity>,
+    pub(super) identity: Arc<dyn Identity>,
     pub(super) github: Option<Arc<crate::github::native::NativeGithub>>,
-    organizations: Vec<String>,
+    pub(super) organizations: Vec<String>,
     personal_workspaces: tokio::sync::Mutex<std::collections::HashSet<String>>,
     members:
         tokio::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<Option<Observation>>>>>,
@@ -250,7 +267,8 @@ impl RuntimeControl {
                             .as_i64()
                             .ok_or_else(|| ApiError::forbidden("organization_access_denied"))?,
                     )
-                    .await?;
+                    .await
+                    .map_err(enrollment_access_error)?;
                 let current:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('enrollment',e.data,'installationId',e.installation_id,'policy',(SELECT p.data FROM api_github_join_policies p WHERE p.organization_id=e.organization_id AND p.installation_id=e.installation_id)) FROM api_github_enrollments e WHERE e.organization_id=$1 AND e.account_id=$2").bind(org).bind(actor).fetch_optional(&self.pool).await?;
                 if current.as_ref() != Some(record) {
                     return Err(ApiError::forbidden("organization_access_denied"));
@@ -467,6 +485,29 @@ mod tests {
             })
         }
     }
+    #[test]
+    fn only_confirmed_enrollment_denials_are_account_scope_refusals() {
+        for code in [
+            "github_installation_unavailable",
+            "github_enrollment_identity_mismatch",
+            "github_organization_membership_required",
+        ] {
+            let denial = enrollment_access_error(ApiError::forbidden(code));
+            assert_eq!(denial.status, reqwest::StatusCode::FORBIDDEN);
+            assert_eq!(denial.code, "organization_access_denied");
+        }
+        for original in [
+            ApiError::unavailable("cloud_github_unavailable"),
+            ApiError::conflict("github_reconnect_required"),
+            ApiError::conflict("github_observation_superseded"),
+            ApiError::forbidden("github_repository_access_denied"),
+        ] {
+            let result = enrollment_access_error(original.clone());
+            assert_eq!(result.status, original.status);
+            assert_eq!(result.code, original.code);
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires explicit isolated localhost PostgreSQL"]
     async fn organization_scope_rechecks_membership_policy_and_departure() {
@@ -551,7 +592,8 @@ mod tests {
             .unwrap();
         assert_eq!(hosted.tenant, "organization:team");
         assert_eq!(hosted.member.as_deref(), Some("creator"));
-        assert_eq!(hosted.personal.as_deref(), Some("creator"));
+        // A workspace chat never uses its creator's personal plugins.
+        assert!(hosted.personal.is_none());
         let calls = identity.calls.load(Ordering::SeqCst);
         control.scope_access("task", None, true).await.unwrap();
         assert_eq!(identity.calls.load(Ordering::SeqCst), calls);
@@ -618,197 +660,6 @@ mod tests {
             expires_at: chrono::Utc::now().timestamp_millis() + 60000,
         };
         assert!(control.revalidate_gateway_peer(&peer).await.is_err());
-        pool.close().await;
-        sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-            .execute(&admin)
-            .await
-            .unwrap();
-        admin.close().await;
-    }
-}
-
-impl RuntimeControl {
-    pub(super) async fn preview_subjects(&self, row: &Value) -> Result<Vec<String>, ApiError> {
-        let owner = required(row, "account_id")?;
-        crate::publications::owner_active(&self.pool, owner).await?;
-        let mut subjects = Vec::new();
-        if let Some(org) = owner.strip_prefix("organization:") {
-            let authority = self
-                .scope_authority
-                .get()
-                .ok_or_else(|| ApiError::forbidden("workspace_scope_authority_required"))?;
-            if !authority.organizations.iter().any(|s| s == org) {
-                return Err(ApiError::forbidden("organization_workspaces_disabled"));
-            }
-            for member in authority.identity.organization_members(org).await? {
-                if member.status != "active" || member.organization_id != org {
-                    continue;
-                }
-                let access = Access {
-                    actor: crate::auth::Principal {
-                        account_id: member.user_id.clone(),
-                    },
-                    scope: Scope::Organization {
-                        organization_id: org.into(),
-                    },
-                    owner_id: owner.into(),
-                    membership: Some(member),
-                };
-                if access
-                    .workspace_permission(owner, &row["request_config"])
-                    .is_ok()
-                {
-                    subjects.push(access.actor.account_id)
-                }
-            }
-        } else {
-            subjects.push(owner.into())
-        }
-        if let Some(recipients) = row["request_config"]["cloudPreviews"]["recipients"].as_array() {
-            subjects.extend(
-                recipients
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned)),
-            );
-        }
-        subjects.sort();
-        subjects.dedup();
-        if subjects.is_empty()
-            || subjects.len() > 128
-            || subjects.iter().any(|s| {
-                s.is_empty()
-                    || s.len() > 128
-                    || !s
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            })
-        {
-            return Err(ApiError::forbidden("invalid_preview_audience"));
-        }
-        if crate::db::schema::present(
-            &self.pool,
-            "SELECT to_regclass('zuse_rust_account_deletions') IS NOT NULL",
-        )
-        .await?
-        {
-            let deleted: Vec<String> = sqlx::query_scalar(
-                "SELECT account_id FROM zuse_rust_account_deletions WHERE account_id=ANY($1)",
-            )
-            .bind(&subjects)
-            .fetch_all(&self.pool)
-            .await?;
-            subjects.retain(|actor| !deleted.contains(actor));
-            if subjects.is_empty() {
-                return Err(ApiError::forbidden("invalid_preview_audience"));
-            }
-        }
-        Ok(subjects)
-    }
-}
-
-#[cfg(test)]
-mod preview_audience_tests {
-    use super::*;
-    use base64::Engine as _;
-    struct Members(tokio::sync::Mutex<Vec<crate::auth::Membership>>);
-    #[async_trait::async_trait]
-    impl Identity for Members {
-        async fn verify(&self, _: &str) -> Result<crate::auth::Principal, ApiError> {
-            unreachable!()
-        }
-        async fn membership(&self, _: &str, _: &str) -> Result<crate::auth::Membership, ApiError> {
-            unreachable!()
-        }
-        async fn organization_members(
-            &self,
-            _: &str,
-        ) -> Result<Vec<crate::auth::Membership>, ApiError> {
-            Ok(self.0.lock().await.clone())
-        }
-    }
-    fn control(pool: PgPool) -> RuntimeControl {
-        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        let signing = ed25519_dalek::SigningKey::from_bytes(&[49; 32]);
-        let jwk = json!({"kty":"OKP","crv":"Ed25519","d":b64.encode([49u8;32]),"x":b64.encode(signing.verifying_key().as_bytes())});
-        RuntimeControl::from_pool(
-            pool,
-            MasterKey::parse(&b64.encode([48u8; 32])).unwrap(),
-            TicketSigner::from_jwk(&jwk.to_string(), "https://api.example.test").unwrap(),
-        )
-    }
-    fn member(user: &str, id: &str, role: &str, status: &str) -> crate::auth::Membership {
-        serde_json::from_value(json!({"id":id,"user_id":user,"organization_id":"org-test","status":status,"role":{"slug":role}})).unwrap()
-    }
-    #[tokio::test]
-    #[ignore = "requires explicit isolated localhost PostgreSQL"]
-    async fn preview_audiences_follow_live_membership_and_workspace_grants() {
-        let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL").unwrap();
-        assert!(matches!(
-            reqwest::Url::parse(&url).unwrap().host_str(),
-            Some("127.0.0.1" | "localhost" | "::1")
-        ));
-        let admin = PgPool::connect(&url).await.unwrap();
-        let schema = format!("preview_audience_{}", uuid::Uuid::new_v4().simple());
-        sqlx::query(&format!("CREATE SCHEMA {schema}"))
-            .execute(&admin)
-            .await
-            .unwrap();
-        let search = schema.clone();
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(4)
-            .after_connect(move |c, _| {
-                let search = search.clone();
-                Box::pin(async move {
-                    sqlx::query(&format!("SET search_path={search}"))
-                        .execute(c)
-                        .await?;
-                    Ok(())
-                })
-            })
-            .connect(&url)
-            .await
-            .unwrap();
-        sqlx::raw_sql(crate::account_deletion::MIGRATION)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let control = control(pool.clone());
-        let identity = Arc::new(Members(tokio::sync::Mutex::new(vec![
-            member("user-admin", "mem-admin", "admin", "active"),
-            member("user-granted", "mem-granted", "member", "active"),
-            member("user-denied", "mem-denied", "member", "active"),
-            member("user-departed", "mem-departed", "admin", "inactive"),
-        ])));
-        let row = json!({"account_id":"organization:org-test","request_config":{"sharingPolicy":{"audience":"private","permission":"view","creatorSubject":"user-creator","creatorMembershipId":"mem-creator","grants":[{"membershipId":"mem-granted","permission":"view"}]},"cloudPreviews":{"recipients":["user-invited"]}}});
-        assert_eq!(
-            control.preview_subjects(&row).await.unwrap_err().code,
-            "workspace_scope_authority_required"
-        );
-        control
-            .configure_scope_authority(identity.clone(), None, vec!["org-test".into()])
-            .unwrap();
-        assert_eq!(
-            control.preview_subjects(&row).await.unwrap(),
-            vec!["user-granted", "user-invited"]
-        );
-        identity
-            .0
-            .lock()
-            .await
-            .retain(|m| m.user_id != "user-granted");
-        assert_eq!(
-            control.preview_subjects(&row).await.unwrap(),
-            vec!["user-invited"]
-        );
-        assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-invited","user-owner"]}}})).await.unwrap(),vec!["user-invited","user-owner"]);
-        sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES('user-invited',1,1)").execute(&pool).await.unwrap();
-        assert_eq!(
-            control.preview_subjects(&row).await.unwrap_err().code,
-            "invalid_preview_audience"
-        );
-        assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-invited"]}}})).await.unwrap(),vec!["user-owner"]);
-        sqlx::query("INSERT INTO zuse_rust_account_deletions(account_id,requested_at,next_attempt_at) VALUES('user-owner',1,1)").execute(&pool).await.unwrap();
-        assert_eq!(control.preview_subjects(&json!({"account_id":"user-owner","request_config":{"cloudPreviews":{"recipients":["user-admin"]}}})).await.unwrap_err().code,crate::account_deletion::DELETED);
         pool.close().await;
         sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
             .execute(&admin)

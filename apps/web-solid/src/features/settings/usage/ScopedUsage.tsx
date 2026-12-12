@@ -3,6 +3,7 @@ import { createEffect, createSignal, For, onCleanup, Show, type Accessor } from 
 import { rpc } from "@/core/connection";
 import { M } from "@/core/methods";
 import { state } from "@/core/store";
+import { zappersEnabled } from "@/core/experiments";
 import { openChat } from "@/core/view";
 import { readCloudTarget } from "@/features/connection/cloud";
 import { DitherMeter } from "@/features/plugins-cloud/cloud/Dither";
@@ -130,7 +131,7 @@ export function UsageButton(props: { lazy?: boolean; scope: Scope; breakdown?: "
   return (
     <Popover placement="bottom-end" gutter={6} open={open()} onOpenChange={setOpen}>
       <Popover.Trigger class="au-trigger" data-empty={read.result() ? undefined : "true"} aria-label="Agent usage" title="Estimated model cost">
-        {read.result() ? spend(read.result()!.summary.costUsd) : "$—"}
+        {read.result() ? spend(read.result()!.summary.costUsd) : props.breakdown === "zapper" ? "Usage" : "$—"}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content class="ws-popover au-card" aria-label="Agent usage">
@@ -225,7 +226,7 @@ export function CloudUsage(props: { days: number; range: { since: string; until:
     return props.range ?? { since: new Date(Date.now() - props.days * 86400_000).toISOString() };
   };
   const read = useReport(() => ({ cloud: true, ...dates(), machineId: machine(), chatId: chat() }), () => props.refresh);
-  const zappers = () => state.zappers;
+  const zappers = () => zappersEnabled() ? state.zappers : [];
   const [zapperRows, setZapperRows] = createSignal<UsageGroup[]>([]);
   createEffect(() => [dates(), state.epoch, zappers(), tab(), machine(), props.refresh] as const, ([filter, epoch, z, selected, selectedMachine]) => {
     let active = true;
@@ -252,6 +253,7 @@ export function CloudUsage(props: { days: number; range: { since: string; until:
     chat() ? names.get(chat()!) ?? "Chat" : null,
   ].filter((value): value is string => !!value);
   const reset = () => { setMachine(undefined); setChat(undefined); setZapper(undefined); setTab("chat"); };
+  createEffect(zappersEnabled, enabled => { if (!enabled && (tab() === "zapper" || zapper())) reset(); });
   const tabs = () => TABS.filter(item => item.id !== "zapper" || (!zapper() && zappers().length > 0));
   const rows = (value: Report) => {
     const groups = tab() === "machine" ? value.byMachine : tab() === "model" ? value.byModel : tab() === "zapper" ? zapperRows() : value.byChat;

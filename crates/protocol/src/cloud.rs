@@ -14,6 +14,11 @@ pub const SESSION_RENEWAL_UNAVAILABLE: &str =
 /// The saved sign-in is gone or was revoked: only signing in again helps.
 pub const SESSION_SIGNED_OUT: &str = "Your Zuse sign-in ended. Sign in again in Settings.";
 
+/// RPC capability errors from Projects and Workspaces when the account API
+/// explicitly refuses the requested catalog scope or session.
+pub const CATALOG_SCOPE_REFUSED: &str = "cloud_catalog_scope_refused";
+pub const CATALOG_SESSION_REFUSED: &str = "cloud_catalog_session_refused";
+
 /// How long an archived chat keeps its sleeping computer before the computer
 /// is backed up and deleted. The chat, transcript and project stay; opening
 /// the chat again restores a fresh computer from the backup.

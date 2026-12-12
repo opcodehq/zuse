@@ -39,7 +39,9 @@ fn http() -> Result<reqwest::Client, ApiError> {
         .build()
         .map_err(|_| ApiError::unavailable("native_model_transport_unavailable"))
 }
-fn scoped(mut headers: HeaderMap, organization: &str) -> Result<HeaderMap, ApiError> {
+/// Scope a request to a team workspace named in its path. Membership is then
+/// checked by the normal access rules.
+pub(crate) fn scoped(mut headers: HeaderMap, organization: &str) -> Result<HeaderMap, ApiError> {
     let scope = format!("organization:{organization}");
     access::Scope::parse(Some(&scope))?;
     if headers.get_all("x-zuse-workspace").iter().count() > 1

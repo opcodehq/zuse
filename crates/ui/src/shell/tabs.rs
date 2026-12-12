@@ -197,7 +197,6 @@ impl Shell {
 
     pub(super) fn navigation_overlay_open(&self, cx: &App) -> bool {
         self.overlay_owns_keyboard(cx)
-            || self.sync_flow.has_visible_overlay()
             || self.delete_confirm.is_some()
             || self.zapper_ui.dialog.is_some()
             || self.zapper_overlay_open()
@@ -532,6 +531,23 @@ impl ChatSurface {
         project: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.reset_canvas(project, false, cx);
+    }
+
+    pub(super) fn reset_computer_canvas(
+        &mut self,
+        project: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset_canvas(project, true, cx);
+    }
+
+    fn reset_canvas(
+        &mut self,
+        project: Option<String>,
+        explicit_computer: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.cloud_tab_navigation_ready(cx) {
             return;
         }
@@ -552,32 +568,38 @@ impl ChatSurface {
                 panel.update(cx, |panel, cx| panel.set_open(false, cx));
             }
         }
-        let target = {
-            let state = self.source().read(cx);
-            project
-                .or_else(|| self.chrome.project_filter.clone())
-                .filter(|id| state.space_row(id).is_some())
-        };
-        let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
-        // The saved opt-out's device is one of this computer's devices.
-        let local = self.chat.front.remote().is_none();
-        // Leaving a chat puts the canvas's own target back; the filter
-        // (an explicit standing choice) then applies on top of it.
+        // Leaving a chat first restores the canvas's own target.
         let restores = self.source().read(cx).canvas_target.is_some();
         self.show_front(super::front_conversation::Front::Canvas, cx);
         self.focus_composer(cx);
-        self.source().update(cx, |s, cx| {
+        if explicit_computer {
+            let pickers = self.chat.composer().read(cx).pickers().clone();
+            pickers.update(cx, |pickers, cx| {
+                pickers.select_computer_canvas(project, cx)
+            });
+        } else {
+            let target = {
+                let state = self.source().read(cx);
+                project
+                    .or_else(|| self.chrome.project_filter.clone())
+                    .filter(|id| state.space_row(id).is_some())
+            };
             if target.is_some() {
-                s.select_space(target, cx);
-            } else if !restores && defaults.no_project && local {
-                // No canvas target was set aside (e.g. after a runtime swap):
-                // fall back to the saved new-session opt-out.
-                s.select_space(None, cx);
-                if let Some(device) = defaults.device {
-                    s.select_device(device, cx);
+                self.source().update(cx, |s, cx| s.select_space(target, cx));
+            } else if !restores && self.chat.front.remote().is_none() {
+                // A runtime swap can leave no set-aside canvas. Restore this
+                // computer's saved opt-out in that case.
+                let defaults = crate::settings::composer::ComposerDefaults::load(&self.data_dir);
+                if defaults.no_project {
+                    self.source().update(cx, |s, cx| {
+                        s.select_space(None, cx);
+                        if let Some(device) = defaults.device {
+                            s.select_device(device, cx);
+                        }
+                    });
                 }
             }
-        });
+        }
         // The canvas never restores a drawer: a previously opened canvas
         // terminal must not pop open on a fresh new chat.
         let key = self.panel_key(cx);
@@ -593,7 +615,9 @@ impl ChatSurface {
             panel.update(cx, |panel, cx| panel.set_open(false, cx));
         }
         cx.notify();
-        self.initialize_new_cloud_canvas(cx);
+        if !explicit_computer {
+            self.initialize_new_cloud_canvas(cx);
+        }
     }
 }
 
@@ -1031,6 +1055,7 @@ impl ChatSurface {
                         .to_owned()
                         .into(),
                     brand: chat.config.as_ref().map(crate::pickers::chat_provider),
+                    model: chat.config.as_ref().and_then(|c| c.model.clone()),
                     working,
                     background,
                 }
@@ -1096,10 +1121,12 @@ impl Shell {
                     .or_else(|| chat.last_message_preview.clone())
                     .unwrap_or_else(|| "Side chat".into())
                     .into();
-                let brand = chat
-                    .config
-                    .as_ref()
-                    .map(|c| crate::pickers::harness_brand_icon(crate::pickers::chat_provider(c)));
+                let brand = chat.config.as_ref().map(|c| {
+                    crate::pickers::agent_brand_icon(
+                        crate::pickers::chat_provider(c),
+                        c.model.as_deref(),
+                    )
+                });
                 let id = chat.id;
                 let rename = self.rename_input_for(&id, ChatRenameSurface::Tab);
                 let (open_id, menu_id, rename_id) = (id.clone(), id.clone(), id.clone());

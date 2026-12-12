@@ -44,9 +44,12 @@ impl Scope {
         Self::current(auth).as_ref() == Some(self)
     }
 }
+/// One feed per account scope. Profiles in one process (a personal profile and
+/// a team profile) subscribe with different scopes; each keeps its own socket,
+/// so one profile subscribing never closes another's feed.
 #[derive(Default)]
 pub(super) struct Manager {
-    active: Mutex<Option<(Scope, Arc<Feed>)>>,
+    active: Mutex<Vec<(Scope, Arc<Feed>)>>,
 }
 pub(super) struct Feed {
     frames: broadcast::Sender<Value>,
@@ -83,11 +86,11 @@ impl Manager {
             .active
             .lock()
             .map_err(|_| anyhow::anyhow!("Cloud event manager unavailable."))?;
-        if let Some((current, feed)) = &*active {
-            if current == &scope && !feed.cancel.is_cancelled() {
-                return Ok(feed.clone());
-            }
-            feed.cancel.cancel();
+        // A feed ends itself (cancels) once its scope stops matching the
+        // signed-in account; forget ended feeds.
+        active.retain(|(_, feed)| !feed.cancel.is_cancelled());
+        if let Some((_, feed)) = active.iter().find(|(current, _)| current == &scope) {
+            return Ok(feed.clone());
         }
         let feed = Arc::new(Feed {
             frames: broadcast::channel(256).0,
@@ -101,14 +104,14 @@ impl Manager {
         tokio::spawn(async move {
             run(api, auth, run_scope, weak, cancel).await;
         });
-        *active = Some((scope, feed.clone()));
+        active.push((scope, feed.clone()));
         Ok(feed)
     }
 }
 impl Drop for Manager {
     fn drop(&mut self) {
         if let Ok(active) = self.active.get_mut() {
-            if let Some((_, feed)) = active {
+            for (_, feed) in active.iter() {
                 feed.cancel.cancel();
             }
         }
@@ -228,21 +231,21 @@ async fn run(
             }
             Err(Failure::Reset) => {
                 cursor = None;
-                apply_cache_effect(&api, CacheEffect::Catalog).await;
+                apply_cache_effect(&api, &scope, CacheEffect::Catalog).await;
                 publish(
                     &feed,
                     &scope,
                     json!({"type":"reset","cacheRevoked":true,"reason":"cursor_expired"}),
                 );
-                continue;
+                failures = failures.saturating_add(1);
             }
             Err(Failure::Denied) => {
                 cursor = None;
-                apply_cache_effect(&api, CacheEffect::ClearAll).await;
+                apply_cache_effect(&api, &scope, CacheEffect::Denied).await;
                 publish(
                     &feed,
                     &scope,
-                    json!({"type":"error","code":"cloud_event_access_denied","cacheRevoked":true}),
+                    json!({"type":"error","code":"cloud_event_access_denied","status":403,"cacheRevoked":true}),
                 );
                 tokio::select! {_=cancel.cancelled()=>break,_=changes.changed()=>{},_=async{if let Some(f)=feed.upgrade(){f.retry.notified().await;}}=>{}};
                 continue;
@@ -265,6 +268,7 @@ async fn run(
     cancel.cancel();
     publish(&feed, &scope, json!({"type":"closed","cacheRevoked":true}));
 }
+#[derive(Debug, PartialEq, Eq)]
 enum Failure {
     /// The ticket request was malformed for this server (400/422).
     Legacy,
@@ -273,6 +277,35 @@ enum Failure {
     Disabled,
     Transient,
 }
+// Only these service errors confirm denial of the requested account scope.
+// An HTTP rejection can also come from an intermediary or the upgrade itself.
+fn scoped_http_failure(status: u16, code: Option<&str>) -> Option<Failure> {
+    if super::scope_refused(status, code) {
+        return Some(Failure::Denied);
+    }
+    match (status, code) {
+        (
+            409,
+            Some(
+                "account_event_cursor_resync_required"
+                | "account_event_cursor_ahead"
+                | "account_event_scope_resync_required",
+            ),
+        ) => Some(Failure::Reset),
+        _ => None,
+    }
+}
+
+fn socket_failure(frame: &Value) -> Failure {
+    match (frame["status"].as_u64(), frame["cacheRevoked"].as_bool()) {
+        (Some(403), Some(true)) => Failure::Denied,
+        (Some(409), _) => {
+            scoped_http_failure(409, frame["code"].as_str()).unwrap_or(Failure::Transient)
+        }
+        _ => Failure::Transient,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn connect(
     api: &CloudApi,
@@ -313,9 +346,10 @@ async fn connect(
         .post(url)
         .bearer_auth(token.as_str())
         .json(&ticket_body(device, cursor.as_deref(), hints));
-    if let Some(org) = &scope.organization {
-        request = request.header("x-zuse-workspace", format!("organization:{org}"));
-    }
+    request = request.header(
+        "x-zuse-workspace",
+        super::workspace_header(scope.organization.as_deref()),
+    );
     let response = request.send().await.map_err(|_| Failure::Transient)?;
     let status = response.status().as_u16();
     // Checked before the body: framework rejections are not JSON.
@@ -335,11 +369,10 @@ async fn connect(
         body.extend_from_slice(&chunk);
     }
     let grant: Value = serde_json::from_slice(&body).map_err(|_| Failure::Transient)?;
+    if let Some(failure) = scoped_http_failure(status, grant["error"].as_str()) {
+        return Err(failure);
+    }
     match status {
-        409 => return Err(Failure::Reset),
-        // An expired bearer; the next attempt presents a refreshed one.
-        401 => return Err(Failure::Transient),
-        403 => return Err(Failure::Denied),
         404 => return Err(Failure::Disabled),
         503 if grant["error"] == "account_events_disabled" => return Err(Failure::Disabled),
         200 => {}
@@ -349,7 +382,10 @@ async fn connect(
         .as_str()
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or(Failure::Transient)?;
-    if grant["protocol"] != PROTOCOL || !scope.matches(auth) {
+    if grant["protocol"] != PROTOCOL {
+        return Err(Failure::Transient);
+    }
+    if !scope.matches(auth) {
         return Err(Failure::Denied);
     }
     let mut socket_url = api
@@ -375,14 +411,22 @@ async fn connect(
     )
     .await
     .map_err(|_| Failure::Transient)?
-    .map_err(|_| Failure::Transient)?;
+    .map_err(|error| match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            let body = response.body().as_deref().unwrap_or_default();
+            let value: Value = serde_json::from_slice(body).unwrap_or_default();
+            scoped_http_failure(response.status().as_u16(), value["error"].as_str())
+                .unwrap_or(Failure::Transient)
+        }
+        _ => Failure::Transient,
+    })?;
     if response
         .headers()
         .get("Sec-WebSocket-Protocol")
         .and_then(|v| v.to_str().ok())
         != Some(PROTOCOL)
     {
-        return Err(Failure::Denied);
+        return Err(Failure::Transient);
     }
     while let Some(frame) =
         tokio::select! {_=cancel.cancelled()=>return Ok(()),frame=socket.next()=>frame}
@@ -414,7 +458,7 @@ async fn connect(
                         if value["type"] == "ready" {
                             value["type"] = json!("connected");
                         }
-                        apply_cache_effect(api, frame_cache_effect(&value)).await;
+                        apply_cache_effect(api, scope, frame_cache_effect(&value)).await;
                         publish(feed, scope, value);
                         tokio::time::timeout(
                             Duration::from_secs(10),
@@ -428,24 +472,17 @@ async fn connect(
                         *cursor = Some(next);
                     }
                     Some("error") => {
-                        let revoked = value["cacheRevoked"] == true;
-                        let expired = value["status"] == 401;
-                        let effect = frame_cache_effect(&value);
-                        apply_cache_effect(api, effect).await;
-                        if expired {
-                            // The socket's bearer outlived its lifetime. That
-                            // is not a loss of access: reconnect with a
-                            // refreshed token, and don't tell views (or open
-                            // computer streams) that access changed.
-                            publish(feed, scope, json!({"type":"reconnecting"}));
-                            return Err(Failure::Transient);
+                        let failure = socket_failure(&value);
+                        // The feed owner emits a confirmed denial or reset after
+                        // invalidating the cache. Other server errors still reach
+                        // consumers that reopen the feed. Expiry and unconfirmed
+                        // 403s retry through the engine.
+                        if failure == Failure::Transient
+                            && !matches!(value["status"].as_u64(), Some(401 | 403))
+                        {
+                            publish(feed, scope, value);
                         }
-                        publish(feed, scope, value);
-                        return Err(if revoked {
-                            Failure::Denied
-                        } else {
-                            Failure::Transient
-                        });
+                        return Err(failure);
                     }
                     _ => return Err(Failure::Transient),
                 }
@@ -514,7 +551,7 @@ fn validate(frame: &Value) -> Result<()> {
 /// What a feed frame or failure means for saved chat history on disk. Saved
 /// history only ever paints provisionally: every open still makes a fresh,
 /// authorized read, and that read forgets a workspace it is denied (403) or
-/// finds deleted (404). So only a confirmed account-wide denial wipes it all.
+/// finds deleted (404). A confirmed scope denial forgets that scope's history.
 #[derive(Debug, PartialEq, Eq)]
 enum CacheEffect {
     Keep,
@@ -523,18 +560,10 @@ enum CacheEffect {
     Catalog,
     /// These workspaces were withdrawn; keep every other chat.
     Forget(Vec<String>),
-    /// Access to the account's cloud was denied (403, or signed out).
-    ClearAll,
+    /// Access to this feed's scope was denied.
+    Denied,
 }
 fn frame_cache_effect(frame: &Value) -> CacheEffect {
-    if frame["type"] == "error" {
-        // 401 = the socket's bearer expired. Refresh fixes it; nothing was lost.
-        return if frame["cacheRevoked"] == true && frame["status"] != 401 {
-            CacheEffect::ClearAll
-        } else {
-            CacheEffect::Keep
-        };
-    }
     let revoked: Vec<String> = frame["revokedWorkspaceIds"]
         .as_array()
         .into_iter()
@@ -549,45 +578,181 @@ fn frame_cache_effect(frame: &Value) -> CacheEffect {
     }
     CacheEffect::Keep
 }
-async fn apply_cache_effect(api: &CloudApi, effect: CacheEffect) {
-    if api.hosted || effect == CacheEffect::Keep {
+async fn apply_cache_effect(api: &CloudApi, scope: &Scope, effect: CacheEffect) {
+    if effect == CacheEffect::Keep {
         return;
     }
+    let cache_scope = api.cache_scope(&scope.actor, scope.organization.as_deref());
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = tokio::task::spawn_blocking(move || match effect {
-        CacheEffect::Keep => {}
-        CacheEffect::Catalog => super::sidebar_cache::clear_all(),
-        CacheEffect::Forget(ids) => {
-            super::sidebar_cache::clear_all();
-            for id in ids {
-                super::forget_native_workspace_history(&id);
-            }
-        }
-        CacheEffect::ClearAll => {
-            let _ = super::clear_native_history_cache();
-        }
-    })
-    .await;
+    if !api.hosted {
+        let origin = cache_scope.origin.to_owned();
+        let scope = scope.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let cache_scope = super::CacheScope {
+                origin: &origin,
+                account: &scope.actor,
+                organization: scope.organization.as_deref(),
+                hosted: false,
+            };
+            super::invalidate_catalog(cache_scope, || match &effect {
+                CacheEffect::Denied => super::invalidate_native_history(cache_scope, None),
+                CacheEffect::Forget(ids) => {
+                    let ids = ids.iter().map(String::as_str).collect::<Vec<_>>();
+                    super::invalidate_native_history(cache_scope, Some(&ids));
+                }
+                _ => {}
+            });
+        })
+        .await;
+        return;
+    }
+    super::invalidate_catalog(cache_scope, || {});
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The server re-verifies the socket's bearer every few seconds, so each
-    /// access-token expiry ends the socket with a 401 `cacheRevoked` error.
-    /// That used to wipe every saved chat, leaving nothing to paint after a
-    /// restart. Only a real denial clears everything.
+    /// A personal profile and a team profile run in one process and share
+    /// this manager. Opening one must not close the other's feed: a closed
+    /// feed used to wipe every cloud chat from the sidebar each time the
+    /// other profile reconnected.
+    #[tokio::test]
+    async fn personal_and_team_profiles_keep_separate_feeds() {
+        let root = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            root.path(),
+            "http://127.0.0.1:1".into(),
+            "alice",
+        );
+        let identity = |account| {
+            Auth::new(crate::auth::AuthConfig::new(
+                "http://127.0.0.1:1",
+                root.path().to_path_buf(),
+            ))
+            .with_account(Some(account))
+        };
+        let personal = identity(account.clone());
+        let team = identity(account.for_workspace("org-a".into(), "member-a".into()));
+        let api = Arc::new(CloudApi::new("http://127.0.0.1:1").unwrap());
+        let manager = Manager::default();
+        let first = manager.get(api.clone(), personal.clone()).unwrap();
+        let other = manager.get(api.clone(), team.clone()).unwrap();
+        assert!(!Arc::ptr_eq(&first, &other));
+        assert!(!first.cancel.is_cancelled());
+        assert!(Arc::ptr_eq(
+            &manager.get(api.clone(), personal).unwrap(),
+            &first
+        ));
+        assert!(Arc::ptr_eq(&manager.get(api, team).unwrap(), &other));
+        assert!(!other.cancel.is_cancelled());
+    }
+    #[tokio::test]
+    async fn ticket_reports_confirmed_enrollment_refusals() {
+        use axum::{
+            Router, extract::State, http::StatusCode, response::IntoResponse, routing::post,
+        };
+
+        async fn ticket(
+            State(code): State<Arc<Mutex<Option<&'static str>>>>,
+            headers: axum::http::HeaderMap,
+        ) -> axum::response::Response {
+            assert_eq!(headers["x-zuse-workspace"], "organization:team");
+            match *code.lock().unwrap() {
+                Some(code) => {
+                    (StatusCode::FORBIDDEN, axum::Json(json!({"error":code}))).into_response()
+                }
+                None => (
+                    StatusCode::FORBIDDEN,
+                    axum::response::Html("<h1>Forbidden</h1>"),
+                )
+                    .into_response(),
+            }
+        }
+
+        let response = Arc::new(Mutex::new(None));
+        let app = Router::new()
+            .route("/v1/cloud/events/ticket", post(ticket))
+            .with_state(response.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let directory = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            directory.path(),
+            crate::account::API_URL.into(),
+            "owner",
+        )
+        .for_workspace("team".into(), "member".into());
+        let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+            .with_account(Some(account));
+        let api = CloudApi::hosted(&origin).unwrap();
+        let scope = Scope::current(&auth).unwrap();
+        for (code, expected) in [
+            (Some("organization_access_denied"), Failure::Denied),
+            (Some("github_installation_unavailable"), Failure::Denied),
+            (Some("github_enrollment_identity_mismatch"), Failure::Denied),
+            (
+                Some("github_organization_membership_required"),
+                Failure::Denied,
+            ),
+            (Some("github_repository_access_denied"), Failure::Transient),
+            (None, Failure::Transient),
+        ] {
+            *response.lock().unwrap() = code;
+            assert_eq!(
+                connect(
+                    &api,
+                    &auth,
+                    &scope,
+                    uuid::Uuid::nil(),
+                    &mut None,
+                    false,
+                    &std::sync::Weak::new(),
+                    &CancellationToken::new(),
+                )
+                .await,
+                Err(expected),
+                "{code:?}"
+            );
+        }
+        server.abort();
+    }
+
     #[test]
-    fn an_expired_socket_bearer_keeps_saved_history_and_only_denial_clears_it() {
+    fn only_confirmed_account_refusals_are_denials() {
+        for code in [
+            "workspace_access_denied",
+            "organization_access_denied",
+            "account_event_scope_changed",
+        ] {
+            assert_eq!(scoped_http_failure(403, Some(code)), Some(Failure::Denied));
+        }
+        assert_eq!(scoped_http_failure(403, None), None);
+        assert_eq!(
+            scoped_http_failure(403, Some("account_event_origin_rejected")),
+            None
+        );
+        assert_eq!(
+            scoped_http_failure(409, Some("workspace_seat_payment_pending")),
+            None
+        );
+        assert_eq!(
+            scoped_http_failure(409, Some("account_event_cursor_resync_required")),
+            Some(Failure::Reset)
+        );
         let expired =
             json!({"type":"error","code":"invalid_workos_token","status":401,"cacheRevoked":true});
-        assert_eq!(frame_cache_effect(&expired), CacheEffect::Keep);
+        assert_eq!(socket_failure(&expired), Failure::Transient);
         let denied = json!({"type":"error","code":"workspace_access_denied","status":403,"cacheRevoked":true});
-        assert_eq!(frame_cache_effect(&denied), CacheEffect::ClearAll);
+        assert_eq!(socket_failure(&denied), Failure::Denied);
         let resync = json!({"type":"error","code":"account_event_scope_resync_required","status":409,"cacheRevoked":true});
-        assert_eq!(frame_cache_effect(&resync), CacheEffect::ClearAll);
-        let unavailable = json!({"type":"error","code":"x","status":503,"cacheRevoked":false});
-        assert_eq!(frame_cache_effect(&unavailable), CacheEffect::Keep);
+        assert_eq!(socket_failure(&resync), Failure::Reset);
+        let unavailable = json!({"type":"error","code":"x","status":503,"cacheRevoked":true});
+        assert_eq!(socket_failure(&unavailable), Failure::Transient);
+    }
+
+    #[test]
+    fn reset_only_invalidates_the_catalog_and_workspace_revocation_is_specific() {
         let revoked = json!({"type":"events","events":[],"revokedWorkspaceIds":["gone"]});
         assert_eq!(
             frame_cache_effect(&revoked),

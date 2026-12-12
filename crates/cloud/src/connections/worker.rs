@@ -109,6 +109,13 @@ async fn write_to_driver(
     .map_err(|_| "auth_driver_unavailable")?
     .map_err(|_| "auth_driver_unavailable")
 }
+/// The driver failed before its request was written: no scratch folder, no
+/// process, or no stdin pipe. Nothing, the refresh token included, has left
+/// this process yet, so a refresh that fails this way is safe to try again.
+/// Every later failure (the write itself, the driver's reply, a timeout) may
+/// come after the driver read the request and handed the refresh token to the
+/// provider, and keeps its own code.
+pub const AUTH_DRIVER_NOT_STARTED: &str = "auth_driver_not_started";
 pub struct VerifiedConnection {
     pub credential: Zeroizing<String>,
     pub account_label: Option<String>,
@@ -310,7 +317,7 @@ impl AuthDriver for CommandDriver {
             Some(parent) => SignInScratch::create_in(parent),
             None => SignInScratch::create(),
         }
-        .map_err(|_| "auth_driver_unavailable")?;
+        .map_err(|_| AUTH_DRIVER_NOT_STARTED)?;
         let interactive = job.method == "google-sign-in" && !job.refresh;
         let mut command = tokio::process::Command::new("/usr/bin/python3");
         command
@@ -346,7 +353,7 @@ impl AuthDriver for CommandDriver {
             use std::os::unix::process::CommandExt;
             command.as_std_mut().process_group(0);
         }
-        let mut child = command.spawn().map_err(|_| "auth_tool_unavailable")?;
+        let mut child = command.spawn().map_err(|_| AUTH_DRIVER_NOT_STARTED)?;
         let mut group = ProcessGroup {
             id: child.id(),
             finished: false,
@@ -365,12 +372,9 @@ impl AuthDriver for CommandDriver {
             json!({"agent":job.agent,"method":job.method,"secret":job.secret.as_str(),"timeoutSeconds":job.timeout_seconds})
         };
         let input = Zeroizing::new((request.to_string() + "\n").into_bytes());
-        let stdin = child.stdin.take().ok_or("auth_driver_unavailable")?;
-        let stdin = std::fs::File::from(
-            stdin
-                .into_owned_fd()
-                .map_err(|_| "auth_driver_unavailable")?,
-        );
+        let stdin = child.stdin.take().ok_or(AUTH_DRIVER_NOT_STARTED)?;
+        let stdin =
+            std::fs::File::from(stdin.into_owned_fd().map_err(|_| AUTH_DRIVER_NOT_STARTED)?);
         let stdin = tokio::time::timeout(
             Duration::from_secs(job.timeout_seconds + 5),
             write_to_driver(stdin, input),

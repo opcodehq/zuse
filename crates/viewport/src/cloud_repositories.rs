@@ -44,7 +44,7 @@ pub fn build_error_copy(code: &str) -> &'static str {
 pub fn phase_fraction(phase: &str) -> f32 {
     machine::build_fraction(phase)
 }
-pub use onboarding::{FirstChatRepository, StartChat, UsePersonal};
+pub use onboarding::{CloudSetup, FirstChatRepository, GithubStep, StartChat};
 gpui::actions!(
     cloud_setup_overlay,
     [CloseRepositoryPicker, CloseImageHistory, SaveChanges]
@@ -140,9 +140,8 @@ pub struct RepositoryPanel {
     toast: Option<SharedString>,
     toast_timer: Option<Task<()>>,
     keys: BTreeMap<String, String>,
-    onboarding: onboarding::Onboarding,
-    /// The repository the first chat starts on, by project id.
-    first_chat_project: Option<String>,
+    /// The one section the unified onboarding shows, while it embeds this panel.
+    onboarding_section: Option<CloudPage>,
     /// The debounced look at whether the image should build by itself.
     image_check: Option<Task<()>>,
     /// The account state of the last automatic build request, so one the
@@ -155,19 +154,10 @@ pub struct RepositoryPanel {
     plan_tier: Option<(plan::Tier, bool)>,
     plan_read: bool,
     plan_summary: Option<Value>,
-    /// The plan offer the onboarding Plan step will check out.
-    plan_offer: &'static str,
-    /// Checkout is open in the browser; the plan is being watched for.
-    plan_checkout_open: bool,
-    /// The open checkout's link, so an abandoned tab can be reopened.
-    plan_checkout_url: Option<String>,
-    plan_poll: Option<Task<()>>,
     page: CloudPage,
 }
 impl EventEmitter<Request> for RepositoryPanel {}
 impl EventEmitter<OpenPage> for RepositoryPanel {}
-impl EventEmitter<StartChat> for RepositoryPanel {}
-impl EventEmitter<UsePersonal> for RepositoryPanel {}
 impl EventEmitter<machine::StartSetupChat> for RepositoryPanel {}
 impl RepositoryPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -230,18 +220,13 @@ impl RepositoryPanel {
             toast: None,
             toast_timer: None,
             keys: BTreeMap::new(),
-            onboarding: Default::default(),
-            first_chat_project: None,
+            onboarding_section: None,
             image_check: None,
             image_auto: None,
             host_subscribed: None,
             plan_tier: None,
             plan_read: false,
             plan_summary: None,
-            plan_offer: zuse_protocol::cloud_billing::plans::CLOUD_OFFER,
-            plan_checkout_open: false,
-            plan_checkout_url: None,
-            plan_poll: None,
             page: CloudPage::All,
         }
     }
@@ -285,16 +270,11 @@ impl RepositoryPanel {
         self.machine.reset(cx);
         self.secrets.reset(cx);
         self.storage_usage = None;
-        self.onboarding = Default::default();
-        self.first_chat_project = None;
         self.image_check = None;
         self.image_auto = None;
         self.plan_tier = None;
         self.plan_read = false;
         self.plan_summary = None;
-        self.plan_checkout_open = false;
-        self.plan_checkout_url = None;
-        self.plan_poll = None;
         self.owner = owner;
         self.loaded = false;
         self.projects.clear();
@@ -385,7 +365,7 @@ impl RepositoryPanel {
         cx.notify();
     }
     /// The host's settled subscription answer (`None` while it is still
-    /// checking). Onboarding only ever appears for subscribed accounts.
+    /// checking); decides whether the image may build by itself.
     pub fn set_cloud_subscribed(&mut self, subscribed: Option<bool>, cx: &mut Context<Self>) {
         if self.host_subscribed != subscribed {
             self.host_subscribed = subscribed;
@@ -393,15 +373,9 @@ impl RepositoryPanel {
         }
     }
     /// Subscribed when the host says so, or when this panel's own plan read
-    /// (which checkout polling refreshes) has found a plan.
+    /// has found a plan.
     fn cloud_subscribed(&self) -> bool {
         self.host_subscribed == Some(true) || (self.plan_read && self.plan_tier.is_some())
-    }
-    /// Whether the first-run onboarding fills the Overview page right now.
-    pub fn onboarding_active(&self) -> bool {
-        matches!(self.page, CloudPage::Overview | CloudPage::All)
-            && !self.agent_recovery_open()
-            && self.onboarding_visible()
     }
     pub(crate) fn plan_glance(&self) -> Option<plan::PlanGlance> {
         let (tier, trial) = self.plan_tier?;
@@ -412,7 +386,7 @@ impl RepositoryPanel {
         ))
     }
     fn receive_plan(&mut self, kind: &str, result: Result<Value, String>, owner: &Owner) {
-        // Plan reads only decorate onboarding and the Machine page; a failed
+        // Plan reads only decorate Overview and the Machine page; a failed
         // read never surfaces as a page error.
         let Ok(value) = result else {
             if kind == "plan-entitlements" {
@@ -455,10 +429,6 @@ impl RepositoryPanel {
                 }
             });
             self.receive_connections(pending.kind, result, cx);
-            return;
-        }
-        if pending.kind == "plan-checkout" {
-            self.receive_plan_checkout(result, cx);
             return;
         }
         if pending.kind.starts_with("plan-") {

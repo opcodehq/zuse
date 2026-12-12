@@ -240,9 +240,10 @@ pub const GLIDE_MAX_VIEWPORTS: f32 = 2.5;
 /// inset; the extra 10px matches the first row's breathing room.
 pub(crate) const OWN_SEND_TOP_INSET_PX: f32 = Theme::SESSION_TITLEBAR_HEIGHT + 10.0;
 /// The first row's top gap in a full-window transcript: it rests below the
-/// titlebar it fades under. A new chat's anchored first message sits here.
-pub(crate) const FIRST_ROW_TOP_GAP_PX: f32 =
-    Theme::SESSION_TITLEBAR_HEIGHT + Theme::SPACE_LG + 10.0;
+/// titlebar it fades under. A new chat's anchored first message sits here, at
+/// the same height a later sent prompt rests at, so the opening message reads
+/// near the top at a glance.
+pub(crate) const FIRST_ROW_TOP_GAP_PX: f32 = OWN_SEND_TOP_INSET_PX;
 /// Epsilon of extra height under the reservation. The runway ends AT the
 /// app's bottom — this is not scroll room (24px of it read as a janky
 /// overshoot-and-fight zone, user report) — it exists only to keep the held

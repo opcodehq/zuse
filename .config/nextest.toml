@@ -31,7 +31,9 @@ test-group = 'cloud-staging'
 [[profile.ci.overrides]]
 # Each test process tree has private temporary storage for effect locks. Bound
 # guest concurrency to avoid exhausting the shared PostgreSQL connection budget.
-filter = 'package(zuse-cloud) & (binary(postgres) | test(staging_pilot_is_separate_bounded_and_reconciles_original_effects))'
+# Account deletion and personal migration tests also take many locks while
+# dropping their complete fixture schemas.
+filter = 'package(zuse-cloud) & (binary(postgres) | test(staging_pilot_is_separate_bounded_and_reconciles_original_effects) | test(account_deletion::tests::) | test(personal_migration::tests::))'
 test-group = 'cloud-postgres'
 
 [[profile.ci.overrides]]

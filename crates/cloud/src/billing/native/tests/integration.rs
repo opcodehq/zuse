@@ -13,9 +13,16 @@ use std::{
     collections::HashMap,
     sync::{
         Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
     },
 };
+
+struct WalletClock(AtomicI64);
+impl brokeboy::storage::Clock for WalletClock {
+    fn now(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 #[derive(Default)]
 struct Processor {
@@ -29,8 +36,13 @@ async fn create_customer(
     Form(form): Form<HashMap<String, String>>,
 ) -> Json<Value> {
     assert_eq!(headers["authorization"], "Bearer sk_test_fixture");
+    let id = if form["metadata[brokeboy_customer]"] == "organization:policy" {
+        "cus_policy"
+    } else {
+        "cus_native"
+    };
     Json(
-        json!({"id":"cus_native","livemode":false,"metadata":{"brokeboy_customer":form["metadata[brokeboy_customer]"],"brokeboy_environment":"test"}}),
+        json!({"id":id,"livemode":false,"metadata":{"brokeboy_customer":form["metadata[brokeboy_customer]"],"brokeboy_environment":"test"}}),
     )
 }
 async fn customer() -> Json<Value> {
@@ -141,6 +153,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
         notify,
         include_str!("../../../../migrations/0054_machine_minute_plans.sql"),
         MIGRATION,
+        crate::inference::MIGRATION,
     ] {
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
     }
@@ -176,6 +189,9 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
         Arc::new(brokeboy::stripe::Stripe::new(options).unwrap());
     let provider: Arc<dyn PaymentProvider> =
         Arc::new(Providers::new("stripe".into(), vec![adapter]).unwrap());
+    let clock = Arc::new(WalletClock(AtomicI64::new(
+        chrono::Utc::now().timestamp_millis(),
+    )));
     let engine = Billing::open(
         DatabaseConnection {
             driver: Dialect::Postgres,
@@ -184,6 +200,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
             acquire_timeout_ms: Some(3000),
         },
         BillingOptions {
+            clock: clock.clone(),
             provider: Some(provider.clone()),
             ..Default::default()
         },
@@ -194,15 +211,18 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
         engine: engine.clone().into(),
         environment: Environment::Test,
         provider,
-        accounts: HashSet::from(["user-native".into()]),
+        accounts: HashSet::from(["user-native".into(), "organization:policy".into()]),
         default_provider: "stripe".into(),
         return_origin: "https://api.example.test".into(),
         automatic_tax: false,
         signer: Some(signer()),
         portal_configuration: None,
     };
-    let control = BillingControl::from_pool(pool.clone(), vec!["user-native".into()])
-        .with_native_billing(native);
+    let control = BillingControl::from_pool(
+        pool.clone(),
+        vec!["user-native".into(), "organization:policy".into()],
+    )
+    .with_native_billing(native);
     control.publish_native_catalog(json!({"features":[{"id":CREDIT_WALLET,"kind":"consumable"}],"plans":[{"id":CLOUD_PLAN,"name":"Cloud","kind":"subscription","currency":"usd","amount":"20","interval":"month","stripePriceId":"price_native","items":[]}]}),0).await.unwrap();
     let now = chrono::Utc::now().timestamp_millis();
     control
@@ -390,6 +410,126 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
             .credit_cents,
         1000
     );
+    // Wallet expiry must release estimates even when the inference worker never ran.
+    // A lost settlement ACK is replayable; an uncommitted late debit is waived.
+    let clock_before = clock.0.load(Ordering::SeqCst);
+    let balance_before = control
+        .native_balance("user-native")
+        .await
+        .unwrap()
+        .unwrap()
+        .credit_cents;
+    let available_before = engine
+        .call(
+            "credits.balance",
+            json!({"customerId":"user-native","feature":CREDIT_WALLET}),
+        )
+        .await
+        .unwrap()["available"]
+        .clone();
+    for id in ["inference:missing-final-usage", "inference:late-settlement"] {
+        control
+            .reserve_hosted_model(
+                "user-native",
+                &ModelReservation {
+                    request_id: id.into(),
+                    chat_id: "expiry-chat".into(),
+                    model: "fixture".into(),
+                    estimate_micros: 500_000,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE zuse_brokeboy_model_requests SET state='settling',actual_micros=100000 WHERE request_id='inference:late-settlement'").execute(&pool).await.unwrap();
+    clock.0.store(now + MODEL_HOLD_MS + 1000, Ordering::SeqCst);
+    // Trigger independent wallet materialization, with no host maintenance.
+    let balance = engine
+        .call(
+            "credits.balance",
+            json!({"customerId":"user-native","feature":CREDIT_WALLET}),
+        )
+        .await
+        .unwrap();
+    // Every hold has returned: nothing was charged from an estimate.
+    assert_eq!(balance["available"], available_before);
+    let reservations = engine
+        .call("reservations.list", json!({"customerId":"user-native"}))
+        .await
+        .unwrap();
+    assert!(
+        reservations
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "expired" && r["onExpiry"] == "release")
+    );
+    sqlx::query("UPDATE zuse_brokeboy_model_requests SET expires_at=0 WHERE request_id IN ('inference:missing-final-usage','inference:late-settlement')").execute(&pool).await.unwrap();
+    for (id, actual) in [
+        ("missing-final-usage", None),
+        ("late-settlement", Some(100_000_i64)),
+    ] {
+        sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,estimate_micros,state,actual_micros,created_at) VALUES('user-native',$1,'expiry-chat','fixture','v1',500000,'reconciliation',$2,0)").bind(id).bind(actual).execute(&pool).await.unwrap();
+    }
+    store.reconcile_inference().await.unwrap();
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT state FROM zuse_inference_requests ORDER BY request_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(states, vec!["released", "released"]);
+    // An expired reconciliation must also release; it must not pin funding forever.
+    sqlx::query("UPDATE zuse_brokeboy_model_requests SET state='reconciliation' WHERE request_id='inference:missing-final-usage'").execute(&pool).await.unwrap();
+    control
+        .release_hosted_model("user-native", "inference:missing-final-usage")
+        .await
+        .unwrap();
+    control.recover_model_requests("user-native").await.unwrap();
+    control
+        .sync_expired_model_requests("user-native")
+        .await
+        .unwrap();
+    for id in ["inference:missing-final-usage", "inference:late-settlement"] {
+        assert_eq!(
+            control
+                .settle_hosted_model("user-native", id, 100000)
+                .await
+                .unwrap_err()
+                .code,
+            "model_billing_window_closed"
+        );
+        control
+            .release_hosted_model("user-native", id)
+            .await
+            .unwrap();
+        control
+            .release_hosted_model("user-native", id)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        control
+            .native_balance("user-native")
+            .await
+            .unwrap()
+            .unwrap()
+            .credit_cents,
+        balance_before
+    );
+    // These requests are permanently closed, including after later wallet funding.
+    let pending = engine
+        .call("reservations.list", json!({"customerId":"user-native"}))
+        .await
+        .unwrap();
+    assert!(
+        pending
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "expired")
+    );
+    clock.0.store(clock_before, Ordering::SeqCst);
     let request = ModelReservation {
         request_id: "model-stream".into(),
         chat_id: "chat-one".into(),
@@ -484,7 +624,7 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
     );
 
     // Simulate reply loss after the engine debit committed but before the host ACK.
-    sqlx::query("UPDATE zuse_brokeboy_model_requests SET state='settling' WHERE account_id='user-native' AND request_id='model-stream'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE zuse_brokeboy_model_requests SET state='settling',expires_at=0 WHERE account_id='user-native' AND request_id='model-stream'").execute(&pool).await.unwrap();
     control.recover_model_requests("user-native").await.unwrap();
     let balance = control
         .native_balance("user-native")
@@ -582,6 +722,26 @@ async fn native_commerce_webhooks_machine_minutes_and_recovery() {
     );
     sqlx::query("UPDATE zuse_rust_control_owners SET backend='legacy' WHERE resource_kind='billing' AND resource_id='user-native'").execute(&pool).await.unwrap();
     assert!(control.native_portal("user-native").await.is_err());
+    sqlx::query(
+        "INSERT INTO zuse_rust_control_owners VALUES('billing','organization:policy','rust',1,0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    control
+        .enroll_native("organization:policy", false, now)
+        .await
+        .unwrap();
+    engine.call("credits.grant",json!({"customerId":"organization:policy","feature":CREDIT_WALLET,"amount":"1","origin":"purchase","sourceId":"policy-fixture","idempotencyKey":"policy-fixture"})).await.unwrap();
+    let store = crate::store::Store::from_pool(pool.clone()).with_billing_control(control.clone());
+    crate::inference::tests::policy_withdrawal_during_reservation(store, &pool).await;
+    assert_eq!(
+        control
+            .wallet_available_micros("organization:policy")
+            .await
+            .unwrap(),
+        1_000_000
+    );
     control.close_native_billing().await.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, i32>("SELECT 1")

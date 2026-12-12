@@ -49,11 +49,23 @@ const TRANSCRIPT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// user's Retry rather than trying again on its own.
 #[derive(Default)]
 struct BootAttempt {
-    in_flight: bool,
+    in_flight: Option<uuid::Uuid>,
     /// The last attempt failed on the network, not a refusal.
     unreachable: bool,
     /// The remote computer this workspace opens, kept for Retry.
     remote: Option<EngineBootConfig>,
+    /// The cloud computer this workspace opens, kept for Wake.
+    cloud: Option<EngineBootConfig>,
+    /// A sleeping cloud computer is being woken.
+    waking: Option<uuid::Uuid>,
+    wake_error: Option<String>,
+}
+
+/// A cloud computer's connection ended because the computer is asleep or
+/// going to sleep, not because access changed.
+pub(crate) fn asleep_error(error: &str) -> bool {
+    use zuse_engine::cloud::environment::{PAUSED_MESSAGE, PAUSING_MESSAGE};
+    error.contains(PAUSED_MESSAGE) || error.contains(PAUSING_MESSAGE)
 }
 
 /// The failure is the network, not the computer refusing: it reads as offline.
@@ -65,6 +77,9 @@ fn unreachable_error(error: &anyhow::Error) -> bool {
         )
     })
 }
+
+/// How long opening another computer may take before it shows as offline.
+const REMOTE_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn targets_remote_computer(config: &EngineBootConfig) -> bool {
     matches!(
@@ -572,13 +587,10 @@ impl EngineHandle {
 
         boot.mark("instance_lock");
         let auth = Engine::build_auth(&engine_config).await;
-        let workspace_scope = Engine::initial_workspace_scope(&auth);
-        let initial_profile = Engine::resolve_profile(&engine_config, &auth, workspace_scope)?;
-        let workspace_scope = initial_profile
-            .as_ref()
-            .map_or(workspace_scope, |profile| profile.scope());
-        let profile_is_resolved = initial_profile.is_some();
-        let mut engine_info = Engine::engine_info(&engine_config, workspace_scope)?;
+        // The account's selected workspace (the local one when signed out);
+        // older profile folders move into workspace folders first, once.
+        let profile = Engine::resolve_profile(&engine_config)?;
+        let mut engine_info = Engine::engine_info(&engine_config)?;
         engine_info
             .capabilities
             .push(zuse_engine::runtime_host::CAPABILITY.into());
@@ -625,34 +637,6 @@ impl EngineHandle {
         // owns the data dir from the moment it decided to embed.
         let owned_ipc_port = engine_config.ipc_port;
         let boot_task = tokio::spawn(async move {
-            let profile = match initial_profile {
-                Some(profile) => profile,
-                None => {
-                    let mut auth_state = auth.watch_state();
-                    while !auth_state.borrow().is_signed_in() {
-                        if auth_state.changed().await.is_err() {
-                            state_tx.send_replace(DeferredEngineState::Failed(
-                                "authentication state closed before workspace onboarding".into(),
-                            ));
-                            return;
-                        }
-                    }
-                    match Engine::resolve_profile(&engine_config, &auth, workspace_scope) {
-                        Ok(Some(profile)) => profile,
-                        Ok(None) => {
-                            state_tx.send_replace(DeferredEngineState::Failed(
-                                "workspace onboarding completed without an organization".into(),
-                            ));
-                            return;
-                        }
-                        Err(err) => {
-                            state_tx.send_replace(DeferredEngineState::Failed(err.to_string()));
-                            return;
-                        }
-                    }
-                }
-            };
-
             match Engine::assemble_runtime_with_lock(&engine_config, auth.clone(), profile, lock)
                 .await
             {
@@ -707,18 +691,15 @@ impl EngineHandle {
             connection_revision: 0,
         };
         boot.mark("ipc");
-        // Local, development, and already-resolved synced profiles need no
-        // authentication UI while assembling. Keep the viewport Connecting
-        // until their stores and journals are actually open, and surface a
-        // boot failure through the existing bootstrap error path.
-        if profile_is_resolved && let Err(message) = wait_for_deferred_engine(&mut state_rx).await {
+        // Keep the viewport Connecting until the workspace's stores and
+        // journals are actually open, and surface a boot failure through the
+        // existing bootstrap error path.
+        if let Err(message) = wait_for_deferred_engine(&mut state_rx).await {
             handle.shutdown().await;
             return Err(anyhow::anyhow!(message));
         }
         boot.mark("assembly");
-        if profile_is_resolved {
-            handle.engine_info = query_engine_info(handle.client()).await?;
-        }
+        handle.engine_info = query_engine_info(handle.client()).await?;
         boot.mark("engine_info");
         boot.finish();
         Ok(handle)
@@ -848,6 +829,19 @@ impl EngineHandle {
     pub(crate) fn account_sign_in_params(&self) -> serde_json::Value {
         serde_json::json!({ "browser": self.inner.signs_in_on_this_machine() })
     }
+    /// Starts the account's browser sign-in and returns the secure link to
+    /// open, if the engine gave one.
+    pub(crate) async fn start_account_sign_in(&self) -> Result<Option<String>, String> {
+        let value = self
+            .client()
+            .call_scoped(
+                zuse_rpc::methods::CLOUD_ACCOUNT_SIGN_IN,
+                self.account_sign_in_params(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(zuse_viewport::onboarding::sign_in_url(&value).map(str::to_owned))
+    }
     pub fn mode(&self) -> EngineMode {
         self.inner.mode()
     }
@@ -955,43 +949,6 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
         running_subagents(Some(session), now),
         zuse_protocol::view::background_work(Some(session), now),
     )
-}
-
-// ---------------------------------------------------------------------------
-// Org gate (pure)
-// ---------------------------------------------------------------------------
-
-/// One org membership row (tolerant local mirror of the engine's ListOrgs
-/// reply — `{orgs: [{id, organizationId, name}]}`).
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrgRow {
-    pub organization_id: String,
-    pub name: String,
-}
-
-/// Parse a ListOrgs reply tolerantly (accepts a bare array too).
-pub fn parse_orgs(value: &serde_json::Value) -> Vec<OrgRow> {
-    let list = value.get("orgs").unwrap_or(value);
-    serde_json::from_value(list.clone()).unwrap_or_default()
-}
-
-/// Workspace names must be non-empty (trimmed) and reasonably short.
-pub fn org_name_valid(name: &str) -> bool {
-    let trimmed = name.trim();
-    !trimmed.is_empty() && trimmed.chars().count() <= 64
-}
-
-/// Memberships sorted by name (case-insensitive), deduped by organization id.
-pub fn sort_memberships(mut orgs: Vec<OrgRow>) -> Vec<OrgRow> {
-    orgs.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    orgs.dedup_by(|a, b| a.organization_id == b.organization_id);
-    orgs
 }
 
 // ---------------------------------------------------------------------------
@@ -1159,7 +1116,7 @@ pub struct AppState {
     pub(crate) computer_label: Option<String>,
     pub devices: Vec<Device>,
     pub project_creations: HashMap<String, Vec<zuse_protocol::project_creation::ProjectCreation>>,
-    project_creation_watches: HashMap<String, Task<()>>,
+    project_creation_watches: HashMap<String, Option<Task<()>>>,
     // Last published device presentation. Heartbeats refresh the underlying
     // timestamps without invalidating every view when no displayed value changed.
     device_presentation: Option<Vec<(Device, bool, String)>>,
@@ -1345,6 +1302,7 @@ pub struct AppState {
     desktop_events: Option<tokio::sync::mpsc::Sender<DesktopAnalyticsMessage>>,
     pub(crate) desktop_epoch: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     desktop_delivery: Option<Task<()>>,
+    connection_tasks: Vec<Task<()>>,
     watch_tasks: Vec<Task<()>>,
     transcript_task: Option<Task<()>>,
     change_requests: ChangeRequestClientState,
@@ -1363,7 +1321,7 @@ pub struct AppState {
     /// Dropping a task cancels the engine-side watch and unpins the doc from
     /// the engine LRU — closing a tab MUST go through
     /// [`Self::unwatch_subagent_doc`].
-    sub_watch_tasks: HashMap<String, Task<()>>,
+    sub_watch_tasks: HashMap<String, Option<Task<()>>>,
 }
 
 /// Text/reasoning growth changes the transcript without changing session
@@ -1517,6 +1475,7 @@ impl AppState {
             desktop_events: None,
             desktop_epoch: Default::default(),
             desktop_delivery: None,
+            connection_tasks: Vec::new(),
             watch_tasks: Vec::new(),
             transcript_task: None,
             change_requests: ChangeRequestClientState::default(),
@@ -1601,57 +1560,60 @@ impl AppState {
             return;
         }
         let Some(engine) = self.engine.clone() else {
+            self.project_creation_watches.insert(device, None);
             return;
         };
-        let local = self.local_device_id.clone();
+        let params = if self.local_device_id.as_ref() == Some(&device) {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({"targetDeviceId": device})
+        };
         let target = device.clone();
         let task = cx.spawn(async move |this, cx| {
-            let params = if local.as_deref() == Some(target.as_str()) {
-                serde_json::json!({})
-            } else {
-                serde_json::json!({"targetDeviceId": target})
-            };
+            let mut backoff = WatchBackoff::default();
             loop {
+                if !engine.same_connection(&engine.current_connection()) {
+                    return;
+                }
                 match engine
                     .client()
-                    .subscribe_scoped(zuse_protocol::project_creation::WATCH, params.clone())
+                    .subscribe_checked(zuse_protocol::project_creation::WATCH, params.clone())
                     .await
                 {
                     Ok(mut stream) => {
                         while let Some(value) = stream.recv().await {
-                            if let Ok(operations) = serde_json::from_value::<
+                            let Ok(operations) = serde_json::from_value::<
                                 Vec<zuse_protocol::project_creation::ProjectCreation>,
-                            >(value)
+                            >(value) else {
+                                continue;
+                            };
+                            backoff.received_frame();
+                            if this
+                                .update(cx, |state, cx| {
+                                    if state
+                                        .engine()
+                                        .is_some_and(|current| current.same_connection(&engine))
+                                        && state.project_creations.get(&target) != Some(&operations)
+                                    {
+                                        state.project_creations.insert(target.clone(), operations);
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
                             {
-                                if this
-                                    .update(cx, |state, cx| {
-                                        if state.project_creations.get(&target) != Some(&operations)
-                                        {
-                                            state
-                                                .project_creations
-                                                .insert(target.clone(), operations);
-                                            cx.notify();
-                                        }
-                                    })
-                                    .is_err()
-                                {
-                                    return;
-                                }
+                                return;
                             }
                         }
                     }
-                    Err(zuse_rpc::RpcError::UnknownMethod(_)) => return,
+                    Err(RpcError::UnknownMethod(_)) => return,
                     Err(_) => {}
                 }
-                if this.update(cx, |_, _| {}).is_err() {
+                if !backoff.retry(&engine, cx.background_executor()).await {
                     return;
                 }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(2))
-                    .await;
             }
         });
-        self.project_creation_watches.insert(device, task);
+        self.project_creation_watches.insert(device, Some(task));
     }
 
     /// Device to address terminal RPCs at, when it isn't this engine.
@@ -2913,14 +2875,15 @@ impl AppState {
         if self.sub_watch_tasks.contains_key(&doc_id) {
             return;
         }
+        self.sub_transcripts.entry(doc_id.clone()).or_default();
         let Some(handle) = self.engine.clone() else {
+            self.sub_watch_tasks.insert(doc_id, None);
             return;
         };
-        self.sub_transcripts.entry(doc_id.clone()).or_default();
         let history = self.sub_history.entry(doc_id.clone()).or_default();
         history.generation = uuid::Uuid::new_v4();
         let task = spawn_subagent_watch(cx, handle, doc_id.clone(), history.generation);
-        self.sub_watch_tasks.insert(doc_id, task);
+        self.sub_watch_tasks.insert(doc_id, Some(task));
     }
 
     /// Tab closed: drop the watch task (cancels the engine-side watch and
@@ -4365,23 +4328,6 @@ impl AppState {
         self.record_desktop_events(events, cx);
     }
 
-    /// The scope the account and sync UI act on. Under the workspace runtime
-    /// host, signing in already moves the foreground to the account's own
-    /// profile (team workspaces store chats on this device, so they report
-    /// `Local`). Treat that as synced so the legacy local-to-synced switch,
-    /// which restarts the daemon, is never offered.
-    pub fn account_workspace_scope(&self) -> Option<WorkspaceScope> {
-        match self.workspace_scope {
-            Some(WorkspaceScope::Local)
-                if self.has_workspace_runtime_host()
-                    && matches!(self.auth, Some(AuthState::SignedIn { .. })) =>
-            {
-                Some(WorkspaceScope::Synced)
-            }
-            scope => scope,
-        }
-    }
-
     pub fn has_workspace_runtime_host(&self) -> bool {
         self.engine().is_some_and(|engine| {
             engine
@@ -4458,6 +4404,9 @@ impl AppState {
     /// account while the local profile is opening.
     pub fn prepare_runtime_replacement(&mut self, cx: &mut Context<Self>) {
         self.runtime_generation = self.runtime_generation.wrapping_add(1);
+        self.boot_attempt.in_flight = None;
+        self.boot_attempt.waking = None;
+        self.boot_attempt.wake_error = None;
         if let Some(engine) = &self.engine {
             Self::retire_this_computer_engine(engine, cx);
         }
@@ -4474,6 +4423,7 @@ impl AppState {
         self.desktop_events = None;
         self.desktop_delivery = None;
         self.chat_configuration = Default::default();
+        self.connection_tasks.clear();
         self.watch_tasks.clear();
         self.project_creation_watches.clear();
         self.project_creations.clear();
@@ -4617,21 +4567,6 @@ impl AppState {
         }
     }
 
-    /// The connection came back: resubscribe the open chat at once instead
-    /// of waiting out the watch's retry backoff. Its opening frame (a resume
-    /// whose digest must match, else a full snapshot) replaces every entry,
-    /// so tool calls and thoughts that settled while it was down update too.
-    pub(crate) fn restart_chat_watches(&mut self, cx: &mut Context<Self>) {
-        if self.transcript_task.is_none() {
-            return;
-        }
-        let Some(chat_id) = self.selected_chat.clone() else {
-            return;
-        };
-        tracing::info!(%chat_id, "connection restored; resubscribing chat");
-        self.start_chat_watches(chat_id, cx);
-    }
-
     fn start_chat_watches(&mut self, chat_id: String, cx: &mut Context<Self>) {
         // An offline computer shows a chat as cached rather than waiting on
         // it; a frame that arrives after it reconnects replaces it.
@@ -4641,6 +4576,7 @@ impl AppState {
         let Some(handle) = self.engine.clone() else {
             return;
         };
+        self.queue_task = None;
         self.transcript_history.generation = uuid::Uuid::new_v4();
         self.transcript_task = Some(spawn_transcript_watch(
             cx,
@@ -4663,17 +4599,24 @@ impl AppState {
     pub fn bootstrap(state: Entity<AppState>, config: EngineBootConfig, cx: &mut App) {
         let data_dir = config.data_dir.clone();
         let remote = targets_remote_computer(&config);
+        let preserve_sleep = state.read(cx).computer_asleep();
+        let attempt = uuid::Uuid::new_v4();
         let started = state.update(cx, |s, cx| {
-            if s.boot_attempt.in_flight {
+            if s.boot_attempt.in_flight.is_some() {
                 return false;
             }
-            s.boot_attempt.in_flight = true;
+            s.boot_attempt.waking = None;
+            s.boot_attempt.wake_error = None;
+            s.boot_attempt.in_flight = Some(attempt);
             if remote {
                 s.boot_attempt.remote = Some(config.clone());
             }
+            if matches!(config.target, Some(RemoteTarget::Cloud(_))) {
+                s.boot_attempt.cloud = Some(config.clone());
+            }
             // A computer already shown offline stays that way while the next
             // attempt runs, rather than blanking to a loading state.
-            if !(remote && matches!(s.connection, ConnectionStatus::Failed(_))) {
+            if !preserve_sleep && !(remote && matches!(s.connection, ConnectionStatus::Failed(_))) {
                 s.connection = ConnectionStatus::Connecting;
             }
             s.remote_reconnecting = false;
@@ -4687,7 +4630,21 @@ impl AppState {
             return;
         }
         let started_at = std::time::Instant::now();
-        let boot = Tokio::spawn(cx, EngineHandle::bootstrap(config));
+        let boot = Tokio::spawn(cx, async move {
+            if !remote {
+                return EngineHandle::bootstrap(config).await;
+            }
+            // Another computer that never answers (asleep, or a relay that
+            // accepted and went quiet) must end as offline with Retry, never
+            // as "Connecting…" forever.
+            tokio::time::timeout(REMOTE_CONNECT_DEADLINE, EngineHandle::bootstrap(config))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(anyhow::Error::new(RpcError::Transport(
+                        "The computer didn't answer".into(),
+                    )))
+                })
+        });
         cx.spawn(async move |cx| {
             let outcome = match boot.await {
                 Ok(Ok(handle)) => Ok(handle),
@@ -4701,7 +4658,10 @@ impl AppState {
             // load in their own states and never hold it up.
             let ms = started_at.elapsed().as_millis() as u64;
             state.update(cx, |s, cx| {
-                s.boot_attempt.in_flight = false;
+                if s.boot_attempt.in_flight != Some(attempt) {
+                    return;
+                }
+                s.boot_attempt.in_flight = None;
                 match outcome {
                     Ok(handle) => {
                         tracing::info!(ms, remote, "engine attached");
@@ -4709,7 +4669,11 @@ impl AppState {
                     }
                     Err((message, unreachable)) => {
                         tracing::error!(%message, ms, remote, "engine bootstrap failed");
-                        s.connection = ConnectionStatus::Failed(message);
+                        if preserve_sleep && s.computer_asleep() {
+                            s.boot_attempt.wake_error = Some(message);
+                        } else {
+                            s.connection = ConnectionStatus::Failed(message);
+                        }
                         s.boot_attempt.unreachable = unreachable && remote;
                         // Nothing will arrive for an open chat: show what is
                         // cached instead of waiting on it.
@@ -4736,16 +4700,105 @@ impl AppState {
                     .is_some_and(|engine| !engine.connection_stopped()))
     }
 
-    /// A connection attempt is running right now.
+    pub(crate) fn remote_computer_connecting(&self) -> bool {
+        self.boot_attempt.remote.is_some() && self.connection == ConnectionStatus::Connecting
+    }
+
+    /// A connection attempt (or a sleeping computer's wake) is running
+    /// right now.
     pub(crate) fn connecting_now(&self) -> bool {
-        self.boot_attempt.in_flight
+        self.boot_attempt.in_flight.is_some() || self.boot_attempt.waking.is_some()
+    }
+
+    /// The cloud computer behind this workspace is asleep: its connection
+    /// stopped (or could not open) because the computer was paused. Shown as
+    /// sleeping with Wake, never as a refusal or a lost account.
+    pub(crate) fn computer_asleep(&self) -> bool {
+        let ConnectionStatus::Failed(error) = &self.connection else {
+            return false;
+        };
+        if !asleep_error(error) {
+            return false;
+        }
+        match &self.engine {
+            Some(engine) => engine.cloud_workspace().is_some() && engine.connection_stopped(),
+            None => self.boot_attempt.cloud.is_some(),
+        }
+    }
+
+    /// Wake a sleeping cloud computer through this computer's engine (the
+    /// same interactive resume a cloud chat's Wake uses), then connect to it
+    /// again. Only a workspace opened on a cloud computer can; anything else
+    /// is retried as usual.
+    pub(crate) fn wake_computer(state: Entity<Self>, cx: &mut App) {
+        let s = state.read(cx);
+        if !s.computer_asleep() || s.connecting_now() {
+            return;
+        }
+        let Some(mut config) = s.boot_attempt.cloud.clone() else {
+            return Self::retry_computer(state, cx);
+        };
+        let Some(RemoteTarget::Cloud(mut target)) = config.target.clone() else {
+            return Self::retry_computer(state, cx);
+        };
+        if let Some(local) = crate::computers::local_engine(cx) {
+            target.controller = local;
+        }
+        config.target = Some(RemoteTarget::Cloud(target.clone()));
+        let attempt = uuid::Uuid::new_v4();
+        state.update(cx, |s, cx| {
+            s.boot_attempt.waking = Some(attempt);
+            s.boot_attempt.wake_error = None;
+            cx.notify();
+        });
+        let state = state.downgrade();
+        let wake = Tokio::spawn(cx, wake_cloud_computer(target));
+        cx.spawn(async move |cx| {
+            let failure = match wake.await {
+                Ok(Ok(())) => None,
+                Ok(Err(message)) => Some(message),
+                Err(error) => Some(error.to_string()),
+            };
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let attach = state.update(cx, |s, cx| {
+                if s.boot_attempt.waking != Some(attempt) {
+                    return false;
+                }
+                s.boot_attempt.waking = None;
+                if let Some(message) = failure {
+                    tracing::warn!(error = %message, "cloud computer wake failed");
+                    s.boot_attempt.wake_error = Some(message);
+                    cx.notify();
+                    return false;
+                }
+                s.computer_asleep()
+            });
+            if attach {
+                cx.update(|cx| {
+                    if let Some(controller) = crate::computers::local_engine(cx)
+                        && let Some(RemoteTarget::Cloud(target)) = &mut config.target
+                    {
+                        target.controller = controller;
+                    }
+                    Self::bootstrap(state, config, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn computer_wake_error(&self) -> Option<&str> {
+        self.boot_attempt.wake_error.as_deref()
     }
 
     /// This workspace shows a remote computer that isn't connected, from
     /// what it last cached: a live connection reconnecting, or one that
     /// failed to open or was refused.
     pub(crate) fn computer_offline(&self) -> bool {
-        self.remote_reconnecting
+        self.computer_asleep()
+            || self.remote_reconnecting
             || (self.boot_attempt.remote.is_some()
                 && matches!(self.connection, ConnectionStatus::Failed(_)))
     }
@@ -4832,11 +4885,24 @@ impl AppState {
     /// account-owned conversation, transcript, queue or current selection.
     pub(crate) fn detach_cloud_conversation_execution(&mut self, cx: &mut Context<Self>) {
         self.engine = None;
+        self.boot_attempt.in_flight = None;
+        self.boot_attempt.waking = None;
+        self.boot_attempt.wake_error = None;
         self.remote_reconnecting = false;
+        self.connection_tasks.clear();
         self.watch_tasks.clear();
         self.cloud_watches = None;
         self.transcript_task = None;
+        self.queue_task = None;
         self.change_request_tasks.clear();
+        self.diff_stat_tasks.clear();
+        // Keep the live document keys so attachment can reopen those tabs.
+        for task in self.project_creation_watches.values_mut() {
+            *task = None;
+        }
+        for task in self.sub_watch_tasks.values_mut() {
+            *task = None;
+        }
         self.change_requests = ChangeRequestClientState::default();
         self.reset_configuration_transport();
         self.workspace_scope = None;
@@ -4919,7 +4985,9 @@ impl AppState {
     fn attach_engine(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
         self.remote_reconnecting = false;
         self.boot_attempt.unreachable = false;
-        self.project_creation_watches.clear();
+        self.boot_attempt.in_flight = None;
+        self.boot_attempt.waking = None;
+        self.boot_attempt.wake_error = None;
         self.project_creations.clear();
         self.reset_configuration_transport();
         self.cloud_account = None;
@@ -4941,26 +5009,31 @@ impl AppState {
         Self::offer_this_computer_engine(&handle, cx);
         self.engine = Some(handle.clone());
         self.start_desktop_delivery(handle.clone(), cx);
-        self.watch_project_creations(engine_info.device_id.clone(), cx);
-        let mut watch_tasks = Vec::with_capacity(10);
+        self.connection_tasks.clear();
         if let Some(task) = spawn_deferred_engine_watch(cx, handle.clone()) {
-            watch_tasks.push(task);
+            self.connection_tasks.push(task);
         }
         if let Some(mut status) = handle.inner.remote_status() {
             let active = handle.clone();
-            watch_tasks.push(cx.spawn(async move |this, cx| {
+            self.connection_tasks.push(cx.spawn(async move |this, cx| {
                 loop {
                     let snapshot = status.borrow_and_update().clone();
                     if this
                         .update(cx, |state, cx| {
+                            let previous = state.engine.clone();
                             let was_down = matches!(state.connection, ConnectionStatus::Failed(_));
                             if !state.apply_remote_status(&active, &snapshot) {
                                 return;
                             }
-                            if matches!(snapshot, remote_connection::Status::Ready) {
+                            if matches!(snapshot, remote_connection::Status::Ready)
+                                && let Some(current) = state.engine.clone()
+                            {
+                                if previous.is_some_and(|old| !old.same_connection(&current)) {
+                                    state.rebuild_connection_watches(current, cx);
+                                }
                                 state.reconcile_configuration_watch(cx);
-                                if was_down {
-                                    state.restart_chat_watches(cx);
+                                if was_down && state.cloud_sidebar_error(cx).is_some() {
+                                    state.retry_cloud_sidebar(cx);
                                 }
                             }
                             cx.notify();
@@ -4975,7 +5048,25 @@ impl AppState {
                 }
             }));
         }
-        watch_tasks.extend([
+        self.cloud_watches = None;
+        self.start_cloud_watches(cx);
+        crate::computers::note_local_engine_changed(cx.entity_id(), cx);
+        self.reconcile_zapper_watches(cx);
+        // EngineInfo is part of the attachment boundary: views must know which
+        // data profile they reached before they are allowed to render Ready.
+        self.connection = ConnectionStatus::Ready;
+        self.rebuild_connection_watches(handle, cx);
+        self.reconcile_configuration_watch(cx);
+        cx.notify();
+    }
+
+    /// Replace lease-bound subscriptions together so their opening frames
+    /// use the new connection and retired subscriptions can't apply updates.
+    fn rebuild_connection_watches(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
+        let supports_harness_updates = handle
+            .engine_info()
+            .supports(zuse_protocol::capabilities::HARNESS_UPDATES_V1);
+        let mut watch_tasks = Vec::from([
             spawn_watch(
                 cx,
                 handle.clone(),
@@ -5037,32 +5128,23 @@ impl AppState {
             ));
         }
         self.watch_tasks = watch_tasks;
-        self.cloud_watches = None;
-        self.start_cloud_watches(cx);
-        crate::computers::note_local_engine_changed(cx.entity_id(), cx);
-        self.reconcile_zapper_watches(cx);
-        self.reconcile_change_request_watches(cx);
-        // EngineInfo is part of the attachment boundary: views must know which
-        // data profile they reached before they are allowed to render Ready.
-        self.connection = ConnectionStatus::Ready;
-        self.reconcile_configuration_watch(cx);
-        // Re-subscribe the transcript if a chat was already selected (reconnect path).
-        if let Some(chat_id) = self.selected_chat.clone() {
-            self.transcript_history.generation = uuid::Uuid::new_v4();
-            self.transcript_task = Some(spawn_transcript_watch(
-                cx,
-                handle.clone(),
-                chat_id.clone(),
-                self.transcript_history.generation,
-            ));
-            if handle
-                .engine_info()
-                .supports(zuse_protocol::capabilities::MESSAGE_QUEUE_V1)
-            {
-                self.queue_task = Some(spawn_queue_watch(cx, handle, chat_id));
-            }
+        let previous = std::mem::take(&mut self.project_creation_watches);
+        self.watch_project_creations(handle.engine_info().device_id.clone(), cx);
+        for device in previous.into_keys() {
+            self.watch_project_creations(device, cx);
         }
-        cx.notify();
+        self.change_request_tasks.clear();
+        self.diff_stat_tasks.clear();
+        self.reconcile_change_request_watches(cx);
+        if let Some(chat_id) = self.selected_chat.clone()
+            && !self.is_unsaved_side_chat(&chat_id)
+        {
+            self.start_chat_watches(chat_id, cx);
+        }
+        let previous = std::mem::take(&mut self.sub_watch_tasks);
+        for doc_id in previous.into_keys() {
+            self.watch_subagent_doc(doc_id, cx);
+        }
     }
 
     /// Keep sidebar diff sizes live on every device with chats, whichever
@@ -5549,8 +5631,11 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
         // restart or RPC drop ends the stream, and a bare return here froze
         // the sidebar until app restart — new chats, renames and archives
         // from every device silently stopped arriving.
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let mut rx = match handle
                 .client()
                 .subscribe_scoped(methods::WATCH_CHATS, serde_json::json!({"delta":true}))
@@ -5562,7 +5647,9 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5580,6 +5667,7 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                             continue;
                         }
                     };
+                backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
                     if state.workspace_content_revoked
                         || !state
@@ -5614,7 +5702,9 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5631,7 +5721,11 @@ fn spawn_diff_stat_watch(
             Some(device) => serde_json::json!({ "summaryOnly": true, "targetDeviceId": device }),
             None => serde_json::json!({ "summaryOnly": true }),
         };
+        let mut backoff = WatchBackoff::default();
         loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let mut stream = match handle
                 .client()
                 .subscribe_checked(methods::WATCH_CHECKOUT_DIFFS, params.clone())
@@ -5649,8 +5743,13 @@ fn spawn_diff_stat_watch(
                 if !crate::changes::apply_diff_frame(&mut diffs, value) {
                     continue;
                 }
+                backoff.received_frame();
                 let published = this.update(cx, |state, cx| {
-                    if state.publish_checkout_diff_stats(&diffs) {
+                    if state
+                        .engine()
+                        .is_some_and(|engine| engine.same_connection(&handle))
+                        && state.publish_checkout_diff_stats(&diffs)
+                    {
                         cx.notify();
                     }
                 });
@@ -5658,9 +5757,9 @@ fn spawn_diff_stat_watch(
                     return;
                 }
             }
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(2))
-                .await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5672,8 +5771,11 @@ fn spawn_change_request_watch(
     local_device_id: Option<String>,
 ) -> Task<()> {
     cx.spawn(async move |this, cx| {
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let params = watch_params(&target, local_device_id.as_deref());
 
             let mut subscription = match handle
@@ -5688,6 +5790,12 @@ fn spawn_change_request_watch(
                         "checkout change requests unsupported on device"
                     );
                     this.update(cx, |state, cx| {
+                        if !state
+                            .engine()
+                            .is_some_and(|engine| engine.same_connection(&handle))
+                        {
+                            return;
+                        }
                         let engine_version = state
                             .devices
                             .iter()
@@ -5711,7 +5819,9 @@ fn spawn_change_request_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5729,9 +5839,14 @@ fn spawn_change_request_watch(
                         continue;
                     }
                 };
+                backoff.received_frame();
                 if this
                     .update(cx, |state, cx| {
-                        if state.change_requests.store(target.clone(), snapshot) {
+                        if state
+                            .engine()
+                            .is_some_and(|engine| engine.same_connection(&handle))
+                            && state.change_requests.store(target.clone(), snapshot)
+                        {
                             cx.notify();
                         }
                     })
@@ -5750,7 +5865,9 @@ fn spawn_change_request_watch(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5767,8 +5884,13 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
         // them for the rest of the app's life (remote Working dots staled out
         // to nothing after 45s, and Idle/Completed transitions from other
         // devices never arrived again — "the session never completes").
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         loop {
+            if method != methods::CLOUD_ACCOUNT_STATUS
+                && !handle.same_connection(&handle.current_connection())
+            {
+                return;
+            }
             let delta = method == methods::WATCH_SESSIONS;
             let mut rx = match handle
                 .client()
@@ -5788,7 +5910,9 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5812,6 +5936,7 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                         continue;
                     }
                 };
+                backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
                     if !state
                         .engine()
@@ -5848,7 +5973,9 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5872,6 +5999,13 @@ fn spawn_local_device_probe(cx: &mut Context<AppState>, handle: EngineHandle) ->
             .map(str::to_string);
         if let Some(id) = id {
             this.update(cx, |state, cx| {
+                if !state
+                    .engine()
+                    .is_some_and(|engine| engine.same_connection(&handle))
+                    || state.local_device_id.as_ref() == Some(&id)
+                {
+                    return;
+                }
                 state.local_device_id = Some(id);
                 state.link_roots_revision = state.link_roots_revision.wrapping_add(1);
                 state.apply_pending_deep_link(cx);
@@ -5887,6 +6021,137 @@ fn spawn_local_device_probe(cx: &mut Context<AppState>, handle: EngineHandle) ->
     })
 }
 
+/// Ask a sleeping cloud computer to resume and wait until it is ready.
+/// The error says why it did not come up.
+async fn wake_cloud_computer(target: CloudTarget) -> Result<(), String> {
+    let ready = async {
+        let mut stream = target
+            .controller
+            .client()
+            .subscribe_scoped(
+                methods::CLOUD_ENVIRONMENT,
+                serde_json::json!({
+                    "workspaceId": target.workspace,
+                    "expectedAccountId": target.subject,
+                    "expectedOrganizationId": target.organization,
+                    "interactiveResume": true,
+                }),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        while let Some(status) = stream.recv().await {
+            match status["state"].as_str() {
+                Some("ready") => return Ok(()),
+                Some("failed" | "blocked" | "error") => {
+                    return Err(status["message"]
+                        .as_str()
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or("The computer couldn't start.")
+                        .to_owned());
+                }
+                _ => {}
+            }
+        }
+        Err("Couldn't reach the computer.".to_owned())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(150), ready)
+        .await
+        .unwrap_or_else(|_| Err("The computer didn't wake. Try again.".to_owned()))
+}
+
+/// What a watch whose subscribe failed does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchRetry {
+    /// The connection ended for good (the computer went to sleep, access
+    /// ended): nothing will answer. A new attachment starts new watches.
+    Stop,
+    /// The connection is reconnecting: wait for it rather than poll it.
+    AwaitConnection,
+    /// Connected, or not a remote connection: try again after this long.
+    After(std::time::Duration),
+}
+
+/// First wait after a failed subscribe; doubles per failure up to
+/// [`WATCH_MAX_RETRY_DELAY`].
+const WATCH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+const WATCH_MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn watch_retry(
+    stopped: bool,
+    status: Option<&remote_connection::Status>,
+    failures: u32,
+) -> WatchRetry {
+    match status {
+        _ if stopped => WatchRetry::Stop,
+        Some(remote_connection::Status::Blocked(_)) => WatchRetry::Stop,
+        Some(remote_connection::Status::Reconnecting) => WatchRetry::AwaitConnection,
+        _ => WatchRetry::After(
+            WATCH_RETRY_DELAY
+                .saturating_mul(1 << failures.saturating_sub(1).min(3))
+                .min(WATCH_MAX_RETRY_DELAY),
+        ),
+    }
+}
+
+#[derive(Default)]
+struct WatchBackoff {
+    failures: u32,
+}
+
+impl WatchBackoff {
+    fn received_frame(&mut self) {
+        self.failures = 0;
+    }
+
+    /// A watch waits for a restored transport without sending requests into
+    /// it. The connection owner replaces lease-bound tasks on restoration.
+    async fn retry(&mut self, handle: &EngineHandle, executor: &gpui::BackgroundExecutor) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        let mut status = handle.inner.remote_status();
+        let mut waited = false;
+        loop {
+            let snapshot = status
+                .as_mut()
+                .map(|status| status.borrow_and_update().clone());
+            match watch_retry(
+                handle.connection_stopped(),
+                snapshot.as_ref(),
+                self.failures,
+            ) {
+                WatchRetry::Stop => return false,
+                WatchRetry::After(_) if waited => return true,
+                WatchRetry::After(delay) => {
+                    if let Some(status) = status.as_mut() {
+                        tokio::select! { biased;
+                            changed = status.changed() => {
+                                if changed.is_err() {
+                                    return false;
+                                }
+                            }
+                            _ = executor.timer(delay) => waited = true,
+                        }
+                    } else {
+                        executor.timer(delay).await;
+                        waited = true;
+                    }
+                }
+                WatchRetry::AwaitConnection => {
+                    let Some(status) = status.as_mut() else {
+                        return false;
+                    };
+                    if status.changed().await.is_err() {
+                        return false;
+                    }
+                    waited = true;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod watch_retry_tests;
+
 fn spawn_transcript_watch(
     cx: &mut Context<AppState>,
     handle: EngineHandle,
@@ -5896,21 +6161,13 @@ fn spawn_transcript_watch(
     // The scoped subscription cancels even a silent server stream on drop;
     // otherwise a deselected chat would retain its protected sync slot.
     cx.spawn(async move |this, cx| {
-        // Outer loop: a delta desync (missed frame) resubscribes immediately
-        // and the fresh stream's opening reset heals the copy; a subscribe
-        // failure, malformed frame, or stream end retries on a delay. Every
-        // path re-enters the loop — a return here freezes the transcript
-        // with no banner and no heal short of an app restart (this watch and
-        // its engine-side room are the ONLY transcript delivery path). The
-        // task itself is dropped by select_chat/apply_chats when the chat is
-        // deselected or deleted, so retrying can't outlive relevance.
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
-        // Subscribe failures back off to this. A connection that comes back
-        // restarts the watch at once (`restart_chat_watches`), so the longer
-        // wait only spares a dead connection the 2 s polling and its log.
-        const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
-        let mut failures = 0u32;
+        // A fresh opening frame also heals a missed delta. Keep the task
+        // scoped to this chat selection and connection revision.
+        let mut backoff = WatchBackoff::default();
         'resubscribe: loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let Ok(Some(seed)) = this.update(cx, |state, _| {
                 (state.selected_chat.as_deref() == Some(chat_id.as_str())
                     && state.transcript_history.generation == generation)
@@ -5939,25 +6196,16 @@ fn spawn_transcript_watch(
                 .subscribe_checked(methods::WATCH_DOC_MESSAGES, params)
                 .await
             {
-                Ok(rx) => {
-                    if failures > 0 {
-                        tracing::info!(%chat_id, failures, "transcript watch resubscribed");
-                    }
-                    failures = 0;
-                    rx
-                }
+                Ok(rx) => rx,
                 Err(err) => {
-                    if failures % 20 == 0 {
-                        tracing::warn!(%chat_id, failures, error = %err, "transcript watch failed; retrying");
+                    if backoff.failures % 20 == 0 {
+                        tracing::warn!(%chat_id, failures = backoff.failures, error = %err, "transcript watch failed; retrying");
                     }
-                    failures = failures.saturating_add(1);
-                    if this.update(cx, |_, _| {}).is_err() {
+                    if this.update(cx, |_, _| {}).is_err()
+                        || !backoff.retry(&handle, cx.background_executor()).await
+                    {
                         return;
                     }
-                    let delay = RETRY_DELAY
-                        .saturating_mul(1 << (failures - 1).min(3))
-                        .min(MAX_RETRY_DELAY);
-                    cx.background_executor().timer(delay).await;
                     continue 'resubscribe;
                 }
             };
@@ -5986,7 +6234,9 @@ fn spawn_transcript_watch(
                         // copy, so resubscribe for a fresh reset — delayed,
                         // in case the reset itself is what can't parse.
                         tracing::warn!(error = %err, "malformed transcript frame; resubscribing");
-                        cx.background_executor().timer(RETRY_DELAY).await;
+                        if !backoff.retry(&handle, cx.background_executor()).await {
+                            return;
+                        }
                         continue 'resubscribe;
                     }
                 };
@@ -6024,8 +6274,12 @@ fn spawn_transcript_watch(
                     return;
                 }
                 if desync {
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
+                backoff.received_frame();
             }
             // Stream ended: engine restart, RPC drop, or chat purge. Retry;
             // the purge case is cleaned up by apply_chats dropping this task.
@@ -6033,7 +6287,9 @@ fn spawn_transcript_watch(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -6062,8 +6318,11 @@ fn spawn_queue_watch(
         read_at: Option<i64>,
     }
     cx.spawn(async move |this, cx| {
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         'resubscribe: loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let params = serde_json::json!({ "chatId": chat_id });
             let mut rx = match handle
                 .client()
@@ -6076,7 +6335,9 @@ fn spawn_queue_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
             };
@@ -6112,9 +6373,14 @@ fn spawn_queue_watch(
                         continue;
                     }
                 };
+                backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
                     // Guard against a stale pump racing a newer selection.
-                    if state.selected_chat.as_deref() == Some(chat_id.as_str()) {
+                    if state.selected_chat.as_deref() == Some(chat_id.as_str())
+                        && state
+                            .engine()
+                            .is_some_and(|engine| engine.same_connection(&handle))
+                    {
                         state
                             .cloud_queue_revisions
                             .retain(|(chat, _), _| chat != &chat_id);
@@ -6139,7 +6405,9 @@ fn spawn_queue_watch(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -6154,8 +6422,11 @@ fn spawn_subagent_watch(
     generation: uuid::Uuid,
 ) -> Task<()> {
     cx.spawn(async move |this, cx| {
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         'resubscribe: loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let Ok(Some(seed)) = this.update(cx, |state, _| {
                 state
                     .sub_history
@@ -6192,7 +6463,9 @@ fn spawn_subagent_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
             };
@@ -6213,7 +6486,9 @@ fn spawn_subagent_watch(
                     Ok(frame) => frame,
                     Err(err) => {
                         tracing::warn!(error = %err, "malformed subagent frame; resubscribing");
-                        cx.background_executor().timer(RETRY_DELAY).await;
+                        if !backoff.retry(&handle, cx.background_executor()).await {
+                            return;
+                        }
                         continue 'resubscribe;
                     }
                 };
@@ -6264,14 +6539,20 @@ fn spawn_subagent_watch(
                     return;
                 }
                 if desync {
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
+                backoff.received_frame();
             }
             tracing::debug!(%doc_id, "subagent stream ended; resubscribing");
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -6311,6 +6592,16 @@ pub fn attention_label(state: zuse_protocol::AttentionState, now: DateTime<Utc>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer that never answers ends as unreachable (offline, with
+    /// Retry), the same as one the network refused.
+    #[test]
+    fn a_remote_connect_that_times_out_counts_as_unreachable() {
+        let timed_out =
+            anyhow::Error::new(RpcError::Transport("The computer didn't answer".into()));
+        assert!(unreachable_error(&timed_out));
+        assert!(REMOTE_CONNECT_DEADLINE <= std::time::Duration::from_secs(30));
+    }
     use chrono::TimeDelta;
     use gpui::AppContext;
 
@@ -6482,7 +6773,7 @@ mod tests {
             !dir.path().join("orgs/dev-org/dev-user").exists(),
             "production boot must not create dev-user data"
         );
-        assert!(dir.path().join("profiles/local").is_dir());
+        assert!(dir.path().join("workspaces/local/local").is_dir());
         handle.shutdown().await;
     }
 

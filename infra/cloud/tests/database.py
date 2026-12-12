@@ -49,12 +49,44 @@ class DatabaseBootstrapTest(unittest.TestCase):
         self.url = f"postgresql://zuse_test@127.0.0.1:{self.port}/{name}?sslmode=disable"
 
     def test_release_manifest_contains_command_and_recreation_after_admission(self):
-        expected=("0036_harness_bundles.sql","0037_user_images.sql","0038_app_role_grants.sql","0041_user_image_repositories.sql","0042_machine_versions_grants.sql","0043_work_wakeups.sql","0044_worker_due_index.sql","0045_auth_wakeups.sql","0046_plugin_wakeups.sql","0048_executor_wakeups.sql","0049_change_hints.sql","0050_archive_machine_deletion.sql","0051_archive_machine_due_cap.sql","0052_one_environment_credential.sql","0053_provider_machine_reconciliation.sql","0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql","0067_provider_connections.sql","0068_chat_handoffs_to_cloud.sql","0069_handoff_carried_queue.sql","0070_archive_retention_one_day.sql","0078_member_minute_limits.sql","0079_bridge_team_workspaces.sql","0080_retire_optional_compute_wallet.sql","0081_plugin_revocations.sql","0082_sender_usage.sql","0083_scope_pull_request_hints.sql","0085_publications.sql","0086_antigravity_connections.sql")
+        expected=("0036_harness_bundles.sql","0037_user_images.sql","0038_app_role_grants.sql","0041_user_image_repositories.sql","0042_machine_versions_grants.sql","0043_work_wakeups.sql","0044_worker_due_index.sql","0045_auth_wakeups.sql","0046_plugin_wakeups.sql","0048_executor_wakeups.sql","0049_change_hints.sql","0050_archive_machine_deletion.sql","0051_archive_machine_due_cap.sql","0052_one_environment_credential.sql","0053_provider_machine_reconciliation.sql","0054_machine_minute_plans.sql","0055_device_command_approvals.sql","0056_bridge_synced_checkout.sql","0057_computer_request_hints.sql","0058_machine_setup_proposals.sql","0059_pull_request_owners.sql","0060_pull_request_owner_grants.sql","0061_agent_usage.sql","0062_automations.sql","0063_direct_attachment_uploads.sql","0064_chat_handoffs.sql","0065_account_deletions.sql","0066_provider_slugs.sql","0067_provider_connections.sql","0068_chat_handoffs_to_cloud.sql","0069_handoff_carried_queue.sql","0070_archive_retention_one_day.sql","0078_member_minute_limits.sql","0079_bridge_team_workspaces.sql","0080_retire_optional_compute_wallet.sql","0081_plugin_revocations.sql","0082_sender_usage.sql","0083_scope_pull_request_hints.sql", "0084_workspace_plugin_sharing.sql","0085_publications.sql","0086_antigravity_connections.sql","0087_publication_cascade.sql","0088_cloud_phones.sql","0089_member_agent_connections.sql","0090_personal_workspace_migrations.sql","0091_drive.sql","0092_zapper_snapshots.sql","0093_zapper_drive.sql","0094_zapper_threads.sql","0095_managed_inference.sql","0096_cloud_inference_attribution.sql","0097_plugin_schema_grants.sql")
         self.assertEqual(database.FILES[-len(expected):],expected)
-        self.assertEqual(len(database.FILES),73)
+        self.assertEqual(len(database.FILES),86)
         self.assertIn("0026_task_command_admission.sql",database.FILES)
         self.assertNotIn("0022_computer_recreations.sql",database.FILES)
         self.assertNotIn("0022_recreation.sql",database.FILES)
+
+    def test_plugin_sql_migrations_cannot_drift_from_deploy_ledger(self):
+        import re
+        sources = database.MIGRATIONS.parent / "src"
+        for path in (sources / "plugins.rs", sources / "plugins/executor.rs"):
+            referenced = set(re.findall(r'include_str!\(\s*"(?:\.\./)+migrations/([^"/]+\.sql)"', path.read_text()))
+            self.assertTrue(referenced <= set(database.FILES), referenced - set(database.FILES))
+
+    def test_plugin_schema_is_managed_and_idempotent(self):
+        for _ in range(2):
+            database.execute(self.url, database.render("staging"))
+        shape = database.execute(self.url, """
+            SET search_path TO zuse_staging;
+            SELECT json_build_object('sharingColumns', count(*))
+            FROM information_schema.columns WHERE table_schema=current_schema()
+              AND table_name='zuse_plugin_connections'
+              AND column_name IN ('credential_tenant','shared_by','shared_by_subject',
+                  'shared_by_name','sign_in','parent_id','sharer_departed');
+        """)[-1]
+        self.assertEqual(shape, {"sharingColumns": 7})
+
+    def test_plugin_schema_adopts_prior_manual_install(self):
+        from unittest.mock import patch
+        plugin_files = {"0009_plugins.sql", "0084_workspace_plugin_sharing.sql", "0097_plugin_schema_grants.sql"}
+        with patch.object(database, "FILES", tuple(name for name in database.FILES if name not in plugin_files)):
+            database.execute(self.url, database.render("staging"))
+        for name in ("0009_plugins.sql", "0084_workspace_plugin_sharing.sql"):
+            database.execute(self.url, "SET search_path TO zuse_staging;\n" + (database.MIGRATIONS / name).read_text())
+        for _ in range(2):
+            database.execute(self.url, database.render("staging"))
+        installed = database.execute(self.url, "SET search_path TO zuse_staging; SELECT json_build_object('count',count(*)) FROM zuse_cloud_schema_migrations;")[-1]
+        self.assertEqual(installed["count"], len(database.FILES))
 
     def test_detach_removes_only_matching_requests_and_session_grants(self):
         database.execute(self.url, database.render("staging"))
@@ -271,11 +303,20 @@ SELECT kind||':'||resource_id||':'||payload::text FROM zuse_rust_account_event_o
             url = self.url.replace("zuse_test@", role + ":synthetic-test-password@")
             result = database.execute(url, f"SELECT json_build_object('schema',current_schema(),'otherUsage',has_schema_privilege(current_user,'{other}','USAGE'),'ledgerWrite',has_table_privilege(current_user,'zuse_cloud_schema_migrations','UPDATE'),'workspaceWrite',has_table_privilege(current_user,'api_cloud_workspaces','INSERT'),'baseWrite',has_table_privilege(current_user,'cloud_managed_bases','INSERT,UPDATE,DELETE'),'baseLockExecutable',has_function_privilege(current_user,current_schema()||'.zuse_rust_managed_base_admission_lock(text,text)','EXECUTE')); ")[-1]
             self.assertEqual(result, {"schema": f"zuse_{environment}", "otherUsage": False, "ledgerWrite": False, "workspaceWrite": True, "baseWrite": False, "baseLockExecutable": True})
+            plugins = database.execute(url, "SELECT json_build_object('read',has_table_privilege(current_user,'zuse_plugin_connections','SELECT'),'write',has_table_privilege(current_user,'zuse_plugin_connections','UPDATE'),'state',has_table_privilege(current_user,'zuse_executor_state','SELECT,INSERT,UPDATE,DELETE'));")[-1]
+            self.assertEqual(plugins, {"read": True, "write": True, "state": True})
             rights = database.execute(url, """SELECT json_build_object(
                 'editCommand',has_column_privilege(current_user,'api_bridge_requests','command','UPDATE'),
                 'decide',has_column_privilege(current_user,'api_bridge_requests','decision','UPDATE'),
                 'syncedFolder',has_column_privilege(current_user,'api_bridge_attachments','synced_cwd','UPDATE'));""")[-1]
             self.assertEqual(rights, {"editCommand": False, "decide": True, "syncedFolder": True})
+            cleanup = database.execute(url, """SELECT json_build_object('canDelete', bool_and(
+                has_table_privilege(current_user, name, 'DELETE')))
+                FROM unnest(ARRAY['zuse_drive_items','zuse_drive_versions','zuse_drive_uploads',
+                                  'zuse_cloud_phone_settings','zuse_cloud_phones']) AS name;""")[-1]
+            self.assertEqual(cleanup, {"canDelete": True})
+            inference = database.execute(url, "SELECT json_build_object('read',has_table_privilege(current_user,'zuse_inference_requests','SELECT'),'insert',has_table_privilege(current_user,'zuse_inference_requests','INSERT'),'update',has_table_privilege(current_user,'zuse_inference_requests','UPDATE'));")[-1]
+            self.assertEqual(inference, {"read": True, "insert": True, "update": True})
         key = json.loads(provision.signing_key())
         self.assertEqual(key["crv"], "Ed25519")
         self.assertEqual(len(key["d"]), 43)

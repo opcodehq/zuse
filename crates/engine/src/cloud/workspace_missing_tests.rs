@@ -75,6 +75,12 @@ async fn http_matrix() {
         assert!(path.starts_with("/v1/cloud/workspaces/workspace"));
         if path == "/v1/cloud/workspaces/workspace" {
             let status = StatusCode::from_u16(server.status.load(Ordering::SeqCst)).unwrap();
+            if status == StatusCode::FORBIDDEN {
+                return (
+                    status,
+                    axum::Json(json!({"error":"workspace_access_denied"})),
+                );
+            }
             return (
                 status,
                 axum::Json(
@@ -110,12 +116,14 @@ async fn http_matrix() {
         .with_account(Some(account));
     let client = Arc::new(zuse_rpc::memory_client(Arc::new(Controller { api, auth })));
     let root = std::path::PathBuf::from(std::env::var_os("ZUSE_CLOUD_HISTORY_CACHE_ROOT").unwrap());
-    let reader = Reader::new(&origin)
-        .unwrap()
-        .with_scope("personal")
-        .unwrap()
-        .with_page_cache(&root, "general-account")
-        .unwrap();
+    let reader = || {
+        Reader::new(&origin)
+            .unwrap()
+            .with_scope("personal")
+            .unwrap()
+            .with_page_cache(&root, "general-account")
+            .unwrap()
+    };
     let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([42; 32]);
     let key = TranscriptKey::parse(&encoded).unwrap();
     let head: Head = serde_json::from_value(json!({"schemaVersion":1,"payloadFormat":zuse_cloud_projection::FORMAT,"workspaceId":"workspace","sessionId":"session","runtimeGeneration":2,"cursor":{"epoch":"epoch","version":1},"chat":{"id":"session","deviceId":"device","title":"Private history","archived":true,"cwd":"/repo","branch":"feature","checkoutId":null,"config":null,"lastMessagePreview":null,"lastMessageAt":null,"createdAt":"2026-10-23T00:00:00Z"},"conversations":[],"transcript":{"reset":[]},"queue":[],"queuePaused":true,"olderMessageSequence":null})).unwrap();
@@ -130,12 +138,13 @@ async fn http_matrix() {
         .unwrap();
     let other_projection = json!({"workspaceId":"other","sessionId":"session","cursor":other.cursor,"beforeSequence":null,"ciphertext":sealed.ciphertext,"transcriptKey":encoded});
     let saved = |workspace: &str| {
-        reader
-            .cached_head("cache-token", workspace, "session")
+        reader()
+            .provisional_head(workspace, Some("session"))
             .unwrap()
             .is_some()
     };
     let seed = || {
+        let reader = reader();
         reader
             .cache_projection("cache-token", &other_projection)
             .unwrap();

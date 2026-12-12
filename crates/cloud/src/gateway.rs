@@ -18,6 +18,10 @@ pub const MIGRATION: &str = include_str!("../migrations/0002_gateway_leases.sql"
 const UNAVAILABLE: (u16, &str) = (4100, "workspace runtime unavailable");
 const FENCED: (u16, &str) = (4101, "workspace generation changed");
 const EXPIRED: (u16, &str) = (4102, "workspace authorization expired");
+/// The lease ended because the computer paused or slept, not because its
+/// generation changed. Clients reconnect as for any close; the distinct code
+/// keeps a normal sleep from reading as a failure in their logs.
+const PAUSED: (u16, &str) = (4103, "workspace paused");
 const PRESSURE: (u16, &str) = (4104, "workspace gateway backpressure");
 /// How long a relayed frame may wait for room in its destination's queue.
 /// While it waits the source socket is not read, so a large transcript
@@ -266,7 +270,17 @@ impl Hub {
         tokio::spawn(async move {
             let token = uuid::Uuid::new_v4().to_string();
             let lease_requested_at = Instant::now();
-            control.gateway_lease(&workspace, &token, fence).await?;
+            control
+                .gateway_lease(&workspace, &token, fence)
+                .await
+                .map_err(|error| {
+                    // An upgrade refusal keeps its established code.
+                    if error.code == crate::runtime::GATEWAY_PAUSED {
+                        ApiError::unauthorized("workspace_runtime_fenced")
+                    } else {
+                        error
+                    }
+                })?;
             let changes = control.mailbox_changes();
             let room = Arc::new(Room {
                 control: control.runtime_control(),
@@ -299,6 +313,9 @@ impl Hub {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 tick.tick().await;
                 let mut renewed_at = Instant::now();
+                // The final close repeats the reason a break already sent, so
+                // it cannot overwrite it before a peer has read it.
+                let mut end = FENCED;
                 loop {
                     tick.tick().await;
                     let room = &supervisor;
@@ -338,7 +355,8 @@ impl Hub {
                             }
                         }
                         Err(_) => {
-                            room.close_all(EXPIRED);
+                            end = EXPIRED;
+                            room.close_all(end);
                             break;
                         }
                     }
@@ -363,7 +381,8 @@ impl Hub {
                                 *lock(&room.lease_valid_until),
                                 Instant::now(),
                             ) {
-                                room.close_all(FENCED);
+                                end = lease_end_close(&failure);
+                                room.close_all(end);
                                 break;
                             }
                             // Never extend a lease on an ambiguous database response. Forwarding
@@ -374,7 +393,7 @@ impl Hub {
                         }
                     }
                 }
-                supervisor.close_all(FENCED);
+                supervisor.close_all(end);
                 control
                     .release_gateway(&supervisor.workspace, &supervisor.token)
                     .await;
@@ -393,6 +412,15 @@ const LEASE_RENEW_EVERY: Duration = Duration::from_secs(5);
 /// for the same workspace at the same time.
 const LEASE_CONFIRMED_FOR: Duration = Duration::from_secs(20);
 
+/// The close sent when lease renewal ends a room: paused for a computer that
+/// paused or slept, otherwise a generation change.
+fn lease_end_close<T>(failure: &Result<Result<(), ApiError>, T>) -> (u16, &'static str) {
+    match failure {
+        Ok(Err(error)) if error.code == crate::runtime::GATEWAY_PAUSED => PAUSED,
+        _ => FENCED,
+    }
+}
+
 fn retain_lease(transient: bool, confirmed_until: Instant, now: Instant) -> bool {
     transient && now < confirmed_until
 }
@@ -400,6 +428,45 @@ fn retain_lease(transient: bool, confirmed_until: Instant, now: Instant) -> bool
 #[cfg(test)]
 mod capacity_tests {
     use super::*;
+
+    /// Every frame must decode on its own. A poorly compressible frame (a
+    /// chat with images) used to leave its tail for the next frame, and the
+    /// desktop dropped the channel on it.
+    #[test]
+    fn each_gateway_frame_is_complete_even_for_large_image_like_payloads() {
+        let mut enc = DeflateStreamEncoder::new();
+        let mut dec = DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1);
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut seed = 7u64;
+        for size in [559usize, 283, 150_678, 722, 400_000, 1895, 90_000] {
+            let mut text = String::new();
+            while text.len() < size / 2 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                text.push_str(&format!(
+                    r#"{{"id":"msg_{seed:x}","text":"step {} of the plan","ts":{}}},"#,
+                    seed % 97,
+                    seed % 100_000
+                ));
+            }
+            while text.len() < size {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                text.push(alphabet[(seed % 64) as usize] as char);
+            }
+            let Message::Binary(frame) =
+                encode_compressed_ws_message(&mut enc, Message::Text(text.clone().into())).unwrap()
+            else {
+                panic!("a large frame is compressed");
+            };
+            assert!(
+                matches!(decode_compressed_ws_bytes(&mut dec, &frame).unwrap(), Some(Payload::Text(t)) if t == text),
+                "frame of {size} bytes"
+            );
+        }
+    }
 
     #[test]
     fn transient_failure_cannot_extend_ownership_or_mask_fencing() {
@@ -413,6 +480,17 @@ mod capacity_tests {
             deadline,
             deadline + Duration::from_millis(1)
         ));
+    }
+
+    #[test]
+    fn a_paused_computer_closes_as_paused_not_as_a_generation_change() {
+        let paused: Result<Result<(), ApiError>, ()> =
+            Ok(Err(ApiError::unauthorized(crate::runtime::GATEWAY_PAUSED)));
+        assert_eq!(lease_end_close(&paused), PAUSED);
+        let fenced: Result<Result<(), ApiError>, ()> =
+            Ok(Err(ApiError::unauthorized("workspace_runtime_fenced")));
+        assert_eq!(lease_end_close(&fenced), FENCED);
+        assert_eq!(lease_end_close::<()>(&Err(())), FENCED);
     }
 
     #[test]
@@ -494,6 +572,47 @@ mod capacity_tests {
 pub struct SessionRoom(Arc<Room>);
 impl SessionRoom {
     async fn forward_received(&self, id: &str, payload: Payload) {
+        if let Payload::Text(text) = &payload {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+                if value["type"] == zuse_protocol::cloud_gateway::INFERENCE_REQUEST {
+                    let runtime = {
+                        let state = lock(&self.0.state);
+                        state
+                            .peers
+                            .get(id)
+                            .filter(|p| {
+                                p.grant.runtime
+                                    && !p.detached
+                                    && state.runtime.as_deref() == Some(id)
+                                    && !state.closed
+                                    && *lock(&self.0.lease_valid_until) > Instant::now()
+                            })
+                            .map(|p| (p.grant.clone(), p.tx.clone()))
+                    };
+                    if let (Some((grant, sender)), Some(control)) =
+                        (runtime, self.0.control.clone())
+                    {
+                        if text.len() <= crate::inference::BODY_LIMIT {
+                            if let Ok(request) = serde_json::from_value(value["request"].clone()) {
+                                let bytes = self.0.bytes.clone();
+                                tokio::spawn(async move {
+                                    crate::inference::relay::serve(control, grant, request, move |reply| {
+                                        let sender = sender.clone();
+                                        let bytes = bytes.clone();
+                                        async move {
+                                            let text = json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":reply}).to_string();
+                                            let Ok(budget) = bytes.acquire_many_owned(text.len() as u32).await else {return false};
+                                            matches!(tokio::time::timeout(FORWARD_WAIT, sender.send(Buffered {message:Message::Text(text.into()), _budget:budget})).await, Ok(Ok(())))
+                                        }
+                                    }).await;
+                                });
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         let grant = {
             let state = lock(&self.0.state);
             state
@@ -1051,26 +1170,42 @@ const KIND_TEXT: u8 = 0;
 const KIND_BINARY: u8 = 1;
 
 struct DeflateStreamEncoder {
-    stream: flate2::write::ZlibEncoder<Vec<u8>>,
+    compress: flate2::Compress,
 }
 
 impl DeflateStreamEncoder {
     fn new() -> Self {
         Self {
-            stream: flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(3)),
+            compress: flate2::Compress::new(flate2::Compression::new(3), true),
         }
     }
 
+    /// One frame: `ZD`, the uncompressed length, then everything the
+    /// compressor emits up to a completed sync flush. zlib finishes a sync
+    /// flush only when a call takes all input and leaves output space unused.
+    /// The streaming writer stopped earlier on poorly compressible frames
+    /// (images), so a frame's tail arrived in the next frame and the
+    /// receiver rejected it.
     fn encode(&mut self, data: &[u8]) -> Result<Vec<u8>, ()> {
-        use std::io::Write;
         let length = u32::try_from(data.len()).map_err(|_| ())?;
-        self.stream.write_all(data).map_err(|_| ())?;
-        self.stream.flush().map_err(|_| ())?;
-        let mut bytes = Vec::with_capacity(6 + self.stream.get_ref().len());
+        let mut bytes = Vec::with_capacity(6 + data.len() / 2 + 1024);
         bytes.extend_from_slice(b"ZD");
         bytes.extend_from_slice(&length.to_le_bytes());
-        bytes.append(self.stream.get_mut());
-        Ok(bytes)
+        let mut input = data;
+        loop {
+            if bytes.capacity() - bytes.len() < 1024 {
+                bytes.reserve(bytes.len().max(64 * 1024));
+            }
+            let before = self.compress.total_in();
+            self.compress
+                .compress_vec(input, &mut bytes, flate2::FlushCompress::Sync)
+                .map_err(|_| ())?;
+            let taken = usize::try_from(self.compress.total_in() - before).map_err(|_| ())?;
+            input = input.get(taken..).ok_or(())?;
+            if input.is_empty() && bytes.len() < bytes.capacity() {
+                return Ok(bytes);
+            }
+        }
     }
 }
 

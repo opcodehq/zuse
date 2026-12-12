@@ -17,8 +17,10 @@ use zuse_protocol::cloud_billing::{
 pub(crate) const CATALOG_VERSION: &str = "machine-minutes-v1";
 /// Ledger kind of machine time valued at the list rate.
 pub(crate) const MACHINE_TIME: &str = "machine-time";
+/// Ledger kind of cloud phone time valued at the phone rate.
+pub(crate) const PHONE_TIME: &str = "phone-time";
 /// Ledger kinds drawing on the period's machine-minute allowance.
-pub(crate) const CREDIT_USAGE_KINDS: [&str; 1] = [MACHINE_TIME];
+pub(crate) const CREDIT_USAGE_KINDS: [&str; 2] = [MACHINE_TIME, PHONE_TIME];
 /// Default monthly pay-as-you-go cap.
 pub(crate) const DEFAULT_CAP_MICROS: i64 = 25_000_000;
 

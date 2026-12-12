@@ -845,6 +845,7 @@ pub const METHODS: &[Method] = &[
         .beta(),
     m(CLOUD_WORKSPACE).route(Cloud).read().hosted().beta(),
     m(CLOUD_WORKSPACE_RENAME).route(Cloud).beta(),
+    m(CLOUD_ZAPPERS).route(Cloud).read().hosted().beta(),
     m(CLOUD_COMPUTER_CONTROL).route(Cloud).beta(),
     m(CLOUD_ACCOUNT_STATUS).route(Account).stream().read(),
     m(CLOUD_ACCOUNT_SIGN_IN)
@@ -917,6 +918,16 @@ pub const METHODS: &[Method] = &[
         .hosted()
         .feature("billing portal opened"),
     m(CLOUD_BILLING_CAP).route(Cloud).hosted(),
+    m(CLOUD_PHONE_SETTINGS).route(Cloud).read().hosted(),
+    m(CLOUD_PHONE_SETTINGS_UPDATE)
+        .route(Cloud)
+        .hosted()
+        .feature("cloud phones toggled"),
+    m(CLOUD_PHONE_KEY_CONNECT)
+        .route(Cloud)
+        .hosted()
+        .feature("cloud phones revyl key connected"),
+    m(CLOUD_PHONE_KEY_DISCONNECT).route(Cloud).hosted(),
     // Cloud projects, agents and machines.
     m(CLOUD_PROJECTS).route(Cloud).read().hosted().beta(),
     m(CLOUD_PROJECT_CONNECT)

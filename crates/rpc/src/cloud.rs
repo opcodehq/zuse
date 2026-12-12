@@ -301,6 +301,8 @@ fn decode_gateway_binary(
 /// keep flowing meanwhile. Below `PAUSE_GAP`, so a wait never reads as a
 /// paused machine.
 const INPUT_STALL_LIMIT: Duration = Duration::from_secs(10);
+/// Close code the gateway sends when the computer paused or slept.
+const GATEWAY_CLOSE_PAUSED: u16 = 4103;
 /// Longest close reason kept in logs (gateway reasons are short fixed text).
 const CLOSE_REASON_LOG_BYTES: usize = 64;
 
@@ -311,9 +313,18 @@ enum PumpEnd {
     Stopped,
     Silent,
     Availability,
-    Closed { code: Option<u16>, reason: String },
+    Closed {
+        code: Option<u16>,
+        reason: String,
+    },
     ReadEnded,
-    InvalidFrame,
+    /// What was wrong with the frame (a fixed label) and its size on the wire
+    /// and as declared in the compression header. Never the frame's content.
+    InvalidFrame {
+        detail: &'static str,
+        bytes: usize,
+        declared: Option<u32>,
+    },
     ClientStalled,
     ClientGone,
     OutgoingEnded,
@@ -326,9 +337,15 @@ impl PumpEnd {
             Self::Stopped => "stopped",
             Self::Silent => "heartbeat_silence",
             Self::Availability => "availability_changed",
+            // The gateway's "workspace paused": the computer slept. The
+            // channel reconnects as for any close; only the log differs.
+            Self::Closed {
+                code: Some(GATEWAY_CLOSE_PAUSED),
+                ..
+            } => "workspace_paused",
             Self::Closed { .. } => "closed_by_gateway",
             Self::ReadEnded => "read_error_or_eof",
-            Self::InvalidFrame => "invalid_frame",
+            Self::InvalidFrame { .. } => "invalid_frame",
             Self::ClientStalled => "rpc_client_stalled",
             Self::ClientGone => "rpc_client_gone",
             Self::OutgoingEnded => "outgoing_ended",
@@ -366,6 +383,18 @@ impl PumpEnd {
                 end = self.code(),
                 close_code = ?code,
                 close_reason = %reason,
+                "Cloud channel ended"
+            ),
+            Self::InvalidFrame {
+                detail,
+                bytes,
+                declared,
+            } => tracing::info!(
+                workspace,
+                end = self.code(),
+                detail,
+                bytes,
+                declared = ?declared,
                 "Cloud channel ended"
             ),
             _ => tracing::info!(workspace, end = self.code(), "Cloud channel ended"),
@@ -497,7 +526,11 @@ where
                     match decode_gateway_binary(dec, &bytes) {
                         Ok(Payload::Text(text)) if is_availability(&text) => Err(PumpEnd::Availability),
                         Ok(Payload::Text(text)) => deliver(&mut socket,&mut encoder,&input,&mut out,&stop,text).await,
-                        _ => Err(PumpEnd::InvalidFrame),
+                        decoded => Err(PumpEnd::InvalidFrame {
+                            detail: if decoded.is_ok() { "binary_payload" } else { "decode_failed" },
+                            bytes: bytes.len(),
+                            declared: bytes.get(2..6).map(|n| u32::from_le_bytes([n[0], n[1], n[2], n[3]])),
+                        }),
                     }
                 }
                 Some(Ok(Message::Ping(bytes)))=>match tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Pong(bytes))).await {
@@ -506,7 +539,12 @@ where
                 },
                 Some(Ok(Message::Pong(_)))=>Ok(()),
                 Some(Ok(Message::Close(frame)))=>Err(PumpEnd::closed(frame)),
-                Some(Ok(_))=>Err(PumpEnd::InvalidFrame),
+                Some(Ok(Message::Binary(bytes)))=>Err(PumpEnd::InvalidFrame {
+                    detail: if compressed { "binary_without_compression_header" } else { "binary_on_text_channel" },
+                    bytes: bytes.len(),
+                    declared: None,
+                }),
+                Some(Ok(_))=>Err(PumpEnd::InvalidFrame { detail: "raw_frame", bytes: 0, declared: None }),
                 Some(Err(_))|None=>Err(PumpEnd::ReadEnded),
             }},
             next=out.recv()=>send_outgoing(&mut socket,&mut encoder,next).await,
@@ -643,6 +681,8 @@ pub async fn serve_guest_connected(
     // Organization runtimes use this authenticated connection for startup
     // acknowledgement and mailbox hints. Client RPC still requires a personal owner.
     let (mut socket, compressed) = tokio::select! {biased; _=cancel.cancelled()=>return Ok(()),socket=dial(&grant,workspace)=>socket?};
+    let (_inference_connection, mut inference_requests) =
+        crate::cloud_inference::connect(workspace);
     if let Some(connected) = connected {
         let _ = connected.send(());
     }
@@ -659,7 +699,31 @@ pub async fn serve_guest_connected(
     let mut decoder =
         compressed.then(|| crate::deflate_stream::DeflateStreamDecoder::new(MAX_FRAME + 1));
 
+    let inference_pending = Arc::new(std::sync::Mutex::new(HashMap::<
+        String,
+        mpsc::Sender<zuse_protocol::cloud_gateway::InferenceReply>,
+    >::new()));
+    let inference_replies = inference_pending.clone();
     let handle_control = |text: &str, peers: &mut HashMap<String, Peer>| -> Result<(), RpcError> {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+            if value["type"] == zuse_protocol::cloud_gateway::INFERENCE_REPLY {
+                if let Ok(reply) = serde_json::from_value::<
+                    zuse_protocol::cloud_gateway::InferenceReply,
+                >(value["reply"].clone())
+                {
+                    let mut pending = inference_replies.lock().unwrap();
+                    if let Some(sender) = pending.get(&reply.id).cloned() {
+                        let id = reply.id.clone();
+                        let done = reply.done;
+                        let failed = sender.try_send(reply).is_err();
+                        if done || failed {
+                            pending.remove(&id);
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
         let message: Control = serde_json::from_str(text)
             .map_err(|_| RpcError::Transport("Invalid cloud gateway control message".into()))?;
         match message {
@@ -752,6 +816,16 @@ pub async fn serve_guest_connected(
                 Some(Ok(Message::Close(Some(frame)))) if u16::from(frame.code)==4101=>return Err(RpcError::Capability("cloud.runtime_fenced".into())),
                 _=>return Err(RpcError::Closed),
             }},
+            pending=inference_requests.recv()=> {
+                let Some(pending) = pending else {return Err(RpcError::Closed);};
+                inference_pending.lock().unwrap().retain(|_, sender| !sender.is_closed());
+                if inference_pending.lock().unwrap().len() >= 4 {continue;}
+                let id = pending.request.id.clone();
+                let text = serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REQUEST,"request":pending.request}).to_string();
+                if text.len() > 2 * 1024 * 1024 {continue;}
+                inference_pending.lock().unwrap().insert(id, pending.replies);
+                tokio::time::timeout(SOCKET_WRITE_TIMEOUT,socket.send(Message::Text(text.into()))).await.map_err(|_|RpcError::Closed)?.map_err(|_|RpcError::Closed)?;
+            }
             reply=outgoing.recv()=> {
                 let Some((id,payload))=reply else {return Err(RpcError::Closed);};
                 if !peers.contains_key(&id) {continue;}
@@ -825,6 +899,16 @@ mod control_tests {
             socket.send(Message::Ping(b"still-connected".to_vec().into())).await.unwrap();
             let reply = socket.next().await.unwrap().unwrap();
             assert_eq!(reply, Message::Pong(b"still-connected".to_vec().into()));
+            let mut replies = crate::cloud_inference::request(workspace, zuse_protocol::cloud_gateway::InferenceRequest {
+                id:"relay-request".into(), token:"exportable-grant".into(),operation:"models".into(),headers:Default::default(),body:serde_json::Value::Null,
+            }).await.unwrap();
+            let Message::Text(wire) = socket.next().await.unwrap().unwrap() else {panic!("expected relay request")};
+            let wire: serde_json::Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(wire["type"], zuse_protocol::cloud_gateway::INFERENCE_REQUEST);
+            assert_eq!(wire["request"]["token"], "exportable-grant");
+            socket.send(Message::Text(serde_json::json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":{"id":"relay-request","status":200,"data":[111,107],"done":true}}).to_string().into())).await.unwrap();
+            assert_eq!(replies.recv().await.unwrap().data, b"ok");
+
             cancel.cancel();
             guest.await.unwrap().unwrap();
         }).await.unwrap();
@@ -1157,6 +1241,15 @@ mod pump_tests {
             }
         );
         assert_eq!(end.code(), "closed_by_gateway");
+    }
+
+    #[test]
+    fn a_paused_computer_close_is_logged_as_paused() {
+        let end = PumpEnd::closed(Some(CloseFrame {
+            code: CloseCode::from(4103),
+            reason: "workspace paused".into(),
+        }));
+        assert_eq!(end.code(), "workspace_paused");
     }
 
     #[test]

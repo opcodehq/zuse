@@ -10,6 +10,7 @@ mod defaults;
 mod incoming;
 mod style;
 mod view;
+pub use incoming::Invitation;
 /// Monogram avatar shared with the chat Share popover.
 pub(crate) use style::avatar;
 pub use view::AccountMenu;
@@ -23,8 +24,9 @@ pub const OPEN_SETTINGS: &str = "ui.workspace.settings";
 /// Local host navigation to where model connections are added (Cloud → Agents).
 /// `params.scope` is `"personal"` or `"workspace"`; never forwarded.
 pub const OPEN_CONNECTIONS: &str = "ui.workspace.connections";
-/// Local host navigation to the new workspace's setup (Cloud overview), shown
-/// right after creating it. Never forwarded.
+/// Local host navigation to the new workspace's setup (onboarding from
+/// Connect GitHub), shown right after creating one from the switcher. Never
+/// forwarded.
 pub const OPEN_SETUP: &str = "ui.workspace.setup";
 pub struct Request {
     pub id: u64,
@@ -43,8 +45,16 @@ enum Kind {
     Select,
     Admin(&'static str),
 }
+/// The legacy personal workspace's id in workspace lists (docs/adr/0001).
+pub const LEGACY_PERSONAL: &str = zuse_protocol::workspace_account::WorkspaceId::LEGACY_PERSONAL;
+/// Whether a workspace-list row is the account's legacy personal workspace.
+pub(crate) fn is_legacy_personal(row: &Value) -> bool {
+    row["legacy"] == true || row["id"].as_str() == Some(LEGACY_PERSONAL)
+}
 pub struct TeamCard {
     owner: Option<(String, Option<String>)>,
+    /// The signed-in account's name, which labels its legacy personal workspace.
+    account_name: Option<String>,
     workspaces: Vec<Value>,
     workspaces_loaded: bool,
     incoming: incoming::Invitations,
@@ -61,6 +71,9 @@ pub struct TeamCard {
     confirmation: Option<(String, &'static str, Value)>,
     member_preview: Option<(String, Value)>,
     create_intent: Option<(String, String)>,
+    /// The workspace being created comes from onboarding, which continues
+    /// on its own instead of asking the host to open setup.
+    create_quietly: bool,
     reset_inputs: bool,
     switcher_open: bool,
     menu: Option<String>,
@@ -78,6 +91,7 @@ impl TeamCard {
         Self {
             automation: automation::Form::new(window, cx),
             owner: None,
+            account_name: None,
             workspaces: vec![],
             workspaces_loaded: false,
             incoming: Default::default(),
@@ -93,6 +107,7 @@ impl TeamCard {
             confirmation: None,
             member_preview: None,
             create_intent: None,
+            create_quietly: false,
             reset_inputs: false,
             switcher_open: false,
             menu: None,
@@ -101,6 +116,15 @@ impl TeamCard {
             administration: Default::default(),
             admin_intents: Default::default(),
             rename: cx.new(|cx| TextInput::new("Workspace name", window, cx)),
+        }
+    }
+    /// The signed-in account's display name (or email), shown on its legacy
+    /// personal workspace's row.
+    pub fn set_account_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        let name = name.filter(|name| !name.trim().is_empty());
+        if self.account_name != name {
+            self.account_name = name;
+            cx.notify();
         }
     }
     pub fn set_owner(&mut self, owner: Option<(String, Option<String>)>, cx: &mut Context<Self>) {
@@ -146,21 +170,29 @@ impl TeamCard {
         self.refresh_workspace_settings(cx);
     }
     pub fn refresh_workspace_settings(&mut self, cx: &mut Context<Self>) {
-        self.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
+        self.request_list(cx);
         self.refresh_invitations(cx);
+    }
+    /// Every workspace, the legacy personal one included, in one list.
+    fn request_list(&mut self, cx: &mut Context<Self>) {
+        self.send(
+            Kind::List,
+            methods::CLOUD_WORKSPACE_LIST,
+            json!({"includePersonal":true}),
+            cx,
+        );
     }
     pub fn toggle_switcher(&mut self, cx: &mut Context<Self>) {
         if !self.switcher_open {
             self.refresh_invitations(cx);
             let selected = self.selected_id();
-            let offset = self.personal_offset();
             self.switcher_index = selected
                 .and_then(|selected| {
                     self.workspaces
                         .iter()
                         .position(|row| row["id"].as_str() == Some(selected))
                 })
-                .map_or(0, |index| index + offset);
+                .unwrap_or(0);
         }
         self.switcher_open = !self.switcher_open;
         cx.notify();
@@ -168,34 +200,14 @@ impl TeamCard {
     pub fn focus_switcher(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.switcher_focus, cx);
     }
-    /// Leave the selected team workspace for this person's Personal space.
-    /// Returns false while another workspace request is still in flight, so
-    /// callers keep their screen open instead of claiming the switch happened.
-    pub fn select_personal(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.selected_id().is_none() {
-            self.switcher_open = false;
-            cx.notify();
-            return true;
-        }
+    /// Select a workspace by its list id: `personal` or an organization id.
+    /// Returns false while another workspace request is still in flight.
+    pub fn select_workspace(&mut self, id: String, cx: &mut Context<Self>) -> bool {
         if self.pending.is_some() {
             cx.notify();
             return false;
         }
-        self.send(
-            Kind::Select,
-            methods::SELECT_ORG,
-            json!({"personal":true}),
-            cx,
-        );
-        self.switcher_open = false;
-        cx.notify();
-        true
-    }
-    fn select_workspace(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
-            return;
-        }
-        if self.owner.as_ref().and_then(|(_, org)| org.as_deref()) != Some(id.as_str()) {
+        if self.selected_id() != Some(id.as_str()) {
             self.send(
                 Kind::Select,
                 methods::SELECT_ORG,
@@ -205,16 +217,10 @@ impl TeamCard {
         }
         self.switcher_open = false;
         cx.notify();
-    }
-    /// The menu lists Personal first (for a signed-in person), then teams.
-    fn personal_offset(&self) -> usize {
-        usize::from(self.owner.is_some())
-    }
-    fn switcher_len(&self) -> usize {
-        self.workspaces.len() + self.personal_offset()
+        true
     }
     fn switcher_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let len = self.switcher_len();
+        let len = self.workspaces.len();
         match event.keystroke.key.as_str() {
             "escape" => self.switcher_open = false,
             "down" if len > 0 => {
@@ -230,11 +236,9 @@ impl TeamCard {
             "enter" | "space" if !event.is_held => {
                 if !self.switcher_open {
                     self.switcher_open = true;
-                } else if self.switcher_index < self.personal_offset() {
-                    self.select_personal(cx);
                 } else if let Some(id) = self
                     .workspaces
-                    .get(self.switcher_index - self.personal_offset())
+                    .get(self.switcher_index)
                     .and_then(|row| row["id"].as_str())
                     .map(str::to_owned)
                 {
@@ -277,7 +281,7 @@ impl TeamCard {
     }
     /// Name of the selected organization workspace, when one is selected and listed.
     pub fn selected_workspace_name(&self) -> Option<String> {
-        let selected = self.owner.as_ref().and_then(|(_, org)| org.as_deref())?;
+        let selected = self.selected_org()?;
         self.workspaces
             .iter()
             .find(|row| row["id"].as_str() == Some(selected))
@@ -294,19 +298,40 @@ impl TeamCard {
             .is_some_and(|role| !role.can_bill())
     }
     pub fn current_name(&self) -> String {
-        let selected = self.owner.as_ref().and_then(|(_, org)| org.as_deref());
+        let Some(selected) = self.selected_id() else {
+            return "On this computer".into();
+        };
         self.workspaces
             .iter()
-            .find(|row| row["id"].as_str() == selected)
-            .and_then(|row| row["name"].as_str())
-            .map(str::to_owned)
+            .find(|row| row["id"].as_str() == Some(selected))
+            .map(|row| self.workspace_name(row))
             .unwrap_or_else(|| {
-                if self.owner.is_none() {
-                    "Local workspace".into()
+                if selected == LEGACY_PERSONAL {
+                    self.personal_name()
                 } else {
-                    "Personal".into()
+                    "Workspace".into()
                 }
             })
+    }
+    /// A row's label. The legacy personal workspace has no name of its own;
+    /// it reads as the signed-in account's name.
+    pub(crate) fn workspace_name(&self, row: &Value) -> String {
+        row["name"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if is_legacy_personal(row) {
+                    self.personal_name()
+                } else {
+                    "Workspace".into()
+                }
+            })
+    }
+    fn personal_name(&self) -> String {
+        self.account_name
+            .clone()
+            .unwrap_or_else(|| "Personal".into())
     }
     fn send(
         &mut self,
@@ -357,6 +382,9 @@ impl TeamCard {
                 return;
             }
             Err(error) => {
+                if kind == Kind::Create {
+                    self.create_quietly = false;
+                }
                 if kind == Kind::Preview {
                     self.member_preview = None;
                     self.confirmation = None;
@@ -408,6 +436,8 @@ impl TeamCard {
             Kind::List => {
                 match data["workspaces"].as_array() {
                     Some(rows) => {
+                        // The server lists the legacy personal workspace
+                        // only while the account still has data in it.
                         self.workspaces = rows.clone();
                         self.available =
                             data["available"].as_bool().unwrap_or(true) || !rows.is_empty();
@@ -419,7 +449,7 @@ impl TeamCard {
                     }
                 }
                 self.workspaces_loaded = true;
-                if self.selected_id().is_some() {
+                if self.selected_org().is_some() {
                     self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
                 }
             }
@@ -483,7 +513,7 @@ impl TeamCard {
                 }
                 if left_workspace {
                     self.data = Value::Null;
-                    self.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
+                    self.request_list(cx);
                 } else {
                     self.send(Kind::Team, methods::CLOUD_WORKSPACE_TEAM, json!({}), cx);
                 }
@@ -501,8 +531,8 @@ impl TeamCard {
                         self.workspaces.push(workspace.clone());
                     }
                     self.select_workspace(id.to_owned(), cx);
-                    if kind == Kind::Create {
-                        // A new workspace starts in its setup: GitHub, then a plan.
+                    if kind == Kind::Create && !std::mem::take(&mut self.create_quietly) {
+                        // A new workspace starts in its setup, from Connect GitHub.
                         cx.emit(Request {
                             id: 0,
                             method: OPEN_SETUP,
@@ -530,7 +560,7 @@ impl TeamCard {
                     self.admin_request(methods::CLOUD_WORKSPACE_AUTOMATIONS, json!({}), cx);
                 }
                 if method == methods::CLOUD_WORKSPACE_NAME_UPDATE {
-                    self.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
+                    self.request_list(cx);
                 }
                 if method == methods::CLOUD_WORKSPACE_DELETION_REQUEST
                     && !data["preview"].is_object()
@@ -559,7 +589,7 @@ impl TeamCard {
                 }
             }
             Kind::Select => {
-                self.send(Kind::List, methods::CLOUD_WORKSPACE_LIST, json!({}), cx);
+                self.request_list(cx);
             }
         }
         cx.notify();
@@ -645,7 +675,7 @@ mod tests {
             .unwrap();
     }
     #[gpui::test]
-    fn the_keyboard_reaches_personal_and_a_busy_card_keeps_setup_open(cx: &mut TestAppContext) {
+    fn one_list_holds_every_workspace_and_personal_is_selected_by_id(cx: &mut TestAppContext) {
         cx.update(crate::initialize);
         let window = cx.add_window(|window, cx| TeamCard::new(window, cx));
         let key = |name: &str| KeyDownEvent {
@@ -655,29 +685,37 @@ mod tests {
         };
         window
             .update(cx, |card, _, cx| {
+                card.set_account_name(Some("Ada Lovelace".into()), cx);
                 card.set_owner(Some(("alice".into(), Some("team-1".into()))), cx);
-                let list = card.pending.unwrap().0;
+                let (list, _) = card.pending.unwrap();
                 card.receive(
                     list,
                     Ok(json!({"accountId":"alice","organizationId":"team-1",
-                "data":{"workspaces":[{"id":"team-1","name":"One"},{"id":"team-2","name":"Two"}]}})),
+                "data":{"workspaces":[
+                    {"id":"personal","legacy":true,"role":"owner","name":null},
+                    {"id":"team-1","name":"One"},{"id":"team-2","name":"Two"}]}})),
                     cx,
                 );
                 card.pending = None;
+                assert_eq!(card.workspace_name(&card.workspaces[0]), "Ada Lovelace");
 
-                // Personal is row 0, so the selected team opens on row 1.
+                // The selected team is row 1 of one list; personal is row 0.
                 card.toggle_switcher(cx);
                 assert_eq!(card.switcher_index, 1);
-                card.switcher_key(&key("home"), cx);
+                card.switcher_key(&key("up"), cx);
                 assert_eq!(card.switcher_index, 0);
                 card.switcher_key(&key("up"), cx);
-                assert_eq!(card.switcher_index, 2, "up from Personal wraps to the last team");
-                card.switcher_key(&key("down"), cx);
+                assert_eq!(
+                    card.switcher_index, 2,
+                    "up from the first row wraps to the last"
+                );
+                card.switcher_key(&key("home"), cx);
                 card.switcher_key(&key("enter"), cx);
-                assert!(matches!(card.pending, Some((_, Kind::Select))));
+                let (_, kind) = card.pending.unwrap();
+                assert!(kind == Kind::Select);
 
-                // While that request is in flight, Personal is not accepted.
-                assert!(!card.select_personal(cx));
+                // While that request is in flight, another selection waits.
+                assert!(!card.select_workspace("team-2".into(), cx));
             })
             .unwrap();
     }

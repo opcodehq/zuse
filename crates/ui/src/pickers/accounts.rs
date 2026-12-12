@@ -1,4 +1,5 @@
-//! Per-chat account choices for the desktop model picker.
+//! Per-chat account choices for the desktop model picker: this computer's
+//! saved accounts, or a new Cloud chat's agent connections.
 use super::*;
 use zuse_protocol::{AgentAccount, AgentAccountsSnapshot};
 
@@ -48,8 +49,8 @@ fn identity(account: &AgentAccount) -> &str {
 
 /// The names that tell a provider's saved accounts apart: short names,
 /// else full identities when two accounts share a short name.
-fn names(accounts: &[&AgentAccount]) -> Vec<String> {
-    let short: Vec<_> = accounts.iter().map(|a| handle(a)).collect();
+fn names(accounts: &[AgentAccount]) -> Vec<String> {
+    let short: Vec<_> = accounts.iter().map(handle).collect();
     if unique(&short) {
         return short;
     }
@@ -74,7 +75,8 @@ pub(super) fn expand_rows(rows: Vec<ModelRowData>, accounts: &[AgentAccount]) ->
                 .count();
         let choices: Vec<_> = accounts
             .iter()
-            .filter(|a| a.harness == harness && selectable(a))
+            .filter(|a| a.harness == harness)
+            .cloned()
             .collect();
         if choices.is_empty() {
             result.extend_from_slice(&rows[start..end]);
@@ -179,47 +181,77 @@ impl Pickers {
     }
 
     pub(super) fn apply_account_rows(&mut self, rows: Vec<AgentAccount>, cx: &mut Context<Self>) {
+        if self.accounts.rows == rows {
+            return;
+        }
+        let previous = self.highlighted_model(cx);
         self.accounts.rows = rows;
         self.catalog_rev += 1;
-        self.model_menu.hover.reset();
+        self.model_menu.hover.cancel();
         self.config_row = None;
-        self.active = self.selected_model_index(cx);
+        self.restore_model_highlight(previous, cx);
     }
 
-    /// A provider's saved accounts the picker offers, when it has more than
-    /// one: each gets its own rail tab and model group. Saved accounts live
-    /// on this computer, so a Cloud destination offers none: its agents run
-    /// on the account's cloud connections.
-    pub(super) fn account_choices(&self, harness: HarnessId, cx: &App) -> Vec<&AgentAccount> {
+    /// Every account the picker can run models on. Saved accounts live on
+    /// this computer; a Cloud destination runs its agents on the account's
+    /// cloud connections instead, so a new Cloud chat offers those (an
+    /// existing one keeps the connection the server bound it to).
+    pub(super) fn picker_accounts(&self, cx: &App) -> Vec<AgentAccount> {
         if self.cloud_models_active(cx) {
-            return vec![];
+            return self.cloud_accounts();
         }
-        self.local_account_choices(harness)
-    }
-
-    /// [`Self::account_choices`] for this computer, whatever the destination.
-    fn local_account_choices(&self, harness: HarnessId) -> Vec<&AgentAccount> {
-        let choices: Vec<_> = self
-            .accounts
+        self.accounts
             .rows
             .iter()
-            .filter(|a| a.harness == harness && selectable(a))
+            .filter(|a| selectable(a))
+            .cloned()
+            .collect()
+    }
+
+    /// The cloud connections of each agent, as accounts the picker lists.
+    fn cloud_accounts(&self) -> Vec<AgentAccount> {
+        [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Grok]
+            .into_iter()
+            .flat_map(|harness| {
+                let active = self.cloud_connection_for(harness);
+                self.cloud_connection_choices(harness)
+                    .into_iter()
+                    .filter_map(move |choice| {
+                        serde_json::from_value(serde_json::json!({
+                            "id": choice.id, "harness": harness, "email": null,
+                            "planLabel": null, "displayName": choice.label,
+                            "active": active.as_deref() == Some(choice.id.as_str()),
+                            "switchable": true
+                        }))
+                        .ok()
+                    })
+            })
+            .collect()
+    }
+
+    /// A provider's accounts the picker offers, when it has more than one:
+    /// each gets its own rail tab and model group.
+    pub(super) fn account_choices(&self, harness: HarnessId, cx: &App) -> Vec<AgentAccount> {
+        let choices: Vec<_> = self
+            .picker_accounts(cx)
+            .into_iter()
+            .filter(|a| a.harness == harness)
             .collect();
         if choices.len() > 1 { choices } else { vec![] }
     }
 
     /// The account's short name beside a row whose list mixes accounts
     /// (favorites, single-line lists); `None` when the provider has one.
-    pub(super) fn account_tag(&self, row: &ModelRowData) -> Option<SharedString> {
+    pub(super) fn account_tag(&self, row: &ModelRowData, cx: &App) -> Option<SharedString> {
         let id = row.account_id.as_deref()?;
-        let choices = self.local_account_choices(row.harness);
+        let choices = self.account_choices(row.harness, cx);
         let index = choices.iter().position(|a| a.id == id)?;
         Some(self.account_names(&choices).swap_remove(index))
     }
 
     /// What the picker calls each of a provider's saved accounts: its label
     /// from Settings, else its short name.
-    fn account_names(&self, accounts: &[&AgentAccount]) -> Vec<SharedString> {
+    fn account_names(&self, accounts: &[AgentAccount]) -> Vec<SharedString> {
         accounts
             .iter()
             .zip(names(accounts))
@@ -238,12 +270,22 @@ impl Pickers {
     /// group heading: each saved account, and CLIProxyAPI beside Claude
     /// Code's own login. Empty when there is only one way.
     pub(super) fn ways(&self, family: HarnessId, cx: &App) -> Vec<WayChoice> {
-        if self.cloud_models_active(cx) || self.is_settings_model() {
+        if self.is_settings_model() {
             return vec![];
         }
-        let offered = self.rail_descriptors(cx);
+        let cloud = self.cloud_models_active(cx);
+        let offered = if cloud {
+            vec![]
+        } else {
+            self.rail_descriptors(cx)
+        };
         let offers = |id: HarnessId| offered.iter().any(|d| d.id == id);
-        let accounts = self.local_account_choices(family);
+        // A proxy-only chat cannot switch to saved direct logins, even
+        // when other chats on this device have several of them.
+        if !cloud && family == HarnessId::ClaudeCode && !offers(family) {
+            return vec![];
+        }
+        let accounts = self.account_choices(family, cx);
         let mut ways: Vec<WayChoice> = accounts
             .iter()
             .zip(self.account_names(&accounts))
@@ -366,6 +408,9 @@ impl Pickers {
     }
 
     pub(super) fn effective_account_id(&self, harness: HarnessId, cx: &App) -> Option<String> {
+        if self.cloud_models_active(cx) {
+            return self.cloud_connection_in_use(harness, None);
+        }
         if let Some((selected_harness, id)) = &self.accounts.selected
             && *selected_harness == harness
         {
@@ -389,6 +434,13 @@ impl Pickers {
 
     pub(super) fn pick_row_account(&mut self, row: &ModelRowData, cx: &mut Context<Self>) {
         let Some(id) = &row.account_id else { return };
+        if self.cloud_models_active(cx) {
+            // New cloud chats launch on the connection picked here.
+            if self.choose_cloud_connection(row.harness, id) {
+                self.catalog_rev += 1;
+            }
+            return;
+        }
         self.accounts.selected = Some((row.harness, id.clone()));
         if self.edits_saved_choice(cx) {
             let id = id.clone();
@@ -460,7 +512,7 @@ impl Pickers {
 
     /// Fixture: click the rail tab of the saved account at `index`.
     pub fn fixture_scope_account(&mut self, index: usize, cx: &mut Context<Self>) {
-        let id = self.local_account_choices(HarnessId::ClaudeCode)[index]
+        let id = self.account_choices(HarnessId::ClaudeCode, cx)[index]
             .id
             .clone();
         self.show_way(HarnessId::ClaudeCode, Way::Account(id), cx);
@@ -489,6 +541,111 @@ mod tests {
             model: serde_json::from_value(serde_json::json!({"id":"opus", "label":"Opus"}))
                 .unwrap(),
         }
+    }
+
+    #[gpui::test]
+    fn a_new_cloud_chat_offers_each_connection_and_launches_on_the_pick(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::composer::init(cx, Default::default());
+        });
+        let handle = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.apply_cloud_account(serde_json::json!({"user":{"id":"actor"},"orgId":null}));
+                state
+            });
+            Pickers::new(state, cx)
+        });
+        handle
+            .update(cx, |picker, _, cx| {
+                let context = serde_json::json!({"accountId":"actor","ownerId":"actor","organizationId":null,
+                    "agentConnections":[
+                        {"agent":"codex","state":"connected","connectionId":"codex-personal","method":"device-code","connectionScope":"personal"},
+                        {"agent":"codex","state":"connected","connectionId":"codex-work","method":"api-key","accountLabel":"Work key","connectionScope":"personal"},
+                        {"agent":"codex","state":"revoked","connectionId":"codex-old","method":"api-key","connectionScope":"personal"}]});
+                picker.seed_cloud_creation_for_test(
+                    context,
+                    serde_json::json!({"projectId":"repository","accountId":"actor","providerId":"boxd",
+                        "defaultBranch":"main","canCreate":true}),
+                    cx,
+                );
+                picker.receive_cloud_models(
+                    serde_json::json!({"providers":[{"id":"codex","name":"Codex",
+                        "defaultModel":"gpt","models":[{"id":"gpt","label":"GPT"}]}]}),
+                    cx,
+                );
+                assert!(picker.cloud_models_active(cx));
+                picker.config.harness = Some(HarnessId::Codex);
+                picker.config.model = Some("gpt".into());
+                let ways: Vec<_> = picker
+                    .ways(HarnessId::Codex, cx)
+                    .into_iter()
+                    .map(|w| (w.way, w.label.to_string()))
+                    .collect();
+                assert_eq!(
+                    ways,
+                    [
+                        (Way::Account("codex-personal".into()), "Subscription".into()),
+                        (Way::Account("codex-work".into()), "Work key".into()),
+                    ]
+                );
+                assert_eq!(
+                    picker.cloud_connection_for(HarnessId::Codex).as_deref(),
+                    Some("codex-personal")
+                );
+                picker.open.open(PickerKind::HarnessModel);
+                assert!(picker.compact_model_picker(cx));
+                // Cloud uses the compact picker: the group heading's tab
+                // shows the other connection's models, then one is picked.
+                picker.show_way(HarnessId::Codex, Way::Account("codex-work".into()), cx);
+                let rows = picker.model_rows(cx);
+                let index = rows
+                    .iter()
+                    .position(|r| r.account_id.as_deref() == Some("codex-work"))
+                    .expect("the second connection's copy of the model is listed");
+                assert!(!picker.row_is_selected(&rows[index], cx));
+                picker.activate_model_index(index, cx);
+                assert_eq!(
+                    picker.cloud_connection_for(HarnessId::Codex).as_deref(),
+                    Some("codex-work")
+                );
+                assert!(picker.row_is_selected(&picker.model_rows(cx)[index], cx));
+                // The connection never leaks into the model options a launch sends.
+                assert!(picker.resolved(cx).model_options.get(OPTION).is_none());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn proxy_only_rail_excludes_direct_logins(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::composer::init(cx, Default::default());
+        });
+        let handle = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            Pickers::new(state, cx)
+        });
+        handle
+            .update(cx, |picker, _, cx| {
+                picker.config.harness = Some(HarnessId::ClaudeProxy);
+                picker.harnesses = Loadable::Ready(vec![super::super::tests::descriptor(
+                    HarnessId::ClaudeProxy,
+                    "CLIProxy",
+                )]);
+                picker.accounts.rows = vec![
+                    account("personal", HarnessId::ClaudeCode, true),
+                    account("work", HarnessId::ClaudeCode, false),
+                ];
+                assert!(picker.ways(HarnessId::ClaudeCode, cx).is_empty());
+                let mut row = model_row();
+                row.harness = HarnessId::ClaudeProxy;
+                assert_eq!(picker.rows_on_current_ways(vec![row], cx).len(), 1);
+            })
+            .unwrap();
     }
 
     #[gpui::test]

@@ -869,7 +869,7 @@ mod tests {
             .apply(
                 &core,
                 &destination,
-                &destination.join("orgs/dev-org/dev-user"),
+                &destination.join("workspaces/local/local"),
             )
             .unwrap();
         assert_eq!(
@@ -925,7 +925,7 @@ mod tests {
             .apply(
                 &core,
                 &destination,
-                &destination.join("orgs/dev-org/dev-user"),
+                &destination.join("workspaces/local/local"),
             )
             .unwrap();
         assert_eq!((replay.imported_sessions, replay.skipped_sessions), (0, 2));
@@ -975,7 +975,7 @@ mod tests {
                 .apply(
                     &core,
                     &destination,
-                    &destination.join("orgs/dev-org/dev-user")
+                    &destination.join("workspaces/local/local")
                 )
                 .is_err()
         );

@@ -437,6 +437,82 @@ Delegation rules in the brief and guides:
   engine's maximum of 32 (`zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS`);
   the guides tell the coordinator to start only as many as the work needs.
 
+
+## Owner requests, open work and delegation
+
+Each message the owner sends a coordinator is also stored as an `ownerRequest`
+event (`crates/engine/src/zappers/requests.rs`). The event is marked as delivered,
+because the message is already that turn's input, so it never comes back as an
+activity update. It stays unacknowledged until the coordinator calls
+`zapper_acknowledge`, after answering it or after an issue tracks it.
+`zapper_events` returns the full text, capped at 64 KB. A retry with the same
+message id keeps the first text.
+
+From the second turn on, each turn also carries:
+
+- current work: open issues sorted by who needs to act, and open decisions;
+- open requests: a count, the oldest three and the newest three;
+- for harnesses without a system prompt, a line pointing back to `zapper_files`
+  for the brief, AGENTS.md and the purpose.
+
+Compaction or a fresh conversation can drop earlier turns, so these sections
+restate unfinished work from stored state on every turn.
+
+Delegation rules in the brief and guides:
+
+- One issue per outcome the user can check. Its steps go in doneCriteria.
+- Related changes go to one thread on one branch. Parallel threads are only for
+  separate areas of code that can merge on their own.
+- The coordinator decides scope and grouping. The thread reads the code and picks
+  files and approach.
+- A brief has a goal, constraints, done criteria and links.
+- `linkIssueThread` on an open issue the Zapper still owns hands it to that
+  thread and moves it to inProgress, the same as `delegate`. Reusing a thread
+  that already works in an area keeps its branch and context.
+- No hard limits decide how many threads start. New Zappers default to the
+  engine's maximum of 32 (`zuse_protocol::zappers::DEFAULT_MAX_CONCURRENT_WORKERS`);
+  the guides tell the coordinator to start only as many as the work needs.
+
+## Cloud Zapper files
+
+On a cloud computer whose server offers Drive (`zapperFilesOnDrive` in the
+runtime bootstrap), the guest installs `DriveFiles` and the Zapper store keeps
+files on the scope Drive under `/zappers/<id>/` instead of SQLite
+(`crates/engine/src/zappers/remote_files.rs`). File actions, lists, reads and
+the per-turn read of the Zapper's own files go through
+`runtime/zappers/{id}/files`. Each change carries an id derived from the
+command, so a retried command never applies a change twice. The Zapper's own
+files can be edited and restored but not moved or deleted, as locally.
+
+At start the guest moves files kept on the computer to the Drive (the current
+version of each live file and every folder) under the admission lock, then
+switches; a failed move leaves everything local and retries. Older local
+versions are not carried over. History reads open the newest 10 versions of
+each file. A deleted file can't be restored on a cloud Zapper yet. Read-only
+copies (`CloudZappers`) no longer carry files once they live on the Drive.
+
+## Cloud Zapper threads
+
+On a cloud computer whose server supports it (`zapperThreads` in the runtime
+bootstrap), each worker thread runs on its own cloud computer
+(`crates/engine/src/zappers/remote_threads.rs`). Delegate creates the thread
+through cloud orchestration from the computer's own conversation, so it
+inherits the project, agent and access; message and stop go to that computer.
+The mapping from worker chat to thread computer lives in
+`zapper_remote_threads`. A cloud computer holds Zapper deliveries until it
+has said where threads run (`set_remote_threads` or `keep_threads_here`).
+
+The thread is linked to the Zapper at creation (`zuse_rust_zapper_threads`).
+When one of its turns ends or waits for input, the server queues a report
+(`zuse_rust_zapper_thread_reports`) and a sweep posts it into the coordinator
+chat as a message attributed to the worker. Posting is ordinary command
+admission, so it wakes the coordinator's computer. The coordinator turn records
+the report as the worker's event, reads the worker's latest reply from its
+computer, and shows it with the event id to acknowledge.
+
+Holds, follow-up limits and routed comments that rely on watching a local
+thread's session apply only partly to threads on their own computers.
+
 ## External MCP connections
 
 A running computer exposes its conversation tools at `/mcp` on its browser

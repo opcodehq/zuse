@@ -12,14 +12,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
     let admin = PgPool::connect(&url).await.unwrap();
     let schema = "zuse_staging".to_owned();
     let _staging = crate::STAGING_SCHEMA_LOCK.lock().await;
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    crate::reset_staging_test_schema(&admin).await;
     let scope = schema.clone();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(5)
@@ -65,6 +58,7 @@ async fn v2_initial_write_is_atomic_under_the_actual_restricted_role() {
         include_str!("../../../migrations/0034_runtime_releases.sql"),
         include_str!("../../../migrations/0036_harness_bundles.sql"),
         include_str!("../../../migrations/0086_antigravity_connections.sql"),
+        include_str!("../../../migrations/0089_member_agent_connections.sql"),
     ] {
         sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     }

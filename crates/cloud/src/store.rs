@@ -4,6 +4,8 @@ use sqlx::{PgPool, Row};
 
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) inference_writer: Option<PgPool>,
+    pub(crate) inference: Option<std::sync::Arc<crate::inference::Inference>>,
     pub account_deletions: Option<std::sync::Arc<crate::account_deletion::AccountDeletions>>,
     pub(crate) workspace_writer: Option<PgPool>,
     pub(crate) workspace_directory:
@@ -15,6 +17,8 @@ pub struct Store {
     pub(crate) computers: Option<std::sync::Arc<crate::computers::ComputerControl>>,
     pub devices: Option<std::sync::Arc<crate::devices::Authority>>,
     pub(crate) plugins: Option<std::sync::Arc<crate::plugins::PluginControl>>,
+    /// Set only when [`crate::phones::FLAG`] is on.
+    pub(crate) phones: Option<std::sync::Arc<crate::phones::Phones>>,
     /// Set only when [`crate::provider_connections::FLAG`] is on.
     pub(crate) provider_connections:
         Option<std::sync::Arc<crate::provider_connections::ProviderConnections>>,
@@ -348,8 +352,11 @@ impl Store {
             devices: None,
             plugins: None,
             provider_connections: None,
+            phones: None,
             pool,
             billing: None,
+            inference_writer: None,
+            inference: None,
             images: None,
             projects: None,
             github: None,
@@ -583,7 +590,7 @@ impl Workspace {
         // Recovery may name the immutable selected account, never a credential.
         if let Some(agent) = config["agent"]
             .as_str()
-            .filter(|agent| matches!(*agent, "codex" | "claude" | "grok" | "antigravity"))
+            .filter(|agent| matches!(*agent, "codex" | "claude" | "grok" | "antigravity" | "zuse"))
         {
             out["agent"] = json!(agent);
             if let Some(connection) = config["agentConnectionId"]
@@ -592,6 +599,12 @@ impl Workspace {
             {
                 out["agentConnectionId"] = json!(connection);
             }
+        }
+        if config["nativeModelProvider"]
+            .as_str()
+            .is_some_and(|p| matches!(p, "codex" | "grok"))
+        {
+            out["agent"] = json!("zuse");
         }
         // A setup chat: the desktop marks its row.
         if crate::runtime::setup_workspace(row) {
@@ -827,6 +840,13 @@ impl Workspace {
 }
 
 impl Store {
+    pub fn with_phones(mut self, phones: Option<crate::phones::Phones>) -> Self {
+        self.phones = phones.map(std::sync::Arc::new);
+        self
+    }
+    pub fn phones(&self) -> Option<std::sync::Arc<crate::phones::Phones>> {
+        self.phones.clone()
+    }
     pub fn with_provider_connections(
         mut self,
         connections: Option<crate::provider_connections::ProviderConnections>,

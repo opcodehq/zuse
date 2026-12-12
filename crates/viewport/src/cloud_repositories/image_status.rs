@@ -3,8 +3,8 @@
 //! cases it can't see: an account that never saved a machine version, or one
 //! whose image is needed but has nothing queued. It runs debounced, once per
 //! account state, only for people who can manage Cloud, and never starts a
-//! build while one is waiting or running. Progress shows in onboarding and
-//! on the Overview with one shared row.
+//! build while one is waiting or running. Progress shows on the Overview
+//! in one shared row.
 use super::*;
 use crate::cloud_settings::kit::{self, Tone};
 

@@ -1,0 +1,146 @@
+use super::*;
+use zuse_protocol::cloud_catalog::MANAGED_INFERENCE_CAPABILITY;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct InferenceGrant {
+    pub(crate) computer: String,
+    pub(crate) owner: String,
+    generation: i64,
+    gateway_epoch: i64,
+    recipient_thumbprint: String,
+    lifecycle_operation: Option<String>,
+    member: Option<String>,
+    pub(crate) exp: i64,
+}
+
+fn eligible(row: &Value, now: i64) -> bool {
+    let config = &row["request_config"];
+    !blocked(row)
+        && row["desired_state"] == "ready"
+        && config["cloudMailboxLifecyclePending"]["action"] != "archive"
+        && config["cloudMailboxLifecycleDelivered"]["action"] != "archive"
+        && !matches!(row["state"].as_str(), Some("pausing" | "paused" | "failed"))
+        && config["rustManagedInferenceVersion"] == 1
+        && config["runtimeBootstrapReceipt"]["inferenceOwnerId"].is_string()
+        && config["runtimeBootstrapReceipt"]["inferenceOwnerId"] == row["account_id"]
+        && config["runtimeCredentialExpiresAtMs"]
+            .as_i64()
+            .is_some_and(|expiry| expiry > now)
+        && row["provider_sandbox_id"].is_string()
+        && row["runtime_credential_hash"].is_string()
+        && enrollment_matches(row)
+        && runtime_capable(row, MANAGED_INFERENCE_CAPABILITY)
+}
+fn rejected_grant() -> ApiError {
+    ApiError::unauthorized("inference_workload_grant_rejected")
+}
+
+impl RuntimeControl {
+    pub fn configure_managed_inference(&self, store: &crate::store::Store) -> anyhow::Result<()> {
+        if let Some(inference) = &store.inference {
+            self.inference_store
+                .set(store.clone())
+                .map_err(|_| anyhow::anyhow!("managed inference already configured"))?;
+            self.inference
+                .set(inference.clone())
+                .map_err(|_| anyhow::anyhow!("managed inference already configured"))?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::runtime) async fn require_managed_inference_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: &str,
+        now: i64,
+    ) -> Result<(), ApiError> {
+        self.inference
+            .get()
+            .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?
+            .authorize(owner)?;
+        crate::inference::require_paid_subscription(tx, owner, now).await
+    }
+
+    pub(super) async fn issue_inference_token(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Value,
+        generation: i64,
+        epoch: i64,
+        expires: i64,
+        now: i64,
+    ) -> Result<zeroize::Zeroizing<String>, ApiError> {
+        let owner = required(row, "account_id")?;
+        if !eligible(row, now) {
+            return Err(rejected_grant());
+        }
+        self.require_managed_inference_tx(tx, owner, now).await?;
+        crate::billing::require_creator_capacity(tx, row, now).await?;
+        let config = &row["request_config"];
+        let claims = InferenceGrant {
+            computer: required(row, "workspace_id")?.into(),
+            owner: owner.into(),
+            generation,
+            gateway_epoch: epoch,
+            recipient_thumbprint: required(config, "runtimeCredentialKeyThumbprint")?.into(),
+            lifecycle_operation: lifecycle_operation(config).map(str::to_owned),
+            member: creator_membership(config).map(str::to_owned),
+            exp: expires / 1000,
+        };
+        self.signer
+            .inference_grant(&claims)
+            .map(zeroize::Zeroizing::new)
+    }
+
+    pub(crate) async fn inference_grant_access(
+        &self,
+        token: &str,
+    ) -> Result<InferenceGrant, ApiError> {
+        let grant = self.signer.verify_inference_grant(token)?;
+        if let Some(org) = grant.owner.strip_prefix("organization:") {
+            // Read the current creator through the same live organization access
+            // path that fences provider grants, then compare the immutable binding.
+            let (access, _) = self
+                .scope_access(&grant.computer, None, true)
+                .await?
+                .ok_or_else(rejected_grant)?;
+            if access.scope.organization_id() != Some(org)
+                || access.membership.as_ref().map(|m| m.id.as_str()) != grant.member.as_deref()
+            {
+                return Err(rejected_grant());
+            }
+        }
+        let mut tx = self.pool.begin().await?;
+        grant.validate_tx(&mut tx).await?;
+        tx.commit().await?;
+        Ok(grant)
+    }
+}
+
+fn lifecycle_operation(config: &Value) -> Option<&str> {
+    config["rustLifecycleOperation"]["id"].as_str()
+}
+
+impl InferenceGrant {
+    pub(crate) async fn validate_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), ApiError> {
+        let (row, generation, epoch) = locked_workspace(tx, &self.computer).await?;
+        let config = &row["request_config"];
+        let now = chrono::Utc::now().timestamp_millis();
+        if self.exp <= now / 1000
+            || self.generation != generation
+            || self.gateway_epoch != epoch
+            || config["runtimeCredentialKeyThumbprint"] != self.recipient_thumbprint
+            || row["account_id"] != self.owner
+            || self.lifecycle_operation.as_deref() != lifecycle_operation(config)
+            || self.member.as_deref() != creator_membership(config)
+            || !eligible(&row, now)
+        {
+            return Err(rejected_grant());
+        }
+        crate::inference::require_paid_subscription(tx, &self.owner, now).await?;
+        crate::billing::require_creator_capacity(tx, &row, now).await
+    }
+}

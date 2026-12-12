@@ -650,6 +650,42 @@ pub(crate) fn tray_text_action(
         .child(label.into())
 }
 
+/// Shared by the composer tray and a cloud window that has no composer yet.
+pub(crate) fn sleeping_computer_row(
+    state: &Entity<crate::state::AppState>,
+    cx: &App,
+) -> Option<TrayPill> {
+    let computer = state.read(cx);
+    if !computer.computer_asleep() {
+        return None;
+    }
+    let theme = Theme::of(cx);
+    let action = if computer.connecting_now() {
+        div()
+            .px(px(8.0))
+            .text_color(theme.text_muted)
+            .child("Waking…")
+            .into_any_element()
+    } else {
+        let target = state.downgrade();
+        tray_text_action("tray-computer-asleep-wake", "Wake", None, theme)
+            .debug_selector(|| "tray-computer-asleep-wake".into())
+            .on_click(move |_, _, cx| {
+                if let Some(target) = target.upgrade() {
+                    crate::state::AppState::wake_computer(target, cx)
+                }
+            })
+            .into_any_element()
+    };
+    let mut pill = TrayPill::new("tray-computer-asleep", "Sleeping")
+        .glyph(icons::MOON)
+        .action(action);
+    if let Some(error) = computer.computer_wake_error() {
+        pill = pill.subtitle(error.to_owned());
+    }
+    Some(pill)
+}
+
 /// The tray surface: the context tray's tonal fill and a faint hairline
 /// with rounded top corners. The card overlaps its lower edge, so it pads
 /// that strip clear. While a drag is in flight it stops occluding so drops
@@ -830,6 +866,13 @@ fn login_params(target: &Option<String>, mut value: serde_json::Value) -> serde_
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
+
+fn send_failure_detail(mut message: &str) -> &str {
+    while let Some(detail) = message.strip_prefix("Couldn't send:") {
+        message = detail.trim_start();
+    }
+    message
+}
 
 impl Composer {
     /// The attached tray stack, or `None` when nothing needs showing.
@@ -1121,6 +1164,16 @@ impl Composer {
         if self.native_cloud_target().is_some() {
             return None;
         }
+        if let Some(row) = sleeping_computer_row(&self.state, cx) {
+            return Some(row);
+        }
+        if state.remote_computer_connecting() {
+            return Some(
+                TrayPill::new("tray-device-connecting", "Connecting…")
+                    .glyph(icons::WIFI_OFF)
+                    .subtitle(offline_computer_name(state)),
+            );
+        }
         // A remote computer this workspace can't reach: its cached chats stay
         // readable, and Retry tries it once more. Nothing retries on its own.
         // A held message's row already says the computer is away.
@@ -1141,6 +1194,7 @@ impl Composer {
                 // computer's state alive.
                 let target = self.state.downgrade();
                 tray_text_action("tray-device-offline-retry", "Retry", None, theme)
+                    .debug_selector(|| "tray-device-offline-retry".into())
                     .on_click(move |_, _, cx| {
                         if let Some(target) = target.upgrade() {
                             crate::state::AppState::retry_computer(target, cx)
@@ -2117,7 +2171,10 @@ impl Composer {
             } else if configuration {
                 ("Chat choices unavailable", Some(message.to_string()))
             } else {
-                ("Couldn't send", Some(message.to_string()))
+                (
+                    "Couldn't send",
+                    Some(send_failure_detail(&message).to_owned()),
+                )
             };
             let pill = self.error_pill(
                 "tray-send-error",
@@ -3336,6 +3393,19 @@ pub(crate) fn offline_computer_name(state: &crate::state::AppState) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn send_failure_title_is_not_repeated_in_its_detail() {
+        assert_eq!(
+            send_failure_detail(
+                "Couldn't send: Couldn't send: This computer doesn't have that model."
+            ),
+            "This computer doesn't have that model."
+        );
+        assert_eq!(
+            send_failure_detail("Provider unavailable"),
+            "Provider unavailable"
+        );
+    }
     /// A computer offline since launch never sent its device list: the tray
     /// names it by its label, never as this computer.
     #[test]

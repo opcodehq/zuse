@@ -8,6 +8,74 @@ use tokio::{
     net::TcpListener,
     sync::oneshot,
 };
+#[test]
+fn stream_error_classification_preserves_safe_codes_and_ignores_null() {
+    for protocol in [
+        Protocol::Responses,
+        Protocol::Messages,
+        Protocol::ChatCompletions,
+        Protocol::GenerateContent,
+    ] {
+        stream::Assembly::new(std::time::Instant::now())
+            .event(&input(), protocol, json!({"error":null}))
+            .unwrap();
+    }
+    for (event, code, status) in [
+        (
+            json!({"type":"error","code":"server_error"}),
+            "server_error",
+            Some(503),
+        ),
+        (
+            json!({"type":"error","error":{"type":"overloaded_error"}}),
+            "overloaded_error",
+            Some(503),
+        ),
+        (
+            json!({"type":"response.failed","response":{"error":{"code":"server_error"}}}),
+            "server_error",
+            Some(503),
+        ),
+        (
+            json!({"error":{"code":"rate_limit_exceeded"}}),
+            "rate_limit_exceeded",
+            Some(429),
+        ),
+        (
+            json!({"error":{"code":"context_length_exceeded"}}),
+            "context_length_exceeded",
+            None,
+        ),
+        (
+            json!({"error":{"type":"authentication_error"}}),
+            "authentication_error",
+            Some(401),
+        ),
+        (
+            json!({"error":{"code":"private-token","message":"private prompt"}}),
+            "provider_stream_error",
+            None,
+        ),
+        (
+            json!({"type":"error","error":null}),
+            "provider_stream_error",
+            None,
+        ),
+        (
+            json!({"type":"response.incomplete"}),
+            "response_incomplete",
+            None,
+        ),
+    ] {
+        let error = stream::Assembly::new(std::time::Instant::now())
+            .event(&input(), Protocol::Responses, event)
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::Model { code: ref actual, status: actual_status } if actual == code && actual_status == status),
+            "{error:?}"
+        );
+    }
+}
 struct Budget;
 #[async_trait]
 impl RequestBudget for Budget {
@@ -421,4 +489,21 @@ fn subscription_oauth_requires_its_exact_protocol_and_preserves_attribution_with
     );
     Arc::make_mut(&mut request.messages).push(Message::text(Role::User, "next turn"));
     assert_eq!(request::fingerprint(&request, &credential), fingerprint);
+}
+
+#[test]
+fn sse_line_endings_are_independent_of_chunk_boundaries() {
+    for ending in ["\n\n", "\r\n\r\n", "\r\r", "\n\r\n", "\r\n\n"] {
+        let wire = format!("data: {{\"type\":\"response.completed\"}}{ending}");
+        for size in 1..=wire.len() {
+            let mut decoder = stream::Sse::default();
+            let frames: Vec<_> = wire
+                .as_bytes()
+                .chunks(size)
+                .flat_map(|c| decoder.push(c).unwrap())
+                .collect();
+            assert_eq!(frames, vec![b"{\"type\":\"response.completed\"}".to_vec()]);
+            assert!(decoder.complete());
+        }
+    }
 }

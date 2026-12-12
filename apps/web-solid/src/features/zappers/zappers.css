@@ -128,30 +128,6 @@
   min-width: 0;
   min-height: 0;
 }
-.zp-context {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 8px 14px;
-  border-bottom: 0;
-  gap: 8px;
-}
-.zp-context-name {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: none;
-  border: 0;
-  color: var(--text);
-  cursor: pointer;
-  font-size: 12px;
-  min-width: 0;
-}
-.zp-context-name strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .zp-inspector {
   display: flex;
   flex-direction: column;
@@ -541,9 +517,6 @@
     flex-basis: 380px;
     max-width: 50%;
   }
-  .zp-context-name > .zp-muted {
-    display: none;
-  }
 }
 @media (max-width: 800px) {
   .zp-page {
@@ -654,9 +627,6 @@
 .zp-inspector-body { padding: 4px 18px 24px; }
 .zp-tabs { padding: 0 12px 12px; }
 .zp-tabs button[aria-current] { background: var(--wash); }
-.zp-context { height: 40px; padding: 0 12px; flex: none; }
-.zp-context .btn { background: transparent; color: var(--text-muted); }
-.zp-context-name strong { font-weight: 500; }
 .zp-purpose { color: var(--text-muted); margin: 12px 0; font-size: 12px; }
 .zp-stats { margin: 16px 0 20px; gap: 20px; }
 .zp-stats > button { cursor: pointer; border-radius: 5px; }

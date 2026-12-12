@@ -55,8 +55,13 @@ fn workload_recipient_rejects_cross_task_key_expiry_and_unselected_bindings() {
     let expiry = now_ms() + 60000;
     let mut plain = json!({"protocolVersion":1,"requestId":"request","workspaceId":"task","ownerId":"owner","runtimeGeneration":2,"credentialKeyThumbprint":recipient.thumb,"expiresAtMs":expiry,"bindings":{"secret_fixture":1},"environment":{"PROJECT_REGISTRY_TOKEN":"private-project-secret"}});
     let response = |plain: &Value| json!({"protocolVersion":1,"requestId":"request","runtimeGeneration":2,"expiresAtMs":plain["expiresAtMs"],"sealedGrant":seal(&recipient,plain)});
-    let (values, _) = recipient
-        .open(&response(&plain), "request", &["secret_fixture".into()])
+    let (values, _, _) = recipient
+        .open(
+            &response(&plain),
+            "request",
+            &["secret_fixture".into()],
+            false,
+        )
         .unwrap();
     assert_eq!(
         values["PROJECT_REGISTRY_TOKEN"].as_str(),
@@ -73,7 +78,12 @@ fn workload_recipient_rejects_cross_task_key_expiry_and_unselected_bindings() {
         plain[key] = value;
         assert!(
             recipient
-                .open(&response(&plain), "request", &["secret_fixture".into()])
+                .open(
+                    &response(&plain),
+                    "request",
+                    &["secret_fixture".into()],
+                    false
+                )
                 .is_err()
         );
         plain[key] = saved;
@@ -83,19 +93,30 @@ fn workload_recipient_rejects_cross_task_key_expiry_and_unselected_bindings() {
             .open(
                 &response(&plain),
                 "different-request",
-                &["secret_fixture".into()]
+                &["secret_fixture".into()],
+                false
             )
             .is_err()
     );
     assert!(
         recipient
-            .open(&response(&plain), "request", &["another-secret".into()])
+            .open(
+                &response(&plain),
+                "request",
+                &["another-secret".into()],
+                false
+            )
             .is_err()
     );
     plain["environment"] = json!({"ZUSE_RUNTIME_TOKEN":"must-not-override"});
     assert!(
         recipient
-            .open(&response(&plain), "request", &["secret_fixture".into()])
+            .open(
+                &response(&plain),
+                "request",
+                &["secret_fixture".into()],
+                false
+            )
             .is_err()
     );
 }

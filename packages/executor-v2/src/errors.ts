@@ -32,3 +32,83 @@ export function pluginErrorCode(error: unknown): string {
 			return "operation_failed";
 	}
 }
+
+/** Allowlisted SDK metadata only. Never serialize an error, message or cause. */
+export function pluginErrorDetails(error: unknown) {
+	const record = (value: unknown): Record<string, unknown> =>
+		typeof value === "object" && value !== null
+			? (value as Record<string, unknown>)
+			: {};
+	const value = record(error);
+	const pick = (item: unknown, allowed: readonly string[]) =>
+		typeof item === "string" && allowed.includes(item) ? item : undefined;
+	const symbol = (item: unknown) =>
+		typeof item === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(item)
+			? item
+			: undefined;
+	const status = (item: unknown) =>
+		typeof item === "number" && Number.isSafeInteger(item) ? item : undefined;
+	const mcp = record(value.mcp),
+		skills = record(value.skills),
+		failure = record(value.failure);
+	return {
+		// SDK reasons on other error types can contain provider text.
+		reason: pick(value.reason, ["App evaluation failed"]),
+		...(value.mcp === undefined
+			? {}
+			: {
+					mcp: {
+						phase: pick(mcp.phase, [
+							"connect",
+							"discover",
+							"call",
+							"schema",
+							"transport",
+						]),
+						reason: pick(mcp.reason, [
+							"request",
+							"unauthorized",
+							"invalid_response",
+							"timeout",
+							"invalid_input",
+						]),
+						status: status(mcp.status),
+					},
+				}),
+		...(value.skills === undefined
+			? {}
+			: {
+					skills: {
+						reason: pick(skills.reason, [
+							"source",
+							"request",
+							"rate_limited",
+							"document",
+							"limit",
+							"changed",
+							"encoding",
+						]),
+						status: status(skills.status),
+					},
+				}),
+		...(value.failure === undefined
+			? {}
+			: {
+					failure: {
+						source: pick(failure.source, ["app", "storage", "service"]),
+						errorName: symbol(failure.errorName),
+						code: symbol(failure.code),
+					},
+				}),
+		app:
+			typeof value.app === "string" &&
+			/^app_[a-zA-Z0-9_-]{1,128}$/.test(value.app)
+				? value.app
+				: undefined,
+		deployment:
+			typeof value.deployment === "string" &&
+			/^dpl_[a-zA-Z0-9_-]{1,128}$/.test(value.deployment)
+				? value.deployment
+				: undefined,
+	};
+}

@@ -1,11 +1,16 @@
 // Small transcript rows: notices, attachments, generated images, UI blocks, the working trailer.
 import type { MessagePart } from "@/core/protocol";
 import { state } from "@/core/store";
+import { view } from "@/core/view";
+import { pendingInput } from "./Input";
+import { LiveMascot } from "@/features/zappers/LiveMascot";
+import { selectedZapper } from "@/features/zappers/state";
+import { activityLabel, zapperActivity } from "./turn-activity";
 import { chatProvider } from "@/ui/harness";
 import { Icon } from "@/ui/Icon";
 import { GlyphSpinner } from "@/ui/loaders";
 import { Dialog } from "@/ui/primitives";
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { copyText } from "./clipboard";
 import { agentBrand, agentLabel, fileBadgeName, fileIcon, formatElapsed, harnessIcon, harnessName, isImagePath, type AgentIdentity, type MessageAttachment } from "./model";
 import { blobState, fetchBlob, imageState, loadImage } from "./resources";
@@ -270,24 +275,40 @@ function AnimeWorkingWord() {
   return <span class="t-working-word" aria-hidden="true">{animePhrases[Math.floor(Math.max(0, now.read() - since) / 6000) % animePhrases.length]}</span>;
 }
 
-/** Anime status with the turn's elapsed time, or the subagents the turn waits on. */
+function turnWorking(chatId: string) {
+  const status = state.sessions[chatId]?.status;
+  if (status === "working") return true;
+  if (view.route.kind !== "zappers" || status === "awaitingInput" || status === "error") return false;
+  const transcript = state.transcript;
+  const entry = transcript?.messages.at(-1);
+  return transcript?.chatId === chatId && transcript.ready && state.connection.kind === "connected"
+    && entry?.role === "assistant" && entry.status === "streaming" && !pendingInput();
+}
+
 export function WorkingTrailer(props: { chatId: string }) {
+  const zapper = () => view.route.kind === "zappers";
   const session = () => state.sessions[props.chatId];
-  const working = () => session()?.status === "working";
+  const current = createMemo(() => zapper() ? zapperActivity(state.transcript?.messages.at(-1)) : "thinking");
+  const working = () => turnWorking(props.chatId);
   const waiting = () => (working() ? 0 : Number(session()?.runningSubagents ?? 0));
+  const phase = () => working() ? current() : "wait";
+  const activity = () => activityLabel(phase(), waiting());
   const started = () => {
     const at = session()?.startedAt;
     return typeof at === "string" ? Date.parse(at) : NaN;
   };
   return (
-    <Show when={working() || waiting() > 0}>
+    <Show when={(working() || waiting() > 0) && !(zapper() && pendingInput())}>
       <div class="t-working">
-        <GlyphSpinner cell={2.5} box={14} tone="glyph" decorative />
-        <Show when={working()} fallback={<span class="t-working-word">{waiting() === 1 ? "Waiting for 1 agent" : `Waiting for ${waiting()} agents`}</span>}>
-          <AnimeWorkingWord />
-        </Show>
-        <Show when={working() && Number.isFinite(started())}>
-          <Elapsed since={started()} />
+        <Show when={zapper() && selectedZapper()} fallback={<>
+          <GlyphSpinner cell={2.5} box={14} tone="glyph" decorative />
+          <Show when={working()} fallback={<span class="t-working-word">{activity()}</span>}><AnimeWorkingWord /></Show>
+          <Show when={working() && Number.isFinite(started())}><Elapsed since={started()} /></Show>
+        </>}>
+          {owner => <>
+            <LiveMascot owner={owner()} activity={phase()} />
+            <span class="zp-live-label" role="status">{activity()}</span>
+          </>}
         </Show>
       </div>
     </Show>
@@ -299,8 +320,9 @@ export function TurnStatus(props: { chatId: string }) {
   const [said, setSaid] = createSignal("");
   createEffect(() => {
     const session = state.sessions[props.chatId];
-    const waiting = session?.status === "working" ? 0 : Number(session?.runningSubagents ?? 0);
-    return session?.status === "working" ? "working" : waiting > 0 ? `waiting:${waiting}` : "idle";
+    if (turnWorking(props.chatId)) return "working";
+    const waiting = Number(session?.runningSubagents ?? 0);
+    return waiting > 0 ? `waiting:${waiting}` : "idle";
   }, (status, previous) => {
     const agent = harnessName(chatProvider(state.chats[props.chatId]?.config));
     if (status === "working") setSaid(`${agent} is working`);

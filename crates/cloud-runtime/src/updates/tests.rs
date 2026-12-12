@@ -66,6 +66,7 @@ fn runtime_script(marker: &str) -> Vec<u8> {
         session_command_version: 1,
         execution_progress_version: 1,
         managed_agent_version: Some(1),
+        managed_inference_version: None,
     })
     .unwrap();
     let (before, after) = receipt.split_once("SHA").unwrap();
@@ -408,4 +409,70 @@ fn cold_boot_never_installs_an_unconfirmed_staged_release() {
         // Kept for the server to confirm or withdraw.
         assert!(stage::latest(&f.config).is_some());
     }
+}
+
+/// REGRESSION GUARD (2026-12-11): on wake the poller asked for updates with
+/// the credential from before the sleep, and the server logged it as fenced
+/// (`credential_expired`) on every wake. An expired credential sends nothing;
+/// the poll goes out with the next published credential.
+#[tokio::test]
+async fn an_expired_credential_sends_no_poll_until_a_new_one_is_published() {
+    use axum::{Json, Router, http::HeaderMap, routing::get};
+    struct Idle;
+    impl Activity for Idle {
+        fn turn_active(&self) -> bool {
+            false
+        }
+        fn mailbox_quiescent(&self) -> bool {
+            true
+        }
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let record = seen.clone();
+    let app = Router::new().route(
+        "/v1/cloud/workspaces/workspace/runtime/update",
+        get(move |headers: HeaderMap| {
+            let record = record.clone();
+            async move {
+                record
+                    .lock()
+                    .unwrap()
+                    .push(headers["authorization"].to_str().unwrap().to_owned());
+                Json(serde_json::json!({"directive":null}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let boot = |credential: &str, expires: i64| -> zuse_protocol::cloud::CloudRuntimeBootstrap {
+        serde_json::from_value(serde_json::json!({"workspaceId":"workspace","zuseAccountId":"account","chatId":"chat","initialSessionId":"session","runtimeCredential":credential,"runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAt":expires,"gatewayUrl":"wss://test.invalid","gatewayProtocol":"test","sealedTranscriptKey":"synthetic"})).unwrap()
+    };
+    let (credentials, watched) =
+        tokio::sync::watch::channel(boot("before-sleep", crate::now_ms() - 1_000));
+    let fixture = owned();
+    let updater = Updater::new(fixture.config.clone(), "a".repeat(64), Vec::new()).unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task = tokio::spawn(updater.run(
+        crate::Authority::new(&origin).unwrap(),
+        watched,
+        std::sync::Arc::new(Idle),
+        cancel.clone(),
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no poll with an expired credential"
+    );
+    credentials.send_replace(boot("after-wake", crate::now_ms() + 600_000));
+    for _ in 0..100 {
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(*seen.lock().unwrap(), vec!["Bearer after-wake".to_owned()]);
+    cancel.cancel();
+    task.await.unwrap();
+    server.abort();
 }

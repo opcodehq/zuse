@@ -145,6 +145,8 @@ pub struct DraftConfig {
     pub harness: Option<HarnessId>,
     pub model: Option<String>,
     pub reasoning: Option<ReasoningLevel>,
+    /// On return from Cloud, carry model picks only once the local lists confirm them.
+    revalidate_local_model: bool,
     pub sandbox: Option<SandboxLevel>,
     /// Plan mode for the new chat, separate from its access level.
     pub plan: bool,
@@ -640,10 +642,12 @@ enum ModelRail {
 /// list's CONTENT (not its highlight/selection, which render per-row).
 #[derive(Clone, PartialEq, Eq)]
 struct ModelRowsKey {
+    cloud: bool,
     query: String,
     rail: ModelRail,
     scope: Option<HarnessId>,
     account: Option<String>,
+    maker: Option<ModelMaker>,
     effective: Option<HarnessId>,
     locked: bool,
     catalog_rev: u64,
@@ -663,6 +667,14 @@ struct ModelRowData {
     /// Another listed row of the same harness shares this label, so the
     /// row shows its description to tell them apart.
     ambiguous: bool,
+}
+
+impl ModelRowData {
+    fn same_choice(&self, other: &Self) -> bool {
+        self.harness == other.harness
+            && self.model.id == other.model.id
+            && self.account_id == other.account_id
+    }
 }
 
 /// Flag rows whose label another listed row of the same harness shares.
@@ -726,6 +738,86 @@ enum SettingScope {
     Tray,
     Card,
 }
+
+/// Models served through the Zuse cloud and charged to the account's shared
+/// credits, as opposed to a subscription or the user's own key.
+pub(crate) fn is_billed_by_zuse(model: &str) -> bool {
+    model.starts_with("managed/")
+}
+
+pub(crate) use zuse_protocol::model_maker::ModelMaker;
+
+/// How the picker lists a row. Models the Zuse agent or Claude Code runs are
+/// listed by who makes them; every other agent keeps its own group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ModelGroup {
+    Maker(ModelMaker),
+    Agent(HarnessId),
+}
+
+impl ModelGroup {
+    pub(crate) fn of(harness: HarnessId, model: &Model) -> Self {
+        match harness {
+            HarnessId::ClaudeCode => Self::Maker(ModelMaker::Claude),
+            HarnessId::Zuse => Self::Maker(ModelMaker::of(&model.id, &model.label)),
+            other => Self::Agent(other),
+        }
+    }
+
+    pub(crate) fn name(self, harness_name: &SharedString) -> SharedString {
+        match self {
+            Self::Maker(maker) => maker.name().into(),
+            Self::Agent(_) => harness_name.clone(),
+        }
+    }
+
+    pub(crate) fn icon(self) -> (&'static str, Option<gpui::Hsla>) {
+        match self {
+            Self::Maker(maker) => maker_brand_icon(maker),
+            Self::Agent(harness) => harness_brand_icon(harness),
+        }
+    }
+}
+
+/// The mark a chat wears: the Zuse agent's chats show their model's maker,
+/// every other agent its own mark.
+pub(crate) fn agent_brand_icon(
+    harness: HarnessId,
+    model: Option<&str>,
+) -> (&'static str, Option<gpui::Hsla>) {
+    match model.filter(|_| harness == HarnessId::Zuse) {
+        Some(model) => {
+            let label = known_model_label(model).unwrap_or_default();
+            maker_brand_icon(ModelMaker::of(model, &label))
+        }
+        None => harness_brand_icon(harness),
+    }
+}
+
+/// A model maker's mark, tinted like its own brand where it has a colour.
+pub(crate) fn maker_brand_icon(maker: ModelMaker) -> (&'static str, Option<gpui::Hsla>) {
+    match maker {
+        ModelMaker::Claude => (
+            crate::icons::CLAUDE_MARK,
+            Some(crate::icons::claude_brand()),
+        ),
+        ModelMaker::OpenAi => (crate::icons::OPENAI_MARK, None),
+        ModelMaker::Grok => (crate::icons::GROK_MARK, None),
+        ModelMaker::Gemini => (crate::icons::GEMINI_MARK, Some(gpui::rgb(0x4285f4).into())),
+        ModelMaker::DeepSeek => (
+            crate::icons::DEEPSEEK_MARK,
+            Some(gpui::rgb(0x4d6bfe).into()),
+        ),
+        ModelMaker::Kimi => (crate::icons::KIMI_MARK, None),
+        ModelMaker::Glm => (crate::icons::GLM_MARK, None),
+        ModelMaker::Qwen => (crate::icons::QWEN_MARK, Some(gpui::rgb(0x615ced).into())),
+        ModelMaker::MiniMax => (crate::icons::MINIMAX_MARK, Some(gpui::rgb(0xe2167e).into())),
+        ModelMaker::Other => (crate::icons::CHAT_ROUND_LINE, None),
+    }
+}
+
+pub(crate) const BILLED_BY_ZUSE_NOTICE: &str =
+    "This model uses Zuse credits, billed to the current workspace at API token rates.";
 
 /// A model whose options pick what it runs (Devin Fusion: `lead` and
 /// `sidekick`, plus effort and fast mode) is configured from a card that
@@ -849,6 +941,8 @@ pub struct Pickers {
     /// harness's list). Re-primed on every open.
     model_rail: ModelRail,
     model_scope: Option<HarnessId>,
+    /// The model maker a rail tab narrows the Zuse agent's models to.
+    model_maker: Option<ModelMaker>,
     /// The saved account a rail tab narrows `model_scope` to, when that
     /// provider has more than one.
     model_account: Option<String>,
@@ -905,6 +999,7 @@ pub struct Pickers {
     model_rows_cache: std::cell::RefCell<Option<(ModelRowsKey, std::sync::Arc<Vec<ModelRowData>>)>>,
     /// Bumped on every catalog/favorites mutation; invalidates the cache.
     catalog_rev: u64,
+    last_menu_refresh: Option<std::time::Instant>,
     /// Hover/drag state of the floating menu scrollbar. One instance serves
     /// every picker list like `menu_scroll` does — the popups are mutually
     /// exclusive, so only one list mounts at a time.
@@ -997,7 +1092,12 @@ impl Pickers {
                         this.setting_menu = None;
                         this.setting_bounds = None;
                         this.active = 0;
-                        this.model_scroll_base().set_offset(gpui::Point::default());
+                        this.model_menu.hover.reset();
+                        if this.compact_model_picker(cx) {
+                            this.reset_reference_scroll();
+                        } else {
+                            this.model_scroll_base().set_offset(gpui::Point::default());
+                        }
                     }
                 }
                 cx.notify();
@@ -1029,6 +1129,7 @@ impl Pickers {
                 this.config.harness = None;
                 this.config.model = None;
                 this.config.reasoning = None;
+                this.config.revalidate_local_model = false;
                 this.config.sandbox = None;
                 this.config.plan = false;
                 this.switch_error = None;
@@ -1081,6 +1182,7 @@ impl Pickers {
                 this.stale_models = this.models.keys().copied().collect();
                 this.revalidating.clear();
                 this.model_refresh_errors.clear();
+                this.last_menu_refresh = None;
                 this.catalog_rev += 1;
             }
             cx.notify();
@@ -1175,6 +1277,7 @@ impl Pickers {
             open,
             model_rail: ModelRail::default(),
             model_scope: None,
+            model_maker: None,
             model_account: None,
             ways_view: HashMap::new(),
             model_menu: Default::default(),
@@ -1206,6 +1309,7 @@ impl Pickers {
             model_scroll: gpui::UniformListScrollHandle::new(),
             model_rows_cache: std::cell::RefCell::new(None),
             catalog_rev: 0,
+            last_menu_refresh: None,
             menu_bar: popover::MenuScrollbarState::default(),
             menu_scroll: gpui::ScrollHandle::new(),
             search,
@@ -1427,6 +1531,10 @@ impl Pickers {
         run_selection::select(self.sources(cx), self.catalog(cx))
     }
 
+    pub(crate) fn local_agent_unverified(&self, cx: &App) -> bool {
+        self.selection(cx).local_agent_unverified()
+    }
+
     /// The catalog is loaded and offers nothing runnable — the no-agents
     /// state. False while the catalog is still loading or failed.
     pub fn no_agents_available(&self, cx: &App) -> bool {
@@ -1563,8 +1671,11 @@ impl Pickers {
                 .selection(cx)
                 .harness
                 .or_else(|| self.rail_descriptors(cx).first().map(|p| p.id))
-                .map(accounts::family);
+                .map(accounts::family)
+                // The Zuse agent has no tab of its own; its makers do.
+                .filter(|harness| *harness != HarnessId::Zuse);
             self.model_account = None;
+            self.model_maker = None;
             if !self.ways_view.is_empty() {
                 self.ways_view.clear();
                 self.catalog_rev += 1;
@@ -1617,6 +1728,7 @@ impl Pickers {
             // is open; a second one here would race it for stale slots.
             self.model_rail = ModelRail::All;
             self.model_scope = None;
+            self.model_maker = None;
         } else if kind == PickerKind::HarnessModel {
             let locked = self.harness_locked(cx);
             let effective = self.selection(cx).harness;
@@ -1630,6 +1742,7 @@ impl Pickers {
             };
             if self.compact_model_picker(cx) && self.model_rail == ModelRail::Favorites {
                 self.model_scope = None;
+                self.model_maker = None;
                 self.prefetch_models(false, cx);
             }
         }
@@ -1657,6 +1770,9 @@ impl Pickers {
             popover::reset_menu_scroll(&self.model_scroll_base(), &mut self.menu_bar);
             if self.compact_model_picker(cx) {
                 self.reset_reference_scroll();
+                if self.active > 0 {
+                    self.scroll_reference_row(self.active, cx);
+                }
             } else {
                 self.scroll_to_model_row(self.active, gpui::ScrollStrategy::Nearest, cx);
             }
@@ -1705,10 +1821,20 @@ impl Pickers {
                 // possibly from another viewer) — every open revalidates,
                 // keeping current rows visible until the fresh catalog lands.
                 self.ensure_harnesses(true, cx);
-                // Model discovery can recover after a slow/plugin-heavy ACP
-                // cold start. Revalidate on every open instead of pinning a
-                // timeout/fallback result until the application restarts.
-                self.prefetch_models(true, cx);
+                // Reopen on the rows already in memory. Revalidate once the
+                // catalog cache has aged, or immediately through Retry.
+                let refresh = self
+                    .last_menu_refresh
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+                if refresh && self.engine(cx).is_some() && !self.state.read(cx).computer_offline() {
+                    self.last_menu_refresh = Some(std::time::Instant::now());
+                }
+                let retry = self
+                    .models
+                    .values()
+                    .any(|slot| matches!(slot, Loadable::Error(_)))
+                    || !self.model_refresh_errors.is_empty();
+                self.prefetch_models(refresh || retry, cx);
             }
             // Reopening retries stale Cloud metadata without clearing visible rows.
             // A failed earlier read must not stay latched until app restart.
@@ -1723,7 +1849,6 @@ impl Pickers {
     // ---- loads ----
 
     fn ensure_harnesses(&mut self, force: bool, cx: &mut Context<Self>) {
-        self.ensure_accounts(force, cx);
         if self.cloud_models_active(cx) {
             if force {
                 self.cloud.refresh();
@@ -1731,6 +1856,10 @@ impl Pickers {
             self.ensure_cloud(cx);
             return;
         }
+        if self.state.read(cx).computer_offline() {
+            return;
+        }
+        self.ensure_accounts(force, cx);
         // Non-forced (the render loop's eager kick) only loads from Idle: an
         // Error that could re-trigger a load would flip back to Loading
         // before the retry row ever painted (and spam the engine); Retry
@@ -1805,6 +1934,9 @@ impl Pickers {
             self.ensure_cloud(cx);
             return;
         }
+        if self.state.read(cx).computer_offline() {
+            return;
+        }
         let mut targets: Vec<HarnessId> = if self.open_kind() == Some(PickerKind::HarnessModel) {
             self.harnesses
                 .ready()
@@ -1836,13 +1968,14 @@ impl Pickers {
         // Normal prefetches load absent/Idle slots once. Picker-open refreshes
         // also retry Ready/Error slots, while an in-flight load is always
         // reused. Ready rows stay visible until the replacement lands.
+        if self.revalidating.contains(&harness) {
+            return;
+        }
         let reload = match self.models.get(&harness) {
             None | Some(Loadable::Idle) => true,
             Some(Loadable::Loading) => false,
             Some(Loadable::Ready(_)) | Some(Loadable::Error(_)) => {
-                force
-                    || (self.stale_models.contains(&harness)
-                        && !self.revalidating.contains(&harness))
+                force || self.stale_models.contains(&harness)
             }
         };
         if !reload {
@@ -1851,9 +1984,7 @@ impl Pickers {
         let Some(engine) = self.engine(cx) else {
             return;
         };
-        if self.stale_models.contains(&harness) {
-            self.revalidating.insert(harness);
-        }
+        self.revalidating.insert(harness);
         let target = self.space_target(cx);
         let generation = self.target_generation;
         if !matches!(self.models.get(&harness), Some(Loadable::Ready(_))) {
@@ -1899,20 +2030,25 @@ impl Pickers {
             if let Some(delay) = slow_catalog_delay() {
                 cx.background_executor().timer(delay).await;
             }
+            let loaded = cx
+                .background_executor()
+                .spawn(async move {
+                    match result {
+                        Ok(value) => match serde_json::from_value::<Vec<Model>>(value) {
+                            Ok(mut models) => {
+                                models.retain(|model| !is_billed_by_zuse(&model.id));
+                                Loadable::Ready(normalize_model_rows(harness, models))
+                            }
+                            Err(err) => Loadable::Error(err.to_string()),
+                        },
+                        Err(err) => Loadable::Error(err.to_string()),
+                    }
+                })
+                .await;
             this.update(cx, |pickers, cx| {
                 if pickers.target_generation != generation {
                     return;
                 }
-                let loaded = match result {
-                    Ok(value) => match serde_json::from_value::<Vec<Model>>(value) {
-                        // Display hygiene for catalogs from older engines
-                        // (`default` alias rows, orphan `[1m]` variants,
-                        // version-less alias labels).
-                        Ok(models) => Loadable::Ready(normalize_model_rows(harness, models)),
-                        Err(err) => Loadable::Error(err.to_string()),
-                    },
-                    Err(err) => Loadable::Error(err.to_string()),
-                };
                 pickers.land_model_reload(harness, loaded, cx);
             })
             .ok();
@@ -1930,8 +2066,12 @@ impl Pickers {
         cx: &mut Context<Self>,
     ) {
         self.revalidating.remove(&harness);
-        if self.stale_models.remove(&harness) && matches!(loaded, Loadable::Error(_)) {
-            self.models.remove(&harness);
+        if self.stale_models.remove(&harness) {
+            if matches!(loaded, Loadable::Error(_)) {
+                self.models.remove(&harness);
+            }
+            self.catalog_rev += 1;
+            cx.notify();
         }
         self.apply_model_catalog(harness, loaded, cx);
     }
@@ -1942,12 +2082,24 @@ impl Pickers {
         loaded: Loadable<Vec<Model>>,
         cx: &mut Context<Self>,
     ) {
-        // Rows may move under a pending hover; it must not land elsewhere.
-        self.model_menu.hover.cancel();
         if let Loadable::Error(error) = &loaded {
+            if self.model_refresh_errors.get(&harness) == Some(error)
+                && matches!(
+                    self.models.get(&harness),
+                    Some(Loadable::Ready(_) | Loadable::Error(_))
+                )
+            {
+                return;
+            }
             self.model_refresh_errors.insert(harness, error.clone());
         } else {
-            self.model_refresh_errors.remove(&harness);
+            let resolved_error = self.model_refresh_errors.remove(&harness).is_some();
+            if self.models.get(&harness) == Some(&loaded) {
+                if resolved_error {
+                    cx.notify();
+                }
+                return;
+            }
         }
         if let Loadable::Error(error) = &loaded
             && matches!(self.models.get(&harness), Some(Loadable::Ready(_)))
@@ -1956,6 +2108,8 @@ impl Pickers {
             cx.notify();
             return;
         }
+        let previous = self.highlighted_model(cx);
+        self.model_menu.hover.cancel();
         if let Loadable::Ready(models) = &loaded {
             remember_model_labels(models.iter());
             let fresh = self
@@ -1967,14 +2121,7 @@ impl Pickers {
         }
         self.models.insert(harness, loaded);
         self.catalog_rev += 1;
-        // A list that landed while its popover is open re-anchors the
-        // keyboard highlight onto the selected row (it sat at 0 while
-        // loading).
-        if self.open_kind() == Some(PickerKind::HarnessModel)
-            && self.selection(cx).harness == Some(harness)
-        {
-            self.active = self.selected_model_index(cx);
-        }
+        self.restore_model_highlight(previous, cx);
         self.refresh_compact_placeholder(cx);
         cx.notify();
     }
@@ -1984,6 +2131,9 @@ impl Pickers {
     /// Rows carry checkout state (`current`, `worktreePath`) so the picker can
     /// tag refs and the checkout-kind selector can offer worktree reuse.
     fn ensure_refs(&mut self, force: bool, cx: &mut Context<Self>) {
+        if self.state.read(cx).computer_offline() {
+            return;
+        }
         let Some(space) = self.state.read(cx).selected_space_row().cloned() else {
             return;
         };
@@ -2240,10 +2390,15 @@ impl Pickers {
         } else {
             // New chat: draft pick + sticky last-used memory for this harness.
             // Effort follows the model: its own remembered level, if any.
+            let selection = self.selection(cx);
+            let harness = selection.harness;
+            if !self.cloud_models_active(cx) && !selection.local_agent_unverified() {
+                self.config.revalidate_local_model = false;
+            }
+            self.config.harness = harness;
             self.config.model = Some(model_id.clone());
             self.config.reasoning = None;
-            if let Some(harness) = self.selection(cx).harness {
-                self.config.harness = Some(harness);
+            if let Some(harness) = harness {
                 let label = self
                     .catalog(cx)
                     .models
@@ -2430,23 +2585,25 @@ impl Pickers {
 
     // ---- keyboard ----
 
-    /// The harness descriptors the picker rail offers, with the committed
-    /// harness force-included even when it's outside the offered set (a
-    /// dev session's mock harness, or one disabled after the chat existed).
-    /// Existing chats only offer their own harness.
+    /// The harness descriptors the picker rail offers. A saved choice can
+    /// still show its harness after it leaves the offered set. The mock
+    /// stays visible in a dev session, and locked chats show their own agent.
     fn rail_descriptors(&self, cx: &App) -> Vec<HarnessDescriptor> {
         let Some(list) = self.catalog(cx).harnesses.ready() else {
             return Vec::new();
         };
         let mut descriptors = run_selection::offered(list, self.title.is_some());
-        if let Some(effective) = self.selection(cx).harness
+        let effective = self.selection(cx).harness;
+        if let Some(effective) = effective
+            && (self.edits_saved_choice(cx)
+                || self.is_settings_model()
+                || effective == HarnessId::Mock)
             && !descriptors.iter().any(|d| d.id == effective)
             && let Some(descriptor) = list.iter().find(|d| d.id == effective && d.installed)
         {
             descriptors.insert(0, descriptor.clone());
         }
         if self.harness_locked(cx) {
-            let effective = self.selection(cx).harness;
             descriptors.retain(|d| Some(d.id) == effective);
         }
         // CLIProxyAPI is one more way to run Claude Code's models, so the
@@ -2477,15 +2634,18 @@ impl Pickers {
     /// Cached [`Self::visible_model_rows`]: selection/highlight changes and
     /// re-renders share one flattened list until an input actually changes.
     fn model_rows(&self, cx: &App) -> std::sync::Arc<Vec<ModelRowData>> {
+        let selection = self.selection(cx);
         let key = ModelRowsKey {
+            cloud: self.cloud_models_active(cx),
             query: self.search.read(cx).text().trim().to_string(),
             rail: self.model_rail,
             scope: self.model_scope,
             account: self.model_account.clone(),
-            effective: self.selection(cx).harness,
+            maker: self.model_maker,
+            effective: selection.harness,
             locked: self.harness_locked(cx),
             catalog_rev: self.catalog_rev,
-            selected: self.selection(cx).model_id.map(str::to_owned),
+            selected: selection.model_id.map(str::to_owned),
         };
         if let Some((cached_key, rows)) = self.model_rows_cache.borrow().as_ref()
             && *cached_key == key
@@ -2493,32 +2653,26 @@ impl Pickers {
             return rows.clone();
         }
         let rows = self.visible_model_rows(cx);
-        let rows = std::sync::Arc::new(
-            if self.cloud_models_active(cx) || self.is_settings_model() {
-                rows
-            } else if self.compact_model_picker(cx) {
-                // One copy of each model, on its provider's chosen way.
-                self.rows_on_current_ways(rows, cx)
-            } else {
-                let starred = rows
-                    .iter()
-                    .take_while(|row| self.defaults.is_favorite(row.harness, &row.model.id))
-                    .count();
-                let mut favorites =
-                    accounts::expand_rows(rows[..starred].to_vec(), &self.accounts.rows);
-                favorites.extend(accounts::expand_rows(
-                    rows[starred..].to_vec(),
-                    &self.accounts.rows,
-                ));
-                // An account's rail tab lists only that account's models.
-                if let (Some(scope), Some(account)) = (self.model_scope, &self.model_account) {
-                    favorites.retain(|row| {
-                        row.harness != scope || row.account_id.as_ref() == Some(account)
-                    });
-                }
+        let rows = std::sync::Arc::new(if self.is_settings_model() {
+            rows
+        } else if self.compact_model_picker(cx) {
+            // One copy of each model, on its provider's chosen way.
+            self.rows_on_current_ways(rows, cx)
+        } else {
+            let starred = rows
+                .iter()
+                .take_while(|row| self.defaults.is_favorite(row.harness, &row.model.id))
+                .count();
+            let accounts = self.picker_accounts(cx);
+            let mut favorites = accounts::expand_rows(rows[..starred].to_vec(), &accounts);
+            favorites.extend(accounts::expand_rows(rows[starred..].to_vec(), &accounts));
+            // An account's rail tab lists only that account's models.
+            if let (Some(scope), Some(account)) = (self.model_scope, &self.model_account) {
                 favorites
-            },
-        );
+                    .retain(|row| row.harness != scope || row.account_id.as_ref() == Some(account));
+            }
+            favorites
+        });
         *self.model_rows_cache.borrow_mut() = Some((key, rows.clone()));
         rows
     }
@@ -2600,10 +2754,37 @@ impl Pickers {
     /// model's index in the VISIBLE rows (the favorites/search views may not
     /// contain it — then 0), 0 while the list is loading.
     fn selected_model_index(&self, cx: &App) -> usize {
+        self.selected_model(cx).unwrap_or(0)
+    }
+
+    fn selected_model(&self, cx: &App) -> Option<usize> {
+        let selection = self.selection(cx);
         self.model_rows(cx)
             .iter()
-            .position(|row| self.row_is_selected(row, cx))
-            .unwrap_or(0)
+            .position(|row| self.row_matches_selection(row, &selection, cx))
+    }
+
+    fn highlighted_model(&self, cx: &App) -> Option<ModelRowData> {
+        if self.open_kind() != Some(PickerKind::HarnessModel) {
+            return None;
+        }
+        self.model_rows(cx).get(self.active).cloned()
+    }
+
+    fn restore_model_highlight(&mut self, previous: Option<ModelRowData>, cx: &App) {
+        if self.open_kind() != Some(PickerKind::HarnessModel) {
+            return;
+        }
+        self.active = previous
+            .and_then(|previous| {
+                self.model_rows(cx)
+                    .iter()
+                    .position(|row| row.same_choice(&previous))
+            })
+            .unwrap_or_else(|| self.selected_model_index(cx));
+        if self.compact_keyboard && self.compact_model_picker(cx) {
+            self.scroll_reference_row(self.active, cx);
+        }
     }
 
     /// The picker's visible row count (keyboard nav bounds).
@@ -2633,6 +2814,24 @@ impl Pickers {
     /// Pick the visible row at `ix` — a foreign-harness row (favorites /
     /// search) switches the harness first, exactly like clicking its rail
     /// icon and then the model.
+    /// All row and detail controls select through the same billing transition.
+    fn pick_model_row(&mut self, row: &ModelRowData, cx: &mut Context<Self>) -> bool {
+        let starts_billing = is_billed_by_zuse(&row.model.id)
+            && !self.selection(cx).model_id.is_some_and(is_billed_by_zuse);
+        if self.selection(cx).harness != Some(row.harness) {
+            if self.harness_locked(cx) {
+                return false;
+            }
+            self.pick_harness(row.harness, cx);
+        }
+        self.pick_row_account(row, cx);
+        self.pick_model(row.model.id.clone(), cx);
+        if starts_billing {
+            crate::toast::info(cx, BILLED_BY_ZUSE_NOTICE);
+        }
+        true
+    }
+
     fn activate_model_index(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.is_settings_model() && (!self.is_open() || self.settings_model.pending.is_some()) {
             return;
@@ -2643,14 +2842,9 @@ impl Pickers {
         if row.selected_only {
             return;
         }
-        if self.selection(cx).harness != Some(row.harness) {
-            if self.harness_locked(cx) {
-                return;
-            }
-            self.pick_harness(row.harness, cx);
+        if !self.pick_model_row(&row, cx) {
+            return;
         }
-        self.pick_row_account(&row, cx);
-        self.pick_model(row.model.id, cx);
         if self.compact_model_picker(cx) {
             self.compact_model_list = true;
             self.focus_on_mount = false;
@@ -2949,13 +3143,7 @@ impl Pickers {
     /// heavy lifting: branch draft, ref cache, and the per-device
     /// harness/model catalogs all invalidate on the project change.
     fn pick_space(&mut self, space_id: String, cx: &mut Context<Self>) {
-        self.leave_cloud(cx);
-        self.state.update(cx, |s, cx| {
-            s.auto_selected = true;
-            s.select_space(Some(space_id), cx);
-        });
-        self.remember_target(cx);
-        self.close(cx);
+        self.apply_canvas_project(Some(space_id), None, cx);
         // The project's chats run where it was last used, even offline.
         if let Some(computer) = self.default_computer_elsewhere(cx) {
             cx.emit(ComputerPicked(computer, None));
@@ -2963,12 +3151,23 @@ impl Pickers {
     }
 
     fn pick_no_project(&mut self, cx: &mut Context<Self>) {
+        self.apply_canvas_project(None, None, cx);
+    }
+
+    fn apply_canvas_project(
+        &mut self,
+        space: Option<String>,
+        device: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_cloud(cx);
         self.state.update(cx, |s, cx| {
-            // A late opening chats frame must not auto-open an old session
-            // after the user has explicitly chosen the new-session target.
+            // A late chats frame must keep the explicit new-chat target.
             s.auto_selected = true;
-            s.select_space(None, cx);
+            s.select_space(space, cx);
+            if let Some(device) = device {
+                s.select_device(device, cx);
+            }
         });
         self.remember_target(cx);
         self.close(cx);
@@ -3249,6 +3448,7 @@ impl Pickers {
     fn render_device_popover(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).for_popup();
         let rows = self.filtered_device_rows(cx);
+        let computer_count = rows.len();
         let state = self.state.read(cx);
         let selected_space = state.selected_space_row().map(|s| s.id.clone());
         let effective = state.effective_device_id();
@@ -3288,7 +3488,8 @@ impl Pickers {
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_device_row(row.clone(), cx))),
             );
         }
-        body.child(self.cloud_rows(cx)).into_any_element()
+        body.child(self.cloud_rows(computer_count, cx))
+            .into_any_element()
     }
 
     /// The project popover: search + one row per project across devices
@@ -3452,6 +3653,7 @@ impl Pickers {
             // Escape only steps back a page or closes a submenu: it should
             // not light focus rings on the controls it returns to. The next
             // navigation key brings them back.
+            self.model_menu.hover.reset();
             self.compact_keyboard = event.keystroke.key != "escape";
             if self.compact_model_list
                 && event.keystroke.modifiers.platform
@@ -3645,8 +3847,8 @@ impl Pickers {
         let settings_height = this_setting.then(|| self.settings_menu_height(cx));
         // New-thread model and workspace menus open down, matching the
         // centered composer's layout. In-thread menus retain adaptive placement.
-        let below = (self.title.is_some() || self.state.read(cx).selected_chat.is_none())
-            && matches!(kind, PickerKind::Branch | PickerKind::Space);
+        let centered = self.title.is_some() || self.state.read(cx).selected_chat.is_none();
+        let below = centered && matches!(kind, PickerKind::Branch | PickerKind::Space);
         gpui::canvas(
             move |bounds, window, cx| {
                 let mut geometry = popover::menu_geometry(
@@ -3669,10 +3871,13 @@ impl Pickers {
                 }
                 // The compact card opens down on the new-chat canvas like the
                 // standard menu, and up from the docked composer.
-                if compact && !prefer_below && !this_setting {
+                if compact && !this_setting {
+                    let above = (f32::from(bounds.top()) - 14.).clamp(0., 640.);
+                    let below = (centered && space_below >= model_menu::MENU_HEIGHT)
+                        || (above < model_menu::MENU_HEIGHT && space_below > above);
                     geometry = popover::MenuGeometry {
-                        height: (f32::from(bounds.top()) - 14.0).clamp(0.0, 640.0),
-                        below: false,
+                        height: if below { space_below } else { above },
+                        below,
                     };
                 }
                 if let Some(required) = settings_height {
@@ -4023,6 +4228,13 @@ impl Pickers {
         };
         if let Some(device) = self.state.read(cx).effective_device_id() {
             device_label = self.computer_label(&device, &device_label, cx).into();
+            if let Some(computer) = self
+                .computers
+                .iter()
+                .find(|computer| computer.device_id == device)
+            {
+                offline = !computer.online;
+            }
         }
         if let Some(project) = &self.state.read(cx).cloud_project {
             device_label = SharedString::from("Cloud");
@@ -4232,8 +4444,22 @@ impl Pickers {
         content: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = Theme::of(cx).for_popup();
-        popover::popover_card_flush(&theme)
+        self.model_popover_frame(
+            popover::popover_card_flush(&Theme::of(cx).for_popup()),
+            width,
+            content,
+            cx,
+        )
+    }
+
+    fn model_popover_frame(
+        &self,
+        frame: gpui::Div,
+        width: f32,
+        content: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        frame
             .w(px(width))
             .h(px(self.menu_geometry().height.min(self.open_model_height)))
             .when(self.compact_model_picker(cx), |el| {
@@ -4843,7 +5069,8 @@ impl Pickers {
         let compact = self.model_rail == ModelRail::Harness;
         // Single-line rows drop the identity subline; the account's short
         // name tells two accounts' copies of a model apart.
-        let attribution = attribution.or_else(|| compact.then(|| self.account_tag(row)).flatten());
+        let attribution =
+            attribution.or_else(|| compact.then(|| self.account_tag(row, cx)).flatten());
         let mut el = div()
             .id(("model-row", ix))
             .min_h(px(32.0))
@@ -5244,16 +5471,24 @@ impl Pickers {
     }
 
     fn row_is_selected(&self, row: &ModelRowData, cx: &App) -> bool {
-        let selection = self.selection(cx);
+        self.row_matches_selection(row, &self.selection(cx), cx)
+    }
+
+    fn row_matches_selection(
+        &self,
+        row: &ModelRowData,
+        selection: &run_selection::Selection<'_>,
+        cx: &App,
+    ) -> bool {
         Some(row.harness) == selection.harness
-            && row
-                .account_id
-                .as_deref()
-                .is_none_or(|id| self.effective_account_id(row.harness, cx).as_deref() == Some(id))
             && selection
                 .model_id
                 .or_else(|| selection.model.map(|m| m.id.as_str()))
                 == Some(row.model.id.as_str())
+            && row
+                .account_id
+                .as_deref()
+                .is_none_or(|id| self.effective_account_id(row.harness, cx).as_deref() == Some(id))
     }
 
     /// The card's settings: the live ones when its model is the selected
@@ -6043,6 +6278,7 @@ impl Pickers {
             self.ways_view
                 .insert(HarnessId::ClaudeCode, accounts::Way::Proxy);
         }
+        self.model_maker = None;
         self.model_rail = if set_up {
             ModelRail::Harness
         } else {
@@ -6514,11 +6750,26 @@ pub fn offered_harnesses(list: &[HarnessDescriptor]) -> Vec<HarnessDescriptor> {
     offered_harnesses_impl(list, mock_harness_enabled())
 }
 
+/// Agents whose models now run inside the Zuse agent on the same sign-in.
+/// Chats already using them keep them; new chats are not offered them.
+pub(crate) const RUN_THROUGH_ZUSE: [HarnessId; 2] = [HarnessId::Codex, HarnessId::Grok];
+
 fn offered_harnesses_impl(list: &[HarnessDescriptor], allow_mock: bool) -> Vec<HarnessDescriptor> {
+    runnable_harnesses_impl(list, allow_mock, true)
+}
+fn runnable_harnesses_impl(
+    list: &[HarnessDescriptor],
+    allow_mock: bool,
+    migrate: bool,
+) -> Vec<HarnessDescriptor> {
+    let replacement = list.iter().any(|d| {
+        d.id == HarnessId::Zuse && d.installed && zuse_engine::registry::descriptor_enabled(d)
+    });
     visible_harnesses_impl(list, allow_mock)
         .into_iter()
         .filter(|d| {
-            d.installed
+            (!migrate || !replacement || !RUN_THROUGH_ZUSE.contains(&d.id))
+                && d.installed
                 // An agent that only runs signed in, without a login (or a
                 // key standing in for one), would only fail at send.
                 && (d.signed_in != Some(false) || d.id == HarnessId::ClaudeProxy)
@@ -6776,8 +7027,18 @@ impl Render for Pickers {
             match &model_name {
                 ModelName::Named(label) => label.clone().into(),
                 ModelName::None { no_agents: true } => "No agents available".into(),
+                // Only credit-billed models remain: they are never picked for the user.
+                ModelName::None { .. } if selection.harness.is_some() => "Choose a model".into(),
                 ModelName::Loading | ModelName::None { .. } => SharedString::default(),
             }
+        };
+        let model_label = match selection.model {
+            Some(model)
+                if !self.is_settings_model() && model_label.as_ref() == model.label.as_str() =>
+            {
+                model_menu::display_label(model).0.to_owned().into()
+            }
+            _ => model_label,
         };
         // Harness unknown while the catalog resolves: the pixel-glyph loader
         // instead of guessing a brand mark.
@@ -6791,6 +7052,11 @@ impl Render for Pickers {
         let chip_label_loading = self.title.is_none() && model_name == ModelName::Loading;
         let chip_harness = selection.chip_harness();
         let harness_icon: (&'static str, Option<gpui::Hsla>) = match chip_harness {
+            // The Zuse agent shows the model's maker, never a mark of its own.
+            Some(HarnessId::Zuse) => match selection.model {
+                Some(model) => ModelGroup::of(HarnessId::Zuse, model).icon(),
+                None => (crate::icons::CHAT_ROUND_LINE, Some(theme.text_muted)),
+            },
             Some(harness) => harness_brand_icon(harness),
             None if self.title.is_some() || offline => {
                 (crate::icons::CHAT_ROUND_LINE, Some(theme.text_muted))
@@ -6952,6 +7218,25 @@ mod tests {
     use super::*;
     use zuse_protocol::Model;
 
+    #[test]
+    fn target_catalog_keeps_agents_without_a_runnable_replacement() {
+        let agents = vec![
+            descriptor(HarnessId::Codex, "Codex"),
+            descriptor(HarnessId::Grok, "Grok"),
+        ];
+        assert_eq!(offered_harnesses_impl(&agents, false).len(), 2);
+        let mut catalog = agents;
+        catalog.push(descriptor(HarnessId::Zuse, "Zuse"));
+        let offered = offered_harnesses_impl(&catalog, false);
+        assert_eq!(offered.len(), 1);
+        assert_eq!(offered[0].id, HarnessId::Zuse);
+        catalog[2].enabled = Some(false);
+        assert_eq!(offered_harnesses_impl(&catalog, false).len(), 2);
+        catalog[2].enabled = Some(true);
+        catalog[2].installed = false;
+        assert_eq!(offered_harnesses_impl(&catalog, false).len(), 2);
+    }
+
     pub(super) fn bare_model(id: &str, label: &str) -> Model {
         Model {
             id: id.into(),
@@ -6976,6 +7261,144 @@ mod tests {
             claude_default: false,
         }
     }
+    #[gpui::test]
+    fn changing_destination_revalidates_the_model_draft_and_rail(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::composer::init(cx, Default::default());
+        });
+        let picker = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.apply_cloud_account(serde_json::json!({"user":{"id":"actor"},"orgId":null}));
+                state
+            });
+            Pickers::new(state, cx)
+        });
+        picker
+            .update(cx, |picker, _, cx| {
+                picker.harnesses = Loadable::Ready(vec![
+                    descriptor(HarnessId::Codex, "Codex"),
+                    descriptor(HarnessId::Zuse, "Zuse"),
+                ]);
+                picker.models.insert(
+                    HarnessId::Zuse,
+                    Loadable::Ready(vec![bare_model("local/codex/local-model", "Local model")]),
+                );
+                picker.pick_model("local/codex/local-model".into(), cx);
+                picker.defaults.remember_model(
+                    HarnessId::Codex,
+                    "cloud-model".into(),
+                    "Cloud model".into(),
+                );
+                assert_eq!(picker.resolved(cx).harness, Some(HarnessId::Zuse));
+                picker.seed_cloud_creation_for_test(
+                    serde_json::json!({
+                        "accountId":"actor","ownerId":"actor","organizationId":null,
+                        "providerAgentCatalogs": {"boxd": {"providers":[
+                            {"id":"grok","name":"Grok","defaultModel":"grok-model",
+                             "models":[{"id":"grok-model","label":"Grok model"}]},
+                            {"id":"codex","name":"Codex","defaultModel":"cloud-default",
+                             "models":[{"id":"cloud-default","label":"Cloud default"},
+                                       {"id":"cloud-model","label":"Cloud model"}]}
+                        ]}}
+                    }),
+                    serde_json::json!({"projectId":"repository","accountId":"actor","providerId":"boxd",
+                        "defaultBranch":"main","canCreate":true}),
+                    cx,
+                );
+                assert_eq!(picker.resolved(cx).harness, Some(HarnessId::Codex));
+                assert_eq!(picker.resolved(cx).model.as_deref(), Some("cloud-model"));
+                picker.pick_model("cloud-model".into(), cx);
+
+                picker.leave_cloud_canvas(cx);
+
+                assert_eq!(picker.resolved(cx).harness, Some(HarnessId::Zuse));
+                assert_eq!(
+                    picker.resolved(cx).model.as_deref(),
+                    Some("local/codex/local-model")
+                );
+                assert_eq!(
+                    picker.rail_descriptors(cx).iter().map(|d| d.id).collect::<Vec<_>>(),
+                    vec![HarnessId::Zuse]
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn returning_from_cloud_keeps_the_remembered_agent_and_waits_to_send(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.cloud_project = Some(serde_json::json!({"projectId":"repository"}));
+            state
+        });
+        let composer = cx.new(|cx| crate::composer::Composer::new(state, cx));
+        composer.update(cx, |composer, cx| {
+            composer.pickers().update(cx, |picker, cx| {
+                picker.config.harness = Some(HarnessId::Codex);
+                picker.defaults.remember_harness(HarnessId::Zuse);
+                picker.leave_cloud_canvas(cx);
+            });
+            for catalog in [Loadable::Loading, Loadable::Error("unavailable".into())] {
+                composer.pickers().update(cx, |picker, cx| {
+                    picker.harnesses = catalog;
+                    assert_eq!(picker.resolved(cx).harness, Some(HarnessId::Zuse));
+                });
+                assert!(composer.send_blocked(cx));
+            }
+            composer.pickers().update(cx, |picker, cx| {
+                picker.harnesses = Loadable::Ready(vec![descriptor(HarnessId::Zuse, "Zuse")]);
+                picker.harnesses_stale = true;
+                assert_eq!(picker.resolved(cx).harness, Some(HarnessId::Zuse));
+            });
+            assert!(composer.send_blocked(cx));
+
+            composer.pickers().update(cx, |picker, cx| {
+                picker.harnesses_stale = false;
+                assert_eq!(picker.resolved(cx).harness, Some(HarnessId::Zuse));
+            });
+            assert!(!composer.send_blocked(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn an_effort_edit_after_returning_from_cloud_is_saved_for_the_local_fallback(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let state = cx.new(|_| {
+            let mut state = AppState::new();
+            state.cloud_project = Some(serde_json::json!({"projectId":"repository"}));
+            state
+        });
+        let picker = cx.new(|cx| Pickers::new(state, cx));
+        picker.update(cx, |picker, cx| {
+            picker.harnesses = Loadable::Ready(vec![descriptor(HarnessId::Zuse, "Zuse")]);
+            let mut local_model = bare_model("local-model", "Local model");
+            local_model.reasoning_levels = vec![ReasoningLevel::Low, ReasoningLevel::High];
+            picker.models.insert(
+                HarnessId::Zuse,
+                Loadable::Ready(vec![bare_model("managed/fixture", "Fixture"), local_model]),
+            );
+            picker.config.harness = Some(HarnessId::Zuse);
+            picker.config.model = Some("cloud-model".into());
+            picker.defaults.remember_reasoning(
+                HarnessId::Zuse,
+                Some("local-model"),
+                ReasoningLevel::High,
+            );
+            picker.leave_cloud_canvas(cx);
+            assert_eq!(picker.resolved(cx).model.as_deref(), Some("local-model"));
+            picker.pick_reasoning(ReasoningLevel::Low, cx);
+
+            // Picking the same model explicitly clears the draft effort.
+            picker.pick_model("local-model".into(), cx);
+            assert_eq!(picker.resolved(cx).reasoning, Some(ReasoningLevel::Low));
+        });
+    }
+
     /// The new-chat project picker lists projects every computer holds;
     /// one only another computer has runs the chat there.
     #[gpui::test]

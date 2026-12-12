@@ -4,6 +4,7 @@ mod agreements;
 mod closing;
 mod commerce;
 mod cutover;
+pub(crate) use cutover::CUTOVER_ACCOUNT_TABLES;
 mod cutover_resources;
 mod financial_identity;
 mod follow_up;
@@ -12,7 +13,7 @@ mod projection;
 mod restricted_portal;
 mod seats;
 pub(in crate::billing) use follow_up::FollowUps;
-pub use models::ModelReservation;
+pub use models::{MODEL_HOLD_MS, ModelReservation};
 
 use super::BillingControl;
 use crate::error::ApiError;
