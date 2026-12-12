@@ -2096,6 +2096,22 @@ async fn main() -> Result<()> {
                     .with_native_follow_ups();
                 store = store.with_billing_control(billing);
             }
+            if let Some(inference) = zuse_cloud::inference::Inference::from_env()? {
+                store = store.with_inference(inference, db.pool.clone());
+                if let Some(runtime) = &runtime {
+                    runtime.configure_managed_inference(&store)?;
+                }
+                let maintenance = store.clone();
+                tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+                    loop {
+                        interval.tick().await;
+                        if let Err(error) = maintenance.reconcile_inference().await {
+                            tracing::warn!(code = error.code, "Inference reconciliation deferred");
+                        }
+                    }
+                });
+            }
             let identity = WorkosIdentity::new(&config)?;
             store.account_deletions =
                 zuse_cloud::account_deletion::AccountDeletions::open(db.pool.clone())
@@ -2163,6 +2179,9 @@ async fn main() -> Result<()> {
             if let Some(settings) = zuse_cloud::plugins::PluginConfig::from_env()? {
                 let plugins =
                     zuse_cloud::plugins::PluginControl::from_pool(db.pool.clone(), settings)?;
+                plugins.ready().await.map_err(|error| anyhow::anyhow!(
+                    "Plugin schema preflight failed ({}): run infra/cloud/database.py migrations and zuse-cloud-api plugin-migrate with operator credentials before serving", error.code
+                ))?;
                 plugins.attach_wakeups(wakeups.clone()).await;
                 let maintenance = plugins.clone();
                 tokio::spawn(async move {

@@ -560,10 +560,7 @@ pub(crate) async fn source_for(
         } else {
             agent
         };
-        if !c
-            .harnesses
-            .iter()
-            .any(|h| h.agent.as_str() == agent && h.catalog.resolve_model(model).is_some())
+        if !super::supports_model(&c.manifest, &c.harnesses, agent, model)
             || !c.capabilities.sizes.iter().any(|s| s.id == size)
         {
             return Err(ApiError::conflict(

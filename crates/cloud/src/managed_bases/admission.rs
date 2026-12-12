@@ -159,14 +159,7 @@ async fn admission_case_with(
     let admin = PgPool::connect(&url).await.unwrap();
     let schema = "zuse_staging".to_owned();
     let _staging = crate::STAGING_SCHEMA_LOCK.lock().await;
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    crate::reset_staging_test_schema(&admin).await;
     let scope = schema.clone();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(5)
@@ -356,8 +349,9 @@ async fn admission_case_with(
 
     assert!(
         store
-            .managed_launch_catalog(&[])
+            .provider_launch_catalogs_for("", &[])
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .is_empty()
@@ -366,12 +360,16 @@ async fn admission_case_with(
         .agent_connections("user-test", "user-test")
         .await
         .unwrap();
-    let catalog = store.managed_launch_catalog(&connections).await.unwrap();
+    let catalog = store
+        .provider_launch_catalogs_for("", &connections)
+        .await
+        .map(|c| crate::routes::merged_launch_catalog(&c))
+        .unwrap();
     assert_eq!(catalog.providers.len(), 1);
     assert_eq!(catalog.providers[0].id, zuse_protocol::HarnessId::Codex);
     assert_eq!(catalog.providers[0].default_model, "fixture");
     let mut unknown_model = copy(&body);
-    unknown_model.model = "uninstalled-model".into();
+    unknown_model.model = "invalid model id".into();
     assert_eq!(
         control
             .create_workspace(&access, unknown_model, now)
@@ -1207,8 +1205,9 @@ async fn admission_case_with(
         .unwrap();
     assert!(
         store
-            .managed_launch_catalog(&connections)
+            .provider_launch_catalogs_for("", &connections)
             .await
+            .map(|c| crate::routes::merged_launch_catalog(&c))
             .unwrap()
             .providers
             .is_empty()

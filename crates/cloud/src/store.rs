@@ -4,6 +4,8 @@ use sqlx::{PgPool, Row};
 
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) inference_writer: Option<PgPool>,
+    pub(crate) inference: Option<std::sync::Arc<crate::inference::Inference>>,
     pub account_deletions: Option<std::sync::Arc<crate::account_deletion::AccountDeletions>>,
     pub(crate) workspace_writer: Option<PgPool>,
     pub(crate) workspace_directory:
@@ -353,6 +355,8 @@ impl Store {
             phones: None,
             pool,
             billing: None,
+            inference_writer: None,
+            inference: None,
             images: None,
             projects: None,
             github: None,
@@ -586,7 +590,7 @@ impl Workspace {
         // Recovery may name the immutable selected account, never a credential.
         if let Some(agent) = config["agent"]
             .as_str()
-            .filter(|agent| matches!(*agent, "codex" | "claude" | "grok" | "antigravity"))
+            .filter(|agent| matches!(*agent, "codex" | "claude" | "grok" | "antigravity" | "zuse"))
         {
             out["agent"] = json!(agent);
             if let Some(connection) = config["agentConnectionId"]
@@ -595,6 +599,12 @@ impl Workspace {
             {
                 out["agentConnectionId"] = json!(connection);
             }
+        }
+        if config["nativeModelProvider"]
+            .as_str()
+            .is_some_and(|p| matches!(p, "codex" | "grok"))
+        {
+            out["agent"] = json!("zuse");
         }
         // A setup chat: the desktop marks its row.
         if crate::runtime::setup_workspace(row) {

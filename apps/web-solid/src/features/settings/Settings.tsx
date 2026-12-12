@@ -1,6 +1,7 @@
 // Settings: section navigation on the window surface and the section in a rounded pane (crates/ui/src/shell.rs
 // render_settings_page). Sections owned by other areas are mounted from their exports.
 import { navigate, view } from "@/core/view";
+import { experimentScope, setZappersEnabled, zappersEnabled } from "@/core/experiments";
 import { DevicesSettings } from "@/features/connection";
 import { CloudArchives, Plugins } from "@/features/plugins-cloud";
 import { ProjectArchive } from "@/features/projects";
@@ -9,7 +10,7 @@ import { type JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, lazy, Match, onSettled, Show, Switch } from "solid-js";
 import { t } from "./i18n";
 import { General } from "./pages/General";
-import { Segmented } from "./widgets";
+import { Card, Group, Row, SectionTitle, Segmented, Switch as Toggle } from "./widgets";
 
 const Providers = lazy(() => import("./pages/Providers").then((m) => ({ default: m.Providers })));
 const Defaults = lazy(() => import("./pages/Defaults").then((m) => ({ default: m.Defaults })));
@@ -17,7 +18,7 @@ const Appearance = lazy(() => import("./pages/Appearance").then((m) => ({ defaul
 const Notifications = lazy(() => import("./pages/Notifications").then((m) => ({ default: m.Notifications })));
 const Shortcuts = lazy(() => import("./pages/Shortcuts").then((m) => ({ default: m.Shortcuts })));
 
-export type SectionId = "general" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "shortcuts" | "archived";
+export type SectionId = "general" | "providers" | "defaults" | "plugins" | "devices" | "cloud" | "appearance" | "notifications" | "shortcuts" | "experimental" | "archived";
 
 interface Section {
   id: SectionId;
@@ -35,6 +36,7 @@ const SECTIONS: Section[] = [
   { id: "appearance", icon: "dither-pen", label: () => t("settings-settings_page_appearance", "Appearance") },
   { id: "notifications", icon: "dither-bell", label: () => t("settings-settings_page_notifications", "Notifications") },
   { id: "shortcuts", icon: "dither-keyboard", label: () => t("settings-settings_page_keyboard_shortcuts", "Keyboard shortcuts") },
+  { id: "experimental", icon: "dither-flag", label: () => t("settings-experimental", "Experimental") },
   { id: "archived", icon: "dither-archive", label: () => t("projects-projects_sidebar_archived_chats", "Archived chats") },
 ];
 
@@ -55,6 +57,7 @@ const ALIASES: Record<string, SectionId> = {
   appearance: "appearance",
   notifications: "notifications",
   shortcuts: "shortcuts",
+  experimental: "experimental",
   archived: "archived",
 };
 
@@ -106,6 +109,7 @@ export function Settings() {
             <Match when={section() === "appearance"}><Scroll><Appearance /></Scroll></Match>
             <Match when={section() === "notifications"}><Scroll><Notifications /></Scroll></Match>
             <Match when={section() === "shortcuts"}><Scroll><Shortcuts /></Scroll></Match>
+            <Match when={section() === "experimental"}><Scroll><Experimental /></Scroll></Match>
             <Match when={section() === "devices"}><Scroll><DevicesSettings /></Scroll></Match>
             <Match when={section() === "plugins" || section() === "cloud"}><Plugins /></Match>
             <Match when={section() === "archived"}><Archived /></Match>
@@ -114,6 +118,21 @@ export function Settings() {
       </div>
     </div>
   );
+}
+
+function Experimental() {
+  return <>
+    <SectionTitle title={t("settings-experimental", "Experimental")} description="Try features that are still in development. Your choices apply in this browser." />
+    <div class="st-stack">
+      <Group title="Agents">
+        <Card>
+          <Row title="Zappers" description="Coordinate work across multiple threads. Turning this off hides Zappers without deleting data or stopping running tasks.">
+            <Toggle checked={zappersEnabled()} disabled={!experimentScope()} label="Zappers" onChange={setZappersEnabled} />
+          </Row>
+        </Card>
+      </Group>
+    </div>
+  </>;
 }
 
 /** Saved chats on the connected computers, and Cloud archives from the account. */

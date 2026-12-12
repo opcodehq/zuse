@@ -41,21 +41,29 @@ impl RuntimeControl {
         let session = required(row, "initial_session_id")?;
         // Creation holds the managed-base admission fence and has already
         // validated this exact release/candidate. Snapshot its real installed
-        // catalogue; future turns never select an arbitrary uninstalled model.
+        // catalogue; installed harness authority stays fixed while model ids evolve.
         let release_id = required(&row["request_config"], "managedReleaseId")?;
         let record:Value=sqlx::query_scalar("SELECT CASE WHEN $3 THEN candidate_manifest ELSE runtime_manifest END FROM cloud_managed_bases WHERE provider=$1 AND release_id=$2").bind(required(row,"provider")?).bind(release_id).bind(row["request_config"]["managedCandidateSha256"].is_string()).fetch_optional(&mut **tx).await?.ok_or_else(||error("cloud_task_managed_policy_required"))?;
         let agent = required(&row["request_config"], "agent")?;
-        let native = record["harnesses"]
-            .as_array()
-            .and_then(|v| v.iter().find(|v| v["agent"] == agent))
-            .ok_or_else(|| error("cloud_task_model_catalog_missing"))?;
-        let catalog: zuse_protocol::cloud_catalog::CloudAgentModels =
-            serde_json::from_value(native["catalog"].clone())
-                .map_err(|_| error("cloud_task_model_catalog_missing"))?;
-        let policy = Policy {
+        let canonical = if agent == "claude-code" {
+            "claude"
+        } else {
+            agent
+        };
+        let (catalog, catalogs) =
+            agents::policy_catalogs(&row["request_config"], &record, canonical)?;
+        let mut policy = Policy {
             agent: required(&row["request_config"], "agent")?.into(),
-            connection_id: required(&row["request_config"], "agentConnectionId")?.into(),
-            connection_owner_id: required(&row["request_config"], "agentConnectionOwnerId")?.into(),
+            connection_id: agents::policy_connection(
+                &row["request_config"],
+                agent,
+                "agentConnectionId",
+            )?,
+            connection_owner_id: agents::policy_connection(
+                &row["request_config"],
+                agent,
+                "agentConnectionOwnerId",
+            )?,
             runtime_mode: serde_json::from_value(intent["runtimeMode"].clone())
                 .map_err(|_| error("cloud_task_policy_invalid"))?,
             initial_model: required(intent, "model")?.into(),
@@ -66,8 +74,16 @@ impl RuntimeControl {
                 .cloned()
                 .unwrap_or_default(),
             catalog,
-            catalogs: agents::installed_catalogs(&record)?,
+            catalogs,
         };
+        agents::native_launch_catalogs(
+            &mut policy.catalog,
+            &mut policy.catalogs,
+            &policy.agent,
+            &policy.initial_model,
+        )?;
+        policy.seal_initial_model()?;
+
         let ciphertext = self
             .master
             .seal_api(
@@ -96,38 +112,36 @@ impl RuntimeControl {
             .map_err(|_| ApiError::unavailable("cloud_task_policy_unavailable"))?;
         let policy: Policy = serde_json::from_slice(&text)
             .map_err(|_| ApiError::unavailable("cloud_task_policy_unavailable"))?;
-        if row["request_config"]["agentConnectionId"] != policy.connection_id
-            || row["request_config"]["agentConnectionOwnerId"] != policy.connection_owner_id
+        if row["request_config"]["agentConnectionId"].as_str() != policy.connection_id.as_deref()
+            || row["request_config"]["agentConnectionOwnerId"].as_str()
+                != policy.connection_owner_id.as_deref()
             || row["request_config"]["agent"] != policy.agent
         {
             return Err(error("cloud_task_policy_changed"));
         }
         Ok((policy, revision))
     }
-    /// Re-seal the task policy with a new access mode, keeping its revision
-    /// (the runtime binds commands to the revision, not the mode).
-    async fn set_task_runtime_mode_tx(
+    /// Re-seal under the selected revision, serialized by the workspace command lock.
+    pub(super) async fn save_task_policy_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &Value,
         policy: &Policy,
+        previous: i64,
         revision: i64,
-        mode: zuse_protocol::cloud::CloudRuntimeMode,
         now: i64,
     ) -> Result<(), ApiError> {
         let id = required(row, "workspace_id")?;
         let owner = required(row, "account_id")?;
-        let mut updated = policy.clone();
-        updated.runtime_mode = mode;
         let ciphertext = self
             .master
             .seal_api(
                 &context(owner, id, "", "policy", &revision.to_string()),
-                &serde_json::to_string(&updated).map_err(|_| error("cloud_task_policy_invalid"))?,
+                &serde_json::to_string(policy).map_err(|_| error("cloud_task_policy_invalid"))?,
             )
             .map_err(|_| ApiError::unavailable("cloud_task_command_encryption_failed"))?;
-        let changed = sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$3,updated_at=$4 WHERE workspace_id=$1 AND owner_id=$2 AND policy_revision=$5")
-            .bind(id).bind(owner).bind(ciphertext).bind(now).bind(revision)
+        let changed = sqlx::query("UPDATE zuse_rust_task_command_policies SET ciphertext=$3,updated_at=$4,policy_revision=$6 WHERE workspace_id=$1 AND owner_id=$2 AND policy_revision=$5")
+            .bind(id).bind(owner).bind(ciphertext).bind(now).bind(previous).bind(revision)
             .execute(&mut **tx).await?;
         if changed.rows_affected() != 1 {
             return Err(error("cloud_task_policy_changed"));
@@ -350,9 +364,13 @@ impl RuntimeControl {
                 .as_ref()
                 .and_then(agents::agent)
                 .ok_or_else(missing)?;
-            self.bind_task_agent_tx(tx, row, agent)
-                .await?
-                .ok_or_else(missing)?;
+            if agent == "zuse" {
+                self.require_managed_inference_tx(tx, owner, now).await?;
+            } else {
+                self.bind_task_agent_tx(tx, row, agent)
+                    .await?
+                    .ok_or_else(missing)?;
+            }
         }
         let waiting_run = options.queue_while_waiting
             && matches!(
@@ -713,6 +731,21 @@ impl RuntimeControl {
                 .harness
                 .as_ref()
                 .ok_or_else(|| error("cloud_task_agent_required"))?;
+            if *harness == zuse_protocol::HarnessId::Zuse
+                && !super::super::runtime_capable(
+                    row,
+                    zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY,
+                )
+            {
+                return Err(self
+                    .demand_runtime_update(
+                        tx,
+                        row,
+                        zuse_protocol::cloud_catalog::NATIVE_MODELS_CAPABILITY,
+                        now,
+                    )
+                    .await);
+            }
             let catalog = policy.catalog_for(harness)?;
             let model = catalog
                 .resolve_model(
@@ -796,18 +829,49 @@ impl RuntimeControl {
                         .demand_runtime_update(tx, row, wire::MESSAGE_ACCESS_MODE_CAPABILITY, now)
                         .await);
                 }
-                self.set_task_runtime_mode_tx(tx, row, &policy, revision, mode, now)
+                let mut updated = policy.clone();
+                updated.runtime_mode = mode;
+                self.save_task_policy_tx(tx, row, &updated, revision, revision, now)
                     .await?;
             }
-            let requested =
-                agents::agent(harness).ok_or_else(|| error("cloud_task_agent_not_installed"))?;
+            let requested = if *harness == zuse_protocol::HarnessId::Zuse {
+                zuse_protocol::cloud_catalog::native_provider(
+                    request.model.as_deref().unwrap_or(""),
+                )
+                .or_else(|| {
+                    zuse_protocol::cloud_catalog::is_managed_inference(
+                        "zuse",
+                        request.model.as_deref().unwrap_or(""),
+                    )
+                    .then_some("zuse")
+                })
+                .ok_or_else(|| error("cloud_task_agent_not_installed"))?
+            } else {
+                agents::agent(harness).ok_or_else(|| error("cloud_task_agent_not_installed"))?
+            };
             let initial = if policy.agent == "claude-code" {
                 "claude"
             } else {
                 &policy.agent
             };
+            if requested == "zuse" {
+                self.require_managed_inference_tx(tx, owner, now).await?;
+            } else if *harness == zuse_protocol::HarnessId::Zuse {
+                let binding = self
+                    .bind_task_agent_tx(tx, row, requested)
+                    .await?
+                    .ok_or_else(|| error("agent_connection_required"))?;
+                agents::require_native_model_policy(
+                    tx,
+                    required(row, "account_id")?,
+                    &binding.owner_id,
+                    &binding.connection_id,
+                    request.model.as_deref().unwrap_or(""),
+                )
+                .await?;
+            }
             let member_only = zuse_protocol::cloud_computers::AgentId::member_only_id(requested);
-            if requested != initial || shared_edit || member_only {
+            if requested != "zuse" && (requested != initial || shared_edit || member_only) {
                 let binding = self.bind_task_agent_tx(tx, row, requested).await?;
                 if shared_edit && binding.is_none() {
                     return Err(ApiError::forbidden(
@@ -895,6 +959,12 @@ impl RuntimeControl {
             runtime_binding: Some(wire::RuntimeBinding {
                 version: wire::VERSION,
                 policy_revision: revision,
+                model_catalog: (revision > 1
+                    && super::super::runtime_capable(
+                        row,
+                        zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY,
+                    ))
+                .then(|| Self::catalog_update(&policy, revision)),
                 interrupt_command_id: interrupt.as_ref().map(|target| target.command_id.clone()),
                 interrupt_message_id: interrupt.as_ref().map(|target| target.message_id.clone()),
                 cwd_relative: match payload {
@@ -988,17 +1058,45 @@ impl RuntimeControl {
         }
         let presentation = match payload {
             SessionCommandPayload::Run { request, .. } => {
-                json!({"messageId":message,"text":request.prompt,"attachments":assets})
+                json!({"messageId":message,"text":request.prompt,"attachments":assets,"runCatalog":request.harness.as_ref().and_then(|h| policy.catalog_for(h).ok())})
             }
             SessionCommandPayload::Steer { prompt, .. } => {
-                let selected = self.active_task_run_selection_tx(tx, row, session).await?;
-                if shared_edit {
+                let evidence = match self.active_task_turn_evidence_tx(tx, row, session).await {
+                    Ok(evidence) => evidence,
+                    Err(e)
+                        if e.code == "cloud_task_active_selection_unavailable" && !shared_edit =>
+                    {
+                        None
+                    }
+                    Err(e) => return Err(e),
+                };
+                let catalog = evidence.as_ref().and_then(|(_, selection, catalog)| {
+                    catalog
+                        .as_ref()
+                        .or_else(|| policy.catalog_for(&selection.harness).ok())
+                });
+                let selected = evidence.as_ref().map(|(_, selection, _)| selection);
+                if shared_edit
+                    && !selected.as_ref().is_some_and(|selection| {
+                        selection.harness == zuse_protocol::HarnessId::Zuse
+                            && zuse_protocol::cloud_catalog::is_managed_inference(
+                                "zuse",
+                                &selection.model,
+                            )
+                    })
+                {
                     let missing = || {
                         ApiError::forbidden("workspace_model_connection_required_for_shared_edit")
                     };
                     let agent = selected
                         .as_ref()
-                        .and_then(|selection| agents::agent(&selection.harness))
+                        .and_then(|selection| {
+                            if selection.harness == zuse_protocol::HarnessId::Zuse {
+                                zuse_protocol::cloud_catalog::native_provider(&selection.model)
+                            } else {
+                                agents::agent(&selection.harness)
+                            }
+                        })
                         .ok_or_else(missing)?;
                     let binding = super::super::grants::agents::selected(
                         &row["request_config"],
@@ -1008,7 +1106,7 @@ impl RuntimeControl {
                     .ok_or_else(missing)?;
                     self.require_shared_model_tx(tx, row, &binding).await?;
                 }
-                json!({"messageId":message,"text":prompt,"runSelection":selected})
+                json!({"messageId":message,"text":prompt,"runSelection":selected,"runCatalog":catalog})
             }
             _ => json!({}),
         };

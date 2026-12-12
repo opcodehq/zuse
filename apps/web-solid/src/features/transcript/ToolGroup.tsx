@@ -9,6 +9,7 @@ import { frameThrottled } from "./frame";
 import { Markdown } from "./Markdown";
 import { agentStatus, callBlock, callOf, chipDiffStats, chipLabel, fileBadgeName, fileIcon, filePathOf, formatKb, FULL_OUTPUT_MAX_LINES, groupCollapses, harnessIcon, isAgentItem, outputDetail, type OutputDetail, protocolGroupSummary, type ReasoningPart, type TextPart, type TodoItem, type ToolDiff, type ToolDiffStat, toolGroupSummary, toolIcon, type ToolItem, type ToolPart, turnSummary, } from "./model";
 import { blobState, fetchBlob, isOpen, toggleOpen } from "./resources";
+import { zapperResults } from "./model";
 
 export interface GroupContext {
   harness: () => string | undefined;
@@ -75,12 +76,15 @@ export function FoldHeader(props: { id: string; tools: ToolItem[]; live: boolean
     }
     return seen;
   });
-  const text = () => (props.live ? toolGroupSummary(props.tools, true).text : turnSummary(props.tools));
+  const zapper = () => view.route.kind === "zappers";
+  const text = () => zapper() ? zapperResults(props.tools) : props.live ? toolGroupSummary(props.tools, true).text : turnSummary(props.tools);
   return (
     <div class="tool-fold">
       <button type="button" class="tool-group-head" aria-expanded={(open()) ? "true" : "false"} onClick={() => toggleOpen(props.id)}>
-        <span class={["tool-group-title", { shimmer: props.live && props.tools.some((t) => !(t.part as ToolPart).resolved) }]} >{text()}</span>
-        <For each={icons()}>{(icon) => <Icon name={icon} size={13} class="tool-fold-icon" />}</For>
+        <span class={["tool-group-title", { shimmer: !zapper() && props.live && props.tools.some((t) => !(t.part as ToolPart).resolved) }]} >{text()}</span>
+        <Show when={zapper()} fallback={<For each={icons()}>{(icon) => <Icon name={icon} size={13} class="tool-fold-icon" />}</For>}>
+          <Icon name={open() ? "alt-arrow-up" : "alt-arrow-down"} size={12} />
+        </Show>
       </button>
       <Show when={open()}>
         <div class="tool-fold-body">{props.children}</div>

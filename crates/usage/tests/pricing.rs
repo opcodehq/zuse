@@ -155,6 +155,24 @@ fn prices_terra_and_astra_priority_rates() {
 }
 
 #[test]
+fn prices_local_codex_gpt_6_3_astra() {
+    let table = Catalogue::bundled();
+    let model = "local/codex/gpt-6.3-astra";
+    let mut tokens = TokenCounts {
+        input_tokens: 10_000,
+        cache_read_tokens: 100_000,
+        output_tokens: 10_000,
+        ..Default::default()
+    };
+    close(table.estimate(model, &tokens, false), 0.52);
+    close(table.estimate(model, &tokens, true), 1.04);
+
+    tokens.cache_read_tokens = 300_000;
+    close(table.estimate(model, &tokens, false), 1.00);
+    close(table.estimate(model, &tokens, true), 2.00);
+}
+
+#[test]
 fn fuzzy_match_prefers_unstripped_variant_before_stripping_effort_suffix() {
     let table = catalogue(
         r#"{

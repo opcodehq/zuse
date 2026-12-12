@@ -22,6 +22,8 @@ pub enum Authentication {
     #[default]
     ProtocolDefault,
     Bearer,
+    /// Zuse account authentication; include durable request and chat attribution.
+    ManagedInference,
     /// Messages subscription OAuth includes provider-required caller attribution.
     AnthropicOauth,
     /// Existing local Codex ChatGPT login, using the Codex subscription endpoint.
@@ -326,6 +328,11 @@ impl NativeTransport {
             }
             _ => request.bearer_auth(&credential.access_token),
         };
+        if credential.route.authentication == Authentication::ManagedInference {
+            request = request
+                .header("x-zuse-request-id", &audit.attempt.request_id)
+                .header("x-zuse-chat-id", &input.root_id);
+        }
         if credential.route.authentication == Authentication::GrokOauth {
             request = request
                 .header("X-XAI-Token-Auth", "xai-grok-cli")
@@ -450,7 +457,8 @@ pub fn model_name(model: &str) -> &str {
         model.splitn(3, '/').nth(2).unwrap_or(model)
     } else {
         model
-            .strip_prefix("chatgpt/")
+            .strip_prefix("managed/")
+            .or_else(|| model.strip_prefix("chatgpt/"))
             .or_else(|| model.strip_prefix("supergrok/"))
             .unwrap_or(model)
     }

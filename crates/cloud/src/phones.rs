@@ -298,8 +298,11 @@ impl Phones {
         now: i64,
     ) -> Result<(), ApiError> {
         manage(caller)?;
+        let mut tx = self.pool.begin().await?;
+        crate::account_deletion::lock_active_account(&mut tx, &caller.owner).await?;
         sqlx::query("INSERT INTO zuse_cloud_phone_settings(owner_id,enabled,updated_at,updated_by) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id) DO UPDATE SET enabled=$2,updated_at=$3,updated_by=$4")
-            .bind(&caller.owner).bind(enabled).bind(now).bind(&caller.actor).execute(&self.pool).await?;
+            .bind(&caller.owner).bind(enabled).bind(now).bind(&caller.actor).execute(&mut *tx).await?;
+        tx.commit().await?;
         if !enabled {
             self.stop_owner(&caller.owner, None, "An admin turned off cloud phones", now)
                 .await?;
@@ -338,6 +341,7 @@ impl Phones {
         )
         .await?;
         let mut tx = self.pool.begin().await?;
+        crate::account_deletion::lock_active_account(&mut tx, &caller.owner).await?;
         let (_, _, epoch, _) = Self::settings_row(&mut *tx, &caller.owner).await?;
         let epoch = epoch + 1;
         let sealed = master
@@ -427,6 +431,7 @@ impl Phones {
             .bind(&caller.owner)
             .execute(&mut *tx)
             .await?;
+        crate::account_deletion::lock_active_account(&mut tx, &caller.owner).await?;
         let (enabled, sealed, epoch, _) = Self::settings_row(&mut *tx, &caller.owner).await?;
         if !enabled {
             return Err(ApiError::forbidden("cloud_phones_disabled"));
@@ -582,7 +587,7 @@ impl Phones {
         self.end(id, None, now).await?;
         Ok(self.row(&caller.owner, id).await?.view())
     }
-    async fn stop_owner(
+    pub(crate) async fn stop_owner(
         &self,
         owner: &str,
         billing: Option<PhoneBilling>,

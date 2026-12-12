@@ -201,6 +201,8 @@ pub(super) struct StripTab {
     pub(super) id: String,
     pub(super) title: SharedString,
     pub(super) brand: Option<zuse_protocol::HarnessId>,
+    /// The tab's model, which names the Zuse agent's tabs' maker.
+    pub(super) model: Option<String>,
     /// Its agent is mid-turn.
     pub(super) working: bool,
     /// Background work its finished turn left running.
@@ -218,11 +220,12 @@ pub(super) struct FrontStrip {
 fn tab_mark(
     selector: String,
     brand: Option<zuse_protocol::HarnessId>,
+    model: Option<&str>,
     cloud: bool,
     theme: &Theme,
 ) -> AnyElement {
     let (path, tint) = brand.map_or((icons::CHAT_ROUND_LINE, None), |harness| {
-        crate::pickers::harness_brand_icon(harness)
+        crate::pickers::agent_brand_icon(harness, model)
     });
     div()
         .relative()
@@ -443,6 +446,7 @@ impl Shell {
                     tab_mark(
                         format!("{prefix}-mark-{key}-{name}"),
                         tab.brand,
+                        tab.model.as_deref(),
                         names.cloud_badge,
                         &theme,
                     )

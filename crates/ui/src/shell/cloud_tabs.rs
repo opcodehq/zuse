@@ -738,6 +738,7 @@ impl ChatSurface {
                     id: view.target.initial_session.clone(),
                     title: title.into(),
                     brand: view.tab_brand(row, cx),
+                    model: row.and_then(|row| row["model"].as_str()).map(str::to_owned),
                     working: live.working,
                     background: if live.awaiting_input {
                         0

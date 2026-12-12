@@ -354,6 +354,7 @@ pub(super) fn normalize(name: &str, p: &Value) -> Result<wire::Request> {
             revision: revision(p)?,
         },
         methods::STEER_QUEUED_MESSAGE_NOW => wire::Action::SteerNow {
+            explicit: p["explicit"].as_bool().unwrap_or(true),
             queue_id: string(p, "id")?,
             revision: revision(p)?,
             based_on: serde_json::from_value(p.get("basedOn").cloned().unwrap_or(Value::Null))?,
@@ -873,7 +874,13 @@ pub(super) async fn maybe_forward(
         ensure!(files<=attachment_limit,"{}",zuse_protocol::cloud_assets::too_many_message(attachment_limit));
         scoped(&auth,&account,organization.as_deref())?;
         let query=if name==methods::CLOUD_TASK_COMMAND {submit_query(&p)} else {Vec::new()};
-        let result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+        let mut result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+        let retry_started = tokio::time::Instant::now();
+        while retry_starting_steer(&request.action, result.as_ref().err().and_then(|e| e.downcast_ref::<super::CloudHttpFailure>()).and_then(|super::CloudHttpFailure(_, code)| code.as_deref()), retry_started.elapsed()) {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            scoped(&auth,&account,organization.as_deref())?;
+            result=api.request_scoped(&token,&["v1","cloud","workspaces",&workspace,"task-commands"],Some(serde_json::to_value(&request)?),organization.as_deref(),&query).await;
+        }
         // The exact typed body/ID is retained by this owned operation. A lost HTTP
         // response never becomes a different command or an opaque guest RPC.
         let refused=result.as_ref().err().and_then(|error|error.downcast_ref::<super::CloudHttpFailure>()).and_then(|super::CloudHttpFailure(_,code)|refused_reply(name,&p,code.as_deref()?,before.as_ref()));
@@ -900,7 +907,69 @@ pub(super) async fn maybe_forward(
             .uploads
             .revoke(&cleanup.1, cleanup.2.as_deref(), &cleanup.3);
     }
-    run.map_err(|error|if let Some(rejection)=error.downcast_ref::<super::TaskRejection>() {rejection.rpc()} else if let Some(unknown)=error.downcast_ref::<super::unknown_outcome::UnknownOutcome>() {unknown.rpc()} else {RpcError::Failed(if error.to_string().contains("cloud_task_steer_selection_changed") {"This queued message uses different agent settings, or the active settings could not be verified. It is still queued. Stop the current turn and use Send now, or let it run afterward.".into()} else if error.to_string().contains("cannot save the selected agent") {error.to_string()} else {"The cloud action was not confirmed. Your draft is preserved; check the queue before retrying the same action.".into()})})
+    run.map_err(|error| {
+        if let Some(rejection) = error.downcast_ref::<super::TaskRejection>() {
+            rejection.rpc()
+        } else if let Some(unknown) = error.downcast_ref::<super::unknown_outcome::UnknownOutcome>()
+        {
+            unknown.rpc()
+        } else {
+            let description = error.to_string();
+            let code = error
+                .downcast_ref::<super::CloudHttpFailure>()
+                .and_then(|super::CloudHttpFailure(_, code)| code.as_deref())
+                .unwrap_or(&description);
+            RpcError::Failed(action_failure_message(code))
+        }
+    })
+}
+
+fn retry_starting_steer(
+    action: &wire::Action,
+    code: Option<&str>,
+    elapsed: std::time::Duration,
+) -> bool {
+    matches!(action, wire::Action::SteerNow { .. })
+        && code == Some("cloud_task_steer_turn_required")
+        && elapsed < std::time::Duration::from_secs(10)
+}
+
+fn action_failure_message(error: &str) -> String {
+    for (code, message) in [
+        (
+            "cloud_task_steer_turn_required",
+            "The turn is still starting. Your message is queued; try Steer again shortly.",
+        ),
+        (
+            "cloud_task_steer_turn_changed",
+            "The running turn changed. Your message is queued; review it and try Steer again.",
+        ),
+        (
+            "cloud_task_queue_author_review_required",
+            "Edit and save this queued message before sending it as yourself.",
+        ),
+        (
+            "cloud_task_active_selection_unavailable",
+            "The running turn’s agent settings are unavailable. Your message is queued; reconnect and retry.",
+        ),
+        (
+            "cloud_task_steer_harness_changed",
+            "This message uses a different agent. Let it run next, or use Send now to switch agents.",
+        ),
+        (
+            "cloud_task_steer_selection_changed",
+            "This queued message uses different agent settings. It is still queued. Click Steer to use the running turn’s model, or let it run afterward.",
+        ),
+    ] {
+        if error.contains(code) {
+            return message.into();
+        }
+    }
+    if error.contains("cannot save the selected agent") {
+        error.into()
+    } else {
+        "The cloud action was not confirmed. Your draft is preserved; check the queue before retrying the same action.".into()
+    }
 }
 
 /// Read-only projection of a durable initial admission, visibly distinct from

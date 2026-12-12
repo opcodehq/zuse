@@ -37,7 +37,13 @@ fn inherited_request(
     // A child cannot select another project, connection, resource size or access
     // mode. A subsequent explicit run can select another installed agent through
     // canonical command admission.
-    let same_harness = policy.catalog.id == source.harness;
+    let same_harness = policy.catalog.id == source.harness
+        && (source.harness != zuse_protocol::HarnessId::Zuse
+            || source
+                .model
+                .as_deref()
+                .and_then(zuse_protocol::cloud_catalog::native_provider)
+                == Some(policy.agent.as_str()));
     let config = &row["request_config"];
     let idempotency = format!(
         "agent-thread:{}",
@@ -48,7 +54,7 @@ fn inherited_request(
         ))
     );
     Ok(CloudWorkspaceCreateRequest {
-        agent_connection_id: Some(policy.connection_id.clone()),
+        agent_connection_id: policy.connection_id.clone(),
         environment_revision: config["environmentRevision"].as_i64(),
         attachments: vec![],
         pending_attachments: vec![],

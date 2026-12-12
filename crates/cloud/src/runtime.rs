@@ -151,6 +151,8 @@ pub struct RuntimeControl {
     preview_cache: std::sync::Mutex<std::collections::HashMap<String, previews::Cached>>,
     pub(crate) staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
     scope_authority: std::sync::OnceLock<Arc<scope::ScopeAuthority>>,
+    pub(crate) inference_store: std::sync::OnceLock<crate::store::Store>,
+    inference: std::sync::OnceLock<Arc<crate::inference::Inference>>,
     pool: PgPool,
     admission_batch_schema: tokio::sync::OnceCell<bool>,
     /// Set once the attachment release schema is seen; never cached as absent.
@@ -213,6 +215,8 @@ struct Receipt {
     signing_public_jwk: String,
     runtime_credential_hash: String,
     runtime_credential_expires_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inference_owner_id: Option<String>,
     generation: i64,
     gateway_epoch: i64,
     sealed_transcript_key: String,
@@ -355,6 +359,8 @@ impl RuntimeControl {
                     pool.clone(),
                 ),
             scope_authority: std::sync::OnceLock::new(),
+            inference_store: std::sync::OnceLock::new(),
+            inference: std::sync::OnceLock::new(),
             recreation_schema_ready: tokio::sync::OnceCell::new(),
             admission_batch_schema: tokio::sync::OnceCell::new(),
             asset_release_schema: std::sync::atomic::AtomicBool::new(false),
@@ -779,6 +785,8 @@ impl RuntimeControl {
                 signing_public_jwk: request.signing_public_jwk.clone(),
                 runtime_credential_hash: runtime_hash,
                 runtime_credential_expires_at_ms: now + RUNTIME_TTL_MS,
+                inference_owner_id: (config["rustManagedInferenceVersion"] == 1)
+                    .then(|| owner.to_owned()),
                 generation,
                 gateway_epoch: epoch,
                 sealed_transcript_key: sealed,
@@ -898,16 +906,19 @@ impl RuntimeControl {
             .map(Value::from)
             .unwrap_or(Value::Null);
         if task_commands::command_mode(&row) {
-            let (policy, _) = self.task_policy_tx(&mut tx, &row).await?;
-            let mut catalogs = policy.catalogs.clone();
-            let initial = if policy.agent == "claude-code" {
-                "claude"
-            } else {
-                &policy.agent
-            };
-            catalogs.entry(initial.into()).or_insert(policy.catalog);
-            response["managedAgentCatalogs"] = serde_json::to_value(catalogs)
+            let (policy, revision) = self.task_policy_tx(&mut tx, &row).await?;
+            let snapshot = Self::catalog_update(&policy, revision);
+            response["commandPolicyRevision"] = json!(snapshot.policy_revision);
+            response["managedAgentCatalogs"] = serde_json::to_value(snapshot.catalogs)
                 .map_err(|_| ApiError::unavailable("cloud_task_model_catalog_missing"))?;
+        }
+        if config["rustManagedInferenceVersion"] == 1
+            && receipt.capabilities.as_ref().is_some_and(|caps| {
+                caps.iter()
+                    .any(|cap| cap == zuse_protocol::cloud_catalog::MANAGED_INFERENCE_CAPABILITY)
+            })
+        {
+            response["rustManagedInferenceVersion"] = json!(1);
         }
         if let Some(intent) = intent {
             response["launchIntent"] = intent;
@@ -965,7 +976,9 @@ impl RuntimeControl {
                 response["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
                 response["commandAdmissionVersion"] =
                     json!(zuse_protocol::cloud_task_commands::VERSION);
-                response["commandPolicyRevision"] = json!(1);
+                if response["commandPolicyRevision"].is_null() {
+                    response["commandPolicyRevision"] = json!(1);
+                }
                 // A Zapper here starts each worker thread on its own computer.
                 response["zapperThreads"] = json!(true);
             }

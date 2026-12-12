@@ -248,7 +248,29 @@ impl RuntimeControl {
         if !creation_actor_allowed(access) || !self.creation_accounts.contains(&access.owner_id) {
             return Err(ApiError::forbidden("cloud_workspace_creation_disabled"));
         }
+        let mut body = body;
+        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+            if !crate::model_catalog::native_models_available(&self.pool).await? {
+                return Err(ApiError::conflict("native_models_runtime_required"));
+            }
+            if body.agent == "zuse" {
+                body.agent = provider.into();
+            }
+            if body.agent != provider {
+                return Err(ApiError::bad_request("cloud_task_agent_not_installed"));
+            }
+        }
         validate(&body)?;
+        let credits = zuse_protocol::cloud_catalog::is_managed_inference(&body.agent, &body.model);
+        if body.agent == "zuse"
+            && (!credits
+                || body.agent_connection_id.is_some()
+                || self.authority.is_none()
+                || body.initial_message_delivery.as_deref()
+                    != Some(zuse_protocol::cloud_task_commands::MODE))
+        {
+            return Err(ApiError::conflict("managed_inference_launch_unavailable"));
+        }
         let setup = body.purpose.as_deref() == Some(zuse_protocol::machine_setup::PURPOSE);
         let zapper = body.purpose.as_deref() == Some(zuse_protocol::zappers::COMPUTER_PURPOSE);
         let staged_checkpoint =
@@ -357,7 +379,7 @@ impl RuntimeControl {
             }
         }
         let owner = &access.owner_id;
-        if self.authority.is_some() && body.agent_connection_id.is_none() {
+        if self.authority.is_some() && body.agent_connection_id.is_none() && !credits {
             return Err(ApiError::conflict("agent_connection_required"));
         }
         let digest = self.master.digest_api(
@@ -442,6 +464,10 @@ impl RuntimeControl {
             }
             return Ok((create_response(row), false));
         }
+        if credits {
+            self.require_managed_inference_tx(&mut tx, owner, now)
+                .await?;
+        }
         let repository_authorization = repository_authorization.transpose()?;
         // Rollback may disable new version-two creation without stranding
         // existing tasks or their idempotent creation receipts.
@@ -520,6 +546,16 @@ impl RuntimeControl {
             ) {
                 return Err(crate::connections::not_usable(agent));
             }
+            if zuse_protocol::cloud_catalog::native_provider(&body.model).is_some() {
+                super::task_commands::agents::require_native_model_policy(
+                    &mut tx,
+                    owner,
+                    &selected,
+                    connection,
+                    &body.model,
+                )
+                .await?;
+            }
             connection_owner = Some(selected);
         }
         if !staging_allowance {
@@ -588,7 +624,7 @@ impl RuntimeControl {
         let build = match build.filter(|_| project["state"] == "ready" && self.authority.is_none())
         {
             Some(build) => build,
-            None if self.authority.is_some() && body.agent_connection_id.is_some() => {
+            None if self.authority.is_some() && (body.agent_connection_id.is_some() || credits) => {
                 if project["visibility"] != "public" && !github_enabled {
                     return Err(ApiError::conflict("github_runtime_credentials_required"));
                 }
@@ -689,6 +725,23 @@ impl RuntimeControl {
             return Err(ApiError::conflict(
                 "cloud_task_command_admission_unavailable",
             ));
+        }
+        let inference_catalog =
+            if server_admitted && build["settings"]["rustManagedInferenceVersion"] == 1 {
+                match self.inference.get() {
+                    Some(inference) => inference.launch_catalog(&mut tx, owner).await?,
+                    None => None,
+                }
+            } else {
+                None
+            };
+        if credits
+            && inference_catalog
+                .as_ref()
+                .and_then(|catalog| catalog.resolve_model(&body.model))
+                .is_none()
+        {
+            return Err(ApiError::forbidden("managed_inference_not_enabled"));
         }
         if access.membership.is_some() && build["settings"]["rustOrganizationExecutionVersion"] != 1
         {
@@ -883,7 +936,8 @@ impl RuntimeControl {
         if brokered && body.agent == "codex" && codex_subscription && !codex_brokered {
             return Err(ApiError::conflict("runtime_provider_auth_adapter_required"));
         }
-        if (brokered || codex_brokered)
+        if !credits
+            && (brokered || codex_brokered)
             && body.agent_connection_id.is_none()
             && (self.grant_issuer.is_none()
                 || !matches!(body.agent.as_str(), "claude" | "claude-code" | "codex"))
@@ -1107,7 +1161,7 @@ impl RuntimeControl {
         if setup {
             config[zuse_protocol::machine_setup::BOOTSTRAP_FLAG] = json!(true);
         }
-        if managed && brokered && self.fast_start_accounts.contains(owner) {
+        if managed && brokered && !credits && self.fast_start_accounts.contains(owner) {
             config["rustFastStartVersion"] = json!(1);
         }
         if managed
@@ -1133,6 +1187,10 @@ impl RuntimeControl {
         if git_brokered {
             config["gitAuthMode"] = json!("broker-v1");
             config["rustGithubUserId"] = json!(github_user_id);
+        }
+        if let Some(catalog) = inference_catalog {
+            config["rustManagedInferenceVersion"] = json!(1);
+            config["managedInferenceCatalog"] = json!(catalog);
         }
         if let Some(owner) = connection_owner {
             config["agentConnectionOwnerId"] = json!(owner);
@@ -1209,6 +1267,9 @@ impl RuntimeControl {
         }
         if let Some(hit) = &user_image {
             config["rustMachineImage"] = hit.config();
+        }
+        if let Some(provider) = zuse_protocol::cloud_catalog::native_provider(&body.model) {
+            config["nativeModelProvider"] = json!(provider);
         }
         if let Some(connection) = &body.agent_connection_id {
             if !brokered {

@@ -1,0 +1,923 @@
+use super::*;
+use axum::{Router, routing::post};
+use std::{collections::HashMap, sync::Mutex};
+
+fn model() -> Model {
+    Model {
+        id: "fixture/model".into(),
+        label: "Fixture model".into(),
+        context_window_tokens: 100_000,
+        max_output_tokens: 100,
+        input_micros_per_million: 1_000_000,
+        output_micros_per_million: 2_000_000,
+        price_version: "fixture-v1".into(),
+        reasoning: vec!["max".into()],
+    }
+}
+fn body() -> Value {
+    json!({"model":"fixture/model","stream":true,"input":[{"role":"user","content":"Read README"}],"tools":[{"type":"function","name":"read_file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}}],"max_output_tokens":100,"reasoning":{"effort":"max"}})
+}
+#[derive(Default)]
+struct FakeLedger {
+    ids: Mutex<HashMap<String, i64>>,
+    outcomes: Mutex<Vec<Option<i64>>>,
+    states: Mutex<Vec<String>>,
+    refuse: bool,
+    complete_delay: Duration,
+    reconcile_delay: Duration,
+}
+#[async_trait::async_trait]
+impl Ledger for FakeLedger {
+    async fn admit(&self, admission: Admission<'_>) -> Result<(), ApiError> {
+        if self.refuse {
+            return Err(ApiError::forbidden("shared_credit_exhausted"));
+        }
+        let mut ids = self.ids.lock().unwrap();
+        if ids.contains_key(admission.id) {
+            return Err(ApiError::conflict("inference_request_already_exists"));
+        }
+        ids.insert(admission.id.into(), admission.estimate);
+        Ok(())
+    }
+    async fn streaming(&self, _: &str, _: &str) -> Result<(), ApiError> {
+        self.states.lock().unwrap().push("streaming".into());
+        Ok(())
+    }
+    async fn reconcile(&self, _: &str, _: &str) -> Result<(), ApiError> {
+        if !self.reconcile_delay.is_zero() {
+            tokio::time::sleep(self.reconcile_delay).await;
+        }
+        self.states.lock().unwrap().push("reconciliation".into());
+        Ok(())
+    }
+    async fn complete(&self, _: &str, id: &str, usage: VerifiedUsage) -> Result<(), ApiError> {
+        if !self.complete_delay.is_zero() {
+            tokio::time::sleep(self.complete_delay).await;
+        }
+        if usage.charge_micros > self.ids.lock().unwrap()[id] {
+            return Err(ApiError::unavailable("inference_usage_exceeds_reservation"));
+        }
+        self.outcomes
+            .lock()
+            .unwrap()
+            .push(Some(usage.charge_micros));
+        Ok(())
+    }
+    async fn release(&self, _: &str, _: &str) -> Result<(), ApiError> {
+        self.outcomes.lock().unwrap().push(None);
+        Ok(())
+    }
+}
+async fn fixture(
+    status: StatusCode,
+    content: &'static str,
+) -> (
+    Arc<Inference>,
+    Arc<Mutex<Vec<Value>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let captured = seen.clone();
+    let router = Router::new().route(
+        "/responses",
+        post(move |headers: HeaderMap, Json(value): Json<Value>| {
+            let captured = captured.clone();
+            async move {
+                assert_eq!(headers["authorization"], "Bearer fixture-key");
+                captured.lock().unwrap().push(value);
+                (status, [("content-type", "text/event-stream")], content)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let mut inference = Inference::new(
+        "fixture-key".into(),
+        vec![model()],
+        Some(["account".into()].into()),
+    )
+    .unwrap();
+    inference.endpoint = format!("http://{address}/responses");
+    (Arc::new(inference), seen, task)
+}
+const SUCCESS: &str = "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"name\":\"read_file\",\"call_id\":\"call_1\",\"arguments\":\"\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"path\\\":\\\"README.md\\\"}\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n";
+
+#[tokio::test]
+async fn full_tool_surface_stream_and_billing() {
+    let (inference, seen, task) = fixture(StatusCode::OK, SUCCESS).await;
+    let ledger = Arc::new(FakeLedger::default());
+    let request = body();
+    let response = inference
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "request-1".into(),
+            "chat".into(),
+            request.clone(),
+            None,
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], SUCCESS.as_bytes());
+    assert_eq!(seen.lock().unwrap()[0]["tools"], request["tools"]);
+    assert_eq!(seen.lock().unwrap()[0]["store"], false);
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(20)]);
+    task.abort();
+}
+#[tokio::test]
+async fn duplicate_execution_never_dispatches_twice() {
+    let (inference, seen, task) = fixture(StatusCode::OK, SUCCESS).await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = inference
+        .clone()
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "same".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let _ = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    let error = inference
+        .execute(
+            ledger,
+            "account".into(),
+            "same".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.status, StatusCode::CONFLICT);
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    task.abort();
+}
+#[tokio::test]
+async fn unauthorized_or_unfunded_requests_do_not_dispatch() {
+    let (inference, seen, task) = fixture(StatusCode::OK, SUCCESS).await;
+    let ledger = Arc::new(FakeLedger {
+        refuse: true,
+        ..Default::default()
+    });
+    assert!(
+        inference
+            .clone()
+            .execute(
+                ledger.clone(),
+                "other".into(),
+                "one".into(),
+                "chat".into(),
+                body(),
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        inference
+            .execute(
+                ledger,
+                "account".into(),
+                "two".into(),
+                "chat".into(),
+                body(),
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert!(seen.lock().unwrap().is_empty());
+    task.abort();
+}
+#[tokio::test]
+async fn interrupted_stream_retains_hold_for_reconciliation() {
+    let (inference, _, task) = fixture(
+        StatusCode::OK,
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+    )
+    .await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = inference
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "one".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("inference_stream_interrupted"));
+    assert!(ledger.outcomes.lock().unwrap().is_empty());
+    assert!(
+        ledger
+            .states
+            .lock()
+            .unwrap()
+            .contains(&"reconciliation".into())
+    );
+    task.abort();
+}
+#[tokio::test]
+async fn finished_response_without_usage_reconciles_silently() {
+    let (inference, _, task) = fixture(
+        StatusCode::OK,
+        "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+    )
+    .await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = inference
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "one".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("response.completed"));
+    assert!(!text.contains("event: error"), "{text}");
+    assert!(ledger.outcomes.lock().unwrap().is_empty());
+    assert!(
+        ledger
+            .states
+            .lock()
+            .unwrap()
+            .contains(&"reconciliation".into())
+    );
+    task.abort();
+}
+#[tokio::test]
+async fn upstream_rejection_releases_hold_without_leaking_body() {
+    let (inference, _, task) = fixture(StatusCode::UNAUTHORIZED, "sensitive upstream error").await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = inference
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "one".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(response.into_body(), BODY_LIMIT)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("sensitive"));
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![None]);
+    task.abort();
+}
+#[tokio::test]
+async fn disconnect_still_accounts_for_completed_generation() {
+    let (inference, _, task) = fixture(StatusCode::OK, SUCCESS).await;
+    let ledger = Arc::new(FakeLedger::default());
+    let response = inference
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "one".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    drop(response);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while ledger.outcomes.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(20)]);
+    task.abort();
+}
+#[test]
+fn fragmented_sse_and_crlf_preserve_usage() {
+    let mut accounting = stream::Accounting::default();
+    let wire = SUCCESS.replace('\n', "\r\n");
+    for chunk in wire.as_bytes().chunks(3) {
+        accounting.push(chunk).unwrap();
+    }
+    assert_eq!(accounting.usage, Some((10, 5)));
+    assert!(
+        accounting
+            .push(b"data: {\"type\":\"response.completed\"}\n\n")
+            .is_ok()
+    );
+}
+#[test]
+fn validation_rejects_unpriced_and_server_executed_features() {
+    for (key, value) in [
+        ("previous_response_id", json!("stored")),
+        ("store", json!(true)),
+        ("max_output_tokens", json!(101)),
+        ("reasoning", json!({"effort":"unknown"})),
+        ("tools", json!([{"type":"web_search"}])),
+        (
+            "input",
+            json!([{"type":"input_image","image_url":"https://example.test/image"}]),
+        ),
+    ] {
+        let mut request = body();
+        request[key] = value;
+        assert!(catalog::prepare(request, &[model()]).is_err(), "{key}");
+    }
+    assert_eq!(model().cost(10, 5).unwrap(), 20);
+    let mut free = model();
+    free.input_micros_per_million = 0;
+    free.output_micros_per_million = 0;
+    assert_eq!(catalog::prepare(body(), &[free]).unwrap().2, 1);
+}
+#[test]
+fn inference_catalog_accepts_up_to_512_models() {
+    let catalog = |size| {
+        (0..size)
+            .map(|index| Model {
+                id: format!("fixture/model-{index}"),
+                ..model()
+            })
+            .collect()
+    };
+    for size in [191, 512] {
+        assert!(Inference::new("fixture".into(), catalog(size), Default::default()).is_ok());
+    }
+    assert!(Inference::new("fixture".into(), catalog(513), Default::default()).is_err());
+}
+
+#[test]
+fn duplicate_models_and_invalid_prices_fail_closed() {
+    assert!(Inference::new("fixture".into(), vec![model(), model()], Default::default()).is_err());
+    let mut invalid = model();
+    invalid.output_micros_per_million = u64::MAX;
+    assert!(invalid.validate().is_err());
+    let mut headers = HeaderMap::new();
+    headers.append("x-zuse-request-id", "one".parse().unwrap());
+    headers.append("x-zuse-request-id", "two".parse().unwrap());
+    assert!(header(&headers, "x-zuse-request-id").is_err());
+}
+
+pub(crate) async fn subscription_fixture(pool: &sqlx::PgPool) {
+    sqlx::raw_sql("CREATE TABLE api_entitlements(account_id text, kind text, offer_id text, provider text, provider_subscription_id text, status text, period_start bigint, paid_through bigint); CREATE TABLE api_cloud_billing_periods(account_id text, provider_subscription_id text, billing_provider text, plan_id text, period_start bigint, period_end bigint)")
+        .execute(pool).await.unwrap();
+}
+
+pub(crate) async fn fixture_subscription(pool: &sqlx::PgPool, owner: &str, plan: &str, now: i64) {
+    let offer = if plan == "cloud-max" {
+        zuse_protocol::cloud_billing::plans::CLOUD_MAX_OFFER
+    } else {
+        zuse_protocol::cloud_billing::plans::CLOUD_OFFER
+    };
+    sqlx::query(
+        "INSERT INTO api_entitlements VALUES($1,'cloud-workspace',$2,'stripe',$1,'active',$3,$4)",
+    )
+    .bind(owner)
+    .bind(offer)
+    .bind(now - 1_000)
+    .bind(now + 3_600_000)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO api_cloud_billing_periods VALUES($1,$1,'stripe',$2,$3,$4)")
+        .bind(owner)
+        .bind(plan)
+        .bind(now - 1_000)
+        .bind(now + 3_600_000)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires explicit isolated localhost PostgreSQL"]
+async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
+    let url = std::env::var("ZUSE_CLOUD_TEST_DATABASE_URL")
+        .expect("isolated localhost PostgreSQL required");
+    assert!(matches!(
+        reqwest::Url::parse(&url).unwrap().host_str(),
+        Some("localhost" | "127.0.0.1" | "::1")
+    ));
+    let admin = sqlx::PgPool::connect(&url).await.unwrap();
+    let schema = format!("inference_{}", uuid::Uuid::new_v4().simple());
+    sqlx::raw_sql(&format!("CREATE SCHEMA {schema}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut scoped = reqwest::Url::parse(&url).unwrap();
+    scoped
+        .query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    let pool = sqlx::PgPool::connect(scoped.as_str()).await.unwrap();
+    sqlx::raw_sql(MIGRATION).execute(&pool).await.unwrap();
+    sqlx::raw_sql("CREATE TABLE zuse_brokeboy_model_requests(account_id text,request_id text)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let read_only = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET default_transaction_read_only=on")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect(scoped.as_str())
+        .await
+        .unwrap();
+    let store = Store::from_pool(read_only).with_inference(
+        Inference::new("fixture-key".into(), vec![model()], None).unwrap(),
+        pool.clone(),
+    );
+    let ledger = ledger::Database(store.clone());
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0096_cloud_inference_attribution.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("CREATE TABLE zuse_workspace_model_policy(organization_id text PRIMARY KEY, revision bigint, allow_personal_keys boolean, allowed_models jsonb)").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES('organization:policy','pending-policy','chat','fixture/model','v1','reserving',$1,100)")
+        .bind(chrono::Utc::now().timestamp_millis()).execute(&pool).await.unwrap();
+    // Pause at the reservation boundary. Withdrawal commits before billing
+    // resumes, and dispatch must observe the persisted model's new policy.
+    let (reserved, resume) = tokio::sync::oneshot::channel();
+    let delayed = ledger::Database(store.clone());
+    let pending = tokio::spawn(async move {
+        resume.await.unwrap();
+        delayed
+            .dispatch("organization:policy", "pending-policy", None)
+            .await
+    });
+    let mut policy = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('policy',68150))")
+        .execute(&mut *policy)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO zuse_workspace_model_policy VALUES('policy',1,true,'[\"managed/another-model\"]')").execute(&mut *policy).await.unwrap();
+    reserved.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !pending.is_finished(),
+        "dispatch must serialize with policy updates"
+    );
+    policy.commit().await.unwrap();
+    assert_eq!(
+        pending.await.unwrap().unwrap_err().code,
+        "workspace_model_not_allowed"
+    );
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM zuse_inference_requests WHERE request_id='pending-policy'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state, "reserving");
+
+    // Billing is disabled: admission must leave a recoverable execution fence,
+    // and a duplicate must never start a second reservation attempt.
+    assert_eq!(
+        ledger
+            .admit(Admission {
+                owner: "account",
+                id: "one",
+                chat: "chat",
+                model: &model(),
+                estimate: 100,
+                workload: None,
+            })
+            .await
+            .unwrap_err()
+            .code,
+        "cloud_billing_writes_disabled"
+    );
+    assert_eq!(
+        ledger
+            .admit(Admission {
+                owner: "account",
+                id: "one",
+                chat: "chat",
+                model: &model(),
+                estimate: 100,
+                workload: None,
+            })
+            .await
+            .unwrap_err()
+            .status,
+        StatusCode::CONFLICT
+    );
+    let row: (String, i64) = sqlx::query_as(
+        "SELECT state,estimate_micros FROM zuse_inference_requests WHERE request_id='one'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("reservation_unknown".into(), 100));
+    // Past the hold, but a late reservation could still exist: fence only.
+    sqlx::query("UPDATE zuse_inference_requests SET created_at=$1")
+        .bind(chrono::Utc::now().timestamp_millis() - lifecycle::HOLD_MS - 60_000)
+        .execute(&pool)
+        .await
+        .unwrap();
+    store.reconcile_inference().await.unwrap();
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM zuse_inference_requests WHERE request_id='one'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "admission_retired");
+    assert_eq!(
+        ledger
+            .complete(
+                "account",
+                "one",
+                VerifiedUsage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    charge_micros: 3
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "inference_request_closed"
+    );
+    // Once no hold can exist, the retired admission closes instead of retrying forever.
+    sqlx::query(
+        "UPDATE zuse_inference_requests SET created_at=0,next_attempt_at=0 WHERE request_id='one'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    store.reconcile_inference().await.unwrap();
+    // Reconciliation never reopens a closed request.
+    ledger.reconcile("account", "one").await.unwrap();
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM zuse_inference_requests WHERE request_id='one'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "released");
+    assert!(
+        ledger
+            .complete(
+                "account",
+                "one",
+                VerifiedUsage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    charge_micros: 3
+                }
+            )
+            .await
+            .is_err()
+    );
+
+    assert_eq!(
+        ledger
+            .dispatch("account", "one", None)
+            .await
+            .unwrap_err()
+            .code,
+        "inference_admission_retired"
+    );
+    for n in 0..4 {
+        sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES('busy',$1,'chat','fixture','v1','dispatching',0,100)").bind(format!("active-{n}")).execute(&pool).await.unwrap();
+    }
+    assert_eq!(
+        ledger
+            .admit(Admission {
+                owner: "busy",
+                id: "new",
+                chat: "chat",
+                model: &model(),
+                estimate: 100,
+                workload: None,
+            })
+            .await
+            .unwrap_err()
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        ledger
+            .admit(Admission {
+                owner: "busy",
+                id: "active-0",
+                chat: "chat",
+                model: &model(),
+                estimate: 100,
+                workload: None,
+            })
+            .await
+            .unwrap_err()
+            .status,
+        StatusCode::CONFLICT
+    );
+    // Expiry must be checked after a blocking row lock, not before it.
+    sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES('account','expiry-lock','chat','fixture','v1','reserving',$1,100)").bind(chrono::Utc::now().timestamp_millis() - lifecycle::HOLD_MS + 100).execute(&pool).await.unwrap();
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT request_id FROM zuse_inference_requests WHERE request_id='expiry-lock' FOR UPDATE",
+    )
+    .fetch_one(&mut *hold)
+    .await
+    .unwrap();
+    let waiting = ledger.clone();
+    let dispatch =
+        tokio::spawn(async move { waiting.dispatch("account", "expiry-lock", None).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    hold.commit().await.unwrap();
+    assert_eq!(
+        dispatch.await.unwrap().unwrap_err().code,
+        "inference_admission_retired"
+    );
+    // A second replica cannot reclaim a row while its advisory claim is held.
+    sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES('account','claim-lock','chat','fixture','v1','reconciliation',$1,100)").bind(chrono::Utc::now().timestamp_millis()-lifecycle::RECOVERY_GRACE_MS-1000).execute(&pool).await.unwrap();
+    let mut claim = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('account/claim-lock',87))")
+        .execute(&mut *claim)
+        .await
+        .unwrap();
+    store.reconcile_inference().await.unwrap();
+    let attempt: i64 = sqlx::query_scalar(
+        "SELECT next_attempt_at FROM zuse_inference_requests WHERE request_id='claim-lock'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(attempt, 0);
+    claim.commit().await.unwrap();
+    store.reconcile_inference().await.unwrap();
+    let attempt: i64 = sqlx::query_scalar(
+        "SELECT next_attempt_at FROM zuse_inference_requests WHERE request_id='claim-lock'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(attempt > 0);
+    // Stalled accounting does not hold the account's request slots.
+    sqlx::query(
+        "UPDATE zuse_inference_requests SET state='reconciliation' WHERE account_id='busy'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        ledger
+            .admit(Admission {
+                owner: "busy",
+                id: "after-stall",
+                chat: "chat",
+                model: &model(),
+                estimate: 100,
+                workload: None,
+            })
+            .await
+            .unwrap_err()
+            .code,
+        "cloud_billing_writes_disabled"
+    );
+    // Failed settlement must retain its durable outcome for maintenance retry.
+    sqlx::query("UPDATE zuse_inference_requests SET state='settling',actual_micros=20 WHERE request_id='one'").execute(&pool).await.unwrap();
+    ledger.reconcile("account", "one").await.unwrap();
+    let row: (String, i64) = sqlx::query_as(
+        "SELECT state,actual_micros FROM zuse_inference_requests WHERE request_id='one'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("settling".into(), 20));
+    // Authoritative usage is immutable, even when its cost needs reconciliation.
+    sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES('account','receipt','chat','fixture','v1','streaming',$1,100)").bind(chrono::Utc::now().timestamp_millis()).execute(&pool).await.unwrap();
+    assert_eq!(
+        ledger
+            .complete(
+                "account",
+                "receipt",
+                VerifiedUsage {
+                    input_tokens: 50,
+                    output_tokens: 1,
+                    charge_micros: 101
+                }
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "inference_usage_exceeds_reservation"
+    );
+    assert!(
+        ledger
+            .complete(
+                "account",
+                "receipt",
+                VerifiedUsage {
+                    input_tokens: 25,
+                    output_tokens: 1,
+                    charge_micros: 51
+                }
+            )
+            .await
+            .is_err()
+    );
+    let row:(String,i64,i64)=sqlx::query_as("SELECT state,input_tokens,actual_micros FROM zuse_inference_requests WHERE request_id='receipt'").fetch_one(&pool).await.unwrap();
+    assert_eq!(row, ("reconciliation".into(), 50, 101));
+    pool.close().await;
+    sqlx::raw_sql(&format!("DROP SCHEMA {schema} CASCADE"))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn managed_workspace_allowlist_is_exact_and_empty_is_unrestricted() {
+    assert!(managed_model_allowed(&[], "fixture/model"));
+    let allowed = vec!["fixture/model".into()];
+    assert!(managed_model_allowed(&allowed, "fixture/model"));
+    assert!(!managed_model_allowed(&allowed, "other/model"));
+}
+
+#[test]
+fn terminal_accounting_stops_at_the_same_frame_for_every_chunk_layout() {
+    for ending in ["\n\n", "\r\n\r\n", "\n\r\n", "\r\r", "\r\n\n"] {
+        let first = format!(
+            "data: {{\"type\":\"response.completed\",\"response\":{{\"usage\":{{\"input_tokens\":10,\"output_tokens\":5}}}}}}{ending}"
+        );
+        let wire = format!("{first}data: invalid trailing frame\n\n");
+        for size in 1..=wire.len() {
+            let mut accounting = stream::Accounting::default();
+            for chunk in wire.as_bytes().chunks(size) {
+                accounting.push(chunk).unwrap();
+            }
+            assert!(accounting.terminal);
+            assert_eq!(accounting.usage, Some((10, 5)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn client_streams_close_before_slow_settlement_or_reconciliation() {
+    for (wire, delay_billing) in [(SUCCESS, true), ("data: invalid\n\n", false)] {
+        let (inference, _, server) = fixture(StatusCode::OK, wire).await;
+        let ledger = Arc::new(FakeLedger {
+            complete_delay: if delay_billing {
+                Duration::from_secs(2)
+            } else {
+                Duration::ZERO
+            },
+            reconcile_delay: Duration::from_secs(2),
+            ..Default::default()
+        });
+        let response = inference
+            .clone()
+            .execute(
+                ledger,
+                "account".into(),
+                "slow".into(),
+                "chat".into(),
+                body(),
+                None,
+            )
+            .await
+            .unwrap();
+        let bytes = tokio::time::timeout(
+            Duration::from_secs(1),
+            axum::body::to_bytes(response.into_body(), usize::MAX),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        if delay_billing {
+            assert!(text.contains("response.completed"));
+            assert!(!text.contains("event: error"));
+        } else {
+            assert!(text.contains("event: error"));
+        }
+        assert_eq!(inference.slots.available_permits(), 32);
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn forwarding_backpressure_fails_the_body_but_preserves_verified_billing() {
+    let router = Router::new().route("/responses", post(|| async {
+        let stream = futures::stream::unfold(0, |n| async move {
+            if n > 32 { return None; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let event = if n == 32 {
+                "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n"
+            } else { "data: {\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\n\n" };
+            Some((Ok::<_,std::io::Error>(axum::body::Bytes::from_static(event.as_bytes())), n+1))
+        });
+        ([("content-type", "text/event-stream")], Body::from_stream(stream))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let mut inference = Inference::new(
+        "fixture-key".into(),
+        vec![model()],
+        Some(["account".into()].into()),
+    )
+    .unwrap();
+    inference.endpoint = format!("http://{address}/responses");
+    let ledger = Arc::new(FakeLedger::default());
+    let response = Arc::new(inference)
+        .execute(
+            ledger.clone(),
+            "account".into(),
+            "backpressure".into(),
+            "chat".into(),
+            body(),
+            None,
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .is_err()
+    );
+    assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(20)]);
+    server.abort();
+}
+
+/// Called by the native-wallet integration fixture with a funded organization.
+pub(crate) async fn policy_withdrawal_during_reservation(store: Store, pool: &sqlx::PgPool) {
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0096_cloud_inference_attribution.sql"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("CREATE TABLE IF NOT EXISTS zuse_workspace_model_policy(organization_id text PRIMARY KEY, revision bigint, allow_personal_keys boolean, allowed_models jsonb)").execute(pool).await.unwrap();
+    let mut billing_block = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE zuse_brokeboy_model_requests IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *billing_block)
+        .await
+        .unwrap();
+    let pending = tokio::spawn(async move {
+        ledger::Database(store)
+            .admit(Admission {
+                owner: "organization:policy",
+                id: "withdrawn",
+                chat: "chat",
+                model: &model(),
+                estimate: 100,
+                workload: None,
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let admitted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_inference_requests WHERE request_id='withdrawn' AND state='reserving')").fetch_one(pool).await.unwrap();
+            if admitted {break;}
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(!pending.is_finished());
+    let mut policy = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('policy',68150))")
+        .execute(&mut *policy)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO zuse_workspace_model_policy VALUES('policy',1,true,'[\"managed/another-model\"]')").execute(&mut *policy).await.unwrap();
+    policy.commit().await.unwrap();
+    billing_block.commit().await.unwrap();
+    assert_eq!(
+        pending.await.unwrap().unwrap_err().code,
+        "workspace_model_not_allowed"
+    );
+    let states: (String,String) = sqlx::query_as("SELECT i.state,b.state FROM zuse_inference_requests i JOIN zuse_brokeboy_model_requests b ON b.account_id=i.account_id AND b.request_id='inference:'||i.request_id WHERE i.request_id='withdrawn'").fetch_one(pool).await.unwrap();
+    assert_eq!(states, ("released".into(), "released".into()));
+}

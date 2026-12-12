@@ -75,6 +75,8 @@ impl Models for ModelFixture {
         Ok(["chatgpt/fixture", "chatgpt/next"]
             .into_iter()
             .map(|id| HarnessModel {
+                description: None,
+                reasoning_levels: None,
                 id: id.into(),
                 label: id.into(),
                 context_window_tokens: Some(100000),
@@ -915,4 +917,106 @@ fn journal_files(directory: &std::path::Path) -> Vec<(String, Vec<u8>)> {
                 .map(|bytes| (name.to_owned(), bytes))
         })
         .collect()
+}
+
+struct Inventory(Vec<&'static str>);
+#[async_trait]
+impl Models for Inventory {
+    async fn inventory(&self, _: bool, _: &CancellationToken) -> Result<Vec<HarnessModel>, Error> {
+        Ok(self
+            .0
+            .iter()
+            .map(|id| HarnessModel {
+                description: None,
+                reasoning_levels: None,
+                id: (*id).into(),
+                label: (*id).into(),
+                context_window_tokens: Some(100000),
+                auto_compact_token_limit: None,
+                effective_context_window_percent: None,
+            })
+            .collect())
+    }
+    async fn request(&self, _: ModelInput) -> Result<ModelOutput, Error> {
+        unreachable!("selection never calls the model")
+    }
+    fn remove_root(&self, _: &str) {}
+    fn supports_managed_inference(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn credit_billed_models_are_never_picked_automatically() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = CancellationToken::new();
+    let mut unpicked = request(root.path());
+    unpicked.model = None;
+    let with = |ids: Vec<&'static str>| NativeHarness {
+        models: Arc::new(Inventory(ids)),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    // A paid model listed first still yields to the user's own sign-in.
+    let mixed = with(vec!["managed/glm", "local/codex/gpt"]);
+    assert_eq!(
+        mixed.options(&unpicked, &cancel).await.unwrap().model,
+        "local/codex/gpt"
+    );
+    // Only paid models: the user must choose one.
+    let paid = with(vec!["managed/glm"]);
+    assert!(paid.options(&unpicked, &cancel).await.is_err());
+    let mut picked = unpicked.clone();
+    picked.model = Some("managed/glm".into());
+    assert_eq!(
+        paid.options(&picked, &cancel).await.unwrap().model,
+        "managed/glm"
+    );
+}
+
+#[tokio::test]
+async fn a_retained_local_credit_model_directs_the_user_to_cloud() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = harness(root.path(), ModelFixture::new(vec![]));
+    let mut request = request(root.path());
+    request.model = Some("managed/fixture".into());
+    let error = harness
+        .options(&request, &CancellationToken::new())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("Start a Cloud chat"));
+}
+
+#[tokio::test]
+async fn legacy_models_resolve_for_existing_turns_but_are_hidden_from_the_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    let harness = NativeHarness {
+        models: Arc::new(Inventory(vec![
+            "local/claude/fixture",
+            "local/codex/fixture",
+        ])),
+        ..harness(root.path(), ModelFixture::new(vec![]))
+    };
+    let mut request = request(root.path());
+    request.model = Some("local/claude/fixture".into());
+    assert_eq!(
+        harness
+            .options(&request, &CancellationToken::new())
+            .await
+            .unwrap()
+            .model,
+        "local/claude/fixture"
+    );
+    request.model = None;
+    assert_eq!(
+        harness
+            .options(&request, &CancellationToken::new())
+            .await
+            .unwrap()
+            .model,
+        "local/codex/fixture"
+    );
+    let catalog = harness.model_catalog(false).await.unwrap();
+    assert_eq!(catalog.models.len(), 1);
+    assert_eq!(catalog.models[0].id, "local/codex/fixture");
 }

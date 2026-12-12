@@ -88,6 +88,7 @@ mod acp_catalog;
 pub mod github_skills;
 mod harness_api;
 mod harness_local;
+mod harness_managed;
 pub mod harness_models;
 pub(crate) mod harness_vendors;
 mod model_catalogs;

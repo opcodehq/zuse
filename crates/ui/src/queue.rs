@@ -107,6 +107,11 @@ impl Composer {
 fn queue_action_failure_message(error: &str, fallback: &str) -> String {
     if error.contains("This queued message uses different agent settings") {
         "This message is still queued. Stop the current turn and use Send now to change its agent or model, or let it run afterward.".into()
+    } else if error.contains("Your message is queued")
+        || error.contains("Edit and save this queued message")
+        || error.contains("This message uses a different agent")
+    {
+        error.into()
     } else {
         fallback.into()
     }
@@ -645,9 +650,11 @@ impl Composer {
         );
         let resolved_primary = available_queue_primary_action(
             interaction_blocked,
-            host_supports_actions && self.pickers().read(cx).steering_capability(cx).is_some(),
+            host_supports_actions
+                && (self.native_cloud_task()
+                    || self.pickers().read(cx).steering_capability(cx).is_some()),
             !item.attachments.is_empty(),
-            self.pickers().read(cx).steers_mid_turn(cx),
+            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
         );
         let primary_action = resolved_primary.unwrap_or(QueuePrimaryAction::SendNow);
         let primary_id = item.id.clone();
@@ -663,7 +670,7 @@ impl Composer {
             ),
             theme,
             cx.listener(move |this, _, _, cx| {
-                this.activate_queued_primary(primary_id.clone(), primary_action, cx);
+                this.activate_queued_primary(primary_id.clone(), primary_action, true, cx);
             }),
         );
         let save = self.queue_action(
@@ -1294,7 +1301,10 @@ impl Composer {
         theme: &Theme,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> AnyElement {
-        let tooltip = if enabled {
+        let tooltip = if enabled && self.native_cloud_task() && action == QueuePrimaryAction::Steer
+        {
+            "Steer into the running turn (uses its model)"
+        } else if enabled {
             action.tooltip()
         } else {
             "Waiting for provider capabilities"
@@ -1551,12 +1561,13 @@ impl Composer {
         &mut self,
         id: String,
         action: QueuePrimaryAction,
+        explicit: bool,
         cx: &mut Context<Self>,
     ) {
         match action {
             QueuePrimaryAction::Steer | QueuePrimaryAction::SendNext => self.queue_rpc(
                 methods::STEER_QUEUED_MESSAGE_NOW,
-                serde_json::json!({ "id": id }),
+                serde_json::json!({ "id": id, "explicit": explicit }),
                 "Couldn't send that message",
                 cx,
             ),
@@ -1585,12 +1596,14 @@ impl Composer {
         };
         let action = available_queue_primary_action(
             false,
-            host_supports_actions && self.pickers().read(cx).steering_capability(cx).is_some(),
+            host_supports_actions
+                && (self.native_cloud_task()
+                    || self.pickers().read(cx).steering_capability(cx).is_some()),
             false,
-            self.pickers().read(cx).steers_mid_turn(cx),
+            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
         );
         if let Some(action @ (QueuePrimaryAction::Steer | QueuePrimaryAction::SendNext)) = action {
-            self.activate_queued_primary(id, action, cx);
+            self.activate_queued_primary(id, action, false, cx);
         }
     }
 
@@ -1621,13 +1634,15 @@ impl Composer {
         };
         let Some(action) = available_queue_primary_action(
             delivery_blocked,
-            host_supports_actions && self.pickers().read(cx).steering_capability(cx).is_some(),
+            host_supports_actions
+                && (self.native_cloud_task()
+                    || self.pickers().read(cx).steering_capability(cx).is_some()),
             has_attachments,
-            self.pickers().read(cx).steers_mid_turn(cx),
+            self.native_cloud_task() || self.pickers().read(cx).steers_mid_turn(cx),
         ) else {
             return;
         };
-        self.activate_queued_primary(id, action, cx);
+        self.activate_queued_primary(id, action, true, cx);
     }
 
     /// Borrow the composer while the leased row reserves its queue position.

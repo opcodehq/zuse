@@ -85,9 +85,9 @@ impl FirstRun {
         self.visible
     }
 
-    /// Show onboarding only on a fresh install. Anyone who already has chats
-    /// or projects (or an interrupted import to resume) is marked done
-    /// without seeing it.
+    /// Show onboarding once on every computer, existing chats or not; it
+    /// walks past sign-in and naming a workspace when those are done. Only
+    /// an interrupted import to resume is marked done without seeing it.
     fn decide(&mut self, cx: &mut Context<Self>) {
         if self.decided {
             return;
@@ -96,7 +96,7 @@ impl FirstRun {
             return;
         };
         self.decided = true;
-        if discovery.has_chats || discovery.pending || !self.state.read(cx).spaces.is_empty() {
+        if discovery.pending {
             self.finish_silently(cx);
             return;
         }

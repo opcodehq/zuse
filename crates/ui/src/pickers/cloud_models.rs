@@ -61,11 +61,27 @@ impl Pickers {
     }
 
     pub(super) fn receive_cloud_models(&mut self, value: Value, cx: &mut Context<Self>) {
-        self.model_menu.hover.cancel();
+        let previous = self.highlighted_model(cx);
         match serde_json::from_value::<CloudAgentCatalog>(value) {
-            Ok(catalog) => {
-                self.cloud.model_error = None;
+            Ok(mut catalog) => {
+                if let Some(binding) = &self.cloud.task_binding {
+                    for agent in &mut catalog.providers {
+                        agent.models.retain(|model| {
+                            !super::is_billed_by_zuse(&model.id)
+                                || binding.managed_models.contains(&model.id)
+                        });
+                    }
+                    catalog.providers.retain(|agent| !agent.models.is_empty());
+                }
+                let changed = self.cloud.model_error.take().is_some() || self.cloud.model_waiting;
                 self.cloud.model_waiting = false;
+                if self.cloud.catalog.as_ref() == Some(&catalog) {
+                    if changed {
+                        cx.notify();
+                    }
+                    return;
+                }
+                self.model_menu.hover.cancel();
                 super::remember_model_labels(
                     catalog
                         .providers
@@ -107,6 +123,7 @@ impl Pickers {
             }
         }
         self.catalog_rev += 1;
+        self.restore_model_highlight(previous, cx);
         cx.notify();
     }
 

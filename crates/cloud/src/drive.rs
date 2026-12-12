@@ -163,10 +163,18 @@ impl<'a> Drive<'a> {
         }
     }
 
-    /// `drive/<scope digest>/objects/<object>/`: scope ids never appear in keys.
-    fn object_prefix(&self, owner: &str, object: &str) -> String {
+    /// Scope ids never appear in object keys.
+    pub(crate) fn scope_prefix(&self, owner: &str) -> String {
         let scope = &self.master.digest_api("drive-scope", owner)[..32];
-        format!("drive/{scope}/objects/{object}/")
+        format!("drive/{scope}/")
+    }
+
+    fn object_prefix(&self, owner: &str, object: &str) -> String {
+        format!("{}objects/{object}/", self.scope_prefix(owner))
+    }
+
+    pub(crate) async fn purge_scope(&self, owner: &str) -> Result<bool, ApiError> {
+        self.objects.purge_prefix(&self.scope_prefix(owner)).await
     }
     fn part_key(&self, owner: &str, object: &str, seq: usize) -> String {
         format!("{}{seq}.part", self.object_prefix(owner, object))

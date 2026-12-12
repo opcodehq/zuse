@@ -166,7 +166,7 @@ impl Fixture {
             .await
             .unwrap();
         sqlx::raw_sql(include_str!(
-            "../../migrations/0095_drive_cleanup_and_thread_delivery.sql"
+            "../../migrations/0098_drive_cleanup_and_thread_delivery.sql"
         ))
         .execute(&pool)
         .await

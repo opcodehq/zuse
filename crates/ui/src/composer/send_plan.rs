@@ -88,6 +88,7 @@ pub(crate) enum Refusal {
     CloudChoiceLoading,
     CloudChoiceIncomplete,
     NoAgents,
+    LocalAgentUnverified,
     LaunchStarting,
     LaunchInOtherProject,
     /// Cloud models aren't ready; the picker's notice when it has one.
@@ -128,6 +129,7 @@ impl Refusal {
             Self::CloudChoiceLoading => format!("This task's saved agent settings are not available yet. {PRESERVED}"),
             Self::CloudChoiceIncomplete => format!("Choose an available agent and model for this task. {PRESERVED}"),
             Self::NoAgents => "No coding agent is available. Install or enable one in Settings → This computer → Local agents.".into(),
+            Self::LocalAgentUnverified => format!("Local agents could not be confirmed. Open the model picker to refresh them. {PRESERVED}"),
             Self::LaunchStarting => format!("This tab is still starting a cloud thread. Check or retry that request before sending another. {PRESERVED}"),
             Self::LaunchInOtherProject => format!("A previous cloud request belongs to another project. Check that computer or retry from its original project before starting different work. {PRESERVED}"),
             Self::CloudModelsUnavailable(Some(notice)) => notice.clone(),

@@ -1,4 +1,5 @@
 import { isZapperChat } from "@/core/zappers";
+import { zappersEnabled } from "@/core/experiments";
 // Global search over commands, threads and the selected chat's workspace, grouped in sections.
 // Mirrors crates/ui/src/shell/command_palette.rs: tabs narrow to one kind, rows keep identity across refreshes.
 import { chatRequest } from "@/core/chat";
@@ -166,7 +167,7 @@ export function Palette() {
         run: () => setView(draft => { draft["preferences"]!["theme"] = isDark() ? "light" : "dark"; }),
       },
     ];
-    if (state.zappersSupported !== false) {
+    if (zappersEnabled() && state.zappersSupported !== false) {
       list.push({ id: "new-zapper", label: "New Zapper", icon: "plus", run: () => navigate({ kind: "newZapper" }) });
       for (const zapper of state.zappers.filter(z => z.status !== "archived")) list.push({ id: `zapper-${zapper.id}`, label: `Open Zapper ${zapper.config.name}`, icon: "chat-round-line", run: () => openChat(zapper.coordinatorChatId) });
     }

@@ -516,6 +516,7 @@ async fn queued_selection(
             req(
                 "steer-selection-different",
                 w::Action::SteerNow {
+                    explicit: false,
                     queue_id: "steer-selected".into(),
                     revision: 1,
                     based_on: None,
@@ -552,6 +553,7 @@ async fn queued_selection(
             req(
                 "steer-selection-same",
                 w::Action::SteerNow {
+                    explicit: false,
                     queue_id: "steer-selected".into(),
                     revision: 2,
                     based_on: None,

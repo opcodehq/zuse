@@ -52,6 +52,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
+pub(crate) use workspace_models::scoped as workspace_scoped;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -258,6 +259,7 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
                 || state.store.computers.is_some()
                 || state.store.plugins.is_some()
                 || state.store.provider_connections.is_some()
+                || state.store.inference.is_some()
             {
                 vec![Method::GET, Method::POST, Method::PUT, Method::DELETE]
             } else {
@@ -267,6 +269,8 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .allow_headers([
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
+            header::HeaderName::from_static("x-zuse-request-id"),
+            header::HeaderName::from_static("x-zuse-chat-id"),
             header::HeaderName::from_static("dpop"),
             header::HeaderName::from_static("x-zuse-workspace"),
             header::HeaderName::from_static("x-zuse-device-id"),
@@ -574,6 +578,22 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
             "/v1/cloud/projects/{id}",
             axum::routing::delete(project_remove),
         )
+        .route("/v1/inference/models", get(crate::inference::models))
+        .route(
+            "/v1/inference/responses",
+            post(crate::inference::responses)
+                .layer(DefaultBodyLimit::max(crate::inference::BODY_LIMIT)),
+        )
+        // Workspace-scoped aliases verify the workload grant's billing owner.
+        .route(
+            "/v1/workspaces/{organization}/inference/models",
+            get(crate::inference::workspace_models),
+        )
+        .route(
+            "/v1/workspaces/{organization}/inference/responses",
+            post(crate::inference::workspace_responses)
+                .layer(DefaultBodyLimit::max(crate::inference::BODY_LIMIT)),
+        )
         .route("/v1/billing/entitlements", get(entitlements))
         .route("/v1/billing/portal", post(billing_portal))
         .route("/v1/billing/prepaid", get(prepaid_balance))
@@ -614,6 +634,10 @@ pub fn router(state: AppState, origins: Vec<HeaderValue>) -> Router {
         .route(
             "/v1/cloud/workspaces/{id}/rename",
             post(workspace_rename).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/v1/cloud/workspaces/{id}/model-catalog",
+            get(task_commands::catalog),
         )
         .route(
             "/v1/cloud/workspaces/{id}/task-commands",
@@ -1339,6 +1363,18 @@ pub(crate) fn runtime_bearer(headers: &HeaderMap) -> Result<&str, ApiError> {
         .map(|(_, token)| token)
         .ok_or_else(|| ApiError::unauthorized("workspace_runtime_rejected"))
 }
+pub(crate) fn merged_launch_catalog(
+    catalogs: &std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentCatalog>,
+) -> zuse_protocol::cloud_catalog::CloudAgentCatalog {
+    let mut seen = std::collections::HashSet::new();
+    let providers = catalogs
+        .values()
+        .flat_map(|c| &c.providers)
+        .filter(|p| seen.insert(p.id))
+        .cloned()
+        .collect();
+    zuse_protocol::cloud_catalog::CloudAgentCatalog { providers }
+}
 async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
     let mut projects = state.store.launch_projects(&access.owner_id).await?;
@@ -1371,25 +1407,23 @@ async fn context(State(state): State<AppState>, headers: HeaderMap) -> Result<Re
     } else {
         None
     };
-    let catalog = if let Some(connections) = &connections {
-        state
-            .store
-            .managed_launch_catalog_for(&access.owner_id, connections)
-            .await?
-    } else {
-        crate::model_catalog::launch_catalog()
-    };
     let provider_catalogs = if let Some(connections) = &connections {
-        serde_json::to_value(
+        Some(
             state
                 .store
                 .provider_launch_catalogs_for(&access.owner_id, connections)
                 .await?,
         )
-        .map_err(|_| ApiError::unavailable("agent_catalog_invalid"))?
     } else {
-        Value::Null
+        None
     };
+    let catalog = if let Some(catalogs) = &provider_catalogs {
+        merged_launch_catalog(catalogs)
+    } else {
+        crate::model_catalog::launch_catalog()
+    };
+    let provider_catalogs = serde_json::to_value(provider_catalogs)
+        .map_err(|_| ApiError::unavailable("agent_catalog_invalid"))?;
     let capabilities = state
         .store
         .computer_capabilities_for_actor(
@@ -4602,6 +4636,8 @@ mod http_compression_and_etag_tests {
             devices: None,
             plugins: None,
             provider_connections: None,
+            inference_writer: None,
+            inference: None,
             phones: None,
             images: None,
             github: None,

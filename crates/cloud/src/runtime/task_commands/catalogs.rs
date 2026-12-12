@@ -1,0 +1,200 @@
+//! Per-computer catalogs. Only trusted selected-account discovery may extend a policy.
+use super::*;
+use std::collections::BTreeMap;
+use zuse_protocol::{
+    HarnessId, Model,
+    cloud_catalog::{CatalogUpdate, CloudAgentCatalog},
+};
+
+impl Policy {
+    pub(super) fn installed_catalogs(
+        &self,
+    ) -> BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels> {
+        let mut catalogs = self.catalogs.clone();
+        let key = agents::agent(&self.catalog.id).unwrap_or(&self.agent);
+        catalogs
+            .entry(key.into())
+            .or_insert_with(|| self.catalog.clone());
+        catalogs
+    }
+    fn picker_catalog(&self) -> CloudAgentCatalog {
+        CloudAgentCatalog {
+            providers: self
+                .installed_catalogs()
+                .into_values()
+                .filter(|c| {
+                    self.catalog.id != HarnessId::Zuse
+                        || !matches!(c.id, HarnessId::Codex | HarnessId::Grok)
+                })
+                .collect(),
+        }
+    }
+    fn extend_models(&mut self, provider: &str, models: Vec<Model>) -> bool {
+        let mut changed = false;
+        for catalog in std::iter::once(&mut self.catalog).chain(self.catalogs.values_mut()) {
+            if agents::agent(&catalog.id) == Some(provider) {
+                changed |= catalog.merge_live(models.clone());
+            } else if catalog.id == HarnessId::Zuse && matches!(provider, "codex" | "grok") {
+                let mut source = catalog.clone();
+                source.models = models.clone();
+                changed |= catalog.merge_live(
+                    zuse_protocol::cloud_catalog::native_catalog(source, provider).models,
+                );
+            }
+        }
+        changed
+    }
+}
+
+impl RuntimeControl {
+    pub(in crate::runtime) fn catalog_update(policy: &Policy, revision: i64) -> CatalogUpdate {
+        CatalogUpdate {
+            version: 1,
+            policy_revision: revision,
+            catalogs: policy.installed_catalogs(),
+        }
+    }
+    /// Read a task's own choices, optionally adding successful live discoveries.
+    /// No server-wide/base catalog is substituted for an existing task policy.
+    pub async fn task_model_catalog(
+        &self,
+        id: &str,
+        access: &Access,
+        now: i64,
+    ) -> Result<Value, ApiError> {
+        let fresh = self
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Read)
+            .await?;
+        let access = fresh.as_ref().map_or(access, |(access, _)| access);
+        let mut tx = self.pool.begin().await?;
+        let row = self.task_read_workspace_tx(&mut tx, id, access).await?;
+        if fresh
+            .as_ref()
+            .is_some_and(|(_, policy)| !policy.matches(&row))
+        {
+            return Err(error("workspace_sharing_changed"));
+        }
+        let (policy, revision) = self.task_policy_tx(&mut tx, &row).await?;
+        tx.commit().await?;
+        let can_refresh = self.authorize_task_command_row(&row, access, true).is_ok()
+            && super::super::runtime_capable(
+                &row,
+                zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY,
+            );
+        let mut discovered = Vec::new();
+        if can_refresh {
+            if let Some(control) = &self.authority {
+                let initial = if policy.agent == "claude-code" {
+                    "claude"
+                } else {
+                    policy.agent.as_str()
+                };
+                for provider in ["codex", "grok", "claude"] {
+                    if provider != initial
+                        && row["request_config"]["agentConnectionBindings"]
+                            .get(provider)
+                            .is_none()
+                    {
+                        continue;
+                    }
+                    let Some(binding) = super::super::grants::agents::selected(
+                        &row["request_config"],
+                        provider,
+                        &access.owner_id,
+                    )?
+                    else {
+                        continue;
+                    };
+                    let (owner, connection) = (binding.owner_id, binding.connection_id);
+                    let mut conn = self.pool.acquire().await?;
+                    let member =
+                        crate::connections::connection_member(&mut conn, &owner, &connection)
+                            .await?;
+                    drop(conn);
+                    if !crate::connections::connection_usable(
+                        &provider,
+                        &owner,
+                        member.as_deref(),
+                        &access.owner_id,
+                        &access.actor.account_id,
+                    ) {
+                        continue;
+                    }
+                    let result = tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        control.live_models(&owner, &connection, &provider),
+                    )
+                    .await;
+                    if let Ok(Ok(models)) = result {
+                        discovered.push((provider.to_owned(), models));
+                    }
+                }
+            }
+        }
+        if discovered.is_empty() {
+            return Ok(
+                json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog()}),
+            );
+        }
+        // Serialize with command admission and recheck permission after provider I/O.
+        let fresh = self
+            .scope_chat_actor(id, access, crate::access::ChatOperation::Read)
+            .await?;
+        let access = fresh.as_ref().map_or(access, |(access, _)| access);
+        let mut tx = self.pool.begin().await?;
+        let (current, _, _) = locked_workspace_with(&mut tx, id, WorkspaceLock::Command).await?;
+        if fresh
+            .as_ref()
+            .is_some_and(|(_, policy)| !policy.matches(&current))
+        {
+            return Err(error("workspace_sharing_changed"));
+        }
+        self.authorize_task_command_row(&current, access, false)?;
+        let (mut policy, mut revision) = self.task_policy_tx(&mut tx, &current).await?;
+        let mut changed = false;
+        if self
+            .authorize_task_command_row(&current, access, true)
+            .is_ok()
+            && super::super::runtime_capable(
+                &current,
+                zuse_protocol::cloud_catalog::LIVE_CATALOG_CAPABILITY,
+            )
+            && current["request_config"]["agentConnectionBindings"]
+                == row["request_config"]["agentConnectionBindings"]
+        {
+            for (provider, models) in discovered {
+                changed |= policy.extend_models(&provider, models);
+            }
+        }
+        if changed {
+            let previous = revision;
+            revision = revision
+                .checked_add(1)
+                .filter(|r| *r <= 9_007_199_254_740_991)
+                .ok_or_else(|| error("cloud_task_policy_invalid"))?;
+            self.save_task_policy_tx(&mut tx, &current, &policy, previous, revision, now)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(json!({"workspaceId":id,"policyRevision":revision,"catalog":policy.picker_catalog()}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn existing_picker_uses_its_policy_and_additive_discovery_keeps_agent_authority() {
+        let base = json!({"id":"codex","name":"Fixture","defaultModel":"old","models":[{"id":"old","label":"Certified"}]});
+        let mut policy: Policy = serde_json::from_value(json!({"agent":"codex","connectionId":"c","connectionOwnerId":"owner","runtimeMode":"approval-required","initialModel":"old","reasoning":null,"modelOptions":{},"catalog":base})).unwrap();
+        assert_eq!(policy.picker_catalog().providers[0].models.len(), 1);
+        let new: Model = serde_json::from_value(json!({"id":"future","label":"Future"})).unwrap();
+        assert!(policy.extend_models("codex", vec![new.clone()]));
+        assert!(!policy.extend_models("grok", vec![new]));
+        let after = policy.picker_catalog();
+        assert_eq!(after.providers.len(), 1);
+        assert_eq!(after.providers[0].models[1].id, "future");
+        assert_eq!(after.providers[0].models[0].label, "Certified");
+        assert_eq!(policy.installed_catalogs().len(), 1);
+    }
+}

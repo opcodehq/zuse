@@ -45,11 +45,12 @@ export function buildItems(
   filled: readonly boolean[],
   streaming: boolean,
   compact: boolean,
+  keepLiveReply = false,
 ): Item[] {
   const items: Item[] = [];
   const last = parts.length - 1;
   let replyStart: number | null = null;
-  if (compact && !streaming) {
+  if (compact && (!streaming || keepLiveReply)) {
     let start = -1;
     for (let i = last; i >= 0; i--) if (parts[i]!.kind === "text" && filled[i]) { start = i; break; }
     if (start >= 0) {

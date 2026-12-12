@@ -4019,7 +4019,15 @@ impl EngineRpc {
                         .status_stream(),
                     Err(_) => watch_stream(account.watch()),
                 };
-                Ok(RpcReply::Stream(stream))
+                let origin = crate::cloud::shared_api_origin();
+                Ok(RpcReply::Stream(
+                    stream
+                        .map(move |mut value| {
+                            value["apiOrigin"] = serde_json::json!(origin);
+                            value
+                        })
+                        .boxed(),
+                ))
             }
             methods::CLOUD_ACCOUNT_SIGN_IN => {
                 let account = self

@@ -17742,6 +17742,60 @@ function pluginErrorCode(error2) {
       return "operation_failed";
   }
 }
+function pluginErrorDetails(error2) {
+  const record2 = (value2) => typeof value2 === "object" && value2 !== null ? value2 : {};
+  const value = record2(error2);
+  const pick2 = (item, allowed) => typeof item === "string" && allowed.includes(item) ? item : void 0;
+  const symbol = (item) => typeof item === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(item) ? item : void 0;
+  const status = (item) => typeof item === "number" && Number.isSafeInteger(item) ? item : void 0;
+  const mcp = record2(value.mcp), skills = record2(value.skills), failure2 = record2(value.failure);
+  return {
+    // SDK reasons on other error types can contain provider text.
+    reason: pick2(value.reason, ["App evaluation failed"]),
+    ...value.mcp === void 0 ? {} : {
+      mcp: {
+        phase: pick2(mcp.phase, [
+          "connect",
+          "discover",
+          "call",
+          "schema",
+          "transport"
+        ]),
+        reason: pick2(mcp.reason, [
+          "request",
+          "unauthorized",
+          "invalid_response",
+          "timeout",
+          "invalid_input"
+        ]),
+        status: status(mcp.status)
+      }
+    },
+    ...value.skills === void 0 ? {} : {
+      skills: {
+        reason: pick2(skills.reason, [
+          "source",
+          "request",
+          "rate_limited",
+          "document",
+          "limit",
+          "changed",
+          "encoding"
+        ]),
+        status: status(skills.status)
+      }
+    },
+    ...value.failure === void 0 ? {} : {
+      failure: {
+        source: pick2(failure2.source, ["app", "storage", "service"]),
+        errorName: symbol(failure2.errorName),
+        code: symbol(failure2.code)
+      }
+    },
+    app: typeof value.app === "string" && /^app_[a-zA-Z0-9_-]{1,128}$/.test(value.app) ? value.app : void 0,
+    deployment: typeof value.deployment === "string" && /^dpl_[a-zA-Z0-9_-]{1,128}$/.test(value.deployment) ? value.deployment : void 0
+  };
+}
 
 // adapter/tools.ts
 var PLUGIN_MCP_TOOLS = [
@@ -18094,7 +18148,8 @@ var server = createServer(async (req, res) => {
         event: "executor_operation_failed",
         operation: typeof req.executorOperation === "string" ? req.executorOperation : "unknown",
         tag: typeof error2?._tag === "string" ? error2._tag : "unknown",
-        code
+        code,
+        ...pluginErrorDetails(error2)
       })
     );
     res.writeHead(400, { "content-type": "application/json" });

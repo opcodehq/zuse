@@ -3650,6 +3650,133 @@ fn local_logins_scene(theme: &Theme, k: Scale) -> AnyElement {
         .into_any_element()
 }
 
+/// Every workspace scene in scene units: the workspace switcher, with what
+/// switches alongside the workspace.
+const EVERY_WORKSPACE_WIDTH: f32 = 340.0;
+const EVERY_WORKSPACE_HEIGHT: f32 = 132.0;
+const EVERY_WORKSPACE_HEADER_HEIGHT: f32 = 30.0;
+const EVERY_WORKSPACE_ROW_HEIGHT: f32 = 30.0;
+const EVERY_WORKSPACE_ROWS: usize = 2;
+const EVERY_WORKSPACE_FOOTER_HEIGHT: f32 = 22.0;
+
+/// Every account, a workspace (`every-workspace`): the switcher lists the
+/// workspaces this account works in, with the current one checked.
+fn every_workspace_scene(theme: &Theme, k: Scale) -> AnyElement {
+    let row = |name: &'static str, members: &'static str, current: bool| {
+        div()
+            .flex_none()
+            .h(k.px(EVERY_WORKSPACE_ROW_HEIGHT))
+            .px(k.px(10.0))
+            .flex()
+            .items_center()
+            .gap(k.px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                icon(icons::FOLDER_WITH_FILES)
+                    .flex_none()
+                    .size(k.px(11.0))
+                    .text_color(theme.text_muted),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(k.px(11.0))
+                    .text_color(theme.text_strong)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(k.px(10.0))
+                    .text_color(theme.text_faint)
+                    .child(members),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(k.px(12.0))
+                    .flex()
+                    .justify_end()
+                    .when(current, |this| {
+                        this.child(
+                            icon(icons::CHECK)
+                                .size(k.px(10.0))
+                                .text_color(theme.success),
+                        )
+                    }),
+            )
+    };
+    let header = div()
+        .flex_none()
+        .h(k.px(EVERY_WORKSPACE_HEADER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .gap(k.px(6.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(k.px(11.5))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(theme.text_strong)
+                .child("Workspaces"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .h(k.px(18.0))
+                .px(k.px(7.0))
+                .flex()
+                .items_center()
+                .gap(k.px(3.0))
+                .rounded_full()
+                .bg(theme.pill_bg())
+                .text_size(k.px(10.0))
+                .text_color(theme.text_muted)
+                .child(
+                    icon(icons::PLUS)
+                        .size(k.px(9.0))
+                        .text_color(theme.text_muted),
+                )
+                .child("Invite"),
+        );
+    let footer = div()
+        .flex_none()
+        .h(k.px(EVERY_WORKSPACE_FOOTER_HEIGHT))
+        .px(k.px(10.0))
+        .flex()
+        .items_center()
+        .text_size(k.px(9.5))
+        .text_color(theme.text_faint)
+        .child("Plugins, cloud accounts and chats switch with it");
+    let panel = scene_panel(theme, k, EVERY_WORKSPACE_WIDTH, 12.0)
+        .flex_none()
+        .h(k.px(EVERY_WORKSPACE_HEIGHT))
+        .flex_col()
+        .overflow_hidden()
+        .child(header)
+        .child(row("Studio", "4 people", true))
+        .child(row("Side project", "Just you", false))
+        .child(div().flex_1())
+        .child(footer);
+    div()
+        .w(k.px(EVERY_WORKSPACE_WIDTH))
+        .h_full()
+        .pb(k.px(APPROVAL_MARGIN))
+        .flex()
+        .flex_col()
+        .justify_end()
+        .child(panel)
+        .into_any_element()
+}
+
 /// The release's stage, or `None` when its notes name no scene: the scene
 /// rising from the bottom edge of a grain field in the release's tint. `top_radius` and `bottom_radius` are the frame's rounding, which
 /// the field's cells stay inside.
@@ -3718,6 +3845,10 @@ fn stage(
         ),
         "local-logins" => (
             local_logins_scene(theme, fit_scale(k, height, LOCAL_LOGINS_HEIGHT)),
+            None,
+        ),
+        "every-workspace" => (
+            every_workspace_scene(theme, fit_scale(k, height, EVERY_WORKSPACE_HEIGHT)),
             None,
         ),
         _ => return None,
@@ -4394,7 +4525,7 @@ mod tests {
     use super::*;
 
     /// Scene names usable in `whats-new.json`; each needs an arm in [`stage`].
-    const SCENES: [&str; 16] = [
+    const SCENES: [&str; 17] = [
         "update-channel",
         "model-picker",
         "computer-approval",
@@ -4411,6 +4542,7 @@ mod tests {
         "computers-relay",
         "computers-like-cloud",
         "local-logins",
+        "every-workspace",
     ];
 
     /// Release guard: the version being built and the newest changelog
@@ -4538,6 +4670,32 @@ mod tests {
                 + LOCAL_LOGINS_FOOTER_HEIGHT
                 + 10.0
                 <= LOCAL_LOGINS_HEIGHT
+        );
+    }
+
+    #[test]
+    fn every_workspace_scene_fits_short_stages_and_its_width() {
+        assert_eq!(
+            fit_scale(Scale(1.0), STAGE_HEIGHT, EVERY_WORKSPACE_HEIGHT).0,
+            1.0
+        );
+        let compact = fit_scale(
+            Scale(COMPACT_SCALE),
+            CARD_THUMB_HEIGHT,
+            EVERY_WORKSPACE_HEIGHT,
+        )
+        .0;
+        assert!(
+            (EVERY_WORKSPACE_HEIGHT + APPROVAL_MARGIN) * compact <= CARD_THUMB_HEIGHT,
+            "every workspace scene overflows the sidebar thumbnail"
+        );
+        assert!(EVERY_WORKSPACE_WIDTH <= STAGE_DESIGN_WIDTH);
+        assert!(
+            EVERY_WORKSPACE_HEADER_HEIGHT
+                + EVERY_WORKSPACE_ROW_HEIGHT * EVERY_WORKSPACE_ROWS as f32
+                + EVERY_WORKSPACE_FOOTER_HEIGHT
+                + 10.0
+                <= EVERY_WORKSPACE_HEIGHT
         );
     }
 }

@@ -166,9 +166,12 @@ impl RuntimeControl {
         agent: &str,
     ) -> Result<Option<ModelBinding>, ApiError> {
         let config = &row["request_config"];
-        let Some(initial_id) = config["agentConnectionId"].as_str() else {
+        let initial_id = config["agentConnectionId"].as_str();
+        if initial_id.is_none()
+            && (config["agent"] != "zuse" || config["rustManagedInferenceVersion"] != 1)
+        {
             return Ok(None);
-        };
+        }
         let account = required(row, "account_id")?;
         let actor = config["rustActorId"].as_str().unwrap_or(account);
         let initial_owner = config["agentConnectionOwnerId"].as_str().unwrap_or(account);
@@ -185,7 +188,9 @@ impl RuntimeControl {
             .fetch_optional(&mut **tx)
             .await?,
         };
-        if known_agent.as_deref() == Some(agent) {
+        if let Some(initial_id) = initial_id
+            && known_agent.as_deref() == Some(agent)
+        {
             // Creation already checked the launch connection; a member-only
             // login is checked again on every use.
             if zuse_protocol::cloud_computers::AgentId::member_only_id(agent) {

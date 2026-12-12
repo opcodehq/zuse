@@ -30,12 +30,7 @@ impl RuntimeControl {
         if !due {
             return Ok(false);
         }
-        let objects = self
-            .transcript_objects
-            .as_deref()
-            .ok_or_else(|| ApiError::unavailable("drive_storage_unconfigured"))?;
-        let scope = &self.master.digest_api("drive-scope", account)[..32];
-        if !objects.purge_prefix(&format!("drive/{scope}/")).await? {
+        if !self.drive()?.purge_scope(account).await? {
             return Ok(false);
         }
         for table in [

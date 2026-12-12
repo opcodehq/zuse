@@ -134,6 +134,7 @@ fn fade_rule(theme: &Theme) -> gpui::Div {
 
 /// A spawned subagent of this chat, from its spawn chip.
 struct SummaryAgent {
+    maker: Option<crate::pickers::ModelMaker>,
     doc_id: String,
     title: SharedString,
     status: zuse_doc::SubagentStatus,
@@ -166,6 +167,9 @@ fn chat_agents(entries: &[zuse_doc::SessionMessageEntry]) -> Vec<SummaryAgent> {
             SubagentStatus::Running
         });
         let agent = SummaryAgent {
+            maker: call
+                .subagent_model()
+                .map(|model| crate::pickers::ModelMaker::of(model, model)),
             doc_id: doc_id.clone(),
             title: crate::transcript::subagent_tab_title(call),
             status,
@@ -1250,7 +1254,7 @@ impl ChatSurface {
         }
         // Native subagents run inside the chat's own provider.
         let brand = chat.config.as_ref().map(|config| {
-            crate::pickers::harness_brand_icon(crate::pickers::chat_provider(config))
+            crate::pickers::agent_brand_icon(crate::pickers::chat_provider(config), None)
         });
         let show_all = self.chat.session_info_folded.contains("agents-all");
         let hidden = if show_all {
@@ -1286,12 +1290,14 @@ impl ChatSurface {
                         cx,
                     );
                 }))
-                .child(popover::picker_icon_slot(match brand {
-                    Some((path, tint)) => {
-                        icons::brand_icon(path, 14.0, tint.unwrap_or(theme.text_muted))
-                    }
-                    None => row_glyph(icons::TOOL_AGENT, theme),
-                }))
+                .child(popover::picker_icon_slot(
+                    match agent.maker.map(crate::pickers::maker_brand_icon).or(brand) {
+                        Some((path, tint)) => {
+                            icons::brand_icon(path, 14.0, tint.unwrap_or(theme.text_muted))
+                        }
+                        None => row_glyph(icons::TOOL_AGENT, theme),
+                    },
+                ))
                 .child(div().flex_1().min_w_0().truncate().child(agent.title))
                 .child(row_meta(theme).child(agent_status_glyph(agent.status, theme)))
                 .into_any_element(),

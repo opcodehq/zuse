@@ -313,3 +313,5 @@ mod tests {
 mod output;
 pub use output::OutputFrame;
 pub use server::serve_connection_bounded;
+
+pub mod cloud_inference;

@@ -203,6 +203,8 @@ fn local_model(name: &str, model: zuse_protocol::Model, metadata: &[HarnessModel
         .iter()
         .find(|m| m.id.strip_prefix("chatgpt/") == Some(model.id.as_str()));
     HarnessModel {
+        description: None,
+        reasoning_levels: None,
         context_window_tokens: Some(
             limits
                 .and_then(|m| m.context_window_tokens)

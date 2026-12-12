@@ -71,9 +71,9 @@ Zuse-funded inference integrations use the trusted server methods on `Store`:
 1. `reserve_hosted_model(owner, ModelReservation, now)` before calling a paid provider. The request identifies the chat, model and an estimated USD cost in micros.
 2. `increase_hosted_model(owner, request_id, total_micros)` before spending beyond the funded hold.
 3. `settle_hosted_model(owner, request_id, actual_micros)` after receiving authoritative usage, including partial work on cancellation.
-4. `release_hosted_model` only if no billable work occurred.
+4. `release_hosted_model` when no billable work occurred, or to waive unverified work when the billing window closes.
 
-The one-hour reservation expiry settles an abandoned request at its funded estimate. Late or uncovered actual costs become explicit reconciliation work rather than a second debit. Stable host request records recover a committed native reservation/debit if the host ACK is lost. Insufficient initial funding refuses admission. Never call these methods for local or BYO provider subscriptions, and never derive actual cost from client-provided totals. This change supplies billing integration points; it does not add a new model inference transport or provider credentials.
+New model reservations release at their one-hour expiry, including if gateway maintenance is unavailable. An estimate is a hold, never authoritative usage. Only verified actual usage settles within that window; afterward the cost is absorbed by Zuse and the request cannot debit later funding. An already committed verified debit can still recover a lost acknowledgement using its original idempotency key. Stable host request records prevent duplicate debits. Insufficient initial funding refuses admission. Never call these methods for local or BYO provider subscriptions, and never derive actual cost from client-provided totals. Historical estimated charges need separate inspection and correction; this policy does not automatically refund them.
 
 `GET /v1/billing/models/usage?limit=50&cursor=...` exposes paginated account-scoped model/chat/request attribution to authorized billing readers. Usage attribution stays separate by resource.
 
