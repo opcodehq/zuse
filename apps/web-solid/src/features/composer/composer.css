@@ -532,7 +532,7 @@ button.cmp-pill-body { cursor: pointer; }
 
 .cmp-key[data-tone="warning"] { color: var(--warning); }
 .cmp-key[data-tone="accent"] { color: var(--accent); }
-.cmp-popover, .cmp-model-list-card, .cmp-model-detail { background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); }
+.cmp-popover:not(.cmp-models), .cmp-model-list-card, .cmp-model-detail { background: var(--popup-bg); border-color: var(--popup-border); backdrop-filter: blur(16px); }
 
 .cmp-annotations { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
 .cmp-annotation { height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 6px 0 10px; border-radius: 999px; background: var(--wash); color: var(--text-muted); font-size: var(--text-xs); }
