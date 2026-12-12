@@ -1,12 +1,9 @@
 //! Worker-only provider configuration. One missing/restricted provider does not stop the others.
 use super::{
     ProviderError,
-    boat::Boat,
-    boxd::{Boxd, SleepMode},
+    boxd::SleepMode,
     contract::Provider,
-    daytona::{Daytona, SandboxClass},
-    e2b::E2b,
-    prized::Prized,
+    plugin::{PLUGINS, ProviderConfig},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use zuse_protocol::cloud_computers::ProviderId;
@@ -20,8 +17,74 @@ impl Registry {
     pub fn from_environment() -> Self {
         Self::configured(|name| std::env::var(name).ok())
     }
+    /// The managed connection of every plugin whose required config is set.
     fn configured(env: impl Fn(&str) -> Option<String>) -> Self {
         let mut registry = Self::default();
+        for plugin in PLUGINS {
+            let id = plugin.manifest().id;
+            let Ok(config) = ProviderConfig::from_env(plugin.manifest(), &env) else {
+                continue;
+            };
+            match plugin.connect(&config) {
+                Ok(provider) => {
+                    registry.providers.insert(id, provider);
+                }
+                Err(_) => {
+                    registry
+                        .errors
+                        .insert(id, "cloud_provider_configuration_invalid");
+                }
+            }
+        }
+        registry
+    }
+    pub fn insert(&mut self, provider: Arc<dyn Provider>) -> Result<(), ProviderError> {
+        if self.providers.contains_key(&provider.id()) {
+            return Err(ProviderError::Conflict);
+        }
+        self.providers.insert(provider.id(), provider);
+        Ok(())
+    }
+    pub fn get(&self, id: ProviderId) -> Option<Arc<dyn Provider>> {
+        self.providers.get(&id).cloned()
+    }
+    /// Presence indicates configuration, not successful live certification.
+    pub fn configured_ids(&self) -> Vec<ProviderId> {
+        self.providers.keys().copied().collect()
+    }
+    pub fn configuration_errors(&self) -> &BTreeMap<ProviderId, &'static str> {
+        &self.errors
+    }
+}
+
+/// Deploy preflight (`worker --check`): configuration that parses but would
+/// make every first start fail at the provider.
+pub fn preflight_errors() -> Vec<&'static str> {
+    preflight(|name| std::env::var(name).ok())
+}
+fn preflight(env: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
+    let mut errors = super::plugin::managed_preflight(&env);
+    if SleepMode::parse(env(SleepMode::ENV).as_deref()).is_err() {
+        errors.push("ZUSE_CLOUD_BOXD_SLEEP_MODE must be hibernate or standby");
+    }
+    errors
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::{
+        boat::Boat,
+        boxd::Boxd,
+        daytona::{Daytona, SandboxClass},
+        e2b::E2b,
+        prized::Prized,
+    };
+
+    /// The per-provider construction `configured` replaced, kept verbatim so
+    /// the plugin loop is checked against it.
+    fn previous(env: impl Fn(&str) -> Option<String>) -> Registry {
+        let mut registry = Registry::default();
         for id in ProviderId::ALL {
             let Some(secret) = env(id.api_key_env()).filter(|s| !s.is_empty()) else {
                 continue;
@@ -77,169 +140,107 @@ impl Registry {
         }
         registry
     }
-    pub fn insert(&mut self, provider: Arc<dyn Provider>) -> Result<(), ProviderError> {
-        if self.providers.contains_key(&provider.id()) {
-            return Err(ProviderError::Conflict);
-        }
-        self.providers.insert(provider.id(), provider);
-        Ok(())
-    }
-    pub fn get(&self, id: ProviderId) -> Option<Arc<dyn Provider>> {
-        self.providers.get(&id).cloned()
-    }
-    /// Presence indicates configuration, not successful live certification.
-    pub fn configured_ids(&self) -> Vec<ProviderId> {
-        self.providers.keys().copied().collect()
-    }
-    pub fn configuration_errors(&self) -> &BTreeMap<ProviderId, &'static str> {
-        &self.errors
-    }
-}
 
-/// Deploy preflight (`worker --check`): configuration that parses but would
-/// make every first start fail at the provider.
-pub fn preflight_errors() -> Vec<&'static str> {
-    preflight(|name| std::env::var(name).ok())
-}
-fn preflight(env: impl Fn(&str) -> Option<String>) -> Vec<&'static str> {
-    let set = |name: &str| env(name).is_some_and(|value| !value.trim().is_empty());
-    let mut errors = Vec::new();
-    // Managed base snapshots live in one cluster; the default endpoint
-    // answers NOT_FOUND for them, so every create would be rejected.
-    if set(ProviderId::Boxd.api_key_env()) && !set("BOXD_BASE_URL") {
-        errors.push("BOXD_BASE_URL is required when BOXD_API_KEY is set");
+    fn env<'a>(pairs: &'a [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        }
     }
-    if SleepMode::parse(env(SleepMode::ENV).as_deref()).is_err() {
-        errors.push("ZUSE_CLOUD_BOXD_SLEEP_MODE must be hibernate or standby");
-    }
-    errors
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    const KEYS: [&str; 5] = [
+        "BOXD_API_KEY",
+        "BOAT_API_KEY",
+        "E2B_API_KEY",
+        "DAYTONA_API_KEY",
+        "PRIZED_API_KEY",
+    ];
+
     #[test]
-    fn absent_or_invalid_daytona_configuration_preserves_other_providers() {
-        let registry = Registry::configured(|name| match name {
-            "BOXD_API_KEY" | "BOAT_API_KEY" | "E2B_API_KEY" | "DAYTONA_API_KEY" => {
-                Some("synthetic-private-key".into())
-            }
-            "DAYTONA_SANDBOX_CLASS" => Some("unapproved-class".into()),
-            _ => None,
-        });
-        for id in [ProviderId::Boxd, ProviderId::Boat, ProviderId::E2b] {
-            assert!(registry.get(id).is_some());
+    fn plugin_loop_matches_previous_registry() {
+        let mut cases: Vec<Vec<(&'static str, &'static str)>> = vec![
+            vec![],
+            KEYS.iter().map(|k| (*k, "")).collect(),
+            KEYS.iter().map(|k| (*k, "test-key")).collect(),
+            KEYS.iter().map(|k| (*k, "bad\nkey")).collect(),
+        ];
+        for key in KEYS {
+            cases.push(vec![(key, "test-key")]);
         }
-        assert!(registry.get(ProviderId::Daytona).is_none());
-        assert_eq!(
-            registry.configuration_errors().get(&ProviderId::Daytona),
-            Some(&"cloud_provider_configuration_invalid")
-        );
-        assert!(Registry::configured(|_| None).configured_ids().is_empty());
-    }
-    #[test]
-    fn each_provider_key_alone_configures_only_that_provider() {
-        let names: std::collections::BTreeSet<_> =
-            ProviderId::ALL.iter().map(|id| id.api_key_env()).collect();
-        assert_eq!(names.len(), ProviderId::ALL.len());
-        assert!(ProviderId::is_api_key_env("PRIZED_API_KEY"));
-        for id in ProviderId::ALL {
-            let registry = Registry::configured(|name| {
-                (name == id.api_key_env()).then(|| "synthetic-private-key".into())
-            });
-            assert_eq!(registry.configured_ids(), vec![id], "{id:?}");
+        let extras: &[&[(&str, &str)]] = &[
+            &[("BOXD_ORG", "")],
+            &[("BOXD_ORG", "acme")],
+            &[("BOXD_BASE_URL", "")],
+            &[("BOXD_BASE_URL", "https://eu.boxd.example")],
+            &[("BOXD_BASE_URL", "http://eu.boxd.example")],
+            &[("ZUSE_CLOUD_BOXD_SLEEP_MODE", "standby")],
+            &[("ZUSE_CLOUD_BOXD_SLEEP_MODE", " Hibernate ")],
+            &[("ZUSE_CLOUD_BOXD_SLEEP_MODE", "")],
+            &[("ZUSE_CLOUD_BOXD_SLEEP_MODE", "nap")],
+            &[("E2B_MAX_TIMEOUT_SECONDS", "7200")],
+            &[("E2B_MAX_TIMEOUT_SECONDS", "1")],
+            &[("E2B_MAX_TIMEOUT_SECONDS", "")],
+            &[("E2B_MAX_TIMEOUT_SECONDS", "soon")],
+            &[("DAYTONA_SANDBOX_CLASS", "linux-vm")],
+            &[("DAYTONA_SANDBOX_CLASS", "container")],
+            &[("DAYTONA_SANDBOX_CLASS", "")],
+            &[("DAYTONA_SANDBOX_CLASS", "vm")],
+            &[("DAYTONA_TARGET", "us")],
+            &[("DAYTONA_TARGET", "")],
+            &[("DAYTONA_TARGET", "u s")],
+        ];
+        for extra in extras {
+            let mut keyed: Vec<_> = KEYS.iter().map(|k| (*k, "test-key")).collect();
+            keyed.extend_from_slice(extra);
+            cases.push(keyed);
+            // Settings without their provider's key configure nothing.
+            cases.push(extra.to_vec());
         }
+        for case in &cases {
+            let now = Registry::configured(env(case));
+            let before = previous(env(case));
+            assert_eq!(now.configured_ids(), before.configured_ids(), "{case:?}");
+            assert_eq!(
+                now.configuration_errors(),
+                before.configuration_errors(),
+                "{case:?}"
+            );
+        }
+        let all = Registry::configured(env(&cases[2]));
+        assert_eq!(all.configured_ids().len(), ProviderId::ALL.len());
     }
+
     #[test]
-    fn preflight_requires_the_boxd_cluster_with_a_boxd_key() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                pairs
-                    .iter()
-                    .find(|(key, _)| *key == name)
-                    .map(|(_, value)| value.to_string())
-            }
-        };
+    fn preflight_requires_boxd_base_url_with_key() {
+        let base = "BOXD_BASE_URL is required when BOXD_API_KEY is set";
+        let sleep = "ZUSE_CLOUD_BOXD_SLEEP_MODE must be hibernate or standby";
+        assert!(preflight(env(&[])).is_empty());
+        assert!(preflight(env(&[("BOXD_API_KEY", " ")])).is_empty());
+        assert_eq!(preflight(env(&[("BOXD_API_KEY", "k")])), [base]);
         assert_eq!(
-            preflight(env(&[("BOXD_API_KEY", "fixture-key")])),
-            vec!["BOXD_BASE_URL is required when BOXD_API_KEY is set"]
-        );
-        assert_eq!(
-            preflight(env(&[
-                ("BOXD_API_KEY", "fixture-key"),
-                ("BOXD_BASE_URL", " ")
-            ]))
-            .len(),
-            1
+            preflight(env(&[("BOXD_API_KEY", "k"), ("BOXD_BASE_URL", " ")])),
+            [base]
         );
         assert!(
             preflight(env(&[
-                ("BOXD_API_KEY", "fixture-key"),
-                ("BOXD_BASE_URL", "https://nyc.boxd.sh:9443")
+                ("BOXD_API_KEY", "k"),
+                ("BOXD_BASE_URL", "https://eu.boxd.example")
             ]))
             .is_empty()
         );
-        assert!(preflight(env(&[("BOAT_API_KEY", "fixture-key")])).is_empty());
-        assert!(preflight(env(&[])).is_empty());
-    }
-    #[test]
-    fn boxd_sleep_mode_defaults_to_hibernate_and_refuses_unknown_values() {
-        assert_eq!(SleepMode::parse(None), Ok(SleepMode::Hibernate));
-        assert_eq!(SleepMode::parse(Some(" ")), Ok(SleepMode::Hibernate));
+        assert!(preflight(env(&[("BOAT_API_KEY", "k"), ("E2B_API_KEY", "k")])).is_empty());
         assert_eq!(
-            SleepMode::parse(Some("hibernate")),
-            Ok(SleepMode::Hibernate)
+            preflight(env(&[("ZUSE_CLOUD_BOXD_SLEEP_MODE", "nap")])),
+            [sleep]
         );
-        assert_eq!(SleepMode::parse(Some("Standby")), Ok(SleepMode::Standby));
         assert_eq!(
-            SleepMode::parse(Some("suspend")),
-            Err(ProviderError::Rejected)
+            preflight(env(&[
+                ("BOXD_API_KEY", "k"),
+                ("ZUSE_CLOUD_BOXD_SLEEP_MODE", "nap")
+            ])),
+            [base, sleep]
         );
-        let configured = |mode: Option<&'static str>| {
-            Registry::configured(move |name| match name {
-                "BOXD_API_KEY" | "BOAT_API_KEY" => Some("fixture-key".into()),
-                "BOXD_BASE_URL" => Some("https://nyc.boxd.sh:9443".into()),
-                SleepMode::ENV => mode.map(Into::into),
-                _ => None,
-            })
-        };
-        for mode in [None, Some("hibernate"), Some("standby")] {
-            assert!(configured(mode).get(ProviderId::Boxd).is_some(), "{mode:?}");
-        }
-        // A typo never silently picks a mode; Boxd reports a configuration
-        // error and the other providers keep working.
-        let typo = configured(Some("hibernat"));
-        assert!(typo.get(ProviderId::Boxd).is_none());
-        assert!(typo.get(ProviderId::Boat).is_some());
-        assert_eq!(
-            typo.configuration_errors().get(&ProviderId::Boxd),
-            Some(&"cloud_provider_configuration_invalid")
-        );
-        let preflight_with = |mode: &'static str| {
-            preflight(move |name| match name {
-                "BOXD_API_KEY" => Some("fixture-key".into()),
-                "BOXD_BASE_URL" => Some("https://nyc.boxd.sh:9443".into()),
-                SleepMode::ENV => Some(mode.into()),
-                _ => None,
-            })
-        };
-        assert!(preflight_with("standby").is_empty());
-        assert_eq!(
-            preflight_with("ram"),
-            vec!["ZUSE_CLOUD_BOXD_SLEEP_MODE must be hibernate or standby"]
-        );
-    }
-    #[test]
-    fn invalid_e2b_timeout_does_not_disable_other_providers() {
-        for raw in ["", "unknown", "59", "86401"] {
-            let registry = Registry::configured(|name| match name {
-                "BOXD_API_KEY" | "BOAT_API_KEY" | "E2B_API_KEY" => Some("fixture-key".into()),
-                "E2B_MAX_TIMEOUT_SECONDS" => Some(raw.into()),
-                _ => None,
-            });
-            assert!(registry.get(ProviderId::E2b).is_none());
-            assert!(registry.get(ProviderId::Boxd).is_some());
-            assert!(registry.get(ProviderId::Boat).is_some());
-        }
     }
 }

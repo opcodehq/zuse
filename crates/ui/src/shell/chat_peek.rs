@@ -3,6 +3,7 @@
 //! only what the sidebar already holds (local chat rows, the cloud catalog),
 //! so opening it never polls or calls the network.
 use super::*;
+use crate::state::Lifecycle;
 use crate::tooltip::HoverCardExt;
 use serde_json::Value;
 
@@ -87,25 +88,18 @@ impl ChatPeek {
     }
 }
 
-/// A cloud computer's state as the sidebar words it, and whether it is up.
-/// Mirrors the conversation header's reading of the same workspace state.
-pub(super) fn cloud_machine(state: Option<&str>) -> (Option<&'static str>, bool) {
-    match state {
-        Some("ready") => (Some("Running"), true),
-        Some("paused") => (Some("Sleeping"), false),
-        Some("pausing") => (Some("Going to sleep"), false),
-        Some("failed" | "error" | "blocked") => (Some("Needs attention"), false),
-        Some("archiving" | "archived") => (Some("Archived"), false),
-        Some("deleting" | "deleted") => (Some("Deleted"), false),
-        Some(_) => (Some("Starting"), false),
-        None => (None, false),
-    }
-}
-
-/// Whether a listed cloud computer is up: running, and its runtime not
-/// reported offline. A sleeping, starting or archived one is not.
-pub(super) fn cloud_row_online(row: &serde_json::Value) -> bool {
-    cloud_machine(row["state"].as_str()).1 && row["runtimeState"].as_str() != Some("offline")
+/// A cloud computer's state as the sidebar words it.
+fn machine_label(lifecycle: Lifecycle) -> Option<&'static str> {
+    Some(match lifecycle {
+        Lifecycle::Running | Lifecycle::Offline => "Running",
+        Lifecycle::Asleep => "Sleeping",
+        Lifecycle::Pausing => "Going to sleep",
+        Lifecycle::Failed => "Needs attention",
+        Lifecycle::Archived => "Archived",
+        Lifecycle::Deleted => "Deleted",
+        Lifecycle::Starting => "Starting",
+        Lifecycle::Unknown => return None,
+    })
 }
 
 fn non_empty(text: Option<&str>) -> Option<String> {
@@ -166,7 +160,8 @@ pub(super) fn cloud_peek(
     status: Option<&str>,
     time_ago: &str,
 ) -> ChatPeek {
-    let (machine, online) = cloud_machine(row["state"].as_str());
+    let lifecycle = Lifecycle::of_row(row);
+    let (machine, online) = (machine_label(lifecycle), lifecycle.online());
     ChatPeek {
         title: transcript::single_line(&zuse_protocol::file_mentions::mention_display_text(
             row["title"]
@@ -190,21 +185,23 @@ impl Shell {
     /// `cloud:<workspace>` row), from data the sidebar already holds.
     pub(super) fn chat_peek(
         &self,
+        on: &RowComputer,
         id: &str,
         status: Option<&str>,
         time_ago: &str,
         cx: &App,
     ) -> Option<ChatPeek> {
-        match id.strip_prefix(CLOUD_ROW_PREFIX) {
-            Some(workspace) => {
-                let row = self.state.read(cx).cloud_sidebar_workspace(workspace)?;
-                let project = Some(self.cloud_row_project_name(row, cx));
-                Some(cloud_peek(row, project, status, time_ago))
+        match RowId::parse(id) {
+            RowId::Cloud(workspace) => {
+                let row = self.cloud_sidebar_row(&workspace, cx)?;
+                let project = Some(self.cloud_row_project_name(&row, cx));
+                Some(cloud_peek(&row.raw, project, status, time_ago))
             }
-            None => {
-                let mut peek = local_peek(self.state.read(cx), id, status, time_ago)?;
-                if self.sidebar_owner.is_some() {
-                    let state = self.state.read(cx);
+            RowId::Launch(_) => None,
+            RowId::Chat(_) => {
+                let mut peek = local_peek(on.source.read(cx), id, status, time_ago)?;
+                if !on.is_local() {
+                    let state = on.source.read(cx);
                     let device = state
                         .local_device_id
                         .as_deref()
@@ -223,6 +220,7 @@ impl Shell {
     /// Attach the details card to a sidebar chat row.
     pub(super) fn with_chat_peek(
         &self,
+        on: &RowComputer,
         row: gpui::Stateful<gpui::Div>,
         id: String,
         status: Option<&'static str>,
@@ -230,10 +228,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let shell = cx.weak_entity();
+        let computer = on.key.clone();
         row.hover_card(move |_, cx| {
-            let peek = shell
-                .upgrade()
-                .and_then(|shell| shell.read(cx).chat_peek(&id, status, &time_ago, cx));
+            let peek = shell.upgrade().and_then(|shell| {
+                let shell = shell.read(cx);
+                let on = shell.row_computer(&computer, cx)?;
+                shell.chat_peek(&on, &id, status, &time_ago, cx)
+            });
             cx.new(|_| ChatPeekCard { peek }).into()
         })
     }
@@ -292,6 +293,27 @@ fn render_chat_peek(peek: &ChatPeek, theme: &Theme) -> AnyElement {
                 peek.branch.clone().unwrap_or_default(),
                 theme,
             ),
+            PeekLine::Agent
+                if peek.agent == Some(zuse_protocol::HarnessId::Zuse) && peek.model.is_some() =>
+            {
+                // The Zuse agent's chats read as their model, and say when
+                // that model runs on credits.
+                let model = peek.model.as_deref().unwrap_or_default();
+                let label =
+                    crate::pickers::known_model_label(model).unwrap_or_else(|| model.to_owned());
+                let text = if crate::pickers::is_billed_by_zuse(model) {
+                    format!("{label} · Zuse credits")
+                } else {
+                    label
+                };
+                let (path, tint) =
+                    crate::pickers::agent_brand_icon(zuse_protocol::HarnessId::Zuse, Some(model));
+                crate::tooltip::card_line(
+                    icons::brand_icon(path, 14.0, tint.unwrap_or(muted)),
+                    text,
+                    theme,
+                )
+            }
             PeekLine::Agent => {
                 let name = peek.agent.map(crate::pickers::harness_display_name);
                 let text = match (name, peek.model.as_deref()) {
@@ -338,132 +360,4 @@ fn render_chat_peek(peek: &ChatPeek, theme: &Theme) -> AnyElement {
         card.id("chat-peek-card")
             .debug_selector(|| "chat-peek-card".into()),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn chat(id: &str, device: &str) -> zuse_protocol::Chat {
-        serde_json::from_value(json!({
-            "id": id, "deviceId": device, "title": "Fix the login redirect",
-            "archived": false, "cwd": null, "branch": null, "checkoutId": null,
-            "config": null, "lastMessagePreview": null, "lastMessageAt": null,
-            "createdAt": "2026-11-18T00:00:00Z"
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn a_bare_local_chat_shows_only_where_it_runs_and_its_age() {
-        let mut state = AppState::new();
-        state.local_device_id = Some("mac".into());
-        state.chats.push(chat("c1", "mac"));
-        let peek = local_peek(&state, "c1", None, "5m").unwrap();
-        assert_eq!(peek.title, "Fix the login redirect");
-        assert_eq!(peek.lines(), vec![PeekLine::Place, PeekLine::Status]);
-        assert_eq!(peek.place_label(), "Local · this computer");
-        assert_eq!(peek.status.as_deref(), Some("Active 5m ago"));
-        assert!(local_peek(&state, "missing", None, "5m").is_none());
-    }
-
-    #[test]
-    fn a_local_chat_lists_every_field_it_has() {
-        let mut state = AppState::new();
-        state.local_device_id = Some("mac".into());
-        let mut chat = chat("c1", "mac");
-        chat.source_context = Some(
-            serde_json::from_value(json!({
-                "checkoutId": "checkout", "repoRoot": "/projects/zuse", "cwd": "/projects/zuse",
-                "branch": "swarajbachu/fix-login", "observedAt": "2026-11-18T00:00:00Z"
-            }))
-            .unwrap(),
-        );
-        chat.last_message_preview = Some("Updated the redirect\nand tests".into());
-        chat.config = Some(
-            serde_json::from_value(json!({
-                "harness": "zuse", "model": "test-model", "reasoning": null, "sandbox": "workspace-write"
-            }))
-            .unwrap(),
-        );
-        state.chats.push(chat);
-        let peek = local_peek(&state, "c1", Some("Working"), "now").unwrap();
-        assert_eq!(
-            peek.lines(),
-            vec![
-                PeekLine::Place,
-                PeekLine::Branch,
-                PeekLine::Agent,
-                PeekLine::Status,
-            ]
-        );
-        assert_eq!(peek.status.as_deref(), Some("Working · just now"));
-        assert_eq!(peek.model.as_deref(), Some("test-model"));
-    }
-
-    #[test]
-    fn another_computers_chat_names_that_computer() {
-        let mut state = AppState::new();
-        state.local_device_id = Some("mac".into());
-        state.chats.push(chat("c1", "studio"));
-        let peek = local_peek(&state, "c1", None, "").unwrap();
-        // The device list is empty here, so its name is unknown.
-        assert_eq!(peek.place, PeekPlace::Local { device: None });
-        assert_eq!(peek.lines(), vec![PeekLine::Place]);
-    }
-
-    #[test]
-    fn a_cloud_task_shows_machine_branch_and_agent_but_never_its_provider() {
-        let row = json!({
-            "workspaceId": "task-1", "providerId": "boxd", "state": "ready",
-            "title": "Cloud chat", "branch": "task/branch-1", "agent": "zuse"
-        });
-        let peek = cloud_peek(&row, Some("Hello-World".into()), None, "1m");
-        assert_eq!(
-            peek.lines(),
-            vec![
-                PeekLine::Project,
-                PeekLine::Place,
-                PeekLine::Branch,
-                PeekLine::Agent,
-                PeekLine::Status,
-            ]
-        );
-        assert_eq!(peek.place_label(), "Cloud · Running");
-        assert!(!zuse_protocol::cloud_billing::plans::names_infrastructure(
-            &peek.place_label()
-        ));
-        assert!(matches!(peek.place, PeekPlace::Cloud { online: true, .. }));
-
-        let bare = cloud_peek(&json!({"workspaceId": "task-2"}), None, None, "");
-        assert_eq!(bare.title, "New session");
-        assert_eq!(bare.lines(), vec![PeekLine::Place]);
-        assert_eq!(bare.place_label(), "Cloud");
-    }
-
-    #[test]
-    fn a_listed_cloud_computer_is_online_only_while_running() {
-        use serde_json::json;
-        assert!(cloud_row_online(
-            &json!({"state":"ready","runtimeState":"online"})
-        ));
-        assert!(cloud_row_online(&json!({"state":"ready"})));
-        assert!(!cloud_row_online(
-            &json!({"state":"ready","runtimeState":"offline"})
-        ));
-        for state in ["paused", "pausing", "archived", "provisioning", "failed"] {
-            assert!(
-                !cloud_row_online(&json!({"state":state,"runtimeState":"online"})),
-                "{state}"
-            );
-        }
-    }
-    #[test]
-    fn cloud_machines_read_online_only_while_running() {
-        assert_eq!(cloud_machine(Some("ready")), (Some("Running"), true));
-        assert_eq!(cloud_machine(Some("paused")), (Some("Sleeping"), false));
-        assert_eq!(cloud_machine(Some("setup")), (Some("Starting"), false));
-        assert_eq!(cloud_machine(None), (None, false));
-    }
 }

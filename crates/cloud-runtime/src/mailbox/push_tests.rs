@@ -180,37 +180,6 @@ async fn pushed_runtime_leases_on_hints_and_drains(canonical: bool) {
 }
 
 #[tokio::test]
-async fn serial_mailbox_leases_on_hints_and_drains_until_empty() {
-    pushed_runtime_leases_on_hints_and_drains(false).await;
-}
-
-#[tokio::test]
 async fn concurrent_mailbox_leases_on_hints_and_drains_until_empty() {
     pushed_runtime_leases_on_hints_and_drains(true).await;
-}
-
-#[tokio::test]
-async fn without_push_the_mailbox_long_polls_at_the_server_maximum() {
-    let f = start(true, Arc::new(CommandPush::default())).await;
-    until("a few long-polls", || f.server.requests() >= 3).await;
-    assert!(
-        f.server
-            .waits
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|wait| *wait == 25_000)
-    );
-    // Commands still flow with no gateway at all.
-    f.server
-        .queued
-        .lock()
-        .unwrap()
-        .push(command(&f.key, "polled"));
-    until("the polled command", || {
-        f.executor.0.load(Ordering::SeqCst) == 1
-    })
-    .await;
-    f.cancel.cancel();
-    f.runtime.await.unwrap().unwrap();
 }

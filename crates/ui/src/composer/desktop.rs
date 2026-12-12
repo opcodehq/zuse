@@ -25,7 +25,7 @@ impl Composer {
         let Some((chat, device)) = self.desktop.key.clone() else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
         let draft = self.desktop.draft;
@@ -142,7 +142,7 @@ impl Composer {
         let Some(key) = self.desktop.key.clone() else {
             return false;
         };
-        let Some(engine) = self.state.read(cx).engine().map(|e| e.controller()) else {
+        let Some(engine) = self.state.read(cx).engine().cloned() else {
             return true;
         };
         let text = text.to_owned();

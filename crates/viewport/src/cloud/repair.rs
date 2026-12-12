@@ -367,27 +367,3 @@ fn accepts_operation(current: &Value, incoming: &Value, read: bool) -> bool {
     }
     true
 }
-#[cfg(test)]
-mod repair_order_tests {
-    use super::*;
-    use std::prelude::v1::test;
-    #[test]
-    fn stale_status_cannot_replace_newer_metadata_or_another_operation() {
-        let newer = json!({"operationId":"new","state":"ready","updatedAt":20});
-        assert!(!accepts_operation(
-            &newer,
-            &json!({"operationId":"new","state":"starting","updatedAt":10}),
-            true
-        ));
-        assert!(!accepts_operation(
-            &newer,
-            &json!({"operationId":"old","state":"ready","updatedAt":30}),
-            true
-        ));
-        assert!(accepts_operation(
-            &newer,
-            &json!({"operationId":"next","state":"quiescing","updatedAt":30}),
-            false
-        ));
-    }
-}

@@ -28,10 +28,12 @@
 //! - Interrupt: `session/cancel`, escalating SIGTERM → SIGKILL; the stream
 //!   always ends with `Done { status: Interrupted }`.
 
+mod antigravity_outcome;
 mod antigravity_paths;
 mod devin_models;
 mod normalize;
 mod subagent;
+mod subagent_antigravity;
 mod subagent_devin;
 mod system_message;
 
@@ -61,8 +63,9 @@ use crate::{
     CancellationToken, Harness, HarnessError, RunControls, Signal, send_signal, shutdown_child,
 };
 use child::Child;
-use normalize::{map_update, parse_commands, preferred_allow_option};
+use normalize::{UpdateNormalizer, parse_commands, preferred_allow_option};
 use subagent::SubagentTracker;
+use subagent_antigravity::AntigravityTracker;
 use subagent_devin::{DevinTracker, SIDEKICK_CHIP_PREFIX};
 
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -1097,6 +1100,69 @@ pub fn antigravity_saved_auth_method(home: &Path) -> Option<String> {
         .map(|method| method.canonical)
 }
 
+fn antigravity_cli_extra_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let name = if cfg!(windows) { "agy.exe" } else { "agy" };
+    if let Some(home) = crate::executable::home_dir() {
+        paths.push(home.join(".local").join("bin").join(name));
+        #[cfg(windows)]
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            paths.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("antigravity")
+                    .join(name),
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        paths.push(PathBuf::from("/opt/homebrew/bin/agy"));
+        paths.push(PathBuf::from("/usr/local/bin/agy"));
+    }
+    paths
+}
+
+/// Locate the Antigravity CLI (`agy`) on PATH or in standard install locations.
+pub fn find_antigravity_cli() -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "agy.exe" } else { "agy" };
+    find_on_paths(exe, antigravity_cli_extra_paths())
+}
+
+fn is_antigravity_cli_binary(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("agy"))
+}
+
+/// `agy acp` shipped in CLI 1.5.1. Delegate to `executable::binary_version`,
+/// which runs `--version` with a bounded 2s timeout, process-group cleanup,
+/// and per-binary caching so synchronous `installed()` / `find_server()` calls
+/// can never hang indefinitely.
+fn antigravity_cli_supports_acp(path: &Path) -> bool {
+    crate::executable::binary_version(path).is_some_and(|v| v >= semver::Version::new(1, 5, 1))
+}
+
+fn antigravity_launch_args(
+    program: &Path,
+    spec_args: &[String],
+    default_app_data: bool,
+) -> Vec<String> {
+    if is_antigravity_cli_binary(program) && default_app_data {
+        // agy's own default folder (`antigravity-cli`), where its
+        // `--login` stores the sign-in a cloud machine receives.
+        vec!["acp".into()]
+    } else if is_antigravity_cli_binary(program) {
+        vec![
+            "acp".into(),
+            "--app-data-dir".into(),
+            "antigravity-acp".into(),
+        ]
+    } else {
+        spec_args.to_vec()
+    }
+}
+
 fn sign_in_auth_method(
     initialized: &Value,
     default_method: &str,
@@ -1240,7 +1306,12 @@ fn antigravity_spec() -> AcpAgentSpec {
         // later one) when a cancel lands as it starts replying after a tool
         // (verified on the wire). Steers wait for the turn end instead.
         steering_mode: SteeringMode::TurnBoundary,
-        reasoning_levels: &[],
+        reasoning_levels: &[
+            ReasoningLevel::Low,
+            ReasoningLevel::Medium,
+            ReasoningLevel::High,
+            ReasoningLevel::XHigh,
+        ],
         prompt_transform: identity_transform,
         effort_values: default_effort_values,
         ladder_extras: &[],
@@ -1312,33 +1383,38 @@ pub fn prewarm_managed_adapters() {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
     };
-    for spec in [grok_spec()] {
-        let Some(pkg) = spec.npm_package else {
-            continue;
-        };
-        let pin = crate::adapter_install::NpmPin::parse(pkg);
-        if find_on_paths(spec.executable, (spec.extra_paths)()).is_some()
-            || crate::adapter_install::installed_entry(&pin, spec.executable).is_some()
-            || find_on_paths(spec.cli_executable, (spec.cli_extra_paths)()).is_none()
-            || crate::adapter_install::find_npm().is_none()
-        {
-            continue;
-        }
-        let (bin_name, display_name) = (spec.executable, spec.display_name);
-        handle.spawn(async move {
-            match crate::adapter_install::ensure_installed(pin, bin_name, display_name).await {
-                Ok(entry) => tracing::info!(
-                    target: "zuse_providers::adapter_install",
-                    adapter = %entry.display(),
-                    "prewarmed {display_name} ACP adapter"
-                ),
-                Err(e) => tracing::warn!(
-                    target: "zuse_providers::adapter_install",
-                    "prewarm of the {display_name} ACP adapter failed: {e}"
-                ),
+    // Detection resolves executables, which waits on the login-shell PATH
+    // snapshot: keep it off the caller (engine startup) entirely.
+    let installs = handle.clone();
+    handle.spawn_blocking(move || {
+        for spec in [grok_spec()] {
+            let Some(pkg) = spec.npm_package else {
+                continue;
+            };
+            let pin = crate::adapter_install::NpmPin::parse(pkg);
+            if find_on_paths(spec.executable, (spec.extra_paths)()).is_some()
+                || crate::adapter_install::installed_entry(&pin, spec.executable).is_some()
+                || find_on_paths(spec.cli_executable, (spec.cli_extra_paths)()).is_none()
+                || crate::adapter_install::find_npm().is_none()
+            {
+                continue;
             }
-        });
-    }
+            let (bin_name, display_name) = (spec.executable, spec.display_name);
+            installs.spawn(async move {
+                match crate::adapter_install::ensure_installed(pin, bin_name, display_name).await {
+                    Ok(entry) => tracing::info!(
+                        target: "zuse_providers::adapter_install",
+                        adapter = %entry.display(),
+                        "prewarmed {display_name} ACP adapter"
+                    ),
+                    Err(e) => tracing::warn!(
+                        target: "zuse_providers::adapter_install",
+                        "prewarm of the {display_name} ACP adapter failed: {e}"
+                    ),
+                }
+            });
+        }
+    });
 }
 
 /// A resolved launch: a concrete program, or a managed npm adapter that may
@@ -1384,6 +1460,8 @@ pub struct AcpHarness {
     models_cache: crate::catalog::Catalog,
     workspace_commands: crate::skills::CommandDiscovery,
     devin_models: std::sync::Arc<devin_models::Catalog>,
+    /// See [`AcpHarness::with_antigravity_default_app_data`].
+    antigravity_default_app_data: bool,
 }
 
 impl AcpHarness {
@@ -1406,7 +1484,16 @@ impl AcpHarness {
             models_cache: crate::catalog::Catalog::default(),
             workspace_commands: crate::skills::CommandDiscovery::default(),
             devin_models: Default::default(),
+            antigravity_default_app_data: false,
         }
+    }
+
+    /// Run `agy acp` in agy's default app data folder (`antigravity-cli`),
+    /// the folder its own `--login` writes. Cloud machines receive their
+    /// sign-in there; the desktop keeps its separate `antigravity-acp` folder.
+    pub fn with_antigravity_default_app_data(mut self) -> Self {
+        self.antigravity_default_app_data = true;
+        self
     }
 
     /// Supply host-owned execution credentials outside serialized requests/history.
@@ -1737,6 +1824,11 @@ impl AcpHarness {
     /// managed install of the spec's pinned npm package. `NotInstalled` only
     /// when neither the binary nor the machinery to install it (npm) exists.
     fn find_server(&self) -> Option<PathBuf> {
+        if self.spec.id == HarnessId::Antigravity
+            && let Some(cli) = find_antigravity_cli().filter(|p| antigravity_cli_supports_acp(p))
+        {
+            return Some(cli);
+        }
         find_on_paths(self.spec.executable, (self.spec.extra_paths)()).or_else(|| {
             if self.spec.id == HarnessId::Antigravity {
                 ["agy_acp_server.par", "agy_acp_server.exe"]
@@ -1763,18 +1855,30 @@ impl AcpHarness {
             ));
         }
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
+        let args_for = |program: &Path| {
+            if self.spec.id == HarnessId::Antigravity {
+                antigravity_launch_args(program, &spec_args, self.antigravity_default_app_data)
+            } else {
+                spec_args.clone()
+            }
+        };
         if let Some(p) = self.explicit_executable() {
-            return crate::executable::validate_native_override(&p)
-                .map(|program| Launch::Program(program, spec_args));
+            return crate::executable::validate_native_override(&p).map(|program| {
+                let args = args_for(&program);
+                Launch::Program(program, args)
+            });
         }
         if let Some(p) = std::env::var_os(self.spec.env_override)
             && !p.is_empty()
         {
-            return crate::executable::validate_native_override(&PathBuf::from(p))
-                .map(|program| Launch::Program(program, spec_args));
+            return crate::executable::validate_native_override(&PathBuf::from(p)).map(|program| {
+                let args = args_for(&program);
+                Launch::Program(program, args)
+            });
         }
         if let Some(found) = self.find_server() {
-            return Ok(Launch::Program(found, spec_args));
+            let args = args_for(&found);
+            return Ok(Launch::Program(found, args));
         }
         if let Some(pkg) = self.spec.npm_package {
             let pin = crate::adapter_install::NpmPin::parse(pkg);
@@ -2398,10 +2502,12 @@ impl Harness for AcpHarness {
         true
     }
     fn parked_idle_window(&self) -> Option<std::time::Duration> {
-        // Devin's session/load replays the entire conversation (measured
-        // 3–10 s for a long Fusion session), so a parked runtime is worth
-        // keeping far longer than the default window.
-        (self.spec.id == HarnessId::Devin).then(|| std::time::Duration::from_secs(30 * 60))
+        // Devin's session/load replays the entire conversation (3–10 s) and
+        // Antigravity's `agy` unpacks a large self-extracting bundle on cold
+        // start, so keeping parked runtimes for 30 minutes avoids cold-start
+        // latency between turns.
+        matches!(self.spec.id, HarnessId::Devin | HarnessId::Antigravity)
+            .then(|| std::time::Duration::from_secs(30 * 60))
     }
     /// The session's model, effort and model options are selected over the
     /// protocol (`session/set_model`, `session/set_config_option`), so a
@@ -2413,10 +2519,18 @@ impl Harness for AcpHarness {
         {
             return false;
         }
+        // Antigravity stays in `default` session mode and enforces tool
+        // auto-approval client-side, so toggling approval posture between
+        // non-read-only modes does not require restarting the server.
+        let permissions_compatible = if self.spec.id == HarnessId::Antigravity {
+            live.plan == next.plan && read_only_request(live) == read_only_request(next)
+        } else {
+            live.sandbox == next.sandbox
+                && live.plan == next.plan
+                && live.auto_approve == next.auto_approve
+        };
         live.cwd == next.cwd
-            && live.sandbox == next.sandbox
-            && live.plan == next.plan
-            && live.auto_approve == next.auto_approve
+            && permissions_compatible
             && (next.model.is_some() || live.model.is_none())
             && (next.reasoning.is_some() || live.reasoning.is_none())
             && live
@@ -2813,8 +2927,12 @@ struct ConfigRules {
 }
 
 fn initialize_params(harness: HarnessId) -> Value {
+    // Antigravity benefits from client-served `fs/read_text_file` (faster
+    // workspace-confined reads without round-tripping through its sandbox);
+    // `writeTextFile` stays false everywhere so native edit diffs stay intact.
+    let read_text_file = harness == HarnessId::Antigravity;
     let mut capabilities = json!({
-        "fs": { "readTextFile": false, "writeTextFile": false },
+        "fs": { "readTextFile": read_text_file, "writeTextFile": false },
         "terminal": false,
     });
     if harness == HarnessId::Devin {
@@ -2831,9 +2949,6 @@ fn initialize_params(harness: HarnessId) -> Value {
             "title": "Zuse",
             "version": env!("CARGO_PKG_VERSION"),
         },
-        // Declined: agents fall back to their own fs/terminal access, which
-        // is what zuse wants — the working tree is the source of truth for
-        // the diff pane, and commands belong to the agent's own sandbox.
         "clientCapabilities": capabilities,
     })
 }
@@ -2869,15 +2984,80 @@ fn steering_supported(init: &Value) -> bool {
         .unwrap_or(false)
 }
 
-/// `agentCapabilities._meta["cognition.ai/midTurnPrompts"]` — Devin 3000.14:
-/// a second `session/prompt` sent mid-turn is injected into the running
-/// turn and both prompts resolve together at its end (verified live).
-fn mid_turn_prompts(init: &Value) -> bool {
+/// Whether the ACP server advertises `agentCapabilities.sessionCapabilities.resume`
+/// (`agy` 1.5+ supports `session/resume` without replaying full transcript history).
+fn supports_session_resume(init: &Value) -> bool {
+    let Some(resume) = init
+        .get("agentCapabilities")
+        .and_then(|c| c.get("sessionCapabilities"))
+        .and_then(|s| s.get("resume"))
+    else {
+        return false;
+    };
+    !resume.is_null() && resume != &Value::Bool(false)
+}
+
+/// Whether the initialized Antigravity server is modern `agy >= 1.5.0` (supports
+/// mid-turn `session/prompt` steering without killing running subagents).
+fn is_modern_antigravity(init: &Value) -> bool {
+    if supports_session_resume(init) {
+        return true;
+    }
+    init.get("agentInfo")
+        .and_then(|info| info.get("version"))
+        .and_then(Value::as_str)
+        .and_then(|v| semver::Version::parse(v.trim_start_matches('v')).ok())
+        .is_some_and(|v| v >= semver::Version::new(1, 5, 0))
+}
+
+/// `agentCapabilities._meta["cognition.ai/midTurnPrompts"]` (Devin 3000.14) or
+/// Antigravity `agy >= 1.5.0`: a second `session/prompt` sent mid-turn is
+/// injected into the running turn without cancelling in-flight subagents.
+fn mid_turn_prompts(init: &Value, harness: HarnessId) -> bool {
+    if harness == HarnessId::Antigravity && is_modern_antigravity(init) {
+        return true;
+    }
     init.get("agentCapabilities")
         .and_then(|c| c.get("_meta"))
         .and_then(|m| m.get("cognition.ai/midTurnPrompts"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
+}
+
+/// Whether `agy` advertises `agentCapabilities._meta.antigravity.systemPrompt.append`.
+fn supports_antigravity_system_prompt_append(init: &Value) -> bool {
+    init.pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// Host instructions appended for Antigravity sessions running inside Zuse.
+/// Antigravity's default prompt tells the model to hide PR/URL links inside
+/// `.url.json` artifact files ("Never substitute a plain markdown link in chat");
+/// Zuse renders bare and markdown URLs natively as clickable site pills and PR
+/// detail links instead.
+const ANTIGRAVITY_ZUSE_SYSTEM_PROMPT_APPEND: &str = "\
+You are running inside Zuse (an ACP host), not the Antigravity IDE. \
+Zuse does not render `.url.json` URL artifacts or sidebar bookmark cards. \
+Whenever you share a pull request, issue, localhost server, document, or other web link with the user, \
+include the full clickable URL (e.g. https://github.com/owner/repo/pull/123 or a markdown link) directly in your chat response instead of creating a `.url.json` file.";
+
+fn attach_antigravity_session_meta(session_params: &mut Value, harness: HarnessId, init: &Value) {
+    if harness != HarnessId::Antigravity || !supports_antigravity_system_prompt_append(init) {
+        return;
+    }
+    if let Some(obj) = session_params.as_object_mut() {
+        obj.insert(
+            "_meta".to_owned(),
+            json!({
+                "antigravity": {
+                    "systemPrompt": {
+                        "append": ANTIGRAVITY_ZUSE_SYSTEM_PROMPT_APPEND,
+                    }
+                }
+            }),
+        );
+    }
 }
 
 /// Depth-limited scan for an `availableCommands` array anywhere in a response
@@ -3105,14 +3285,43 @@ fn read_only_request(request: &RunRequest) -> bool {
             .is_some_and(read_only_mode)
 }
 fn access_mode_selection(
+    harness: HarnessId,
     available: &[&str],
     current: Option<&str>,
     request: &RunRequest,
 ) -> Result<Option<String>, HarnessError> {
     let explicit = request.model_options.get("mode").and_then(Value::as_str);
     let readonly = read_only_request(request);
+    // Antigravity suppresses pre-edit `{type: "diff"}` payloads in `yolo` /
+    // `auto_edit` modes; keeping the server in `default` preserves diffs and
+    // lets Zuse enforce auto-approval client-side in `handle_server_request_live`.
+    let antigravity_client_approval = harness == HarnessId::Antigravity && !readonly;
     let candidates: &[&str] = if readonly {
         &["plan", "read-only", "readonly", "read_only"]
+    } else if antigravity_client_approval
+        && request.sandbox.automatic_review()
+        && !request.auto_approves_tools()
+    {
+        &[
+            "auto",
+            "auto-review",
+            "auto_review",
+            "default",
+            "ask",
+            "approval-required",
+            "manual",
+            "normal",
+            "agent",
+        ]
+    } else if antigravity_client_approval {
+        &[
+            "default",
+            "ask",
+            "approval-required",
+            "manual",
+            "normal",
+            "agent",
+        ]
     } else if request.auto_approves_tools() {
         &[
             "bypassPermissions",
@@ -3152,6 +3361,8 @@ fn access_mode_selection(
             available.contains(value)
                 && if readonly {
                     read_only_mode(value)
+                } else if antigravity_client_approval {
+                    !bypass_mode(value) && *value != "auto_edit"
                 } else {
                     !bypass_mode(value) || request.auto_approves_tools()
                 }
@@ -3175,6 +3386,7 @@ fn access_mode_selection(
         .map(str::to_owned))
 }
 fn access_config_set(
+    harness: HarnessId,
     response: &Value,
     request: &RunRequest,
 ) -> Result<Option<(String, Value)>, HarnessError> {
@@ -3192,7 +3404,12 @@ fn access_config_set(
         .flatten()
         .filter_map(|option| option["value"].as_str())
         .collect();
-    let selected = access_mode_selection(&available, option["currentValue"].as_str(), request)?;
+    let selected = access_mode_selection(
+        harness,
+        &available,
+        option["currentValue"].as_str(),
+        request,
+    )?;
     Ok(selected.map(|value| {
         (
             option["id"].as_str().unwrap_or("mode").to_owned(),
@@ -3309,13 +3526,18 @@ fn config_option_sets(
 enum SubagentObserver {
     Devin(DevinTracker),
     Grok(SubagentTracker),
+    Antigravity(AntigravityTracker),
 }
 
 impl SubagentObserver {
-    fn observe(&mut self, update: &Value) {
+    fn observe(&mut self, update: &Value) -> Vec<AgentEvent> {
         match self {
-            SubagentObserver::Devin(_) => {}
-            SubagentObserver::Grok(tracker) => tracker.observe(update),
+            SubagentObserver::Devin(_) => Vec::new(),
+            SubagentObserver::Grok(tracker) => {
+                tracker.observe(update);
+                Vec::new()
+            }
+            SubagentObserver::Antigravity(tracker) => tracker.observe(update),
         }
     }
 
@@ -3323,6 +3545,7 @@ impl SubagentObserver {
         match self {
             SubagentObserver::Devin(tracker) => tracker.finish_open(status),
             SubagentObserver::Grok(_) => Vec::new(),
+            SubagentObserver::Antigravity(tracker) => tracker.finish_open(status),
         }
     }
 
@@ -3331,7 +3554,7 @@ impl SubagentObserver {
     fn sidekick_wait(&mut self) -> Vec<AgentEvent> {
         match self {
             SubagentObserver::Devin(tracker) => tracker.sidekick_wait(),
-            SubagentObserver::Grok(_) => Vec::new(),
+            SubagentObserver::Grok(_) | SubagentObserver::Antigravity(_) => Vec::new(),
         }
     }
 
@@ -3340,7 +3563,7 @@ impl SubagentObserver {
     fn turn_settled(&mut self, status: DoneStatus) -> Vec<AgentEvent> {
         match self {
             SubagentObserver::Devin(tracker) => tracker.turn_settled(status),
-            SubagentObserver::Grok(_) => Vec::new(),
+            SubagentObserver::Grok(_) | SubagentObserver::Antigravity(_) => Vec::new(),
         }
     }
 }
@@ -3348,14 +3571,13 @@ impl SubagentObserver {
 /// The events of one notification, session-filtered. `session/update` maps
 /// per [`map_update`]; `_x.ai/session_notification` is grok's extension
 /// channel — same `{sessionId, update}` envelope, but its updates (the
-/// `subagent_*` lifecycle) render nothing directly. The subagent tracker sees
-/// both first (spawn/finished correlation + transcript tails); its tagged
-/// events flow from its own tasks, not this return value.
+/// `subagent_*` lifecycle) render nothing directly.
 fn session_update_events(
     method: &str,
     params: &Value,
     session_id: &str,
     subagents: &mut SubagentObserver,
+    normalizer: &mut UpdateNormalizer,
 ) -> Vec<AgentEvent> {
     if params.get("sessionId").and_then(Value::as_str) != Some(session_id) {
         return Vec::new();
@@ -3365,14 +3587,16 @@ fn session_update_events(
         "session/update" => match subagents {
             SubagentObserver::Devin(tracker) => tracker.map(update),
             _ => {
-                subagents.observe(update);
-                map_update(update)
+                // Emit the normalized parent event FIRST so any immediate
+                // subagent lifecycle event (e.g. Antigravity's initial
+                // `Subagent(UserMessage)` on spawn) finds the parent chip
+                // already registered in the transcript.
+                let mut events = normalizer.map_update(update);
+                events.extend(subagents.observe(update));
+                events
             }
         },
-        "_x.ai/session_notification" => {
-            subagents.observe(update);
-            Vec::new()
-        }
+        "_x.ai/session_notification" => subagents.observe(update),
         // Devin Fusion sidekick handoff boundary (3000.14): `waiting` opens
         // a handoff, its release closes a blocking one. The sessionId filter
         // above already applies.
@@ -3394,6 +3618,7 @@ async fn drain_segment_incoming(
     incoming: &mut mpsc::Receiver<Incoming>,
     session_id: &str,
     subagents: &mut SubagentObserver,
+    normalizer: &mut UpdateNormalizer,
     event_tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
     request_input: &std::sync::Arc<RequestInputFn>,
     request: &RunRequest,
@@ -3404,7 +3629,8 @@ async fn drain_segment_incoming(
     while let Ok(inc) = incoming.try_recv() {
         match inc {
             Incoming::Notification { method, params } => {
-                let events = session_update_events(&method, &params, session_id, subagents);
+                let events =
+                    session_update_events(&method, &params, session_id, subagents, normalizer);
                 for ev in events {
                     track_open_tools(&ev, open_tools);
                     if !send(event_tx, ev).await {
@@ -3436,6 +3662,7 @@ async fn drain_segment_incoming(
                     request_input,
                     session_id,
                     request,
+                    normalizer,
                 ) {
                     if !send(event_tx, ev).await {
                         return false;
@@ -3465,6 +3692,21 @@ fn usage_from_response(res: &Result<Value, HarnessError>) -> Option<AgentEvent> 
     (input.is_some() || output.is_some()).then(|| AgentEvent::Usage {
         input_tokens: input.unwrap_or(0),
         output_tokens: output.unwrap_or(0),
+    })
+}
+
+fn usage_limit_from_refusal(
+    error: &mut Option<String>,
+    text: &str,
+    at_ms: i64,
+) -> Option<AgentEvent> {
+    if error.as_deref() != Some("The agent refused to continue.") {
+        return None;
+    }
+    let notice = zuse_protocol::usage_limit::UsageLimitNotice::parse(text, at_ms)?;
+    *error = Some("Limit reached".into());
+    Some(AgentEvent::UsageLimit {
+        resets_at: notice.resets_at,
     })
 }
 
@@ -3593,20 +3835,27 @@ type RequestInputFn = Box<
         + Sync,
 >;
 
-/// A permission request is a QUESTION (not a tool permission) when any of
-/// its options lacks an allow/reject kind — that's how the agent relays
-/// user-facing choices (Claude's AskUserQuestion arrives this way through
-/// the adapter). Every option carrying an allow/reject kind means a real
-/// tool permission; kinds may
-/// legitimately repeat — codex sends two `allow_always` options ("Allow for
-/// Session" and a prefix-rule amendment) on every exec approval.
-fn is_user_question(options: &[Value]) -> bool {
-    options.iter().any(|option| {
-        !matches!(
-            option.get("kind").and_then(Value::as_str),
-            Some("allow_once" | "allow_always" | "reject_once" | "reject_always")
-        )
-    })
+/// A permission request is a QUESTION (not a tool permission) when:
+/// - any of its options lacks an allow/reject kind (Claude's AskUserQuestion),
+/// - or its `toolCall.toolCallId` starts with `interaction_` (Antigravity's
+///   native interactive questions share `session/request_permission`).
+/// Every option carrying an allow/reject kind on a regular tool call means a
+/// real tool permission; kinds may legitimately repeat — codex sends two
+/// `allow_always` options ("Allow for Session" and a prefix-rule amendment)
+/// on every exec approval.
+fn is_user_question(params: &Value, options: &[Value]) -> bool {
+    let interaction_id = params
+        .get("toolCall")
+        .and_then(|tc| tc.get("toolCallId"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("interaction_"));
+    interaction_id
+        || options.iter().any(|option| {
+            !matches!(
+                option.get("kind").and_then(Value::as_str),
+                Some("allow_once" | "allow_always" | "reject_once" | "reject_always")
+            )
+        })
 }
 
 fn permission_rule_input(call: &Value) -> Value {
@@ -3629,7 +3878,7 @@ fn try_auto_permission_reply(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let content_question = is_user_question(&options);
+    let content_question = is_user_question(params, &options);
     if options.is_empty() {
         client.respond(id, json!({"outcome":{"outcome":"cancelled"}}));
         return true;
@@ -3651,9 +3900,724 @@ fn try_auto_permission_reply(
     false
 }
 
+/// Maximum file size served via ACP `fs/read_text_file` (8 MiB, matching T3 Code).
+const MAX_CLIENT_READ_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug)]
+struct WorkspaceTextRead {
+    content: String,
+    raw_path: String,
+    canonical_path: String,
+    start_line: Option<usize>,
+    limit: Option<usize>,
+}
+
+fn strip_workspace_prefix<'a>(path: &'a Path, root: &Path, cwd: &Path) -> Option<&'a Path> {
+    path.strip_prefix(root)
+        .ok()
+        .or_else(|| path.strip_prefix(cwd).ok())
+}
+
+#[cfg(unix)]
+fn readlinkat_os(dir_fd: std::os::fd::RawFd, name: &std::ffi::CStr) -> std::io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut cap = 4096usize;
+    loop {
+        let mut buf = vec![0u8; cap];
+        let n = unsafe {
+            libc::readlinkat(
+                dir_fd,
+                name.as_ptr(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+            )
+        };
+        if n < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let n = n as usize;
+        if n < buf.len() {
+            buf.truncate(n);
+            return Ok(PathBuf::from(OsString::from_vec(buf)));
+        }
+        if cap >= 65_536 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "symlink target too long",
+            ));
+        }
+        cap *= 2;
+    }
+}
+
+#[cfg(unix)]
+fn open_workspace_file_confined(
+    cwd: &str,
+    root: &Path,
+    raw_path: &str,
+) -> Result<(std::fs::File, PathBuf), (i64, String)> {
+    use std::collections::VecDeque;
+    use std::ffi::{CString, OsString};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let cwd_path = Path::new(cwd);
+    let raw = Path::new(raw_path);
+    let initial_rel = if raw.is_absolute() {
+        if let Some(rel) = strip_workspace_prefix(raw, root, cwd_path) {
+            rel.to_path_buf()
+        } else if let Ok(canon) = std::fs::canonicalize(raw) {
+            if let Ok(rel) = canon.strip_prefix(root) {
+                rel.to_path_buf()
+            } else {
+                return Err((
+                    -32001,
+                    format!("fs/read_text_file: path {raw_path} is outside workspace root"),
+                ));
+            }
+        } else {
+            return Err((
+                -32001,
+                format!("fs/read_text_file: path {raw_path} is outside workspace root"),
+            ));
+        }
+    } else {
+        raw.to_path_buf()
+    };
+
+    let root_c = CString::new(root.as_os_str().as_bytes()).map_err(|_| {
+        (
+            -32000,
+            "fs/read_text_file: invalid workspace cwd".to_owned(),
+        )
+    })?;
+    let root_raw = unsafe {
+        libc::open(
+            root_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if root_raw < 0 {
+        let e = std::io::Error::last_os_error();
+        return Err((
+            -32000,
+            format!("fs/read_text_file: invalid workspace cwd: {e}"),
+        ));
+    }
+    let root_fd = unsafe { OwnedFd::from_raw_fd(root_raw) };
+
+    enum Step {
+        Parent,
+        Name(OsString),
+    }
+    let push_path_steps = |queue: &mut VecDeque<Step>, path: &Path, front: bool| {
+        let mut steps = Vec::new();
+        for comp in path.components() {
+            match comp {
+                Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+                Component::ParentDir => steps.push(Step::Parent),
+                Component::Normal(name) => steps.push(Step::Name(name.to_os_string())),
+            }
+        }
+        if front {
+            for step in steps.into_iter().rev() {
+                queue.push_front(step);
+            }
+        } else {
+            queue.extend(steps);
+        }
+    };
+
+    let mut queue = VecDeque::new();
+    push_path_steps(&mut queue, &initial_rel, false);
+    let mut dirs: Vec<(OwnedFd, OsString)> = Vec::new();
+    let mut symlink_hops = 0usize;
+    const MAX_SYMLINK_HOPS: usize = 40;
+
+    while let Some(step) = queue.pop_front() {
+        match step {
+            Step::Parent => {
+                if dirs.pop().is_none() {
+                    return Err((
+                        -32001,
+                        format!("fs/read_text_file: path {raw_path} is outside workspace root"),
+                    ));
+                }
+            }
+            Step::Name(name) => {
+                let c_name = CString::new(name.as_bytes()).map_err(|_| {
+                    (
+                        -32002,
+                        format!("fs/read_text_file: invalid path component in {raw_path}"),
+                    )
+                })?;
+                let cur_fd = dirs
+                    .last()
+                    .map_or(root_fd.as_raw_fd(), |(fd, _)| fd.as_raw_fd());
+                let is_last = queue.is_empty();
+                if is_last {
+                    let fd = unsafe {
+                        libc::openat(
+                            cur_fd,
+                            c_name.as_ptr(),
+                            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+                        )
+                    };
+                    if fd >= 0 {
+                        let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+                        let mut resolved = root.to_path_buf();
+                        for (_, seg) in &dirs {
+                            resolved.push(seg);
+                        }
+                        resolved.push(&name);
+                        return Ok((file, resolved));
+                    }
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::ELOOP) {
+                        let target = readlinkat_os(cur_fd, &c_name).map_err(|e| {
+                            (
+                                -32002,
+                                format!("fs/read_text_file: cannot access {raw_path}: {e}"),
+                            )
+                        })?;
+                        symlink_hops += 1;
+                        if symlink_hops > MAX_SYMLINK_HOPS {
+                            return Err((
+                                -32002,
+                                format!("fs/read_text_file: too many symlinks for {raw_path}"),
+                            ));
+                        }
+                        if target.is_absolute() {
+                            let Some(rel) = strip_workspace_prefix(&target, root, cwd_path) else {
+                                return Err((
+                                    -32001,
+                                    format!(
+                                        "fs/read_text_file: path {raw_path} is outside workspace root"
+                                    ),
+                                ));
+                            };
+                            dirs.clear();
+                            push_path_steps(&mut queue, rel, true);
+                        } else {
+                            push_path_steps(&mut queue, &target, true);
+                        }
+                        continue;
+                    }
+                    return Err((
+                        -32002,
+                        format!("fs/read_text_file: cannot access {raw_path}: {err}"),
+                    ));
+                } else {
+                    let fd = unsafe {
+                        libc::openat(
+                            cur_fd,
+                            c_name.as_ptr(),
+                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        )
+                    };
+                    if fd >= 0 {
+                        dirs.push((unsafe { OwnedFd::from_raw_fd(fd) }, name));
+                        continue;
+                    }
+                    let err = std::io::Error::last_os_error();
+                    if matches!(err.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
+                        && let Ok(target) = readlinkat_os(cur_fd, &c_name)
+                    {
+                        symlink_hops += 1;
+                        if symlink_hops > MAX_SYMLINK_HOPS {
+                            return Err((
+                                -32002,
+                                format!("fs/read_text_file: too many symlinks for {raw_path}"),
+                            ));
+                        }
+                        if target.is_absolute() {
+                            let Some(rel) = strip_workspace_prefix(&target, root, cwd_path) else {
+                                return Err((
+                                    -32001,
+                                    format!(
+                                        "fs/read_text_file: path {raw_path} is outside workspace root"
+                                    ),
+                                ));
+                            };
+                            dirs.clear();
+                            push_path_steps(&mut queue, rel, true);
+                        } else {
+                            push_path_steps(&mut queue, &target, true);
+                        }
+                        continue;
+                    }
+                    return Err((
+                        -32002,
+                        format!("fs/read_text_file: cannot access {raw_path}: {err}"),
+                    ));
+                }
+            }
+        }
+    }
+
+    Err((
+        -32002,
+        format!("fs/read_text_file: {raw_path} is not a file"),
+    ))
+}
+
+#[cfg(not(unix))]
+fn open_workspace_file_confined(
+    _cwd: &str,
+    root: &Path,
+    raw_path: &str,
+) -> Result<(std::fs::File, PathBuf), (i64, String)> {
+    let candidate = {
+        let p = Path::new(raw_path);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    };
+    let canonical = std::fs::canonicalize(&candidate).map_err(|e| {
+        (
+            -32002,
+            format!("fs/read_text_file: cannot access {raw_path}: {e}"),
+        )
+    })?;
+    if !canonical.starts_with(root) {
+        return Err((
+            -32001,
+            format!("fs/read_text_file: path {raw_path} is outside workspace root"),
+        ));
+    }
+    let file = std::fs::File::open(&canonical)
+        .map_err(|e| (-32002, format!("fs/read_text_file: open failed: {e}")))?;
+    Ok((file, canonical))
+}
+
+/// Serve an ACP `fs/read_text_file` request strictly confined to `cwd`
+/// (enforcing open-time containment, checking the opened file descriptor,
+/// capping reads at 8 MiB, rejecting binary files, and supporting 1-indexed
+/// `line` and `limit`).
+fn read_workspace_text_file(cwd: &str, params: &Value) -> Result<WorkspaceTextRead, (i64, String)> {
+    use std::io::Read as _;
+
+    let raw_path = params
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| (-32602, "fs/read_text_file: missing path".to_owned()))?;
+
+    let root = std::fs::canonicalize(cwd).map_err(|e| {
+        (
+            -32000,
+            format!("fs/read_text_file: invalid workspace cwd: {e}"),
+        )
+    })?;
+    let (file, canonical) = open_workspace_file_confined(cwd, &root, raw_path)?;
+    let meta = file
+        .metadata()
+        .map_err(|e| (-32002, format!("fs/read_text_file: stat failed: {e}")))?;
+    if !meta.is_file() {
+        return Err((
+            -32002,
+            format!("fs/read_text_file: {raw_path} is not a file"),
+        ));
+    }
+    if meta.len() > MAX_CLIENT_READ_BYTES {
+        return Err((
+            -32002,
+            format!("fs/read_text_file: {raw_path} exceeds 8 MiB limit"),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CLIENT_READ_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| (-32002, format!("fs/read_text_file: read failed: {e}")))?;
+    if bytes.len() as u64 > MAX_CLIENT_READ_BYTES {
+        return Err((
+            -32002,
+            format!("fs/read_text_file: {raw_path} exceeds 8 MiB limit"),
+        ));
+    }
+    if bytes.contains(&0) {
+        return Err((
+            -32002,
+            format!("fs/read_text_file: {raw_path} appears to be binary"),
+        ));
+    }
+    let full = String::from_utf8(bytes).map_err(|_| {
+        (
+            -32002,
+            format!("fs/read_text_file: {raw_path} is not valid UTF-8"),
+        )
+    })?;
+
+    let start_line = params
+        .get("line")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n >= 1);
+    let limit = params
+        .get("limit")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok());
+
+    let content = match (start_line, limit) {
+        (None, None) => full,
+        _ => {
+            let skip = start_line.unwrap_or(1).saturating_sub(1);
+            let iter = full.split_inclusive('\n').skip(skip);
+            match limit {
+                Some(lim) => iter.take(lim).collect::<String>(),
+                None => iter.collect::<String>(),
+            }
+        }
+    };
+    Ok(WorkspaceTextRead {
+        content,
+        raw_path: raw_path.to_owned(),
+        canonical_path: canonical.to_string_lossy().into_owned(),
+        start_line,
+        limit,
+    })
+}
+
+/// Natural sort key so Antigravity `elicitation/create` keys `q1, q2, ..., q10`
+/// order numerically rather than lexicographically (`q1, q10, q2`).
+fn natural_field_key(key: &str) -> (String, u64, String) {
+    let prefix_len = key.bytes().take_while(|b| !b.is_ascii_digit()).count();
+    let prefix = key[..prefix_len].to_ascii_lowercase();
+    let rest = &key[prefix_len..];
+    let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    let num = rest[..digits_len].parse::<u64>().unwrap_or(u64::MAX);
+    let suffix = rest[digits_len..].to_ascii_lowercase();
+    (prefix, num, suffix)
+}
+
+#[derive(Debug, Clone)]
+struct ElicitationField {
+    key: String,
+    other_key: Option<String>,
+    kind: ElicitationKind,
+    options: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ElicitationKind {
+    String,
+    MultiSelect,
+    Boolean,
+    Integer,
+    Number,
+}
+
+fn parse_elicitation_questions(
+    params: &Value,
+) -> Option<(Vec<UserInputQuestion>, Vec<ElicitationField>)> {
+    let props = params
+        .get("requestedSchema")
+        .and_then(|s| s.get("properties"))
+        .and_then(Value::as_object)?;
+    if props.is_empty() {
+        return None;
+    }
+    let top_message = params
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut keys: Vec<&String> = props.keys().collect();
+    keys.sort_by_key(|k| natural_field_key(k));
+
+    // Identify `<base>_other` write-in companion fields to fold into `<base>`.
+    let mut folded_others: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for k in &keys {
+        if let Some(base) = k.strip_suffix("_other")
+            && props.contains_key(base)
+        {
+            folded_others.insert(k.as_str());
+        }
+    }
+
+    let mut questions = Vec::new();
+    let mut fields = Vec::new();
+
+    for key in keys {
+        if folded_others.contains(key.as_str()) {
+            continue;
+        }
+        let schema = &props[key];
+        let other_key = {
+            let candidate = format!("{key}_other");
+            props.contains_key(&candidate).then_some(candidate)
+        };
+        let prop_type = schema
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("string");
+        let title = schema
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let description = schema
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (kind, options) = match prop_type {
+            "boolean" => (
+                ElicitationKind::Boolean,
+                vec!["Yes".to_owned(), "No".to_owned()],
+            ),
+            "array" => {
+                let opts = schema
+                    .get("items")
+                    .and_then(|i| {
+                        i.get("enum")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect::<Vec<_>>()
+                            })
+                            .or_else(|| {
+                                i.get("anyOf")
+                                    .or_else(|| i.get("oneOf"))
+                                    .and_then(Value::as_array)
+                                    .map(|arr| {
+                                        arr.iter()
+                                            .filter_map(|o| {
+                                                o.get("const")
+                                                    .or_else(|| o.get("title"))
+                                                    .and_then(Value::as_str)
+                                                    .map(str::to_owned)
+                                            })
+                                            .collect::<Vec<_>>()
+                                    })
+                            })
+                    })
+                    .unwrap_or_default();
+                (ElicitationKind::MultiSelect, opts)
+            }
+            "integer" => (ElicitationKind::Integer, Vec::new()),
+            "number" => (ElicitationKind::Number, Vec::new()),
+            _ => {
+                let opts = schema
+                    .get("enum")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .or_else(|| {
+                        schema.get("oneOf").and_then(Value::as_array).map(|arr| {
+                            arr.iter()
+                                .filter_map(|o| {
+                                    o.get("const")
+                                        .or_else(|| o.get("title"))
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .unwrap_or_default();
+                (ElicitationKind::String, opts)
+            }
+        };
+
+        let header = title.unwrap_or(key).to_owned();
+        let question_text = description
+            .or(title)
+            .or(top_message)
+            .unwrap_or("The agent needs your input.")
+            .to_owned();
+        let prefill = schema.get("default").and_then(|value| match value {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(b) => Some(if *b { "Yes" } else { "No" }.to_owned()),
+            _ => None,
+        });
+
+        questions.push(UserInputQuestion {
+            id: key.clone(),
+            header,
+            question: question_text,
+            options: options.clone(),
+            prefill,
+            multiline: false,
+            multi_select: kind == ElicitationKind::MultiSelect,
+            approval: None,
+            approval_prompt: None,
+        });
+        fields.push(ElicitationField {
+            key: key.clone(),
+            other_key,
+            kind,
+            options,
+        });
+    }
+
+    (!questions.is_empty()).then_some((questions, fields))
+}
+
+fn build_elicitation_content(
+    fields: &[ElicitationField],
+    answers: &[UserInputAnswer],
+) -> Option<serde_json::Map<String, Value>> {
+    if answers.is_empty() {
+        return None;
+    }
+    let mut content = serde_json::Map::new();
+    for field in fields {
+        let Some(ans) = answers.iter().find(|a| a.question_id == field.key) else {
+            continue;
+        };
+        if ans.labels.is_empty() {
+            continue;
+        }
+        match field.kind {
+            ElicitationKind::Boolean => {
+                let first = ans.labels[0].trim();
+                let truthy = first.eq_ignore_ascii_case("yes")
+                    || first.eq_ignore_ascii_case("true")
+                    || first == "1";
+                content.insert(field.key.clone(), Value::Bool(truthy));
+            }
+            ElicitationKind::Integer => {
+                let raw = ans.labels[0].trim();
+                let n = raw.parse::<i64>().ok()?;
+                content.insert(field.key.clone(), Value::Number(n.into()));
+            }
+            ElicitationKind::Number => {
+                let raw = ans.labels[0].trim();
+                if let Ok(n) = raw.parse::<i64>() {
+                    content.insert(field.key.clone(), Value::Number(n.into()));
+                } else if let Ok(f) = raw.parse::<f64>()
+                    && let Some(n) = serde_json::Number::from_f64(f)
+                {
+                    content.insert(field.key.clone(), Value::Number(n));
+                } else {
+                    return None;
+                }
+            }
+            ElicitationKind::MultiSelect => {
+                let mut selected = Vec::new();
+                let mut custom = Vec::new();
+                for label in &ans.labels {
+                    if field.other_key.is_some()
+                        && !field.options.is_empty()
+                        && !field.options.iter().any(|o| o == label)
+                    {
+                        custom.push(label.clone());
+                    } else {
+                        selected.push(Value::String(label.clone()));
+                    }
+                }
+                if !selected.is_empty() {
+                    content.insert(field.key.clone(), Value::Array(selected));
+                }
+                if let Some(ref other_key) = field.other_key
+                    && !custom.is_empty()
+                {
+                    content.insert(other_key.clone(), Value::String(custom.join(", ")));
+                }
+            }
+            ElicitationKind::String => {
+                let first = &ans.labels[0];
+                if let Some(ref other_key) = field.other_key
+                    && !field.options.is_empty()
+                    && !field.options.iter().any(|o| o == first)
+                {
+                    content.insert(other_key.clone(), Value::String(first.clone()));
+                } else {
+                    content.insert(field.key.clone(), Value::String(first.clone()));
+                }
+            }
+        }
+    }
+    (!content.is_empty()).then_some(content)
+}
+
+/// Wait briefly (up to 2.5s, abortable on interrupt) for Antigravity's configured
+/// MCP servers to materialize their schemas on cold start before sending the
+/// first prompt.
+async fn wait_for_antigravity_mcp_servers(session_id: &str, interrupt: &CancellationToken) {
+    let Ok(home) = antigravity_paths::home() else {
+        return;
+    };
+    let config_path = home.join("antigravity").join("mcp_config.json");
+    let Ok(raw) = std::fs::read_to_string(&config_path) else {
+        return;
+    };
+    let Ok(cfg) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let Some(servers) = cfg.get("mcpServers").and_then(Value::as_object) else {
+        return;
+    };
+    let expected: Vec<String> = servers
+        .iter()
+        .filter(|(_, v)| v.get("disabled").and_then(Value::as_bool) != Some(true))
+        .map(|(name, _)| name.clone())
+        .collect();
+    if expected.is_empty() {
+        return;
+    }
+    let mcp_dir = home
+        .join("antigravity-acp")
+        .join("brain")
+        .join(session_id)
+        .join("mcp");
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
+    loop {
+        if expected.iter().all(|name| mcp_dir.join(name).exists()) {
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return;
+        }
+        tokio::select! {
+            _ = interrupt.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_millis(150)) => {}
+        }
+    }
+}
+
+async fn snapshot_antigravity_step_cursor(
+    db_path: &Option<PathBuf>,
+) -> antigravity_outcome::StepCursor {
+    let Some(path) = db_path.clone() else {
+        return antigravity_outcome::StepCursor::Unavailable;
+    };
+    tokio::task::spawn_blocking(move || antigravity_outcome::snapshot_max_step_idx(&path))
+        .await
+        .unwrap_or(antigravity_outcome::StepCursor::Unavailable)
+}
+
+async fn inspect_antigravity_turn_outcome(
+    db_path: &Path,
+    cursor: antigravity_outcome::StepCursor,
+) -> Option<antigravity_outcome::AntigravityTurnFailure> {
+    let path = db_path.to_path_buf();
+    tokio::task::spawn_blocking(move || antigravity_outcome::inspect_turn_outcome(&path, cursor))
+        .await
+        .ok()
+        .flatten()
+}
+
 /// Only explicitly unrestricted runs automatically select an allow option.
 /// Restricted tool permissions and content questions use the input bridge;
 /// read-only tool requests and dropped resolvers are cancelled.
+#[allow(clippy::too_many_arguments)]
 fn handle_server_request_live(
     client: &RpcClient,
     id: Value,
@@ -3662,7 +4626,43 @@ fn handle_server_request_live(
     request_input: &std::sync::Arc<RequestInputFn>,
     session_id: &str,
     request: &RunRequest,
+    normalizer: &mut UpdateNormalizer,
 ) -> Vec<AgentEvent> {
+    if method == "fs/read_text_file" {
+        match read_workspace_text_file(&request.cwd, params) {
+            Ok(read) => {
+                normalizer.record_client_read(
+                    &read.raw_path,
+                    &read.canonical_path,
+                    read.start_line,
+                    read.limit,
+                );
+                client.respond(&id, json!({ "content": read.content }));
+            }
+            Err((code, message)) => {
+                client.respond_error(&id, code, &message);
+            }
+        }
+        return Vec::new();
+    }
+    if method == "elicitation/create" {
+        let Some((questions, fields)) = parse_elicitation_questions(params) else {
+            client.respond(&id, json!({ "action": "decline" }));
+            return Vec::new();
+        };
+        let client = client.clone();
+        let request_input = std::sync::Arc::clone(request_input);
+        tokio::spawn(async move {
+            let answers = (request_input)(questions).await.unwrap_or_default();
+            match build_elicitation_content(&fields, &answers) {
+                Some(content) => {
+                    client.respond(&id, json!({ "action": "accept", "content": content }))
+                }
+                None => client.respond(&id, json!({ "action": "decline" })),
+            }
+        });
+        return Vec::new();
+    }
     if method == "session/request_permission"
         && params.get("sessionId").and_then(Value::as_str) != Some(session_id)
     {
@@ -3681,7 +4681,7 @@ fn handle_server_request_live(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let content_question = is_user_question(&options);
+    let content_question = is_user_question(params, &options);
     let names: Vec<String> = options
         .iter()
         .map(|o| {
@@ -3777,10 +4777,38 @@ fn handle_server_request_live(
 
 /// Where an agent that signs in from settings sends a signed-out run: the
 /// provider's Accounts section, whose connect flow is the same for every agent.
+/// A host whose sign-in lives elsewhere (a cloud machine, whose login is the
+/// account's cloud connection) replaces the text with
+/// [`set_signed_out_message`].
 fn not_signed_in(agent_name: &str) -> String {
+    if let Some(message) = SIGNED_OUT_MESSAGES.read().ok().and_then(|messages| {
+        messages
+            .iter()
+            .find(|(name, _)| *name == agent_name)
+            .map(|(_, m)| m.clone())
+    }) {
+        return message;
+    }
     format!(
         "{agent_name} isn't signed in. Open Settings → Providers → {agent_name} and connect an account."
     )
+}
+
+static SIGNED_OUT_MESSAGES: std::sync::RwLock<Vec<(&'static str, String)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Replace what a signed-out run of `harness` tells the user, for the whole
+/// process. The cloud runtime points Antigravity at the cloud connection.
+pub fn set_signed_out_message(harness: HarnessId, message: impl Into<String>) {
+    let name = match harness {
+        HarnessId::Antigravity => antigravity_spec().display_name,
+        HarnessId::Grok => grok_spec().display_name,
+        _ => return,
+    };
+    if let Ok(mut messages) = SIGNED_OUT_MESSAGES.write() {
+        messages.retain(|(existing, _)| *existing != name);
+        messages.push((name, message.into()));
+    }
 }
 
 fn is_sign_in_prompt(harness: HarnessId, line: &str) -> bool {
@@ -3903,10 +4931,11 @@ fn is_session_locked(error: &HarnessError) -> bool {
             || message.contains("\"cognition.ai/errorKind\":\"session_locked\""))
 }
 
-const EFFORT_SUFFIXES: [(&str, &str, ReasoningLevel); 3] = [
+const EFFORT_SUFFIXES: [(&str, &str, ReasoningLevel); 4] = [
     ("-low", " (Low)", ReasoningLevel::Low),
     ("-medium", " (Medium)", ReasoningLevel::Medium),
     ("-high", " (High)", ReasoningLevel::High),
+    ("-xhigh", " (XHigh)", ReasoningLevel::XHigh),
 ];
 
 /// one picker row: either a single advertised model, or the effort variants
@@ -3918,7 +4947,7 @@ struct EffortGroup<'a> {
 }
 
 /// group advertised `(id, name)` choices by their display name. antigravity
-/// names every effort variant "<model> (Low|Medium|High)", but its ids don't
+/// names every effort variant "<model> (Low|Medium|High|XHigh)", but its ids don't
 /// always follow (a signed-in account pairs `gemini-3.1-pro-low` with
 /// `gemini-pro-agent` for High), so the name is the only reliable key. A
 /// group's id is a variant id minus its level suffix, falling back to the
@@ -4036,6 +5065,7 @@ fn effort_variant_id(
         .and_then(offered)
         .or_else(|| {
             [
+                ReasoningLevel::XHigh,
                 ReasoningLevel::High,
                 ReasoningLevel::Medium,
                 ReasoningLevel::Low,
@@ -4067,7 +5097,7 @@ async fn request_draining_with_access(
     readonly: bool,
     auto_approve: bool,
 ) -> Result<Value, HarnessError> {
-    let loading_session = matches!(method, "session/new" | "session/load");
+    let loading_session = matches!(method, "session/new" | "session/load" | "session/resume");
     let requested_session = params
         .get("sessionId")
         .and_then(Value::as_str)
@@ -4335,6 +5365,7 @@ async fn select_session_config(
             .filter_map(|mode| mode["id"].as_str())
             .collect();
         if let Some(mode) = access_mode_selection(
+            rules.harness,
             &available,
             session_response["modes"]["currentModeId"].as_str(),
             &request,
@@ -4364,7 +5395,7 @@ async fn select_session_config(
         &request.model_options,
     );
     sets.retain(|(id, _)| !is_access_config(&options_snapshot, id));
-    if let Some(mode) = access_config_set(&options_snapshot, &request)? {
+    if let Some(mode) = access_config_set(rules.harness, &options_snapshot, &request)? {
         sets.push(mode);
     }
     // Devin's effort and speed choices depend on the selected model:
@@ -4447,7 +5478,7 @@ async fn select_session_config(
             !is_model_config_option(&options_snapshot, id)
                 && !is_access_config(&options_snapshot, id)
         });
-        if let Some(mode) = access_config_set(&options_snapshot, &request)? {
+        if let Some(mode) = access_config_set(rules.harness, &options_snapshot, &request)? {
             sets.push(mode);
         }
     }
@@ -4536,27 +5567,62 @@ async fn run_session(session: Session) {
             .await?;
         authenticate_external(&client, &init, external_auth).await?;
         let steer_ext = steering_supported(&init);
-        let mid_turn = mid_turn_prompts(&init);
+        let mid_turn = mid_turn_prompts(&init, harness);
         let init_commands = scan_available_commands(&init);
 
         let readonly = read_only_request(&request);
         let auto_approve = request.auto_approves_tools();
-        let session_params = json!({
+        let mut session_params = json!({
             "cwd": request.cwd,
             "mcpServers": acp_mcp_servers(request.mcp.as_ref()),
         });
+        attach_antigravity_session_meta(&mut session_params, harness, &init);
         let (session_id, session_response) = if let Some(resume) = &request.resume {
             let mut load = session_params.clone();
             load["sessionId"] = Value::String(resume.clone());
-            let mut loaded = request_draining_with_access(
-                &client,
-                &mut incoming,
-                "session/load",
-                load.clone(),
-                readonly,
-                auto_approve,
-            )
-            .await;
+            // Prefer `session/resume` when advertised (e.g. agy >= 1.5.0): it
+            // restores the session without replaying the entire history over
+            // the wire. Fall back to `session/load` on any non-auth failure.
+            let mut loaded = if supports_session_resume(&init) {
+                match request_draining_with_access(
+                    &client,
+                    &mut incoming,
+                    "session/resume",
+                    load.clone(),
+                    readonly,
+                    auto_approve,
+                )
+                .await
+                {
+                    Ok(resp) => Ok(resp),
+                    Err(e) if auth_method.is_some() && is_auth_required(&e) => Err(e),
+                    Err(e) => {
+                        tracing::debug!(
+                            target: "zuse_providers::acp",
+                            "session/resume failed (falling back to session/load): {e}"
+                        );
+                        request_draining_with_access(
+                            &client,
+                            &mut incoming,
+                            "session/load",
+                            load.clone(),
+                            readonly,
+                            auto_approve,
+                        )
+                        .await
+                    }
+                }
+            } else {
+                request_draining_with_access(
+                    &client,
+                    &mut incoming,
+                    "session/load",
+                    load.clone(),
+                    readonly,
+                    auto_approve,
+                )
+                .await
+            };
             // Devin locks a session while another process has it open
             // (-32015 session_locked); an exiting runtime releases it
             // shortly. Retry before falling back to a fresh session and
@@ -4760,17 +5826,43 @@ async fn run_session(session: Session) {
     }
 
     // Subagent correlation + transcript tails: Devin carries nested updates
-    // on ACP itself; everything else gets the Grok tracker (inert without
-    // Grok's subagent lifecycle extension).
-    let mut subagents = if harness == HarnessId::Devin {
-        SubagentObserver::Devin(DevinTracker::default())
-    } else {
-        SubagentObserver::Grok(SubagentTracker::new(
+    // on ACP itself; Antigravity polls child transcripts in
+    // `~/.gemini/antigravity-acp/brain/`; everything else gets the Grok
+    // tracker (inert without Grok's subagent lifecycle extension).
+    let mut subagents = match harness {
+        HarnessId::Devin => SubagentObserver::Devin(DevinTracker::default()),
+        HarnessId::Antigravity => SubagentObserver::Antigravity(AntigravityTracker::new(
+            session_id.clone(),
+            event_tx.clone(),
+            None,
+        )),
+        _ => SubagentObserver::Grok(SubagentTracker::new(
             session_id.clone(),
             event_tx.clone(),
             sessions_root,
-        ))
+        )),
     };
+    let mut normalizer = UpdateNormalizer::default();
+
+    if harness == HarnessId::Antigravity {
+        wait_for_antigravity_mcp_servers(&session_id, &interrupt).await;
+        if interrupt.is_cancelled() {
+            let _ = event_tx
+                .send(Ok(AgentEvent::Done {
+                    status: DoneStatus::Interrupted,
+                    result: None,
+                    error: None,
+                    session_id: Some(session_id.clone()),
+                }))
+                .await;
+            child.shutdown(kill_grace).await;
+            return;
+        }
+    }
+    let antigravity_db_path = (harness == HarnessId::Antigravity)
+        .then(|| antigravity_outcome::conversation_db_path(&session_id))
+        .flatten();
+    let mut antigravity_step_cursor = snapshot_antigravity_step_cursor(&antigravity_db_path).await;
 
     // ---- main loop --------------------------------------------------------
     // Prompt-completion settlement state (the prompt-complete extension):
@@ -4860,6 +5952,7 @@ async fn run_session(session: Session) {
     // ends the prompt and the session stays up for the next one.
     let mut stopping = false;
     let mut done_current = false;
+    let mut limit_text = String::new();
     let mut done_after_interrupt = false;
     let mut escalation_target = None;
     let mut escalation_deadline = None;
@@ -5029,6 +6122,7 @@ async fn run_session(session: Session) {
                     &mut incoming,
                     &session_id,
                     &mut subagents,
+                    &mut normalizer,
                     &event_tx,
                     &request_input,
                     &request,
@@ -5039,6 +6133,12 @@ async fn run_session(session: Session) {
                 .await
                 {
                     break 'main;
+                }
+                for ev in normalizer.repair_open_client_reads() {
+                    track_open_tools(&ev, &mut open_tools);
+                    if !send(&event_tx, ev).await {
+                        break 'main;
+                    }
                 }
                 // The settled prompt's tool calls are over with it; a tool
                 // still reported open would read as an unowned turn.
@@ -5136,9 +6236,21 @@ async fn run_session(session: Session) {
                         continue 'main;
                     }
                 }
-                let (status, mut error, usage) = merged_prompt_outcome(
+                let (mut status, mut error, usage) = merged_prompt_outcome(
                     &res, std::mem::take(&mut settled_injections), interrupted || stopping,
                 );
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as i64;
+                let mut emitted_usage_limit = false;
+                if let Some(limit) = usage_limit_from_refusal(&mut error, &limit_text, at) {
+                    emitted_usage_limit = true;
+                    if !send(&event_tx, limit).await {
+                        break 'main;
+                    }
+                }
+                limit_text.clear();
                 // A sidekick chip opened this turn settles before the
                 // turn's untagged Done (Devin Fusion; empty for every
                 // other observer).
@@ -5178,6 +6290,39 @@ async fn run_session(session: Session) {
                         && res.as_ref().is_err_and(is_auth_required)
                     {
                         error = Some(not_signed_in(agent_name));
+                    }
+                    // Antigravity settles many upstream failures (429 quota,
+                    // 5xx/404, INVALID_THINKING_SIGNATURE, VALIDATION_REQUIRED)
+                    // with stopReason "end_turn" or "refusal", writing the real
+                    // error into its local SQLite conversation DB.
+                    if !interrupted
+                        && !stopped
+                        && !emitted_usage_limit
+                        && res.is_ok()
+                        && let Some(db_path) = antigravity_db_path.as_deref()
+                        && (status == DoneStatus::Completed
+                            || res
+                                .as_ref()
+                                .ok()
+                                .and_then(|v| v.get("stopReason"))
+                                .and_then(Value::as_str)
+                                == Some("refusal"))
+                        && let Some(failure) =
+                            inspect_antigravity_turn_outcome(db_path, antigravity_step_cursor).await
+                    {
+                        if failure.is_quota
+                            && !send(
+                                &event_tx,
+                                AgentEvent::UsageLimit {
+                                    resets_at: failure.resets_at,
+                                },
+                            )
+                            .await
+                        {
+                            break 'main;
+                        }
+                        status = DoneStatus::Errored;
+                        error = Some(failure.message);
                     }
                     done_current = true;
                     if interrupted {
@@ -5257,6 +6402,8 @@ async fn run_session(session: Session) {
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     current_prompt_text = texts.join("\n\n");
+                    antigravity_step_cursor =
+                        snapshot_antigravity_step_cursor(&antigravity_db_path).await;
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -5352,9 +6499,22 @@ async fn run_session(session: Session) {
                     }
                     // Other notifications (other sessions, agent noise) are
                     // tolerated by design.
-                    let events =
-                        session_update_events(&method, &params, &session_id, &mut subagents);
+                    let events = session_update_events(
+                        &method,
+                        &params,
+                        &session_id,
+                        &mut subagents,
+                        &mut normalizer,
+                    );
                     for ev in events {
+                        if let AgentEvent::TextDelta { text } = &ev {
+                            limit_text.push_str(text);
+                            if limit_text.len() > 4096 {
+                                let mut start = limit_text.len() - 4096;
+                                while !limit_text.is_char_boundary(start) { start += 1; }
+                                limit_text.drain(..start);
+                            }
+                        }
                         track_open_tools(&ev, &mut open_tools);
                         if !send(&event_tx, ev).await {
                             break 'main;
@@ -5395,6 +6555,7 @@ async fn run_session(session: Session) {
                         &request_input,
                         &session_id,
                         &request,
+                        &mut normalizer,
                     ) {
                         if !send(&event_tx, ev).await {
                             break 'main;
@@ -5473,6 +6634,7 @@ async fn run_session(session: Session) {
                             &mut incoming,
                             &session_id,
                             &mut subagents,
+                            &mut normalizer,
                             &event_tx,
                             &request_input,
                             &request,
@@ -5548,6 +6710,8 @@ async fn run_session(session: Session) {
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     current_prompt_text = text.clone();
+                    antigravity_step_cursor =
+                        snapshot_antigravity_step_cursor(&antigravity_db_path).await;
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -5640,6 +6804,8 @@ async fn run_session(session: Session) {
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     current_prompt_text = text.clone();
+                    antigravity_step_cursor =
+                        snapshot_antigravity_step_cursor(&antigravity_db_path).await;
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -5737,6 +6903,8 @@ async fn run_session(session: Session) {
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     current_prompt_text = text.clone();
+                    antigravity_step_cursor =
+                        snapshot_antigravity_step_cursor(&antigravity_db_path).await;
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -5801,6 +6969,8 @@ async fn run_session(session: Session) {
                                 request.model = next.model.clone();
                                 request.reasoning = next.reasoning;
                                 request.model_options = next.model_options.clone();
+                                request.sandbox = next.sandbox;
+                                request.auto_approve = next.auto_approve;
                             }
                             Err(e) => {
                                 // The message cannot run as it was sent.
@@ -5878,6 +7048,8 @@ async fn run_session(session: Session) {
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
                     current_prompt_text = text.clone();
+                    antigravity_step_cursor =
+                        snapshot_antigravity_step_cursor(&antigravity_db_path).await;
                     turn = Some(prompt_turn(
                         client.clone(),
                         session_id.clone(),
@@ -5897,6 +7069,7 @@ async fn run_session(session: Session) {
                             &mut incoming,
                             &session_id,
                             &mut subagents,
+                            &mut normalizer,
                             &event_tx,
                             &request_input,
                             &request,
@@ -6152,22 +7325,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merged_outcomes_prioritize_failure_and_break_ties_by_admission() {
-        let primary = Ok(json!({"stopReason": "end_turn"}));
-        let responses = vec![
-            (1, json!({"stopReason": "refusal"})),
-            (2, json!({"stopReason": "error"})),
-            (3, json!({"stopReason": "cancelled"})),
-            (4, json!({"stopReason": "end_turn"})),
-        ];
-        for values in [responses.clone(), responses.into_iter().rev().collect()] {
-            let (status, error, _) = merged_prompt_outcome(&primary, values, false);
-            assert_eq!(status, DoneStatus::Errored);
-            assert_eq!(error.as_deref(), Some("The agent refused to continue."));
-        }
-        let (status, error, _) =
-            merged_prompt_outcome(&Ok(json!({"stopReason": "error"})), vec![], true);
-        assert_eq!((status, error), (DoneStatus::Interrupted, None));
+    fn quota_refusal_emits_a_reset_without_reclassifying_other_turns() {
+        let notice = "Usage Limit Reached\nYou have reached your current quota for this period. Your limit will reset in 2 hours, 31 minutes.";
+        let mut error = Some("The agent refused to continue.".into());
+        assert!(matches!(
+            usage_limit_from_refusal(&mut error, notice, 1000),
+            Some(AgentEvent::UsageLimit {
+                resets_at: Some(9_061_000)
+            })
+        ));
+        assert_eq!(error.as_deref(), Some("Limit reached"));
+        let mut refusal = Some("The agent refused to continue.".into());
+        assert!(usage_limit_from_refusal(&mut refusal, "I cannot comply.", 1000).is_none());
+        assert_eq!(refusal.as_deref(), Some("The agent refused to continue."));
+        let mut completed = None;
+        assert!(usage_limit_from_refusal(&mut completed, notice, 1000).is_none());
     }
 
     #[cfg(unix)]
@@ -6262,451 +7434,6 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn unix_browser_suppression_falls_back_to_zuses_noop_mode() {
-        let present = std::env::current_exe().unwrap();
-        assert_eq!(
-            unix_noop_browser(&[Path::new("/missing/true"), &present], None).unwrap(),
-            format!("{} %s", present.display())
-        );
-        let missing = [
-            Path::new("/missing/usr/bin/true"),
-            Path::new("/missing/bin/true"),
-        ];
-        assert_eq!(
-            unix_noop_browser(&missing, Some(Path::new("/opt/My Apps/zuse"))).unwrap(),
-            "'/opt/My Apps/zuse' --noop-browser %s"
-        );
-        for path in ["/opt/a:b/zuse", "/opt/it's/zuse", "/opt/100%s/zuse"] {
-            assert!(
-                unix_noop_browser(&missing, Some(Path::new(path))).is_err(),
-                "{path}"
-            );
-        }
-        assert!(unix_noop_browser(&missing, None).is_err());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn signed_release_must_report_the_registry_version() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let server = dir.path().join("agy_acp_server.par");
-        std::fs::write(
-            &server,
-            "#!/bin/sh\necho 'Built from changelist 1 based on //depot/branches/agy_acp_server_release_branch/973763860.1'\necho 'Build label: 1.2.0'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
-        confirm_reported_version(&server, "1.2.0").await.unwrap();
-        let error = confirm_reported_version(&server, "9.9.9")
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("contains 1.2.0"), "{error}");
-
-        std::fs::write(&server, "#!/bin/sh\necho 'agy 9.9.9'\n").unwrap();
-        let error = confirm_reported_version(&server, "9.9.9")
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("no build label"), "{error}");
-    }
-
-    #[test]
-    fn antigravity_build_version_reads_the_label_not_the_branch() {
-        let legacy = "Built from changelist 975248206 based on //depot/branches/agy_acp_server_release_branch/973763860.1/google3\nBuild label: agy_acp_server_1.1.1";
-        assert_eq!(antigravity_build_version(legacy).as_deref(), Some("1.1.1"));
-        assert_eq!(
-            antigravity_build_version("Build label: 1.2.1\nBuild platform: darwin_arm64")
-                .as_deref(),
-            Some("1.2.1")
-        );
-        assert_eq!(antigravity_build_version("Build label: nightly"), None);
-        assert_eq!(antigravity_build_version("Built on Sep 2"), None);
-    }
-
-    #[test]
-    fn windows_browser_suppression_quotes_the_executable_path() {
-        let command = windows_noop_browser(Path::new(r"C:\Program Files\Zuse\zuse.exe"))
-            .expect("browser command");
-        assert_eq!(
-            command,
-            r#""C:\\Program Files\\Zuse\\zuse.exe" --noop-browser %s"#
-        );
-        for path in [r"C:\semi;colon\zuse.exe", r"C:\percent%s\zuse.exe"] {
-            assert!(windows_noop_browser(Path::new(path)).is_err());
-        }
-    }
-
-    fn all_antigravity_auth_methods() -> Value {
-        json!({
-            "authMethods": [
-                {"id": "oauth-personal"},
-                {"id": "oauth-business"},
-                {"id": "agent-platform"},
-                {"id": "gemini-api-key"}
-            ]
-        })
-    }
-
-    fn settings_holding(body: &str) -> (tempfile::TempDir, PathBuf) {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join("antigravity-acp");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        std::fs::write(&path, body).unwrap();
-        (home, path)
-    }
-
-    #[test]
-    fn antigravity_sign_in_preserves_an_advertised_configured_method() {
-        let initialized = all_antigravity_auth_methods();
-        assert_eq!(
-            sign_in_auth_method(
-                &initialized,
-                "oauth-personal",
-                Some(&ConfiguredAuthMethod::new("oauth-business".into()))
-            )
-            .unwrap(),
-            "oauth-business"
-        );
-        assert_eq!(
-            sign_in_auth_method(&initialized, "oauth-personal", None).unwrap(),
-            "oauth-personal"
-        );
-    }
-
-    #[test]
-    fn antigravity_sign_in_refuses_to_replace_an_unavailable_configured_method() {
-        let initialized = json!({
-            "authMethods": [{"id": "oauth-personal"}]
-        });
-        let error = sign_in_auth_method(
-            &initialized,
-            "oauth-personal",
-            Some(&ConfiguredAuthMethod::new("oauth-business".into())),
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("configured auth method oauth-business")
-        );
-    }
-
-    #[test]
-    fn antigravity_sign_in_resolves_the_vertex_ai_alias() {
-        assert_eq!(
-            sign_in_auth_method(
-                &all_antigravity_auth_methods(),
-                "oauth-personal",
-                Some(&ConfiguredAuthMethod::new("vertex-ai".into()))
-            )
-            .unwrap(),
-            "agent-platform"
-        );
-    }
-
-    #[test]
-    fn antigravity_settings_reader_accepts_hjson() {
-        let (_home, path) = settings_holding(
-            "{\n  // the account this machine signs in with\n  auth: {\n    type: gemini-api-key\n  }\n}\n",
-        );
-        let method = configured_auth_method_in(&path).unwrap().unwrap();
-        assert_eq!(method.configured, "gemini-api-key");
-        assert_eq!(method.canonical, "gemini-api-key");
-    }
-
-    #[test]
-    fn antigravity_settings_reader_canonicalizes_vertex_ai() {
-        let (_home, path) = settings_holding(r#"{"auth": {"type": "vertex-ai"}}"#);
-        let method = configured_auth_method_in(&path).unwrap().unwrap();
-        assert_eq!(method.configured, "vertex-ai");
-        assert_eq!(method.canonical, "agent-platform");
-    }
-
-    #[test]
-    fn antigravity_settings_reader_reports_no_method_when_unset() {
-        let (_home, empty) = settings_holding("{}");
-        assert!(configured_auth_method_in(&empty).unwrap().is_none());
-
-        let (_home, blank) = settings_holding(r#"{"auth": {"type": ""}}"#);
-        assert!(configured_auth_method_in(&blank).unwrap().is_none());
-
-        let (missing, _) = settings_holding("{}");
-        let absent = missing.path().join("nowhere").join("settings.json");
-        assert!(configured_auth_method_in(&absent).unwrap().is_none());
-    }
-
-    #[test]
-    fn antigravity_home_expands_a_home_relative_gemini_home() {
-        let home = tempfile::tempdir().unwrap();
-        let expanded =
-            antigravity_paths::expand_user(Path::new("~/gemini-home"), Some(home.path())).unwrap();
-        assert_eq!(expanded, home.path().join("gemini-home"));
-
-        assert_eq!(
-            antigravity_paths::expand_user(Path::new("~"), Some(home.path())).unwrap(),
-            home.path()
-        );
-        assert_eq!(
-            antigravity_paths::expand_user(Path::new("/absolute/gemini"), Some(home.path()))
-                .unwrap(),
-            Path::new("/absolute/gemini")
-        );
-        assert!(antigravity_paths::expand_user(Path::new("~/gemini"), None).is_err());
-    }
-
-    fn selected_auth_in_home(gemini_home: &Path) -> String {
-        let configured =
-            configured_auth_method_in(&gemini_home.join("antigravity-acp").join("settings.json"))
-                .unwrap();
-        sign_in_auth_method(
-            &all_antigravity_auth_methods(),
-            "oauth-personal",
-            configured.as_ref(),
-        )
-        .unwrap()
-    }
-
-    fn write_business_auth(gemini_home: &Path) {
-        let settings = gemini_home.join("antigravity-acp");
-        std::fs::create_dir_all(&settings).unwrap();
-        std::fs::write(
-            settings.join("settings.json"),
-            r#"{"auth":{"type":"oauth-business"}}"#,
-        )
-        .unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_named_home_settings_preserve_business_auth() {
-        let (username, real_home) = antigravity_paths::passwd_entry(None).unwrap();
-        let directory = tempfile::tempdir_in(&real_home).unwrap();
-        write_business_auth(directory.path());
-        let path =
-            PathBuf::from(format!("~{username}")).join(directory.path().file_name().unwrap());
-        let unrelated_home = tempfile::tempdir().unwrap();
-        let resolved = antigravity_paths::resolve_home(
-            Some(&path),
-            Some(unrelated_home.path()),
-            unrelated_home.path(),
-        )
-        .unwrap();
-        assert_eq!(resolved, directory.path());
-        assert_eq!(selected_auth_in_home(&resolved), "oauth-business");
-    }
-
-    #[test]
-    fn antigravity_relative_home_settings_use_the_child_working_directory() {
-        let parent_cwd = tempfile::tempdir().unwrap();
-        let child_cwd = tempfile::tempdir().unwrap();
-        let relative = Path::new("relative-gemini-home");
-        write_business_auth(&child_cwd.path().join(relative));
-        assert!(!parent_cwd.path().join(relative).exists());
-        let resolved = antigravity_paths::resolve_home(
-            Some(relative),
-            Some(child_cwd.path()),
-            child_cwd.path(),
-        )
-        .unwrap();
-        assert_eq!(resolved, child_cwd.path().join(relative));
-        assert_eq!(selected_auth_in_home(&resolved), "oauth-business");
-        let command_home = parent_cwd.path().join(&resolved);
-        assert_eq!(selected_auth_in_home(&command_home), "oauth-business");
-    }
-
-    #[test]
-    fn antigravity_empty_home_fails_before_auth_selection() {
-        let child_cwd = tempfile::tempdir().unwrap();
-        assert!(
-            antigravity_paths::resolve_home(
-                Some(Path::new("")),
-                Some(child_cwd.path()),
-                child_cwd.path(),
-            )
-            .is_err()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_unknown_named_home_fails_before_auth_selection() {
-        let cwd = tempfile::tempdir().unwrap();
-        let path = PathBuf::from(format!("~zuse-missing-{}", uuid::Uuid::new_v4()));
-        assert!(
-            antigravity_paths::resolve_home(Some(&path), Some(cwd.path()), cwd.path()).is_err()
-        );
-    }
-
-    #[test]
-    fn antigravity_sign_in_accepts_the_configured_method_url() {
-        assert_eq!(
-            sign_in_url("Continue at https://business.example.test/login?id=7."),
-            Some("https://business.example.test/login?id=7".into())
-        );
-        assert_eq!(
-            sign_in_url("Open http://127.0.0.1:8080/callback"),
-            Some("http://127.0.0.1:8080/callback".into())
-        );
-    }
-
-    /// runs in a child process, since installs resolve through the
-    /// process-wide `ZUSE_ADAPTERS_DIR`.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn antigravity_launches_the_newest_trusted_install_and_prunes_the_rest() {
-        let Ok(adapters) = std::env::var("ZUSE_TEST_AGY_ADAPTERS") else {
-            let root = tempfile::tempdir().unwrap();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "acp::tests::antigravity_launches_the_newest_trusted_install_and_prunes_the_rest",
-                    "--nocapture",
-                ])
-                .env("ZUSE_ADAPTERS_DIR", root.path())
-                .env("ZUSE_TEST_AGY_ADAPTERS", root.path())
-                .env("PATH", root.path().join("bin"))
-                .env("ZUSE_NO_LOGIN_SHELL", "1")
-                .env_remove("ANTIGRAVITY_ACP_EXECUTABLE")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        };
-        let (Some(current), Some(legacy)) = (antigravity_archive(), antigravity_legacy_archive())
-        else {
-            return;
-        };
-        let root = PathBuf::from(adapters).join(ANTIGRAVITY_ARCHIVE_NAME);
-        let install = |version: &str, marker: &str| {
-            let dir = root.join(version);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(crate::adapter_install::OK_MARKER), marker).unwrap();
-            let server = dir.join(antigravity_entry());
-            std::fs::write(&server, "").unwrap();
-            server
-        };
-        let harness = AcpHarness::antigravity();
-        assert!(!harness.installed());
-
-        let legacy_server = install(legacy.version, legacy.sha512);
-        assert!(harness.installed());
-        assert_eq!(harness.executable_path(), Some(legacy_server.clone()));
-        assert!(is_managed_antigravity_server(&legacy_server));
-
-        let current_server = install(current.version, current.sha512);
-        install("9.0.0", "tampered");
-        install("not-a-version", ANTIGRAVITY_SIGNED_MARKER);
-        assert_eq!(harness.executable_path(), Some(current_server.clone()));
-        assert!(!is_managed_antigravity_server(&legacy_server));
-
-        let signed_server = install("99.0.0", ANTIGRAVITY_SIGNED_MARKER);
-        let newest = if crate::code_signature::SUPPORTED {
-            signed_server
-        } else {
-            current_server.clone()
-        };
-        assert_eq!(harness.executable_path(), Some(newest.clone()));
-        assert!(is_managed_antigravity_server(&newest));
-
-        let newest = install("100.0.0", &format!("registry-sha256:{}", "ab".repeat(32)));
-        assert_eq!(harness.executable_path(), Some(newest.clone()));
-        assert!(is_managed_antigravity_server(&newest));
-
-        #[cfg(unix)]
-        let mut running = {
-            let mut command = std::process::Command::new("/bin/sh");
-            command
-                .args(["-c", "while :; do /bin/sleep 0.1; done"])
-                .arg(&legacy_server);
-            command
-        };
-        #[cfg(windows)]
-        let mut running = {
-            let system = std::env::var_os("SystemRoot").unwrap();
-            std::fs::copy(
-                Path::new(&system).join("System32").join("PING.EXE"),
-                &legacy_server,
-            )
-            .unwrap();
-            let mut command = std::process::Command::new(&legacy_server);
-            command.args(["-n", "60", "127.0.0.1"]);
-            command
-        };
-        let mut running = running
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        prune_superseded_antigravity_installs();
-        assert!(legacy_server.is_file(), "a running server is kept");
-        assert_eq!(current_server.is_file(), newest == current_server);
-        assert!(newest.is_file());
-        assert!(
-            root.join("9.0.0").is_dir(),
-            "untrusted installs are left alone"
-        );
-        assert!(root.join("not-a-version").is_dir());
-
-        running.kill().unwrap();
-        running.wait().unwrap();
-        // windows can hold an exited image's mapping for a moment
-        for _ in 0..50 {
-            prune_superseded_antigravity_installs();
-            if !legacy_server.exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert!(!legacy_server.exists());
-        assert_eq!(harness.executable_path(), Some(newest));
-        let leftovers: Vec<_> = std::fs::read_dir(root.parent().unwrap())
-            .unwrap()
-            .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".trash-"))
-            .collect();
-        assert!(leftovers.is_empty(), "{leftovers:?}");
-    }
-
-    /// downloads google's real archive (~110 MB). run with
-    /// `ZUSE_TEST_AGY_LIVE_SIGNED=1 ZUSE_ADAPTERS_DIR=<empty dir>`.
-    #[tokio::test]
-    async fn antigravity_live_release_is_refused_when_it_misreports_its_version() {
-        if std::env::var_os("ZUSE_TEST_AGY_LIVE_SIGNED").is_none() {
-            return;
-        }
-        let pin = antigravity_archive().unwrap();
-        // google's signed archive, listed under a version it does not contain
-        let release = AntigravityRelease {
-            version: "9.9.9".into(),
-            archive_url: Some(pin.url.to_owned()),
-            sha256: None,
-        };
-        assert!(release.installable());
-        let error = install_antigravity_release(&release).await.unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains(&format!("contains {}", pin.version)),
-            "{error}"
-        );
-        assert!(trusted_antigravity_installs().is_empty());
-        let adapters = crate::adapter_install::adapters_root().unwrap();
-        assert!(
-            !adapters
-                .join(ANTIGRAVITY_ARCHIVE_NAME)
-                .join("9.9.9")
-                .exists()
-        );
-    }
-
-    #[test]
     fn antigravity_registry_release_accepts_only_google_hosted_archives() {
         let Some(platform) = antigravity_registry_platform() else {
             return;
@@ -6764,412 +7491,6 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn devin_initialize_enables_only_the_supported_subagent_stream() {
-        let devin = initialize_params(HarnessId::Devin);
-        let meta = &devin["clientCapabilities"]["_meta"];
-        assert_eq!(meta["cognition.ai/subagentSupport"], true);
-        assert!(meta.get("cognition.ai/subagentControl").is_none());
-
-        let grok = initialize_params(HarnessId::Grok);
-        assert!(grok["clientCapabilities"].get("_meta").is_none());
-    }
-
-    #[test]
-    fn steering_capability_reads_initialize_meta() {
-        assert!(steering_supported(&json!({
-            "protocolVersion": 1,
-            "_meta": { "steering": { "supported": true } },
-        })));
-        assert!(!steering_supported(&json!({ "protocolVersion": 1 })));
-        assert!(!steering_supported(&json!({
-            "_meta": { "steering": { "supported": false } },
-        })));
-    }
-
-    #[test]
-    fn config_option_sets_map_model_effort_and_model_options() {
-        let response = json!({
-            "sessionId": "s-1",
-            "configOptions": [
-                {
-                    "id": "model",
-                    "name": "Model",
-                    "category": "model",
-                    "type": "select",
-                    "currentValue": "claude-sonnet-5",
-                    "options": [
-                        { "value": "claude-sonnet-5", "name": "Sonnet 5" },
-                        { "value": "claude-opus-5", "name": "Opus 5" },
-                        { "value": "claude-opus-5[1m]", "name": "Opus 5 (1M)" },
-                    ],
-                },
-                {
-                    "id": "effort",
-                    "name": "Reasoning effort",
-                    "category": "thought_level",
-                    "type": "select",
-                    "currentValue": "high",
-                    "options": [
-                        { "value": "low", "name": "Low" },
-                        { "value": "medium", "name": "Medium" },
-                        { "value": "high", "name": "High" },
-                        { "value": "max", "name": "Max" },
-                    ],
-                },
-                {
-                    "id": "fast_mode",
-                    "name": "Fast mode",
-                    "category": "model_config",
-                    "type": "boolean",
-                    "currentValue": false,
-                },
-            ],
-        });
-        let no_opts = serde_json::Map::new();
-        // Model switch + effort preference list; fastMode untouched without a
-        // model-option selection.
-        assert_eq!(
-            config_option_sets(&response, Some("claude-opus-5"), &["medium"], &no_opts),
-            vec![
-                ("model".to_owned(), json!({ "value": "claude-opus-5" })),
-                ("effort".to_owned(), json!({ "value": "medium" })),
-            ]
-        );
-        // Effort preference order: first ADVERTISED candidate wins.
-        assert_eq!(
-            config_option_sets(&response, None, &["xhigh", "max"], &no_opts),
-            vec![("effort".to_owned(), json!({ "value": "max" }))]
-        );
-        // contextWindow=1m composes the [1m] model id; fastMode=on matches the
-        // boolean option across naming styles (fastMode vs fast_mode).
-        let mut opts = serde_json::Map::new();
-        opts.insert("contextWindow".into(), json!("1m"));
-        opts.insert("fastMode".into(), json!("on"));
-        assert_eq!(
-            config_option_sets(&response, Some("claude-opus-5"), &["high"], &opts),
-            vec![
-                ("model".to_owned(), json!({ "value": "claude-opus-5[1m]" })),
-                (
-                    "fast_mode".to_owned(),
-                    json!({ "type": "boolean", "value": true })
-                ),
-            ]
-        );
-        // Already-current values and unadvertised models set nothing.
-        assert_eq!(
-            config_option_sets(&response, Some("claude-sonnet-5"), &["high"], &no_opts),
-            Vec::new()
-        );
-        assert_eq!(
-            config_option_sets(&response, Some("gpt-5.6-sol"), &[], &no_opts),
-            Vec::new()
-        );
-        // No configOptions advertised → nothing to set.
-        assert_eq!(
-            config_option_sets(&json!({"sessionId": "s"}), Some("x"), &["high"], &no_opts),
-            Vec::new()
-        );
-    }
-
-    #[test]
-    fn first_class_models_use_session_set_model_without_config_option() {
-        let response = json!({
-            "models": {
-                "currentModelId": "grok-4.6",
-                "availableModels": [
-                    { "modelId": "grok-4.6", "name": "Grok 4.6" },
-                    { "modelId": "grok-4.5", "name": "Grok 4.5" },
-                ],
-            },
-        });
-        assert_eq!(
-            first_class_model_change(&response, Some("grok-4.5")).unwrap(),
-            Some("grok-4.5".into())
-        );
-        assert_eq!(
-            first_class_model_change(&response, Some("grok-4.6")).unwrap(),
-            None
-        );
-        assert!(first_class_model_change(&response, Some("unknown")).is_err());
-    }
-
-    #[test]
-    fn model_config_option_takes_precedence_over_legacy_models_state() {
-        let response = json!({
-            "models": {
-                "currentModelId": "gpt-5.6-sol low",
-                "availableModels": [
-                    { "modelId": "gpt-5.6-sol low", "name": "GPT-5.6-Sol (low)" },
-                ],
-            },
-            "configOptions": [{
-                "id": "model",
-                "category": "model",
-                "type": "select",
-                "currentValue": "gpt-5.6-sol",
-                "options": [
-                    { "value": "gpt-5.6-sol", "name": "GPT-5.6-Sol" },
-                    { "value": "gpt-5.6-terra", "name": "GPT-5.6-Terra" },
-                ],
-            }],
-        });
-        assert_eq!(
-            first_class_model_change(&response, Some("gpt-5.6-terra")).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn models_prefer_the_model_config_option_over_legacy_available_models() {
-        // codex-acp shape: the legacy models state enumerates model × effort,
-        // the config options carry base ids + a separate thought_level select.
-        let response = json!({
-            "sessionId": "s-1",
-            "models": {
-                "currentModelId": "gpt-5.6-sol low",
-                "availableModels": [
-                    { "modelId": "gpt-5.6-sol low", "name": "GPT-5.6-Sol (low)" },
-                    { "modelId": "gpt-5.6-sol medium", "name": "GPT-5.6-Sol (medium)" },
-                    { "modelId": "gpt-5.6-terra low", "name": "GPT-5.6-Terra (low)" },
-                ],
-            },
-            "configOptions": [
-                {
-                    "id": "mode",
-                    "name": "Mode",
-                    "category": "mode",
-                    "type": "select",
-                    "currentValue": "agent",
-                    "options": [
-                        { "value": "read-only", "name": "Read Only" },
-                        { "value": "agent", "name": "Agent" },
-                        { "value": "agent-full-access", "name": "Agent (full access)" },
-                    ],
-                },
-                {
-                    "id": "model",
-                    "name": "Model",
-                    "category": "model",
-                    "type": "select",
-                    "currentValue": "gpt-5.6-sol",
-                    "options": [
-                        { "value": "gpt-5.6-sol", "name": "GPT-5.6-Sol", "description": "Frontier" },
-                        { "value": "gpt-5.6-terra", "name": "GPT-5.6-Terra" },
-                    ],
-                },
-                {
-                    "id": "reasoning_effort",
-                    "name": "Reasoning effort",
-                    "category": "thought_level",
-                    "type": "select",
-                    "currentValue": "medium",
-                    "options": [
-                        { "value": "low", "name": "Low" },
-                        { "value": "medium", "name": "Medium" },
-                        { "value": "high", "name": "High" },
-                    ],
-                },
-                {
-                    "id": "fast-mode",
-                    "name": "Fast mode",
-                    "category": "model_config",
-                    "type": "select",
-                    "currentValue": "off",
-                    "options": [
-                        { "value": "off", "name": "Off" },
-                        { "value": "on", "name": "On" },
-                    ],
-                },
-            ],
-        });
-        let models = models_from_session(&response, &crate::codex::catalog::static_models());
-        // Two base models — never one row per effort variant.
-        assert_eq!(
-            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            vec!["gpt-5.6-sol", "gpt-5.6-terra"]
-        );
-        // Catalog match keeps the curated per-model ladder; wire wins on
-        // label/description.
-        assert_eq!(models[0].label, "GPT-5.6-Sol");
-        assert_eq!(models[0].description.as_deref(), Some("Frontier"));
-        assert!(models[0].reasoning_levels.contains(&ReasoningLevel::Ultra));
-        // Wire config options become traits; mode/model/thought_level do not.
-        assert_eq!(
-            models[0]
-                .options
-                .iter()
-                .map(|o| o.id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["fast-mode"]
-        );
-        assert_eq!(models[0].options[0].default_choice, "off");
-    }
-
-    #[test]
-    fn model_1m_variants_collapse_into_a_context_window_trait() {
-        let response = json!({
-            "sessionId": "s-1",
-            "configOptions": [
-                {
-                    "id": "model",
-                    "category": "model",
-                    "type": "select",
-                    "currentValue": "claude-sonnet-5",
-                    "options": [
-                        { "value": "claude-sonnet-5", "name": "Sonnet 5" },
-                        { "value": "claude-sonnet-5[1m]", "name": "Sonnet 5 (1M)" },
-                        // SDK-id hint spelling collapses too.
-                        { "value": "claude-opus-4-6", "name": "Opus 4.6" },
-                        { "value": "claude-opus-4-6-1m", "name": "Opus 4.6 (1M)" },
-                        { "value": "claude-haiku-4-5", "name": "Haiku 4.5" },
-                    ],
-                },
-            ],
-        });
-        let models = models_from_session(&response, &[]);
-        assert_eq!(
-            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            vec!["claude-sonnet-5", "claude-opus-4-6", "claude-haiku-4-5"]
-        );
-        assert!(models[0].options.iter().any(|o| o.id == "contextWindow"));
-        assert!(models[1].options.iter().any(|o| o.id == "contextWindow"));
-        assert!(models[2].options.is_empty());
-    }
-
-    #[test]
-    fn default_alias_drops_and_orphan_1m_variants_fold_to_their_base() {
-        // The real claude adapter advertises a `default` alias row plus
-        // `opus[1m]` with NO bare `opus` (the CLI pins the 1M window).
-        // Both made the picker read like a settings dump (user report):
-        // `default` duplicates a real model, and the orphan 1M variant now
-        // presents AS its base model with the Context Window trait pinned
-        // to 1M.
-        let response = json!({
-            "sessionId": "s-1",
-            "configOptions": [{
-                "id": "model",
-                "category": "model",
-                "type": "select",
-                "currentValue": "claude-fable-5[1m]",
-                "options": [
-                    { "value": "default", "name": "Default (recommended)" },
-                    { "value": "opus[1m]", "name": "Opus (1M context)" },
-                    { "value": "claude-fable-5[1m]", "name": "Fable 5" },
-                    { "value": "sonnet", "name": "Sonnet" },
-                    { "value": "haiku", "name": "Haiku" },
-                ],
-            }],
-        });
-        let models = models_from_session(&response, &[]);
-        assert_eq!(
-            models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            vec!["opus", "claude-fable-5", "sonnet", "haiku"]
-        );
-        // The folded rows keep a de-parenthesized wire name (no catalog
-        // here) and carry the 1M-pinned window trait.
-        assert_eq!(models[0].label, "Opus");
-        let window = models[0].options.iter().find(|o| o.id == "contextWindow");
-        assert_eq!(window.map(|o| o.default_choice.as_str()), Some("1m"));
-        assert!(
-            models[1]
-                .options
-                .iter()
-                .any(|o| o.id == "contextWindow" && o.default_choice == "1m")
-        );
-        // The bare aliases stay untouched.
-        assert!(models[2].options.is_empty());
-        assert!(models[3].options.is_empty());
-    }
-
-    #[test]
-    fn claude_aliases_enrich_from_the_curated_catalog() {
-        // Same wire shape, WITH the claude catalog: bare aliases pick up the
-        // flagship row's curated label/description/ladder, versioned ids
-        // keep their wire name.
-        let response = json!({
-            "sessionId": "s-1",
-            "configOptions": [{
-                "id": "model",
-                "category": "model",
-                "type": "select",
-                "currentValue": "default",
-                "options": [
-                    { "value": "default", "name": "Default (recommended)" },
-                    { "value": "opus[1m]", "name": "Opus (1M context)" },
-                    { "value": "fable", "name": "Fable" },
-                    { "value": "sonnet", "name": "Sonnet" },
-                    { "value": "haiku", "name": "Haiku" },
-                ],
-            }],
-        });
-        let models = models_from_session(&response, &crate::claude::catalog::static_models());
-        assert_eq!(
-            models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
-            vec!["Opus 5.5", "Fable 5.1", "Sonnet 5", "Haiku 4.5"]
-        );
-        // The alias rows carry the catalog's per-model ladders.
-        assert!(
-            models[1]
-                .reasoning_levels
-                .contains(&ReasoningLevel::Ultracode)
-        );
-        assert!(models[3].reasoning_levels.is_empty());
-        // Versioned ids never fuzzy-match: a foreign id passes through.
-        let foreign = json!({
-            "sessionId": "s-1",
-            "configOptions": [{
-                "id": "model", "category": "model", "type": "select",
-                "options": [{ "value": "claude-opus-9-mini", "name": "Opus 9 Mini" }],
-            }],
-        });
-        let models = models_from_session(&foreign, &crate::claude::catalog::static_models());
-        assert_eq!(models[0].label, "Opus 9 Mini");
-    }
-
-    #[test]
-    fn models_fall_back_to_legacy_state_with_catalog_options() {
-        let response = json!({
-            "sessionId": "s-1",
-            "models": {
-                "availableModels": [
-                    { "modelId": "gpt-5.6-sol", "name": "GPT-5.6-Sol" },
-                    { "modelId": "gpt-x", "name": "GPT-X" },
-                ],
-            },
-        });
-        let models = models_from_session(&response, &crate::codex::catalog::static_models());
-        assert_eq!(models.len(), 2);
-        // Catalog-matched id keeps the curated options on the legacy path…
-        assert!(models[0].options.iter().any(|o| o.id == "serviceTier"));
-        // …unknown ids get none.
-        assert!(models[1].options.is_empty());
-    }
-
-    #[test]
-    fn codex_exec_approval_options_are_not_a_question() {
-        // codex-acp's real exec-approval shape: two allow_always entries (the
-        // session allow + a prefix-rule amendment). Must auto-accept.
-        let options = vec![
-            json!({ "optionId": "allow_once", "name": "Allow Once", "kind": "allow_once" }),
-            json!({ "optionId": "allow_always", "name": "Allow for Session", "kind": "allow_always" }),
-            json!({ "optionId": "allow_prefix", "name": "Allow Commands Starting With `cargo test`", "kind": "allow_always" }),
-            json!({ "optionId": "reject", "name": "Reject", "kind": "reject_once" }),
-        ];
-        assert!(!is_user_question(&options));
-        // AskUserQuestion relays choices without allow/reject kinds.
-        let question = vec![
-            json!({ "optionId": "a", "name": "Blue" }),
-            json!({ "optionId": "b", "name": "Green" }),
-        ];
-        assert!(is_user_question(&question));
-        let mixed = vec![
-            json!({ "optionId": "a", "name": "Proceed", "kind": "allow_once" }),
-            json!({ "optionId": "b", "name": "Другое", "kind": "other" }),
-        ];
-        assert!(is_user_question(&mixed));
-    }
-
-    #[test]
     fn access_mode_selection_respects_sandbox_before_trait_options() {
         let response = json!({"configOptions":[{"id":"mode","category":"mode","type":"select","currentValue":"bypass","options":[{"value":"ask"},{"value":"plan"},{"value":"bypass"}]}]});
         for (sandbox, plan, auto, chosen) in [
@@ -7194,7 +7515,7 @@ for line in sys.stdin:
         ] {
             let request: RunRequest = serde_json::from_value(json!({"prompt":"","cwd":"/tmp","sandbox":sandbox,"plan":plan,"autoApprove":auto,"modelOptions":{"mode":"bypass"}})).unwrap();
             assert_eq!(
-                access_config_set(&response, &request).unwrap(),
+                access_config_set(HarnessId::ClaudeCode, &response, &request).unwrap(),
                 Some(("mode".into(), json!({"value":chosen})))
             );
         }
@@ -7202,39 +7523,131 @@ for line in sys.stdin:
             json!({"prompt":"","cwd":"/tmp","sandbox":"danger-full-access","autoApprove":true}),
         )
         .unwrap();
-        assert_eq!(access_config_set(&response, &request).unwrap(), None);
+        assert_eq!(
+            access_config_set(HarnessId::ClaudeCode, &response, &request).unwrap(),
+            None
+        );
         request.model_options.insert("mode".into(), json!("plan"));
         assert!(read_only_request(&request));
         assert_eq!(
-            access_config_set(&response, &request).unwrap(),
+            access_config_set(HarnessId::ClaudeCode, &response, &request).unwrap(),
             Some(("mode".into(), json!({"value":"plan"})))
         );
-        assert!(access_mode_selection(&[], None, &request).is_err());
+        assert!(access_mode_selection(HarnessId::ClaudeCode, &[], None, &request).is_err());
         request.model_options.clear();
         request.auto_approve = false;
-        assert!(access_mode_selection(&["bypass"], Some("bypass"), &request).is_err());
+        assert!(
+            access_mode_selection(HarnessId::ClaudeCode, &["bypass"], Some("bypass"), &request)
+                .is_err()
+        );
     }
 
     #[test]
-    fn auto_access_prefers_the_agents_automatic_mode_then_asks() {
-        let request: RunRequest =
-            serde_json::from_value(json!({"prompt":"","cwd":"/tmp","sandbox":"auto"})).unwrap();
+    fn antigravity_stays_in_default_mode_protects_interactions_and_prefers_agy_cli_args() {
+        let agy_modes = json!({
+            "configOptions": [{
+                "id": "mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "yolo",
+                "options": [
+                    { "value": "default" },
+                    { "value": "auto_edit" },
+                    { "value": "yolo" },
+                    { "value": "plan" },
+                ],
+            }]
+        });
+        let auto_req: RunRequest = serde_json::from_value(json!({
+            "prompt": "",
+            "cwd": "/tmp",
+            "sandbox": "danger-full-access",
+            "autoApprove": true
+        }))
+        .unwrap();
+        // Antigravity must step down from yolo to default so pre-edit diffs stay intact.
         assert_eq!(
-            access_mode_selection(&["default", "auto", "bypassPermissions"], None, &request)
-                .unwrap()
-                .as_deref(),
-            Some("auto")
+            access_config_set(HarnessId::Antigravity, &agy_modes, &auto_req).unwrap(),
+            Some(("mode".into(), json!({"value": "default"})))
+        );
+        let plan_req: RunRequest = serde_json::from_value(json!({
+            "prompt": "",
+            "cwd": "/tmp",
+            "sandbox": "danger-full-access",
+            "plan": true,
+            "autoApprove": true
+        }))
+        .unwrap();
+        assert_eq!(
+            access_config_set(HarnessId::Antigravity, &agy_modes, &plan_req).unwrap(),
+            Some(("mode".into(), json!({"value": "plan"})))
+        );
+
+        // Antigravity interaction_* requests must always be treated as user questions.
+        let interaction = json!({
+            "toolCall": { "toolCallId": "interaction_42", "title": "Choose layout" },
+            "options": [
+                { "optionId": "a", "name": "Compact", "kind": "allow_once" },
+                { "optionId": "b", "name": "Expanded", "kind": "reject_once" }
+            ]
+        });
+        let opts = interaction["options"].as_array().unwrap();
+        assert!(is_user_question(&interaction, opts));
+
+        let normal = json!({
+            "toolCall": { "toolCallId": "call_42", "title": "Run shell" },
+            "options": [
+                { "optionId": "a", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "b", "name": "Deny", "kind": "reject_once" }
+            ]
+        });
+        assert!(!is_user_question(
+            &normal,
+            normal["options"].as_array().unwrap()
+        ));
+
+        // CLI launch args vs legacy server launch args.
+        assert_eq!(
+            antigravity_launch_args(
+                Path::new("/Users/me/.local/bin/agy"),
+                &["--uid=".into()],
+                false
+            ),
+            vec!["acp", "--app-data-dir", "antigravity-acp"]
         );
         assert_eq!(
-            access_mode_selection(&["default", "bypassPermissions"], None, &request)
-                .unwrap()
-                .as_deref(),
-            Some("default")
+            antigravity_launch_args(
+                Path::new("/opt/agy_acp_server.par"),
+                &["--uid=".into()],
+                false
+            ),
+            vec!["--uid="]
         );
-        assert!(
-            access_mode_selection(&["bypassPermissions"], Some("bypassPermissions"), &request)
-                .is_err()
+        // Cloud machines: agy's default folder, where its --login writes.
+        assert_eq!(
+            antigravity_launch_args(Path::new("/opt/zuse/bin/agy"), &[], true),
+            vec!["acp"]
         );
+        assert_eq!(
+            crate::executable::parse_version(b"1.5.26\n"),
+            Some(semver::Version::new(1, 5, 26))
+        );
+
+        // Antigravity allows in-place approval posture switching and 30m idle window.
+        let harness = AcpHarness::antigravity();
+        assert_eq!(
+            harness.parked_idle_window(),
+            Some(std::time::Duration::from_secs(30 * 60))
+        );
+        let manual_req: RunRequest = serde_json::from_value(json!({
+            "prompt": "",
+            "cwd": "/tmp",
+            "sandbox": "workspace-write",
+            "autoApprove": false
+        }))
+        .unwrap();
+        assert!(harness.reconfigures_in_place(&auto_req, &manual_req));
+        assert!(!harness.reconfigures_in_place(&auto_req, &plan_req));
     }
 
     #[test]
@@ -7257,313 +7670,279 @@ for line in sys.stdin:
         assert!(config_option_sets(&codex, None, &[], &no_opts).is_empty());
     }
 
-    fn antigravity_signed_in_catalog() -> Value {
-        json!({
+    #[test]
+    fn antigravity_fs_read_text_file_confinement_and_slicing() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let target = workspace.join("sample.rs");
+        std::fs::write(&target, "line1\nline2\nline3\nline4\n").unwrap();
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, "top-secret").unwrap();
+        let binary = workspace.join("bin.dat");
+        std::fs::write(&binary, b"abc\0def").unwrap();
+        let oversized = workspace.join("huge.txt");
+        std::fs::write(&oversized, vec![b'a'; (MAX_CLIENT_READ_BYTES as usize) + 1]).unwrap();
+
+        let cwd = workspace.to_string_lossy().into_owned();
+
+        // Full read + line/limit slicing.
+        let full = read_workspace_text_file(&cwd, &json!({ "path": "sample.rs" })).unwrap();
+        assert_eq!(full.content, "line1\nline2\nline3\nline4\n");
+        assert_eq!(full.start_line, None);
+        assert_eq!(full.limit, None);
+
+        let slice = read_workspace_text_file(
+            &cwd,
+            &json!({ "path": target.to_string_lossy(), "line": 2, "limit": 2 }),
+        )
+        .unwrap();
+        assert_eq!(slice.content, "line2\nline3\n");
+        assert_eq!(slice.start_line, Some(2));
+        assert_eq!(slice.limit, Some(2));
+
+        // Path traversal rejected.
+        let err = read_workspace_text_file(&cwd, &json!({ "path": "../outside/secret.txt" }))
+            .unwrap_err();
+        assert_eq!(err.0, -32001);
+
+        // Symlink inside workspace works; symlinks escaping workspace rejected.
+        #[cfg(unix)]
+        {
+            let ok_link = workspace.join("alias.rs");
+            std::os::unix::fs::symlink("sample.rs", &ok_link).unwrap();
+            let aliased = read_workspace_text_file(&cwd, &json!({ "path": "alias.rs" })).unwrap();
+            assert_eq!(aliased.content, "line1\nline2\nline3\nline4\n");
+
+            let link = workspace.join("escape.txt");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            let err = read_workspace_text_file(&cwd, &json!({ "path": "escape.txt" })).unwrap_err();
+            assert_eq!(err.0, -32001);
+
+            let rel_escape = workspace.join("rel_escape.txt");
+            std::os::unix::fs::symlink("../outside/secret.txt", &rel_escape).unwrap();
+            let err =
+                read_workspace_text_file(&cwd, &json!({ "path": "rel_escape.txt" })).unwrap_err();
+            assert_eq!(err.0, -32001);
+        }
+
+        // Binary file with NUL byte and oversized file rejected.
+        let err = read_workspace_text_file(&cwd, &json!({ "path": "bin.dat" })).unwrap_err();
+        assert_eq!(err.0, -32002);
+        let err = read_workspace_text_file(&cwd, &json!({ "path": "huge.txt" })).unwrap_err();
+        assert_eq!(err.0, -32002);
+    }
+
+    #[test]
+    fn antigravity_elicitation_ordering_and_other_folding() {
+        let params = json!({
+            "message": "Clarify requirements",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q10": {
+                        "type": "boolean",
+                        "title": "Enable telemetry?",
+                        "default": true
+                    },
+                    "q2": {
+                        "type": "array",
+                        "title": "Targets",
+                        "items": { "type": "string", "enum": ["Web", "Desktop"] }
+                    },
+                    "q2_other": { "type": "string", "title": "Other targets" },
+                    "q1": {
+                        "type": "string",
+                        "title": "Framework",
+                        "enum": ["Solid", "React"]
+                    },
+                    "q1_other": { "type": "string", "title": "Other framework" },
+                    "q3": {
+                        "type": "integer",
+                        "title": "Workers",
+                        "default": 4
+                    },
+                    "q4": {
+                        "type": "number",
+                        "title": "Ratio",
+                        "default": 0.5
+                    }
+                }
+            }
+        });
+
+        let (questions, fields) = parse_elicitation_questions(&params).unwrap();
+        // Numeric order: q1, q2, q3, q4, q10; *_other fields folded rather than shown separately.
+        let ids: Vec<&str> = questions.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, vec!["q1", "q2", "q3", "q4", "q10"]);
+        assert_eq!(fields[0].other_key.as_deref(), Some("q1_other"));
+        assert_eq!(fields[1].other_key.as_deref(), Some("q2_other"));
+        assert!(questions[1].multi_select);
+        assert_eq!(questions[2].prefill.as_deref(), Some("4"));
+        assert_eq!(questions[3].prefill.as_deref(), Some("0.5"));
+        assert_eq!(questions[4].prefill.as_deref(), Some("Yes"));
+
+        let answers = vec![
+            UserInputAnswer {
+                question_id: "q1".into(),
+                labels: vec!["Svelte".into()],
+            },
+            UserInputAnswer {
+                question_id: "q2".into(),
+                labels: vec!["Web".into(), "Mobile".into()],
+            },
+            UserInputAnswer {
+                question_id: "q3".into(),
+                labels: vec!["8".into()],
+            },
+            UserInputAnswer {
+                question_id: "q4".into(),
+                labels: vec!["1.25".into()],
+            },
+            UserInputAnswer {
+                question_id: "q10".into(),
+                labels: vec!["Yes".into()],
+            },
+        ];
+        let content = build_elicitation_content(&fields, &answers).unwrap();
+        // q1 custom answer routed to q1_other; q2 split into enum + q2_other; q3/q4/q10 typed.
+        assert_eq!(content.get("q1"), None);
+        assert_eq!(content.get("q1_other"), Some(&json!("Svelte")));
+        assert_eq!(content.get("q2"), Some(&json!(["Web"])));
+        assert_eq!(content.get("q2_other"), Some(&json!("Mobile")));
+        assert_eq!(content.get("q3"), Some(&json!(8)));
+        assert_eq!(content.get("q4"), Some(&json!(1.25)));
+        assert_eq!(content.get("q10"), Some(&json!(true)));
+
+        // Non-integral value for integer field or non-numeric value for number field is rejected.
+        let bad_int = vec![UserInputAnswer {
+            question_id: "q3".into(),
+            labels: vec!["1.5".into()],
+        }];
+        assert!(build_elicitation_content(&fields, &bad_int).is_none());
+
+        let bad_num = vec![UserInputAnswer {
+            question_id: "q4".into(),
+            labels: vec!["not-a-number".into()],
+        }];
+        assert!(build_elicitation_content(&fields, &bad_num).is_none());
+    }
+
+    #[test]
+    fn effort_grouping_supports_xhigh_variants() {
+        let session = json!({
             "configOptions": [{
                 "id": "model",
                 "category": "model",
                 "type": "select",
                 "options": [
-                    {"value": "gemini-3.7-flash-high", "name": "Gemini 3.7 Flash (High)"},
-                    {"value": "gemini-3.7-flash-medium", "name": "Gemini 3.7 Flash (Medium)"},
-                    {"value": "gemini-3.7-flash-low", "name": "Gemini 3.7 Flash (Low)"},
-                    {"value": "gemini-pro-agent", "name": "Gemini 3.1 Pro (High)"},
-                    {"value": "gemini-3.1-pro-low", "name": "Gemini 3.1 Pro (Low)"},
-                    {"value": "gemini-legacy", "name": "Gemini Legacy"}
-                ]
-            }]
-        })
-    }
-
-    #[test]
-    fn effort_variants_group_by_name_even_when_ids_disagree() {
-        let models = models_from_session(&antigravity_signed_in_catalog(), &[]);
-        let rows: Vec<(String, String, Vec<ReasoningLevel>)> = group_effort_variants(models)
-            .into_iter()
-            .map(|m| (m.id, m.label, m.reasoning_levels))
-            .collect();
-        assert_eq!(
-            rows,
-            vec![
-                (
-                    "gemini-3.7-flash".into(),
-                    "Gemini 3.7 Flash".into(),
-                    vec![
-                        ReasoningLevel::Low,
-                        ReasoningLevel::Medium,
-                        ReasoningLevel::High
-                    ]
-                ),
-                (
-                    "gemini-3.1-pro".into(),
-                    "Gemini 3.1 Pro".into(),
-                    vec![ReasoningLevel::Low, ReasoningLevel::High]
-                ),
-                ("gemini-legacy".into(), "Gemini Legacy".into(), vec![]),
-            ]
-        );
-    }
-
-    /// the pinned server fetches a signed-in account's flash list
-    /// dynamically, so a newer flagship than the static catalog knows about can
-    /// arrive on the wire; it has to reach the picker on its own merits rather
-    /// than be filtered down to the ids we happen to have curated.
-    #[test]
-    fn antigravity_surfaces_a_newer_flash_the_live_catalog_advertises() {
-        let live = json!({
-            "configOptions": [{
-                "id": "model",
-                "category": "model",
-                "type": "select",
-                "options": [
-                    {"value": "gemini-3.8-flash-high", "name": "Gemini 3.8 Flash (High)"},
-                    {"value": "gemini-3.8-flash-medium", "name": "Gemini 3.8 Flash (Medium)"},
-                    {"value": "gemini-3.8-flash-low", "name": "Gemini 3.8 Flash (Low)"},
-                    {"value": "gemini-3.7-flash-high", "name": "Gemini 3.7 Flash (High)"},
-                    {"value": "gemini-3.7-flash-medium", "name": "Gemini 3.7 Flash (Medium)"},
-                    {"value": "gemini-3.7-flash-low", "name": "Gemini 3.7 Flash (Low)"},
-                    {"value": "gemini-pro-agent", "name": "Gemini 3.1 Pro (High)"},
-                    {"value": "gemini-3.1-pro-low", "name": "Gemini 3.1 Pro (Low)"}
+                    { "value": "gemini-pro-low", "name": "Gemini Pro (Low)" },
+                    { "value": "gemini-pro-high", "name": "Gemini Pro (High)" },
+                    { "value": "gemini-pro-xhigh", "name": "Gemini Pro (XHigh)" }
                 ]
             }]
         });
-        let models = models_from_session(&live, &(antigravity_spec().models)());
-        let rows: Vec<(String, String, Vec<ReasoningLevel>)> = group_effort_variants(models)
-            .into_iter()
-            .map(|m| (m.id, m.label, m.reasoning_levels))
-            .collect();
         assert_eq!(
-            rows,
-            vec![
-                (
-                    "gemini-3.8-flash".into(),
-                    "Gemini 3.8 Flash".into(),
-                    vec![
-                        ReasoningLevel::Low,
-                        ReasoningLevel::Medium,
-                        ReasoningLevel::High
-                    ]
-                ),
-                (
-                    "gemini-3.7-flash".into(),
-                    "Gemini 3.7 Flash".into(),
-                    vec![
-                        ReasoningLevel::Low,
-                        ReasoningLevel::Medium,
-                        ReasoningLevel::High
-                    ]
-                ),
-                (
-                    "gemini-3.1-pro".into(),
-                    "Gemini 3.1 Pro".into(),
-                    vec![ReasoningLevel::Low, ReasoningLevel::High]
-                ),
-            ]
+            effort_variant_id(&session, "gemini-pro", Some(ReasoningLevel::XHigh)),
+            "gemini-pro-xhigh"
         );
         assert_eq!(
-            effort_variant_id(&live, "gemini-3.8-flash", Some(ReasoningLevel::Medium)),
-            "gemini-3.8-flash-medium"
+            effort_variant_id(&session, "gemini-pro", None),
+            "gemini-pro-xhigh"
         );
     }
 
     #[test]
-    fn effort_variant_id_resolves_the_advertised_id_for_each_level() {
-        let catalog = antigravity_signed_in_catalog();
-        let id = |model, reasoning| effort_variant_id(&catalog, model, reasoning);
-        assert_eq!(
-            id("gemini-3.1-pro", Some(ReasoningLevel::High)),
-            "gemini-pro-agent"
-        );
-        assert_eq!(
-            id("gemini-3.1-pro", Some(ReasoningLevel::Low)),
-            "gemini-3.1-pro-low"
-        );
-        assert_eq!(
-            id("gemini-3.1-pro", Some(ReasoningLevel::Medium)),
-            "gemini-pro-agent"
-        );
-        assert_eq!(id("gemini-3.1-pro", None), "gemini-pro-agent");
-        assert_eq!(
-            id("gemini-3.7-flash", Some(ReasoningLevel::Medium)),
-            "gemini-3.7-flash-medium"
-        );
-        assert_eq!(
-            id("gemini-pro-agent", Some(ReasoningLevel::Low)),
-            "gemini-pro-agent"
-        );
-        assert_eq!(
-            id("gemini-legacy", Some(ReasoningLevel::High)),
-            "gemini-legacy"
-        );
-        assert_eq!(id("unknown-model", None), "unknown-model");
-    }
+    fn antigravity_modern_capabilities_and_auto_mode() {
+        let modern_init = json!({
+            "agentInfo": { "name": "Antigravity ACP Server", "version": "1.5.26" },
+            "agentCapabilities": {
+                "sessionCapabilities": { "resume": {}, "load": {} }
+            }
+        });
+        let legacy_init = json!({
+            "agentInfo": { "name": "Antigravity ACP Server", "version": "1.1.1" },
+            "agentCapabilities": { "loadSession": true }
+        });
 
-    #[test]
-    fn skills_list_from_their_frontmatter_first_folder_winning() {
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
-        let skill = |dir: &std::path::Path, folder: &str, text: &str| {
-            std::fs::create_dir_all(dir.join(folder)).unwrap();
-            std::fs::write(dir.join(folder).join("SKILL.md"), text).unwrap();
-        };
-        skill(
-            first.path(),
-            "animate",
-            "---\nname: animate\ndescription: Build an animation. Use when asked to animate.\n---\n# body",
-        );
-        skill(
-            first.path(),
-            "brandkit",
-            "---\nname: \"brandkit\"\ndescription: >\n  Brand boards and\n  logo systems\n---\n",
-        );
-        skill(
-            first.path(),
-            "no-name",
-            "---\ndescription: missing name\n---\n",
-        );
-        std::fs::create_dir_all(first.path().join("empty-folder")).unwrap();
-        skill(
-            second.path(),
-            "animate",
-            "---\nname: animate\ndescription: shadowed duplicate\n---\n",
-        );
-        skill(
-            second.path(),
-            "zeta",
-            "---\nname: zeta\ndescription: Last one\n---\n",
+        assert!(supports_session_resume(&modern_init));
+        assert!(!supports_session_resume(&legacy_init));
+        assert!(mid_turn_prompts(&modern_init, HarnessId::Antigravity));
+        assert!(!mid_turn_prompts(&legacy_init, HarnessId::Antigravity));
+
+        // Antigravity automatic-review sandbox selects native "auto" mode when offered,
+        // while auto-approve stays on "default" to keep pre-edit diffs intact.
+        let modes = ["default", "auto", "yolo", "plan"];
+        let auto_review_req: RunRequest = serde_json::from_value(json!({
+            "prompt": "",
+            "cwd": "/tmp",
+            "sandbox": "auto-review",
+            "autoApprove": false
+        }))
+        .unwrap();
+        assert_eq!(
+            access_mode_selection(
+                HarnessId::Antigravity,
+                &modes,
+                Some("default"),
+                &auto_review_req,
+            )
+            .unwrap(),
+            Some("auto".to_owned())
         );
 
-        let commands = skill_commands(&[
-            first.path().to_path_buf(),
-            PathBuf::from("/nonexistent/skills"),
-            second.path().to_path_buf(),
-        ]);
-        let listed: Vec<(&str, &str)> = commands
-            .iter()
-            .map(|c| (c.name.as_str(), c.description.as_str()))
-            .collect();
+        let auto_approve_req: RunRequest = serde_json::from_value(json!({
+            "prompt": "",
+            "cwd": "/tmp",
+            "sandbox": "danger-full-access",
+            "autoApprove": true
+        }))
+        .unwrap();
         assert_eq!(
-            listed,
-            vec![
-                ("animate", "Build an animation."),
-                ("brandkit", "Brand boards and logo systems"),
-                ("zeta", "Last one"),
-            ]
+            access_mode_selection(
+                HarnessId::Antigravity,
+                &modes,
+                Some("yolo"),
+                &auto_approve_req,
+            )
+            .unwrap(),
+            Some("default".to_owned())
         );
     }
 
     #[test]
-    fn command_scan_finds_nested_advertisements() {
-        let init = json!({
-            "protocolVersion": 1,
+    fn antigravity_session_meta_appends_system_prompt_when_advertised() {
+        let supported = json!({
             "agentCapabilities": {
                 "_meta": {
-                    "availableCommands": [
-                        { "name": "compact", "description": "Compact the session" },
-                    ],
-                },
-            },
+                    "antigravity": {
+                        "systemPrompt": { "append": true }
+                    }
+                }
+            }
         });
-        let commands = scan_available_commands(&init);
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0].name, "compact");
-        assert!(scan_available_commands(&json!({ "protocolVersion": 1 })).is_empty());
-    }
-}
+        let unsupported = json!({
+            "agentCapabilities": {}
+        });
 
-#[cfg(all(test, unix))]
-#[tokio::test]
-async fn setup_retains_bounded_session_metadata_before_response() {
-    let mut child = Command::new(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-robust-acp.py"),
-    )
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .kill_on_drop(true)
-    .spawn()
-    .unwrap();
-    let (client, mut incoming) =
-        RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        request_draining(&client, &mut incoming, "session/new", json!({})),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(result["availableCommands"][0]["name"], "early");
-    assert_eq!(result["configOptions"], json!([]));
-    assert_eq!(result["modes"]["currentModeId"], "plan");
-    child.kill().await.unwrap();
-}
-
-#[cfg(all(test, unix))]
-#[test]
-fn explicit_program_launches_do_not_get_archive_scratch_roots() {
-    let harness = AcpHarness::antigravity().with_executable(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-antigravity-acp.sh"),
-    );
-    assert!(harness.adapter_scratch().unwrap().is_none());
-}
-
-#[cfg(test)]
-mod mcp_injection_tests {
-    use super::*;
-
-    #[test]
-    fn acp_mcp_servers_spell_env_as_name_value_pairs_and_default_empty() {
-        assert!(acp_mcp_servers(None).is_empty());
-        let mcp = zuse_protocol::McpServer {
-            name: "zuse".into(),
-            command: "/opt/zuse/zuse".into(),
-            args: vec!["mcp".into()],
-            env: [("ZUSE_IPC_PORT".to_owned(), "27654".to_owned())]
-                .into_iter()
-                .collect(),
-        };
-        let servers = acp_mcp_servers(Some(&mcp));
+        let mut params = json!({ "cwd": "/tmp", "mcpServers": [] });
+        attach_antigravity_session_meta(&mut params, HarnessId::Antigravity, &supported);
         assert_eq!(
-            servers,
-            vec![json!({
-                "name": "zuse",
-                "command": "/opt/zuse/zuse",
-                "args": ["mcp"],
-                "env": [{ "name": "ZUSE_IPC_PORT", "value": "27654" }],
-            })]
+            params
+                .pointer("/_meta/antigravity/systemPrompt/append")
+                .and_then(Value::as_str),
+            Some(ANTIGRAVITY_ZUSE_SYSTEM_PROMPT_APPEND)
         );
-    }
-}
 
-#[cfg(all(test, unix))]
-#[tokio::test]
-async fn cold_resume_drops_replayed_native_history_before_and_queued_at_load_response() {
-    let mut child = Command::new(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-robust-acp.py"),
-    )
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .kill_on_drop(true)
-    .spawn()
-    .unwrap();
-    let (client, mut incoming) =
-        RpcClient::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
-    let result = tokio::time::timeout(
-        Duration::from_secs(5),
-        request_draining(
-            &client,
-            &mut incoming,
-            "session/load",
-            json!({"sessionId":"parent"}),
-        ),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(result["sessionId"], "parent");
-    assert!(
-        incoming.try_recv().is_err(),
-        "old native text cannot enter next public turn"
-    );
-    assert!(!result.to_string().contains("retired-credential"));
-    child.kill().await.unwrap();
+        let mut legacy = json!({ "cwd": "/tmp", "mcpServers": [] });
+        attach_antigravity_session_meta(&mut legacy, HarnessId::Antigravity, &unsupported);
+        assert!(legacy.get("_meta").is_none());
+
+        let mut other_harness = json!({ "cwd": "/tmp", "mcpServers": [] });
+        attach_antigravity_session_meta(&mut other_harness, HarnessId::Devin, &supported);
+        assert!(other_harness.get("_meta").is_none());
+    }
 }

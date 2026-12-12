@@ -1,6 +1,9 @@
 // Explicit deletion acceptance shares the real archived guest and encrypted object fixture.
 #[async_trait]
 impl zuse_cloud::runtime::deletion::DeletionProvider for RecoveryMachine {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         if id == "machine-bob" {
             return RecoveryProvider::inspect(self, id).await;
@@ -343,6 +346,9 @@ struct DeleteDuringAllocation {
 }
 #[async_trait]
 impl zuse_cloud::runtime::allocation::AllocationProvider for DeleteDuringAllocation {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         Ok(self
             .machine
@@ -375,6 +381,9 @@ impl zuse_cloud::runtime::allocation::AllocationProvider for DeleteDuringAllocat
 }
 #[async_trait]
 impl zuse_cloud::runtime::deletion::DeletionProvider for DeleteDuringAllocation {
+    fn provider_id(&self) -> &'static str {
+        "boxd"
+    }
     async fn find(&self, id: &str) -> Result<Option<Machine>, ProviderError> {
         zuse_cloud::runtime::allocation::AllocationProvider::find(self, id).await
     }

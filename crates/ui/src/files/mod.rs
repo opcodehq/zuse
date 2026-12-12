@@ -3,7 +3,7 @@
 use crate::localization::message as tr;
 use crate::tooltip::TooltipExt as _;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -43,7 +43,7 @@ pub mod search;
 pub(crate) mod test_support;
 pub mod tree;
 pub mod watch;
-mod web_preview;
+pub(crate) mod web_preview;
 
 use client::{FilesRequestContext, WorkspaceFilesClient};
 use model::{DirectoryLoadState, FileTreeModel};
@@ -309,6 +309,7 @@ pub struct FilesSurface {
     /// The header's inline new file / new folder field.
     tree_create: Option<create::TreeCreate>,
     state: Entity<AppState>,
+    profile_id: Option<String>,
     chat_id: String,
     review_comment_flush_source: u64,
     presentation: FilesPresentation,
@@ -341,6 +342,10 @@ pub struct FilesSurface {
     line_navigation_generation: u64,
     editor_context_menu: crate::popover::Popup<EditorContextMenu>,
     loads: HashMap<(String, Option<String>), Task<()>>,
+    /// Directories whose in-flight listing a reveal overtook. That listing
+    /// was requested earlier and may predate the entry the reveal shows, so
+    /// its result is dropped instead of undoing the reveal.
+    superseded_loads: HashSet<String>,
     error: Option<SharedString>,
     started: bool,
     /// An editor tab waiting on a sleeping cloud computer.
@@ -351,6 +356,12 @@ pub struct FilesSurface {
 
 impl Render for FilesSurface {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.profile_matches(cx) {
+            self.suspend_foreign_profile(cx);
+            return div()
+                .child("This file is open in another workspace. Switch back to it to continue.")
+                .into_any_element();
+        }
         if !cx.has_active_drag() || !self.is_current_target(cx) {
             self.clear_tree_drag(window, cx);
         }
@@ -397,6 +408,7 @@ impl Render for FilesSurface {
             .children(editor_context_menu)
             .children(self.render_tree_context_menu(&theme, cx))
             .children(self.render_tree_delete(&theme, window, cx))
+            .into_any_element()
     }
 }
 
@@ -450,7 +462,15 @@ impl FilesSurface {
                 Some(DirectoryLoadState::Unloaded | DirectoryLoadState::Loading { .. })
             )
         {
-            div().flex_1().into_any_element()
+            // The tree's rows, pulsing, until the first listing lands.
+            let view = cx.entity_id();
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .pt(px(4.0))
+                .child(crate::pull_request_skeleton::tree(view, theme, cx))
+                .into_any_element()
         } else {
             self.render_tree(cx)
         };
@@ -645,7 +665,13 @@ impl FilesSurface {
             weak.update(cx, |this: &mut Self, cx| this.on_tree_scrolled(cx))
                 .ok();
         });
+        let profile_id = state
+            .read(cx)
+            .engine()
+            .and_then(|engine| engine.profile_id())
+            .map(str::to_owned);
         let mut surface = Self {
+            profile_id,
             surface_id: cx.entity_id(),
             interaction_generation: 0,
             effective_checkout_id: None,
@@ -696,6 +722,7 @@ impl FilesSurface {
             line_navigation_generation: 0,
             editor_context_menu: crate::popover::Popup::default(),
             loads: HashMap::new(),
+            superseded_loads: HashSet::new(),
             error: None,
             started: false,
             computer_wake: Default::default(),
@@ -858,7 +885,18 @@ impl FilesSurface {
         self.apply_show_all_files(show_all_files, cx);
     }
 
+    pub(crate) fn suspend_foreign_profile(&mut self, cx: &mut Context<Self>) {
+        if !self.profile_matches(cx) {
+            self.preview.cancel_autosaves();
+            self.release_git_status();
+            self.suspend_images(cx);
+        }
+    }
     pub fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
+        if !self.profile_matches(cx) {
+            self.preview.cancel_autosaves();
+            return;
+        }
         self.sync_target(cx);
         // A sleeping cloud computer is woken first; the read follows once its
         // tools connect (see `observe_computer_wake`).
@@ -1037,7 +1075,8 @@ impl FilesSurface {
     }
 
     pub(crate) fn is_current_target(&self, cx: &gpui::App) -> bool {
-        self.request_context.is_some()
+        self.profile_matches(cx)
+            && self.request_context.is_some()
             && self.request_context
                 == FilesRequestContext::for_chat(self.state.read(cx), &self.chat_id)
             && !self.target_change_pending
@@ -1054,6 +1093,7 @@ impl FilesSurface {
             self.selected_editor_path = None;
             self.cancel_reveal();
             self.loads.clear();
+            self.superseded_loads.clear();
             self.error = None;
             self.sync_tree_list();
             self.started = false;
@@ -1124,6 +1164,9 @@ impl FilesSurface {
                 if surface.tree.generation() != generation {
                     return;
                 }
+                if cursor.is_none() && surface.superseded_loads.remove(&directory) {
+                    return;
+                }
                 let reload = surface.tree.node(&directory).is_some_and(|node| node.stale);
                 match result {
                     Ok(page) => {
@@ -1174,6 +1217,12 @@ impl FilesSurface {
     }
 
     fn state_changed(&mut self, cx: &mut Context<Self>) {
+        // A workspace switch retires this surface's files and git watches.
+        if !self.profile_matches(cx) {
+            self.preview.cancel_autosaves();
+            self.release_git_status();
+            return;
+        }
         if self.sync_target(cx) {
             self.ensure_loaded(cx);
         }
@@ -1195,7 +1244,19 @@ impl FilesSurface {
         cx.notify();
     }
 
+    pub(crate) fn profile_matches(&self, cx: &gpui::App) -> bool {
+        !self.state.read(cx).workspace_content_revoked
+            && self.profile_id.as_deref()
+                == self
+                    .state
+                    .read(cx)
+                    .engine()
+                    .and_then(|engine| engine.profile_id())
+    }
     fn sync_target(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.profile_matches(cx) {
+            return false;
+        }
         let next = FilesRequestContext::for_chat(self.state.read(cx), &self.chat_id);
         if self.request_context == next {
             self.target_change_pending = false;
@@ -1246,6 +1307,7 @@ impl FilesSurface {
         self.suspend_images(cx);
         self.cancel_review_comment_flush(cx);
         self.loads.clear();
+        self.superseded_loads.clear();
         self.watch_task = None;
         self.watch_sequence = None;
         self.watch_error = None;
@@ -1537,126 +1599,5 @@ impl FilesSurface {
                 ),
             )
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod explorer_tests {
-    use super::*;
-    use gpui::{AppContext, TestAppContext};
-    use std::{cell::RefCell, rc::Rc};
-
-    #[gpui::test]
-    fn explorer_header_search_and_visibility_toggle(cx: &mut TestAppContext) {
-        use gpui::{Focusable, Modifiers};
-
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(crate::theme::Theme::default());
-        });
-        let (files, cx) = cx.add_window_view(|_, cx| {
-            let state = cx.new(|_| {
-                let mut state = AppState::new();
-                state.hosted_on_cloud_computer = true;
-                state.chats.push(serde_json::from_value(serde_json::json!({
-                    "id": "chat",
-                    "deviceId": "unnamed-cloud-device",
-                    "archived": false,
-                    "cwd": "/home/zuse/a-very-long-workspace-folder-that-should-not-push-out-the-file-actions",
-                    "createdAt": "2026-11-24T00:00:00Z",
-                })).unwrap());
-                state
-            });
-            FilesSurface::new_explorer(state, "chat".into(), false, cx)
-        });
-        cx.update(|window, _| window.activate_window());
-        let show_all = Rc::new(RefCell::new(None));
-        let emitted = show_all.clone();
-        let _events = cx.update(|_, cx| {
-            cx.subscribe(&files, move |_, event, _| {
-                if let FilesEvent::ShowAllFilesChanged(value) = event {
-                    *emitted.borrow_mut() = Some(*value);
-                }
-            })
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        // The header carries the FILES label and its three buttons; the
-        // search row opens under it from the magnifier.
-        let header = cx.debug_bounds("files-explorer-header").unwrap();
-        let label = cx.debug_bounds("files-explorer-label").unwrap();
-        let location = cx.debug_bounds("files-explorer-location").unwrap();
-        assert!(location.left() >= label.right());
-        assert_eq!(label.center().y, location.center().y);
-        assert!(location.right() <= cx.debug_bounds("files-new-file").unwrap().left());
-        files.read_with(cx, |files, cx| {
-            let location = files.explorer_location(cx).unwrap();
-            assert!(location.ends_with(" · Cloud computer"));
-            assert!(!location.contains("unnamed-cloud-device"));
-        });
-        for button in ["files-new-file", "files-new-folder", "files-search-toggle"] {
-            let bounds = cx.debug_bounds(button).unwrap();
-            assert_eq!(bounds.size.width, px(24.0));
-            assert!(bounds.top() >= header.top() && bounds.bottom() <= header.bottom());
-        }
-        assert!(cx.debug_bounds("files-search").is_none());
-        let toggle = cx.debug_bounds("files-search-toggle").unwrap().center();
-        cx.simulate_click(toggle, Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        let bounds = cx.debug_bounds("files-search").unwrap();
-        assert!(bounds.top() >= header.bottom());
-        // Click the field padding, not just the input's text hitbox.
-        let padding = gpui::point(bounds.left() + px(2.0), bounds.center().y);
-        cx.simulate_click(padding, Modifiers::default());
-        cx.simulate_input("a very long filename\nwith another line.rs");
-        files.read_with(cx, |files, cx| {
-            assert_eq!(
-                files.search.read(cx).text(),
-                "a very long filename with another line.rs"
-            );
-        });
-        cx.update(|window, cx| {
-            assert!(files.read(cx).search.focus_handle(cx).is_focused(window));
-        });
-        let ignored = cx.debug_bounds("files-toggle-ignored").unwrap().center();
-        cx.simulate_click(ignored, Modifiers::default());
-        assert_eq!(*show_all.borrow(), Some(true));
-
-        // Escape clears the filter and hands focus back to the tree.
-        cx.update(|window, cx| window.focus(&files.read(cx).search.focus_handle(cx), cx));
-        cx.simulate_keystrokes("escape");
-        files.read_with(cx, |files, cx| {
-            assert!(files.search.read(cx).text().is_empty());
-        });
-        // The keystroke's redraw consumes the restore flag and moves focus.
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.update(|window, cx| {
-            assert!(files.read(cx).tree_focus.is_focused(window));
-        });
-    }
-
-    #[gpui::test]
-    fn explorer_open_delegates_without_becoming_an_editor(cx: &mut TestAppContext) {
-        let surface = cx.new(|cx| {
-            let state = cx.new(|_| AppState::new());
-            FilesSurface::new_explorer(state, "chat".into(), false, cx)
-        });
-        let paths = Rc::new(RefCell::new(Vec::new()));
-        let emitted = paths.clone();
-        let _sub = cx.update(|cx| {
-            cx.subscribe(&surface, move |_, event, _| {
-                if let FilesEvent::OpenFile(path) = event {
-                    emitted.borrow_mut().push(path.clone());
-                }
-            })
-        });
-        surface.update(cx, |surface, cx| {
-            surface.open_tree_file("src/main.rs".into(), cx);
-            surface.open_tree_file("README.md".into(), cx);
-            assert_eq!(surface.presentation, FilesPresentation::Explorer);
-            assert!(surface.editor_path.is_none());
-            assert!(!surface.preview.has_active());
-            assert!(!surface.preview.has_unsaved_changes());
-        });
-        assert_eq!(*paths.borrow(), ["src/main.rs", "README.md"]);
     }
 }

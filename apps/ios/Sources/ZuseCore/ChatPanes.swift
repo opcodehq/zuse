@@ -2,6 +2,8 @@ import Foundation
 
 /// What an opened pane beside a chat shows.
 public enum ChatPaneKind: String, Codable, Sendable, CaseIterable {
+  /// A further session of the chat, by its ID.
+  case session
   /// A Zapper's worker threads.
   case threads
   /// Pull requests linked from a Zapper's issues.
@@ -31,7 +33,7 @@ public enum ChatPaneKind: String, Codable, Sendable, CaseIterable {
   /// always new, and one-item panes are unique per target.
   public var isSingleton: Bool {
     switch self {
-    case .terminal, .pullRequest, .file, .document, .filePreview: return false
+    case .session, .terminal, .pullRequest, .file, .document, .filePreview: return false
     default: return true
     }
   }
@@ -79,6 +81,8 @@ public struct ChatPaneDeck: Codable, Sendable, Equatable {
   public static let selectionID = "selection"
   public private(set) var panes: [ChatPane]
   public private(set) var focus: String
+  /// Sessions whose panes were closed. They stay in the chat and open again from the picker.
+  private var closedSessions: Set<String>?
 
   public init(panes: [ChatPane] = [], focus: String = ChatPaneDeck.mainID) {
     self.panes = panes
@@ -92,6 +96,9 @@ public struct ChatPaneDeck: Codable, Sendable, Equatable {
   public var focusedPane: ChatPane? { panes.first { $0.id == focus } }
 
   public func pane(_ id: String) -> ChatPane? { panes.first { $0.id == id } }
+  public func pane(session id: String) -> ChatPane? {
+    panes.first { $0.kind == .session && $0.target == id }
+  }
 
   /// Brings a page to the front. Unknown pages are ignored.
   public mutating func focus(_ id: String) {
@@ -112,16 +119,41 @@ public struct ChatPaneDeck: Codable, Sendable, Equatable {
       return existing
     }
     let pane = ChatPane(id: id, kind: kind, target: target, title: title)
-    panes.append(pane)
+    add(pane)
     focus = pane.id
     return pane
+  }
+  /// Sessions follow the chat, ahead of everything else.
+  private mutating func add(_ pane: ChatPane) {
+    guard pane.kind == .session else { return panes.append(pane) }
+    if let target = pane.target { closedSessions?.remove(target) }
+    panes.insert(pane, at: panes.firstIndex { $0.kind != .session } ?? panes.endIndex)
+  }
+
+  /// Gives each of the chat's sessions a pane, unless it was closed, and keeps their names current.
+  /// `complete` says the chat has no others, so panes of sessions that are gone close.
+  public mutating func sync(sessions: [SessionRow], complete: Bool) {
+    for session in sessions {
+      if let index = panes.firstIndex(where: { $0.kind == .session && $0.target == session.id }) {
+        panes[index].title = session.title
+      } else if closedSessions?.contains(session.id) != true {
+        add(ChatPane(kind: .session, target: session.id, title: session.title))
+      }
+    }
+    guard complete else { return }
+    let known = Set(sessions.map(\.id))
+    retain { $0.kind != .session || $0.target.map(known.contains) == true }
+    if let closedSessions { self.closedSessions = closedSessions.intersection(known) }
   }
 
   /// Closes a pane. The chat and the picker stay. Closing the page in front brings the one
   /// before it forward, so the view doesn't jump past what you were looking at.
   public mutating func close(_ id: String) {
     guard let index = panes.firstIndex(where: { $0.id == id }) else { return }
-    panes.remove(at: index)
+    let closed = panes.remove(at: index)
+    if closed.kind == .session, let target = closed.target {
+      closedSessions = (closedSessions ?? []).union([target])
+    }
     if focus == id { focus = index == 0 ? Self.mainID : panes[index - 1].id }
   }
 
@@ -169,37 +201,6 @@ public struct ChatPaneArchive: Codable, Sendable, Equatable {
     guard let data, let archive = try? JSONDecoder().decode(ChatPaneArchive.self, from: data)
     else { return ChatPaneArchive() }
     return archive
-  }
-}
-
-/// A new thread started from a chat, like desktop's "+ New tab": a child chat parented to it
-/// that inherits the parent's project, folder, branch and agent configuration.
-public enum ChatSideThread {
-  /// The `createChat` mutation for a thread parented to `parent` (a `WatchChats` row).
-  public static func createChat(parent: JSONValue, chatID: String, deviceID: JSONValue)
-    -> [String: JSONValue]
-  {
-    let config = parent["config"]
-    return [
-      "op": .string("createChat"), "chatId": .string(chatID), "spaceId": parent["spaceId"],
-      "deviceId": deviceID, "cwd": parent["cwd"], "branch": parent["branch"],
-      "parentChatId": parent["id"],
-      "config": .object([
-        "harness": config["harness"], "model": config["model"], "reasoning": config["reasoning"],
-        "modelOptions": config["modelOptions"], "sandbox": config["sandbox"],
-        // The engine's `plan` is a plain bool; a stored chat omits it, so default it to false.
-        "plan": .bool(config["plan"].bool),
-      ]),
-    ]
-  }
-
-  /// The row the new thread opens as, before the host's next snapshot names it.
-  public static func row(parent: JSONValue, chatID: String) -> SessionRow {
-    let config = parent["config"]
-    return SessionRow(
-      id: chatID, projectId: parent["spaceId"].string ?? CanonicalWorkspace.projectless,
-      title: "New thread", providerId: config["harness"].string ?? "",
-      model: config["model"].string ?? "", worktreeId: nil)
   }
 }
 

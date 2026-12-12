@@ -53,100 +53,41 @@ class CanonicalTranscriptTests {
     }
 
     @Test
-    fun `pending questions disappear when resolved and never become text rows`() {
-        val fold = CanonicalTranscript()
-        val question =
+    fun summarizedStepsLoadInFullWhenOpened() {
+        val short =
             obj(
-                "id" to "q".json(),
-                "question" to "Continue?".json(),
-                "options" to JsonArray(listOf("Yes".json(), "No".json())),
-            )
-        fun message(resolved: Boolean) =
-            obj(
-                "id" to "m".json(),
-                "role" to "assistant".json(),
-                "parts" to
-                    JsonArray(
-                        listOf(
-                            obj(
-                                "id" to "input".json(),
-                                "kind" to "input".json(),
-                                "requestId" to "request".json(),
-                                "resolved" to resolved.json(),
-                                "questions" to JsonArray(listOf(question)),
-                            )
-                        )
-                    ),
-            )
-        fold.apply(obj("reset" to JsonArray(listOf(message(false)))))
-        assertEquals("request", fold.interactions().single().text("id"))
-        assertTrue(fold.messages("chat").isEmpty())
-        fold.apply(
-            obj(
-                "upsert" to JsonArray(listOf(obj("after" to JsonNull, "entry" to message(true)))),
-                "count" to 1.json(),
-            )
-        )
-        assertTrue(fold.interactions().isEmpty())
-    }
-
-    @Test
-    fun `streaming retains unchanged message objects and never crosses session caches`() {
-        val fold = CanonicalTranscript()
-        fold.apply(obj("reset" to JsonArray(listOf(entry("old", "history"), entry("live", "a")))))
-        val before = fold.messages("chat")
-        fold.apply(
-            obj(
-                "append" to
-                    JsonArray(
-                        listOf(
-                            obj(
-                                "entry" to "live".json(),
-                                "part" to "p".json(),
-                                "text" to "b".json(),
-                                "len" to 2.json(),
-                            )
-                        )
-                    ),
-                "count" to 2.json(),
-            )
-        )
-        val after = fold.messages("chat")
-        assertSame(before[0], after[0])
-        assertNotSame(before[1], after[1])
-        assertEquals("ab", after[1].text)
-        assertTrue(fold.messages("other-chat").all { it.sessionId == "other-chat" })
-    }
-
-    @Test
-    fun `canonical tool variants retain readable labels inputs and output`() {
-        val fold = CanonicalTranscript()
-        val tool =
-            obj(
-                "id" to "read".json(),
+                "id" to "t1".json(),
                 "kind" to "tool".json(),
-                "call" to obj("kind" to "readFile".json(), "path" to "src/main.rs".json()),
                 "resolved" to true.json(),
-                "output" to "file content".json(),
+                "call" to obj("kind" to "exec".json(), "command" to "ls".json()),
+                "outputRef" to "chat/out".json(),
             )
+        val fold = CanonicalTranscript()
         fold.apply(
             obj(
-                "reset" to
-                    JsonArray(
-                        listOf(
-                            obj(
-                                "id" to "m".json(),
-                                "role" to "assistant".json(),
-                                "parts" to JsonArray(listOf(tool)),
-                            )
-                        )
+                "reset" to JsonArray(listOf(obj("id" to "e1".json(), "parts" to JsonArray(listOf(short))))),
+                "stepsSummarized" to true.json(),
+            )
+        )
+        val step = fold.messages("chat").single()
+        assertTrue(step.content.flag("_summarized"))
+        assertEquals("e1:t1", step.id)
+        val full =
+            JsonObject(
+                short +
+                    mapOf(
+                        "output" to "a\nb".json(),
+                        "call" to obj("kind" to "exec".json(), "command" to "ls".json(), "input" to obj()),
                     )
             )
-        )
-        val row = fold.messages("chat").single()
-        assertEquals("Read file", row.content.text("tool"))
-        assertEquals("src/main.rs\nfile content", row.text)
-        assertTrue(row.content.flag("resolved"))
-        assertEquals("readFile", row.content.field("input").text("kind"))
+        val detailed = MessagePart.detailed(step, full)
+        assertFalse(detailed.content.flag("_summarized"))
+        assertEquals("a\nb", detailed.content.text("output"))
+        assertEquals("e1", detailed.content.text("_entryId"))
+        // A host that doesn't summarize sends steps as they are.
+        val plain = CanonicalTranscript()
+        plain.apply(obj("reset" to JsonArray(listOf(obj("id" to "e1".json(), "parts" to JsonArray(listOf(short)))))))
+        assertFalse(plain.messages("chat").single().content.flag("_summarized"))
     }
+
 }

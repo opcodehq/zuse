@@ -157,6 +157,7 @@ impl HarnessesPage {
                 }
             },
         );
+        self.load_account_labels(cx);
     }
 
     /// Pick the provider shown on the right (never collapses). CLIProxyAPI
@@ -693,6 +694,9 @@ impl HarnessesPage {
             }
         } else if !d.installed {
             "Not installed".into()
+        } else if self.mixed(&harness, enabled) {
+            // "All computers": on for some of them, off for others.
+            "Mixed".into()
         } else if !enabled {
             "Off".into()
         } else if let Some(account) = self.active_account(harness) {
@@ -964,16 +968,20 @@ impl HarnessesPage {
                         .flex()
                         .items_center()
                         .gap(px(8.))
+                        .child(div().text_size(px(11.)).text_color(theme.text_muted).child(
+                            if self.mixed(&harness, enabled) {
+                                "Mixed"
+                            } else if enabled {
+                                "On"
+                            } else {
+                                "Off"
+                            },
+                        ))
                         .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.text_muted)
-                                .child(if enabled { "On" } else { "Off" }),
-                        )
-                        .child(
-                            widgets::toggle_switch(
+                            widgets::toggle_switch_mixed(
                                 theme,
                                 enabled,
+                                self.mixed(&harness, enabled),
                                 format!("provider-detail-{harness:?}"),
                             )
                             .id("provider-detail-toggle")

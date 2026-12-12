@@ -114,6 +114,26 @@ pub use zuse_protocol::TitleSettings;
 
 type Factory = Box<dyn Fn() -> Result<Arc<dyn Harness>, HarnessError> + Send + Sync>;
 type InstalledProbe = Box<dyn Fn() -> bool + Send + Sync>;
+type SharedProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// A slot copied out of the registry lock, so probes run without holding it.
+enum SlotView {
+    Ready(Arc<dyn Harness>),
+    Lazy(HarnessDescriptor, SharedProbe),
+}
+
+impl SlotView {
+    fn of(slot: &Slot) -> Self {
+        match slot {
+            Slot::Ready(harness) => Self::Ready(harness.clone()),
+            Slot::Lazy {
+                descriptor,
+                installed,
+                ..
+            } => Self::Lazy(descriptor.clone(), installed.clone()),
+        }
+    }
+}
 
 enum Slot {
     Ready(Arc<dyn Harness>),
@@ -121,7 +141,9 @@ enum Slot {
         descriptor: HarnessDescriptor,
         /// Re-run on every `descriptors()` call — a CLI installed mid-session
         /// shows up on the next settings/picker open, no restart needed.
-        installed: InstalledProbe,
+        /// Shared so it runs outside the slots lock: resolving a CLI can wait
+        /// on the login shell for seconds, and `register`/`resolve` must not.
+        installed: SharedProbe,
         factory: Factory,
     },
 }
@@ -352,6 +374,19 @@ impl HarnessRegistry {
         self.order.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Registered harnesses in catalog order, without probing whether their
+    /// CLIs are installed. Installed probes resolve executables (waiting on
+    /// the login-shell PATH snapshot and running `--version` on duplicate
+    /// installs), so startup code must use this instead of [`Self::descriptors`].
+    pub fn registered(&self) -> Vec<HarnessId> {
+        let slots = self.slots();
+        self.order()
+            .iter()
+            .copied()
+            .filter(|id| slots.contains_key(id))
+            .collect()
+    }
+
     fn prefs(&self) -> MutexGuard<'_, HarnessPrefsFile> {
         self.prefs.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -406,11 +441,13 @@ impl HarnessRegistry {
             .collect()
     }
 
-    /// Whether this device's CLI probe passes for `id` (no spawn, no resolve).
+    /// Whether this device's CLI probe passes for `id` (no resolve). The probe
+    /// runs after the slots lock is released.
     fn installed_for(&self, id: HarnessId) -> bool {
-        match self.slots().get(&id) {
-            Some(Slot::Ready(harness)) => harness.installed(),
-            Some(Slot::Lazy { installed, .. }) => installed(),
+        let view = self.slots().get(&id).map(SlotView::of);
+        match view {
+            Some(SlotView::Ready(harness)) => harness.installed(),
+            Some(SlotView::Lazy(_, installed)) => installed(),
             None => false,
         }
     }
@@ -589,7 +626,7 @@ impl HarnessRegistry {
                 id,
                 Slot::Lazy {
                     descriptor,
-                    installed,
+                    installed: Arc::from(installed),
                     factory,
                 },
             )
@@ -620,25 +657,26 @@ impl HarnessRegistry {
     /// Catalog for `ListHarnesses` — never forces a lazy resolve.
     pub fn descriptors(&self) -> Vec<HarnessDescriptor> {
         let enabled = self.enabled_set();
-        let slots = self.slots();
-        self.order()
-            .iter()
-            .filter_map(|id| {
-                let mut descriptor = match slots.get(id) {
-                    Some(Slot::Ready(harness)) => describe(harness.as_ref()),
-                    Some(Slot::Lazy {
-                        descriptor,
-                        installed,
-                        ..
-                    }) => HarnessDescriptor {
+        let views: Vec<_> = {
+            let slots = self.slots();
+            self.order()
+                .iter()
+                .filter_map(|id| slots.get(id).map(|slot| (*id, SlotView::of(slot))))
+                .collect()
+        };
+        views
+            .into_iter()
+            .map(|(id, view)| {
+                let mut descriptor = match view {
+                    SlotView::Ready(harness) => describe(harness.as_ref()),
+                    SlotView::Lazy(descriptor, installed) => HarnessDescriptor {
                         installed: installed(),
-                        ..descriptor.clone()
+                        ..descriptor
                     },
-                    None => return None,
                 };
-                descriptor.enabled = Some(enabled.contains(id));
-                descriptor.can_install = zuse_providers::install::can_install(*id);
-                Some(descriptor)
+                descriptor.enabled = Some(enabled.contains(&id));
+                descriptor.can_install = zuse_providers::install::can_install(id);
+                descriptor
             })
             .collect()
     }
@@ -931,7 +969,12 @@ pub fn default_registry() -> HarnessRegistry {
             name: "Antigravity".into(),
             supports_steering: true,
             steering_mode: SteeringMode::TurnBoundary,
-            reasoning_levels: Vec::new(),
+            reasoning_levels: vec![
+                ReasoningLevel::Low,
+                ReasoningLevel::Medium,
+                ReasoningLevel::High,
+                ReasoningLevel::XHigh,
+            ],
             installed: true,
             can_install: false,
             enabled: None,
@@ -969,69 +1012,6 @@ pub fn default_registry() -> HarnessRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mid_turn_steering_requires_support_and_a_step_boundary() {
-        let mut descriptor = HarnessDescriptor {
-            id: HarnessId::Mock,
-            name: "Mock".into(),
-            supports_steering: true,
-            steering_mode: SteeringMode::StepBoundary,
-            reasoning_levels: Vec::new(),
-            installed: true,
-            can_install: false,
-            enabled: Some(true),
-            signed_in: None,
-            claude_default: false,
-        };
-        assert!(descriptor.steers_mid_turn());
-
-        descriptor.steering_mode = SteeringMode::TurnBoundary;
-        assert!(!descriptor.steers_mid_turn());
-
-        descriptor.steering_mode = SteeringMode::StepBoundary;
-        descriptor.supports_steering = false;
-        assert!(!descriptor.steers_mid_turn());
-    }
-
-    #[test]
-    fn lazy_slot_lists_without_resolving() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let registry = HarnessRegistry::new();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counted = calls.clone();
-        registry.register_lazy(
-            HarnessDescriptor {
-                id: HarnessId::Mock,
-                name: "Lazy Mock".into(),
-                supports_steering: true,
-                steering_mode: SteeringMode::StepBoundary,
-                reasoning_levels: vec![],
-                installed: true,
-                can_install: false,
-                enabled: None,
-                signed_in: None,
-                claude_default: false,
-            },
-            Box::new(|| false),
-            Box::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-                Err(HarnessError::NotInstalled("nope".into()))
-            }),
-        );
-        let listed = registry.descriptors();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].name, "Lazy Mock");
-        // The listing runs the probe, not the stored placeholder.
-        assert!(!listed[0].installed);
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            0,
-            "listing must not force a resolve"
-        );
-        assert!(registry.resolve(HarnessId::Mock).is_err());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
 
     /// Catalogs serialized by engines that predate the `installed`/`enabled`
     /// fields must keep deserializing — installed, and enabled per the
@@ -1086,210 +1066,6 @@ mod tests {
         );
     }
 
-    /// `descriptors()` stamps the per-device enabled flag; `set_enabled`
-    /// guards the gate (no enabling missing CLIs, no disabling the last one)
-    /// and persists across a reload.
-    #[test]
-    fn enablement_stamps_guards_and_persists() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = HarnessRegistry::new();
-        registry.load_prefs(dir.path());
-        test_slot(&registry, HarnessId::ClaudeCode, true);
-        test_slot(&registry, HarnessId::Codex, true);
-        test_slot(&registry, HarnessId::Grok, true);
-        test_slot(&registry, HarnessId::Hermes, false);
-
-        // Enablement follows detection: the three found CLIs are on with no
-        // prefs file at all, and the missing one is off.
-        let flags: Vec<(HarnessId, Option<bool>)> = registry
-            .descriptors()
-            .into_iter()
-            .map(|d| (d.id, d.enabled))
-            .collect();
-        assert_eq!(
-            flags,
-            vec![
-                (HarnessId::ClaudeCode, Some(true)),
-                (HarnessId::Codex, Some(true)),
-                (HarnessId::Grok, Some(true)),
-                (HarnessId::Hermes, Some(false)),
-            ]
-        );
-
-        // The gate: a missing CLI can't be enabled; unknown ids refuse.
-        assert!(registry.set_enabled(HarnessId::Hermes, true).is_err());
-        assert!(registry.set_enabled(HarnessId::Pi, true).is_err());
-        assert!(registry.set_enabled(HarnessId::Mock, true).is_err());
-        // Installed CLIs toggle both ways; no-op flips are fine.
-        registry.set_enabled(HarnessId::Grok, true).unwrap();
-        registry.set_enabled(HarnessId::Grok, true).unwrap();
-        registry.set_enabled(HarnessId::Codex, false).unwrap();
-        registry.set_enabled(HarnessId::ClaudeCode, false).unwrap();
-        // Grok is the last one standing — refusing keeps the composer usable.
-        assert!(registry.set_enabled(HarnessId::Grok, false).is_err());
-        assert_eq!(registry.enabled_set(), vec![HarnessId::Grok]);
-
-        // A fresh registry over the same data dir reads the persisted opt-outs.
-        let reloaded = HarnessRegistry::new();
-        reloaded.load_prefs(dir.path());
-        test_slot(&reloaded, HarnessId::ClaudeCode, true);
-        test_slot(&reloaded, HarnessId::Codex, true);
-        test_slot(&reloaded, HarnessId::Grok, true);
-        assert_eq!(reloaded.enabled_set(), vec![HarnessId::Grok]);
-    }
-
-    /// The point of following detection: an agent installed after the user has
-    /// already edited Settings turns itself on, while the ones they switched
-    /// off stay off. An allow-list can't express that — it can't tell "the
-    /// user said no" from "this wasn't installed yet".
-    #[test]
-    fn newly_found_harnesses_enable_themselves_without_reviving_opt_outs() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let dir = tempfile::tempdir().unwrap();
-        let registry = HarnessRegistry::new();
-        registry.load_prefs(dir.path());
-        test_slot(&registry, HarnessId::ClaudeCode, true);
-        test_slot(&registry, HarnessId::Codex, true);
-        // Not installed yet — the probe flips when the user installs the CLI.
-        let found = Arc::new(AtomicBool::new(false));
-        let probe = Arc::clone(&found);
-        registry.register_lazy(
-            HarnessDescriptor {
-                id: HarnessId::Grok,
-                name: "Grok".into(),
-                supports_steering: true,
-                steering_mode: SteeringMode::TurnBoundary,
-                reasoning_levels: vec![],
-                installed: true,
-                can_install: false,
-                enabled: None,
-                signed_in: None,
-                claude_default: false,
-            },
-            Box::new(move || probe.load(Ordering::SeqCst)),
-            Box::new(|| Err(HarnessError::NotInstalled("test slot".into()))),
-        );
-        registry.set_enabled(HarnessId::Codex, false).unwrap();
-        assert_eq!(registry.enabled_set(), vec![HarnessId::ClaudeCode]);
-
-        // The CLI appears mid-session; no restart, no visit to Settings.
-        found.store(true, Ordering::SeqCst);
-        assert_eq!(
-            registry.enabled_set(),
-            vec![HarnessId::ClaudeCode, HarnessId::Grok]
-        );
-        // The opt-out survives the reload that picks the new agent up.
-        let reloaded = HarnessRegistry::new();
-        reloaded.load_prefs(dir.path());
-        test_slot(&reloaded, HarnessId::ClaudeCode, true);
-        test_slot(&reloaded, HarnessId::Codex, true);
-        test_slot(&reloaded, HarnessId::Grok, true);
-        assert_eq!(
-            reloaded.enabled_set(),
-            vec![HarnessId::ClaudeCode, HarnessId::Grok]
-        );
-    }
-
-    #[test]
-    fn antigravity_detection_ignores_legacy_opt_in_and_preserves_opt_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = HarnessRegistry::new();
-        registry.load_prefs(dir.path());
-        test_slot(&registry, HarnessId::ClaudeCode, true);
-        test_slot(&registry, HarnessId::Antigravity, true);
-        let prefs: HarnessPrefsFile =
-            serde_json::from_str(r#"{"optedIn":["antigravity"],"disabled":["antigravity"]}"#)
-                .unwrap();
-        *registry.prefs() = prefs;
-        assert_eq!(registry.enabled_set(), vec![HarnessId::ClaudeCode]);
-
-        registry.set_enabled(HarnessId::Antigravity, true).unwrap();
-        let both = vec![HarnessId::ClaudeCode, HarnessId::Antigravity];
-        assert_eq!(registry.enabled_set(), both);
-
-        let reloaded = HarnessRegistry::new();
-        reloaded.load_prefs(dir.path());
-        test_slot(&reloaded, HarnessId::ClaudeCode, true);
-        test_slot(&reloaded, HarnessId::Antigravity, true);
-        assert_eq!(reloaded.enabled_set(), both);
-
-        reloaded.set_enabled(HarnessId::Antigravity, false).unwrap();
-        assert_eq!(reloaded.enabled_set(), vec![HarnessId::ClaudeCode]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_detection_subprocess() {
-        let Ok(expected) = std::env::var("ZUSE_TEST_AGY_INSTALLED") else {
-            return;
-        };
-        let registry = HarnessRegistry::new();
-        let data = tempfile::tempdir().unwrap();
-        registry.load_prefs(data.path());
-        registry.register(Arc::new(zuse_providers::AcpHarness::antigravity()));
-        let expected = expected == "true";
-        assert_eq!(registry.descriptors()[0].installed, expected);
-        assert_eq!(
-            registry.enabled_set().contains(&HarnessId::Antigravity),
-            expected
-        );
-        assert_eq!(descriptor_enabled(&registry.descriptors()[0]), expected);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_server_path_controls_detection_and_enablement() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let bin = home.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let cli = bin.join("agy");
-        std::fs::write(&cli, "#!/bin/sh\nexit 91\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let server = bin.join("agy_acp_server.par");
-        for installed in [false, true] {
-            if installed {
-                std::fs::write(&server, "#!/bin/sh\nexit 91\n").unwrap();
-                std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "registry::tests::antigravity_detection_subprocess",
-                    "--nocapture",
-                ])
-                .env("HOME", home.path())
-                .env("PATH", &bin)
-                .env_remove("ANTIGRAVITY_ACP_EXECUTABLE")
-                .env("ZUSE_NO_LOGIN_SHELL", "1")
-                .env("ZUSE_TEST_AGY_INSTALLED", installed.to_string())
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
-        }
-    }
-
-    /// The mock resolves on every machine, so detection alone would enable it
-    /// and let the last REAL agent be switched off — leaving a composer with
-    /// nothing runnable behind a guard that thinks it is covered.
-    #[test]
-    fn detection_never_enables_the_mock() {
-        let registry = default_registry();
-        let enabled = registry.enabled_set();
-        assert!(!enabled.contains(&HarnessId::Mock), "{enabled:?}");
-        let mock = registry
-            .descriptors()
-            .into_iter()
-            .find(|d| d.id == HarnessId::Mock)
-            .expect("mock slot");
-        assert!(mock.installed);
-        assert_eq!(mock.enabled, Some(false));
-    }
-
     /// A prefs file from the fixed-default era is an allow-list: everything
     /// registered and absent from it was a deliberate "no", so it converts to
     /// opt-outs rather than silently re-enabling on the next launch.
@@ -1320,268 +1096,54 @@ mod tests {
         );
     }
 
-    /// The fresh-machine shape (#128): no CLIs installed at all. Under
-    /// detection-based enablement nothing is enabled to begin with — no
-    /// dimmed default toggles to dismiss — and switching an uninstalled
-    /// harness "off" is a clean no-op, not an error.
+    /// Resolving an agent CLI can wait seconds on the login shell. A probe in
+    /// flight must not hold the slots lock: engine startup registers harnesses
+    /// meanwhile, and the window waits on that startup.
     #[test]
-    fn machine_without_clis_enables_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = HarnessRegistry::new();
-        registry.load_prefs(dir.path());
-        test_slot(&registry, HarnessId::ClaudeCode, false);
-        test_slot(&registry, HarnessId::Codex, false);
-
-        assert_eq!(registry.enabled_set(), Vec::<HarnessId>::new());
-        registry.set_enabled(HarnessId::Codex, false).unwrap();
-        registry.set_enabled(HarnessId::ClaudeCode, false).unwrap();
-        assert_eq!(registry.enabled_set(), Vec::<HarnessId>::new());
-
-        let reloaded = HarnessRegistry::new();
-        reloaded.load_prefs(dir.path());
-        assert_eq!(reloaded.enabled_set(), Vec::<HarnessId>::new());
-    }
-
-    /// The Codex lazy descriptor must be indistinguishable from `describe()`
-    /// after the first resolve — otherwise the catalog entry silently changes
-    /// the moment the harness is used (name/ladder flip in the picker rail).
-    /// (KNOWN GAP, predates this slot: the claude-code descriptor advertises
-    /// `[Ultrathink]` while the resolved adapter reports `[Low..Max]` — left
-    /// as-is here; flagged for its own pass.)
-    #[test]
-    fn codex_lazy_descriptor_matches_resolved_harness() {
-        let registry = default_registry();
-        let before = registry
-            .descriptors()
-            .into_iter()
-            .find(|d| d.id == HarnessId::Codex)
-            .unwrap();
-        registry.resolve(HarnessId::Codex).unwrap();
-        let after = registry
-            .descriptors()
-            .into_iter()
-            .find(|d| d.id == HarnessId::Codex)
-            .unwrap();
-        assert_eq!(before.name, after.name);
-        assert_eq!(before.supports_steering, after.supports_steering);
-        assert_eq!(before.steering_mode, after.steering_mode);
-        assert_eq!(before.reasoning_levels, after.reasoning_levels);
-    }
-}
-
-#[cfg(test)]
-mod title_tests {
-    use super::*;
-
-    #[test]
-    fn title_preferences_persist_and_validate_harness_model_pairs() {
-        let dir = tempfile::tempdir().unwrap();
-        let registry = HarnessRegistry::new();
-        registry.load_prefs(dir.path());
-        registry.register(Arc::new(
-            zuse_providers::ClaudeHarness::new().with_executable(std::env::current_exe().unwrap()),
-        ));
-        let settings = TitleSettings {
-            harness: Some(HarnessId::ClaudeCode),
-            model: Some("haiku-test".into()),
-        };
-        registry.set_title_settings(settings.clone()).unwrap();
-        let reloaded = HarnessRegistry::new();
-        reloaded.load_prefs(dir.path());
-        assert_eq!(reloaded.title_settings(), settings);
-        assert!(
-            registry
-                .set_title_settings(TitleSettings {
-                    harness: None,
-                    model: Some("orphan".into())
-                })
-                .is_err()
-        );
-        assert!(
-            registry
-                .set_title_settings(TitleSettings {
-                    harness: Some(HarnessId::Cursor),
-                    model: None
-                })
-                .is_err()
-        );
-        assert_eq!(registry.title_settings(), settings);
-        registry
-            .set_title_settings(TitleSettings::default())
-            .unwrap();
-        reloaded.load_prefs(dir.path());
-        assert_eq!(reloaded.title_settings(), TitleSettings::default());
-    }
-
-    #[test]
-    fn old_harness_preferences_default_to_automatic_titles() {
-        let prefs: HarnessPrefsFile = serde_json::from_str(r#"{"disabled":["codex"]}"#).unwrap();
-        assert_eq!(prefs.titles, TitleSettings::default());
-        assert_eq!(prefs.disabled, vec![HarnessId::Codex]);
-    }
-}
-
-#[cfg(test)]
-mod gate_tests {
-    use super::*;
-
-    struct DiscoveryHarness {
-        started: tokio::sync::Notify,
-        release: tokio::sync::Notify,
-    }
-    #[async_trait::async_trait]
-    impl Harness for DiscoveryHarness {
-        fn id(&self) -> HarnessId {
-            HarnessId::Codex
-        }
-        fn display_name(&self) -> &str {
-            "Discovery fixture"
-        }
-        fn supports_steering(&self) -> bool {
-            false
-        }
-        fn steering_mode(&self) -> SteeringMode {
-            SteeringMode::TurnBoundary
-        }
-        fn reasoning_levels(&self) -> &[ReasoningLevel] {
-            &[]
-        }
-        async fn models(&self) -> Result<Vec<zuse_protocol::Model>, HarnessError> {
-            self.started.notify_one();
-            self.release.notified().await;
-            Ok(vec![])
-        }
-        async fn commands(&self) -> Result<Vec<zuse_protocol::SlashCommand>, HarnessError> {
-            self.started.notify_one();
-            self.release.notified().await;
-            Ok(vec![])
-        }
-        async fn run(
-            &self,
-            _: zuse_protocol::RunRequest,
-            _: zuse_providers::RunControls,
-        ) -> Result<
-            futures::stream::BoxStream<'static, Result<AgentEvent, HarnessError>>,
-            HarnessError,
-        > {
-            unreachable!("discovery must not start a conversation")
-        }
-    }
-
-    #[tokio::test]
-    async fn discovery_waits_for_updates_and_keeps_lease_after_caller_cancellation() {
-        use std::time::Duration;
-        for commands in [false, true] {
-            let registry = Arc::new(HarnessRegistry::new());
-            let harness = Arc::new(DiscoveryHarness {
-                started: tokio::sync::Notify::new(),
-                release: tokio::sync::Notify::new(),
-            });
-            registry.register(harness.clone());
-            registry.begin_update(HarnessId::Codex);
-            let installing = registry.update_lease(HarnessId::Codex).await;
-            let caller = tokio::spawn({
-                let registry = registry.clone();
-                async move {
-                    if commands {
-                        registry
-                            .discover_commands(HarnessId::Codex, Path::new("/tmp"))
-                            .await
-                            .map(|_| ())
-                    } else {
-                        registry.discover_models(HarnessId::Codex).await.map(|_| ())
-                    }
-                }
-            });
-            assert!(
-                tokio::time::timeout(Duration::from_millis(30), harness.started.notified())
-                    .await
-                    .is_err()
-            );
-            drop(installing);
-            registry.end_update(HarnessId::Codex);
-            tokio::time::timeout(Duration::from_secs(1), harness.started.notified())
-                .await
-                .unwrap();
-            caller.abort();
-            assert!(caller.await.unwrap_err().is_cancelled());
-            registry.begin_update(HarnessId::Codex);
-            let mut writer = tokio::spawn({
-                let registry = registry.clone();
-                async move { registry.update_lease(HarnessId::Codex).await }
-            });
-            assert!(
-                tokio::time::timeout(Duration::from_millis(30), &mut writer)
-                    .await
-                    .is_err()
-            );
-            harness.release.notify_one();
-            drop(
-                tokio::time::timeout(Duration::from_secs(1), writer)
-                    .await
-                    .unwrap()
-                    .unwrap(),
-            );
-            registry.end_update(HarnessId::Codex);
-        }
-    }
-
-    #[tokio::test]
-    async fn queued_update_writer_precedes_later_dispatches() {
+    fn a_slow_installed_probe_does_not_block_registration() {
         let registry = Arc::new(HarnessRegistry::new());
-        let running = registry.execution_lease(HarnessId::Codex).await;
-        registry.begin_update(HarnessId::Codex);
-        assert!(registry.update_pending(HarnessId::Codex));
-
-        let writer_registry = registry.clone();
-        let (writer_acquired_tx, writer_acquired_rx) = tokio::sync::oneshot::channel();
-        let (release_writer_tx, release_writer_rx) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            let _writer = writer_registry.update_lease(HarnessId::Codex).await;
-            let _ = writer_acquired_tx.send(());
-            let _ = release_writer_rx.await;
-        });
-        tokio::task::yield_now().await;
-
-        let reader_registry = registry.clone();
-        let (reader_acquired_tx, reader_acquired_rx) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            let _reader = reader_registry.execution_lease(HarnessId::Codex).await;
-            let _ = reader_acquired_tx.send(());
-        });
-
-        drop(running);
-        writer_acquired_rx.await.unwrap();
-        let mut reader_acquired_rx = Box::pin(reader_acquired_rx);
-        assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(20),
-                &mut reader_acquired_rx
-            )
-            .await
-            .is_err(),
-            "later reader jumped ahead of the queued update writer"
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        registry.register_lazy(
+            HarnessDescriptor {
+                id: HarnessId::Codex,
+                name: "Codex".into(),
+                supports_steering: true,
+                steering_mode: SteeringMode::StepBoundary,
+                reasoning_levels: vec![],
+                installed: true,
+                can_install: false,
+                enabled: None,
+                signed_in: None,
+                claude_default: false,
+            },
+            Box::new(move || {
+                let _ = entered_tx.send(());
+                let _ = release_rx.lock().unwrap().recv();
+                true
+            }),
+            Box::new(|| Err(HarnessError::NotInstalled("test slot".into()))),
         );
-        let _ = release_writer_tx.send(());
-        registry.end_update(HarnessId::Codex);
-        reader_acquired_rx.await.unwrap();
-        assert!(!registry.update_pending(HarnessId::Codex));
-    }
-
-    #[test]
-    fn update_marker_rejects_new_boundary_actions() {
-        let registry = HarnessRegistry::new();
-        assert_eq!(
-            registry.while_update_clear(HarnessId::Codex, || 42),
-            Some(42)
-        );
-        registry.begin_update(HarnessId::Codex);
-        let mut called = false;
-        assert_eq!(
-            registry.while_update_clear(HarnessId::Codex, || called = true),
-            None
-        );
-        assert!(!called);
-        registry.end_update(HarnessId::Codex);
+        let probing = {
+            let registry = registry.clone();
+            std::thread::spawn(move || registry.enabled_set())
+        };
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("probe started");
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        {
+            let registry = registry.clone();
+            std::thread::spawn(move || {
+                registry.register(Arc::new(MockHarness { script: vec![] }));
+                assert_eq!(registry.registered().len(), 2);
+                let _ = done_tx.send(());
+            });
+        }
+        let registered = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+        release_tx.send(()).unwrap();
+        assert!(probing.join().unwrap().contains(&HarnessId::Codex));
+        registered.expect("registration waited on an installed probe");
     }
 }

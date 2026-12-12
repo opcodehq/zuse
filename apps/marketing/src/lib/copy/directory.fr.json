@@ -1,0 +1,70 @@
+{
+	"title": "Les agents de code cloud, comparés",
+	"metaTitle": "Agents de code cloud comparés ({count} outils) | Zuse",
+	"metaDescription": "{count} agents de code cloud, espaces de travail et CLI comparés : cloud ou auto-hébergé, MCP, plugins, plateformes, licence et prix. Mise à jour : {date}.",
+	"description": "{count} agents de code cloud, espaces de travail pour agents et CLI de code comparés sur l'exécution cloud hébergée, distante ou auto-hébergée, les agents en parallèle, l'utilisation de vos propres abonnements, MCP, les plugins, les plateformes, la licence, le prix et la réputation. Mise à jour : {date}.",
+	"eyebrow": "Annuaire · {count} outils",
+	"heading": "Les agents de code cloud, ",
+	"headingAccent": "comparés.",
+	"intro": "Comparez les produits qui exécutent des agents de code dans le cloud, sur vos propres machines ou côte à côte sur votre portable. Chaque ligne renvoie vers le site du produit. Un tiret signifie que nous n'avons pas pu confirmer la fonctionnalité sur les pages du produit, pas qu'elle est forcément absente.",
+	"stampBefore": "Mise à jour : {date}. Une ligne erronée ? Écrivez à ",
+	"stampOr": "ou",
+	"openIssue": "ouvrez une issue",
+	"stampAfter": ".",
+	"rowNote": "Dans le tableau, les noms de produits, descriptions, statuts et prix restent en anglais, comme dans leurs sources.",
+	"tableAria": "Tableau comparatif",
+	"methodTitle": "Comment lire ce tableau",
+	"levelsTitle": "Prix et tirets",
+	"levels1": "Les prix correspondent à l'offre la moins chère qui inclut l'agent cloud hébergé, en USD par mois tels qu'affichés. Mise à jour : {date}.",
+	"levels2": "Un tiret signifie que nous n'avons pas pu confirmer cette fonctionnalité sur les pages du produit, et non une supposition qu'elle est absente. Certaines lignes ont des informations de prix et de fonctionnalités plus complètes que d'autres.",
+	"levels3": "Zuse publie cette page et y figure, selon les mêmes règles : un tiret là où nous ne pouvons pas citer de source.",
+	"repTitle": "Score de réputation",
+	"repIntro": "Un indicateur de popularité de 0 à 100, calculé à partir de chiffres publics, sans aucun avis éditorial :",
+	"repStars": "Étoiles GitHub",
+	"repStarsBody": " du dépôt principal, via l'API GitHub.",
+	"repHn": "Articles Hacker News",
+	"repHnBefore": " dont le lien pointe vers le site ou le dépôt du produit, via",
+	"repHnAfter": ".",
+	"formula1": "signal = log10(1 + nombre) ÷ log10(1 + plus grand nombre de la page)",
+	"formula2": "score = round(100 × moyenne des signaux disponibles pour la ligne)",
+	"repMax": "Actuellement, les maximums sont de {stars} étoiles et {hn} articles HN. Les lignes sans aucun des deux signaux affichent « — ». Les produits hébergés sur un domaine partagé, comme GitHub Copilot, n'ont ni décompte HN équitable ni étoiles : ils affichent « — » plutôt qu'un score bas trompeur. Les décomptes par domaine incluent tous les articles jamais liés à ce domaine, ce qui peut englober d'autres produits, ou d'anciens produits, de la même entreprise.",
+	"columnsTitle": "Colonnes",
+	"defs": [
+		[
+			"Agents",
+			"Agents ou harnais cités par le produit dans sa documentation. +ACP signifie tout agent compatible Agent Client Protocol. Affiché pour les espaces de travail, les exécuteurs et les produits cloud."
+		],
+		[
+			"Cloud",
+			"Exécute les agents sur des machines hébergées que vous n'avez pas à gérer."
+		],
+		[
+			"Distant",
+			"S'exécute sur votre propre serveur, via SSH, ou en auto-hébergé."
+		],
+		[
+			"Parallèle",
+			"Exécute plusieurs agents à la fois ou orchestre des sous-agents."
+		],
+		[
+			"BYO",
+			"Accepte votre propre abonnement à un modèle ou votre clé API."
+		],
+		[
+			"Cloud gratuit",
+			"Un moyen d'exécuter l'agent cloud hébergé pour 0 $. Une application locale gratuite ne compte pas."
+		],
+		[
+			"Statut",
+			"En cours d'arrêt, racheté, archivé sur GitHub, ou inactif (aucun push depuis le 1er août 2026)."
+		]
+	],
+	"footLeftOut": "Catégories : {categories}. Mise en page inspirée de la",
+	"footOrble": "comparaison de sandboxes d'Orble",
+	"footMore": ". Envie d'aller plus loin ? ",
+	"footBest": "Les meilleurs agents de code cloud",
+	"footAnd": " et ",
+	"footOss": "un guide des agents cloud open source",
+	"footEnd": " (en anglais).",
+	"breadcrumbNote": ""
+}

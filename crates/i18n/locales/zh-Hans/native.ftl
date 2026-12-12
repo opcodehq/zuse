@@ -409,7 +409,6 @@ native-new_side_chat = 新建侧边聊天
 native-add_action = 添加操作
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-no_earlier_chats = 没有更早的聊天
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-open_voice = 打开语音
@@ -1298,3 +1297,6 @@ native-background_work_collapse = 隐藏后台工作
 
 # Context: composer tray, accessible label of a running subagent row; opens its transcript.
 native-background_work_open_agent = 打开智能体
+
+# Context: composer, caption under an attached context card's title (for example a pull request under review).
+native-context_for_message = 此消息的上下文

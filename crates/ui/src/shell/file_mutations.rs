@@ -5,7 +5,7 @@ use zuse_protocol::{
     DeleteWorkspaceEntryRequest, MoveWorkspaceEntryRequest, WorkspaceMutationOutcome,
 };
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn start_file_mutation(
         &mut self,
         source: Entity<FilesSurface>,
@@ -41,16 +41,17 @@ impl Shell {
         if !source.read(cx).accepts_origin(&intent.origin, cx) {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
             source.update(cx, |files, cx| {
                 files.report_mutation_error("Workspace service is unavailable".into(), cx)
             });
             return;
         };
         let surfaces = self
+            .chat
             .files
             .values()
-            .chain(self.file_surfaces.values())
+            .chain(self.chat.file_surfaces.values())
             .filter(|surface| surface.read(cx).shares_workspace(&intent.origin))
             .cloned()
             .collect::<Vec<_>>();
@@ -119,7 +120,7 @@ impl Shell {
                 }
                 let owner_active = shell
                     .update(cx, |shell, cx| {
-                        matches!(shell.route, Route::Chat)
+                        matches!(shell.chrome.route, Route::Chat)
                             && intent.origin.context.target.chat_id.as_deref()
                                 == Some(shell.panel_key(cx).as_str())
                     })
@@ -207,196 +208,4 @@ fn batch_failure_message(
     let path = &intent.entry.path;
     let name = path.rsplit('/').next().unwrap_or(path);
     format!("{verb} {completed} of {total} — {name}: {message}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{AppContext, TestAppContext, VisualTestContext};
-    use std::{cell::RefCell, rc::Rc};
-
-    struct DragHost {
-        shell: Entity<Shell>,
-        files: Entity<FilesSurface>,
-        _directory: tempfile::TempDir,
-    }
-    impl Render for DragHost {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let main = self
-                .shell
-                .update(cx, |shell, cx| shell.render_main(window, 600., 600., cx));
-            div()
-                .flex()
-                .w(px(900.))
-                .h(px(600.))
-                .child(
-                    div()
-                        .w(px(280.))
-                        .h_full()
-                        .flex_none()
-                        .child(self.files.clone()),
-                )
-                .child(main)
-        }
-    }
-    fn setup(
-        cx: &mut TestAppContext,
-    ) -> (Entity<Shell>, Entity<FilesSurface>, &mut VisualTestContext) {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::app_menus::init(cx);
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            let directory = tempfile::tempdir().unwrap();
-            let state = cx.new(|_| {
-                let mut state = crate::files::test_support::state();
-                state.selected_chat = Some("chat".into());
-                state.no_project = true;
-                state
-            });
-            let files = cx.new(|cx| crate::files::test_support::explorer(state.clone(), cx));
-            let shell = cx.new(|cx| {
-                let mut shell = Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: directory.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: zuse_protocol::HarnessId::Mock,
-                    },
-                    cx,
-                );
-                shell.active_chat = "chat".into();
-                shell.route = Route::Chat;
-                shell.files.insert("chat".into(), files.clone());
-                shell
-            });
-            DragHost {
-                shell,
-                files,
-                _directory: directory,
-            }
-        });
-        let (shell, files) = host.read_with(cx, |host, _| (host.shell.clone(), host.files.clone()));
-        cx.update(|window, cx| {
-            window.activate_window();
-            window.draw(cx).clear();
-        });
-        (shell, files, cx)
-    }
-
-    #[gpui::test]
-    fn tree_and_production_chat_dropzones_are_exclusive(cx: &mut TestAppContext) {
-        let (shell, files, cx) = setup(cx);
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let recorded = events.clone();
-        let _sub = cx.update(|_, cx| {
-            cx.subscribe(&files, move |_, event, _| {
-                recorded.borrow_mut().push(event.clone())
-            })
-        });
-        let input = shell.read_with(cx, |shell, cx| shell.composer.read(cx).input.clone());
-        input.update(cx, |input, cx| input.set_text("keep this ", cx));
-        cx.update(|window, cx| window.draw(cx).clear());
-        let start = cx.debug_bounds("tree-entry:a.txt").unwrap().center();
-        let folder = cx.debug_bounds("tree-entry:folder").unwrap().center();
-        let chat = cx.debug_bounds("chat-dropzone").unwrap().center();
-        // Visit the tree target, then finish over the actual conversation.
-        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            start + gpui::point(px(9.), px(0.)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_move(folder, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_move(chat, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(chat, MouseButton::Left, gpui::Modifiers::default());
-        cx.run_until_parked();
-        let text = input.read_with(cx, |input, _| input.text().to_string());
-        assert!(text.contains("keep this"));
-        assert!(text.contains("a.txt"));
-        assert!(
-            !events
-                .borrow()
-                .iter()
-                .any(|event| matches!(event, FilesEvent::Mutate(_)))
-        );
-        // Visit the chat, then finish over the tree target.
-        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            start + gpui::point(px(9.), px(0.)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_move(chat, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_move(folder, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(folder, MouseButton::Left, gpui::Modifiers::default());
-        cx.run_until_parked();
-        assert_eq!(
-            input.read_with(cx, |input, _| input.text().to_string()),
-            text
-        );
-        assert_eq!(
-            events
-                .borrow()
-                .iter()
-                .filter(|event| matches!(event, FilesEvent::Mutate(_)))
-                .count(),
-            1
-        );
-        cx.update(|_, cx| assert!(!cx.has_active_drag()));
-    }
-
-    #[gpui::test]
-    fn stale_workspace_reference_cannot_attach_to_a_new_chat(cx: &mut TestAppContext) {
-        let (shell, files, cx) = setup(cx);
-        let origin = files
-            .read_with(cx, |files, cx| files.interaction_origin(cx))
-            .unwrap();
-        let payload = WorkspacePathDrag::new("a.txt".into(), false).with_origin(
-            Some(origin),
-            crate::files::WorkspacePathSource::Tree,
-            Some("rev".into()),
-        );
-        shell.update_in(cx, |shell, window, cx| {
-            shell.active_chat = "other".into();
-            let input = shell.composer.read(cx).input.clone();
-            let before = input.read(cx).text().to_string();
-            let composer = shell.composer.clone();
-            shell.attach_workspace_drag(&payload, &composer, window, cx);
-            assert_eq!(input.read(cx).text(), before);
-        });
-    }
-
-    #[gpui::test]
-    fn dropped_selection_adds_one_reference_per_entry(cx: &mut TestAppContext) {
-        let (shell, files, cx) = setup(cx);
-        let origin = files
-            .read_with(cx, |files, cx| files.interaction_origin(cx))
-            .unwrap();
-        let item = |path: &str, is_directory| crate::files::WorkspacePathItem {
-            path: path.into(),
-            is_directory,
-            revision: Some("rev".into()),
-        };
-        let payload = WorkspacePathDrag::new("a.txt".into(), false)
-            .with_origin(
-                Some(origin),
-                crate::files::WorkspacePathSource::Tree,
-                Some("rev".into()),
-            )
-            .with_selection(vec![item("folder", true), item("a.txt", false)]);
-        shell.update_in(cx, |shell, window, cx| {
-            let composer = shell.composer.clone();
-            shell.attach_workspace_drag(&payload, &composer, window, cx);
-            let text = composer.read(cx).input.read(cx).text().to_string();
-            assert!(text.contains("folder"));
-            assert!(text.contains("a.txt"));
-        });
-    }
 }

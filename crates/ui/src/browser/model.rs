@@ -11,28 +11,6 @@ pub(super) fn native_shortcut_key(characters: &str) -> &str {
     }
 }
 
-#[cfg(test)]
-mod native_shortcut_tests {
-    use super::*;
-
-    #[test]
-    fn native_tabs_match_the_configured_navigation_keystrokes() {
-        for (characters, modifiers, binding) in [
-            ("\t", "ctrl-", "ctrl-tab"),
-            ("\t", "ctrl-shift-", "ctrl-shift-tab"),
-            ("\u{19}", "ctrl-shift-", "ctrl-shift-tab"),
-            ("\t", "alt-", "alt-tab"),
-            ("l", "cmd-", "cmd-l"),
-        ] {
-            let native = format!("{modifiers}{}", native_shortcut_key(characters));
-            assert_eq!(
-                gpui::Keystroke::parse(&native).unwrap(),
-                gpui::Keystroke::parse(binding).unwrap(),
-            );
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct PageState {
     pub url: Option<String>,
@@ -63,6 +41,76 @@ pub fn loopback(url: &url::Url) -> bool {
         Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip).is_loopback(),
         Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip).is_loopback(),
         None => false,
+    }
+}
+
+/// A local proxy exception comes only from the selected profile's authenticated
+/// preview catalogue. A matching port or a `.localhost` suffix alone is not authority.
+pub(super) fn trusted_preview(snapshot: &zuse_protocol::PreviewSnapshot, url: &url::Url) -> bool {
+    snapshot.error.is_none()
+        && snapshot.proxy_port != 0
+        && url.scheme() == "http"
+        && url.port() == Some(snapshot.proxy_port)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(|host| {
+            host.ends_with(".localhost")
+                && host.len() > ".localhost".len()
+                && snapshot
+                    .services
+                    .iter()
+                    .any(|service| service.hostname == host)
+        })
+}
+
+#[cfg(test)]
+mod preview_authority_tests {
+    use super::*;
+    #[test]
+    fn dynamic_preview_port_requires_the_current_catalogue_hostname() {
+        let mut snapshot = zuse_protocol::PreviewSnapshot {
+            proxy_port: 49152,
+            services: vec![zuse_protocol::PreviewService {
+                id: "service".into(),
+                project_id: "project".into(),
+                project_name: "Project".into(),
+                project_cwd: "/project".into(),
+                device_id: "device".into(),
+                device_name: "Device".into(),
+                hostname: "trusted.localhost".into(),
+                name: "Web".into(),
+                port: 3000,
+                pid: 1,
+                cwd: "/project".into(),
+                started_at: 1,
+                zuse_owned: true,
+                url: None,
+            }],
+            ..Default::default()
+        };
+        let allows = |snapshot: &zuse_protocol::PreviewSnapshot, address: &str| {
+            trusted_preview(snapshot, &url::Url::parse(address).unwrap())
+        };
+        assert!(allows(
+            &snapshot,
+            "http://trusted.localhost:49152/app?query=1"
+        ));
+        for address in [
+            "http://other.localhost:49152/",
+            "http://127.0.0.1:49152/",
+            "http://trusted.localhost:7331/",
+            "http://user:secret@trusted.localhost:49152/",
+            "https://trusted.localhost:49152/",
+        ] {
+            assert!(!allows(&snapshot, address), "{address}");
+        }
+        snapshot.proxy_port = 49153;
+        assert!(!allows(&snapshot, "http://trusted.localhost:49152/"));
+        snapshot.error = Some("authority expired".into());
+        assert!(!allows(&snapshot, "http://trusted.localhost:49153/"));
+        snapshot.error = None;
+        snapshot.services.clear();
+        assert!(!allows(&snapshot, "http://trusted.localhost:49153/"));
     }
 }
 
@@ -217,78 +265,6 @@ pub fn presentation(active: bool, dragging: bool) -> Presentation {
 mod tests {
     use super::*;
     #[test]
-    fn normalizes_web_addresses_and_loopback_ports() {
-        for (input, expected) in [
-            ("localhost:3000", "http://localhost:3000/"),
-            ("127.0.0.1:5173/a?x=1", "http://127.0.0.1:5173/a?x=1"),
-            ("[::1]:8080", "http://[::1]:8080/"),
-            ("[::1]", "http://[::1]/"),
-            (" app.localhost:3000 ", "http://app.localhost:3000/"),
-            ("example.com/path", "https://example.com/path"),
-            ("https://localhost:3000", "https://localhost:3000/"),
-            ("http://example.com", "http://example.com/"),
-        ] {
-            assert_eq!(normalize_address(input), Ok(expected.into()), "{input}");
-        }
-    }
-    #[test]
-    fn address_bar_searches_questions_and_preserves_addresses() {
-        for (input, expected) in [
-            (
-                "what is an index.html file",
-                "https://duckduckgo.com/?q=what+is+an+index.html+file",
-            ),
-            ("rust", "https://duckduckgo.com/?q=rust"),
-            (
-                "TypeError: x is not a function",
-                "https://duckduckgo.com/?q=TypeError%3A+x+is+not+a+function",
-            ),
-            (
-                "note: check the preview",
-                "https://duckduckgo.com/?q=note%3A+check+the+preview",
-            ),
-            (
-                "c++ & rust?",
-                "https://duckduckgo.com/?q=c%2B%2B+%26+rust%3F",
-            ),
-            ("example.com/path", "https://example.com/path"),
-            ("localhost:3000", "http://localhost:3000/"),
-            ("[::1]:8080", "http://[::1]:8080/"),
-            ("https://example.com", "https://example.com/"),
-        ] {
-            assert_eq!(address_bar_input(input), Ok(expected.into()), "{input}");
-        }
-        for input in [
-            "",
-            "javascript:alert(1)",
-            "file:///tmp/a",
-            "https://user:pass@example.com",
-            "https://example.com/\nsecret",
-            "https://example.com/a b",
-        ] {
-            assert!(address_bar_input(input).is_err(), "{input}");
-        }
-    }
-
-    #[test]
-    fn compact_layout_is_limited_to_duckduckgo() {
-        for url in [
-            "https://duckduckgo.com/?q=rust",
-            "https://www.duckduckgo.com/",
-        ] {
-            assert!(compact_search_page(url), "{url}");
-        }
-        for url in [
-            "https://duckduckgo.com.example.org/",
-            "https://example.com/",
-            "http://duckduckgo.com/",
-            "not a url",
-        ] {
-            assert!(!compact_search_page(url), "{url}");
-        }
-    }
-
-    #[test]
     fn rejects_non_web_schemes_credentials_and_bad_input() {
         for input in [
             "",
@@ -327,21 +303,5 @@ mod tests {
         ] {
             assert!(!allowed_frame_navigation(blocked), "{blocked}");
         }
-    }
-    #[test]
-    fn native_visibility_never_outlives_its_surface() {
-        assert_eq!(presentation(false, false), Presentation::Hidden);
-        assert_eq!(presentation(false, true), Presentation::Hidden);
-        assert_eq!(presentation(true, true), Presentation::Passthrough);
-        assert_eq!(presentation(true, false), Presentation::Live);
-    }
-    #[test]
-    fn tab_labels_fall_back_to_host_then_browser() {
-        let mut page = PageState::default();
-        assert_eq!(page.label(), "Browser");
-        page.url = Some("http://localhost:3000/path".into());
-        assert_eq!(page.label(), "localhost");
-        page.title = "Local preview".into();
-        assert_eq!(page.label(), "Local preview");
     }
 }

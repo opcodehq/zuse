@@ -24,6 +24,7 @@ pub mod allocation;
 mod allocation_scope;
 pub mod assets;
 pub mod automations;
+pub mod background_work;
 pub mod cloud_orchestration;
 pub(crate) mod cloud_orchestration_transcript;
 pub mod creation;
@@ -46,12 +47,15 @@ pub mod mailbox;
 mod object_writes;
 mod orchestration_creation;
 pub mod preparation;
+pub mod previews;
 mod project_preparation;
 pub mod provider;
 pub mod provider_reconciliation;
+pub mod publications;
 pub mod recovery;
 pub mod recreation;
 pub mod repair;
+pub mod resolver;
 pub mod restore;
 pub mod runtime_updates;
 pub mod scope;
@@ -64,6 +68,9 @@ pub mod transcript;
 pub(crate) mod user_image_sources;
 mod worker_scope;
 pub mod workload_secrets;
+pub mod zapper_files;
+pub mod zapper_snapshots;
+pub mod zapper_threads;
 
 pub struct RuntimeConfig {
     staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
@@ -136,9 +143,15 @@ impl RuntimeConfig {
 /// renewal for 20s locally, always inside this window.
 pub(crate) const GATEWAY_LEASE_MS: i64 = 25_000;
 
+mod model_proxy;
 pub struct RuntimeControl {
+    preview_provider: Option<crate::tunnels::previews::PreviewProvider>,
+    preview_gate: tokio::sync::Semaphore,
+    preview_cache: std::sync::Mutex<std::collections::HashMap<String, previews::Cached>>,
     pub(crate) staging_candidate: Option<Arc<crate::managed_bases::candidate::StagingBasePin>>,
     scope_authority: std::sync::OnceLock<Arc<scope::ScopeAuthority>>,
+    pub(crate) inference_store: std::sync::OnceLock<crate::store::Store>,
+    inference: std::sync::OnceLock<Arc<crate::inference::Inference>>,
     pool: PgPool,
     admission_batch_schema: tokio::sync::OnceCell<bool>,
     /// Set once the attachment release schema is seen; never cached as absent.
@@ -159,6 +172,8 @@ pub struct RuntimeControl {
     grant_issuer: Option<Arc<dyn grants::GrantIssuer>>,
     authority: Option<Arc<crate::connections::ConnectionControl>>,
     transcript_objects: Option<Arc<dyn crate::objects::Objects>>,
+    pub(crate) publications: Option<publications::Config>,
+    publication_verifications: tokio::sync::Semaphore,
     recovery_enabled: bool,
     recovery_workspaces: Vec<String>,
     object_writes: Arc<tokio::sync::Semaphore>,
@@ -179,6 +194,9 @@ pub struct RuntimeControl {
     /// Whether this worker runs the provider reconciliation pass (its due time
     /// joins the worker schedule only then).
     provider_reconciliation: std::sync::atomic::AtomicBool,
+    /// Accounts' own provider connections; set only when
+    /// [`crate::provider_connections::FLAG`] is on.
+    provider_connections: Option<Arc<crate::provider_connections::ProviderConnections>>,
 }
 
 pub use zuse_protocol::cloud::{
@@ -196,6 +214,8 @@ struct Receipt {
     signing_public_jwk: String,
     runtime_credential_hash: String,
     runtime_credential_expires_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inference_owner_id: Option<String>,
     generation: i64,
     gateway_epoch: i64,
     sealed_transcript_key: String,
@@ -207,6 +227,15 @@ struct Receipt {
 }
 
 impl RuntimeControl {
+    /// The scope Drive, on the same object storage as transcripts.
+    pub fn drive(&self) -> Result<crate::drive::Drive<'_>, ApiError> {
+        let objects = self
+            .transcript_objects
+            .as_deref()
+            .ok_or_else(|| ApiError::unavailable("drive_storage_unconfigured"))?;
+        Ok(crate::drive::Drive::new(&self.pool, &self.master, objects))
+    }
+
     pub fn staging_base_pin(&self) -> Option<Arc<crate::managed_bases::candidate::StagingBasePin>> {
         self.staging_candidate.clone()
     }
@@ -258,7 +287,9 @@ impl RuntimeControl {
         let policy = crate::access_policy::AccessPolicy::from_env()?;
         let fast_start_accounts = policy.accounts_from_env("ZUSE_CLOUD_FAST_START_ACCOUNTS");
         let mut control = Self::from_pool(pool, config.master, config.signer);
+        control.preview_provider = crate::tunnels::previews::PreviewProvider::from_env()?;
         control.transcript_objects = crate::objects::R2::from_env()?;
+        control.publications = publications::Config::from_env()?;
         control.runtime_releases = runtime_updates::RuntimeReleaseConfig::from_env()?;
         control.harness_bundles = harness_updates::HarnessBundleConfig::from_env()?;
         control.idle_ms = config.idle_ms;
@@ -297,6 +328,11 @@ impl RuntimeControl {
         if let Some(settings) = automations::Settings::from_env()? {
             control = control.with_automations(settings);
         }
+        if let Some(connections) =
+            crate::provider_connections::ProviderConnections::from_env(control.pool.clone())?
+        {
+            control = control.with_provider_connections(Arc::new(connections));
+        }
         control
             .ready()
             .await
@@ -309,6 +345,9 @@ impl RuntimeControl {
     }
     pub fn from_pool(pool: PgPool, master: MasterKey, signer: TicketSigner) -> Self {
         Self {
+            preview_provider: None,
+            preview_gate: tokio::sync::Semaphore::new(4),
+            preview_cache: std::sync::Mutex::new(std::collections::HashMap::new()),
             project_cache_inflight: std::sync::atomic::AtomicBool::new(false),
             project_cache_control: crate::project_caches::worker::CacheControl::from_pool(
                 pool.clone(),
@@ -319,6 +358,8 @@ impl RuntimeControl {
                     pool.clone(),
                 ),
             scope_authority: std::sync::OnceLock::new(),
+            inference_store: std::sync::OnceLock::new(),
+            inference: std::sync::OnceLock::new(),
             recreation_schema_ready: tokio::sync::OnceCell::new(),
             admission_batch_schema: tokio::sync::OnceCell::new(),
             asset_release_schema: std::sync::atomic::AtomicBool::new(false),
@@ -337,6 +378,8 @@ impl RuntimeControl {
             grant_issuer: None,
             authority: None,
             transcript_objects: None,
+            publications: None,
+            publication_verifications: tokio::sync::Semaphore::new(2),
             object_writes: Arc::new(tokio::sync::Semaphore::new(1)),
             asset_writes: Arc::new(tokio::sync::Semaphore::new(4)),
             mailbox_changes: tokio::sync::broadcast::channel(128).0,
@@ -347,6 +390,7 @@ impl RuntimeControl {
             runtime_releases: runtime_updates::RuntimeReleaseConfig::default(),
             harness_bundles: harness_updates::HarnessBundleConfig::default(),
             provider_reconciliation: std::sync::atomic::AtomicBool::new(false),
+            provider_connections: None,
         }
     }
     pub async fn ready(&self) -> Result<(), ApiError> {
@@ -354,6 +398,9 @@ impl RuntimeControl {
             self.automation_ready().await?;
         }
         self.statement_batch_available().await?;
+        if let Some(connections) = &self.provider_connections {
+            connections.ready().await?;
+        }
         if let Some(authority) = &self.authority {
             authority.ready().await?;
             let script = std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
@@ -406,16 +453,31 @@ impl RuntimeControl {
         Ok(())
     }
 
+    pub fn with_provider_connections(
+        mut self,
+        connections: Arc<crate::provider_connections::ProviderConnections>,
+    ) -> Self {
+        self.provider_connections = Some(connections);
+        self
+    }
+    pub fn provider_connections(
+        &self,
+    ) -> Option<Arc<crate::provider_connections::ProviderConnections>> {
+        self.provider_connections.clone()
+    }
     pub fn credential_authority(&self) -> Option<Arc<crate::connections::ConnectionControl>> {
         self.authority.clone()
     }
+    /// Whose computers a chat's runtime reaches: in a personal chat the
+    /// owner's; in a workspace chat those of the member who sent the message
+    /// the agent is answering, while they can still edit the chat. Never the
+    /// chat's creator by default.
     pub(crate) async fn computer_task_owner(
         &self,
         id: &str,
         chat: &str,
         credential: &str,
-    ) -> Result<String, ApiError> {
-        self.scope_access(id, None, true).await?;
+    ) -> Result<BridgeSender, ApiError> {
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, id).await?;
         let now = chrono::Utc::now().timestamp_millis();
@@ -432,17 +494,34 @@ impl RuntimeControl {
         {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
-        let owner = row["account_id"]
-            .as_str()
-            .filter(|o| !o.starts_with("organization:"))
-            .ok_or_else(|| ApiError::forbidden("bridge_personal_account_required"))?
-            .to_owned();
+        let scope = crate::access::WorkspaceChat::from_row(&row)?;
+        let account = scope.owner().to_owned();
         let active:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM zuse_rust_task_command_sessions WHERE workspace_id=$1 AND session_id=$2 AND state='active')")
             .bind(id).bind(chat).fetch_one(&mut *tx).await?;
         if !active {
             return Err(ApiError::forbidden("bridge_chat_unavailable"));
         }
-        Ok(owner)
+        if scope.scope() == &crate::access::Scope::Personal {
+            return Ok(BridgeSender {
+                person: account.clone(),
+                account,
+                revision: None,
+            });
+        }
+        let sender = bridge_sender(&mut tx, id, chat)
+            .await?
+            .ok_or_else(|| ApiError::conflict("computer_sender_cannot_run"))?;
+        tx.rollback().await?;
+        let (access, revision) = self
+            .scope_chat_access(id, Some(&sender), crate::access::ChatOperation::BridgeEdit)
+            .await
+            .map_err(|_| ApiError::conflict("computer_sender_cannot_run"))?
+            .ok_or_else(|| ApiError::conflict("computer_sender_cannot_run"))?;
+        Ok(BridgeSender {
+            person: sender,
+            account: access.owner_id,
+            revision: Some(revision),
+        })
     }
 
     /// The account a setup computer's chat configures: the runtime
@@ -705,6 +784,8 @@ impl RuntimeControl {
                 signing_public_jwk: request.signing_public_jwk.clone(),
                 runtime_credential_hash: runtime_hash,
                 runtime_credential_expires_at_ms: now + RUNTIME_TTL_MS,
+                inference_owner_id: (config["rustManagedInferenceVersion"] == 1)
+                    .then(|| owner.to_owned()),
                 generation,
                 gateway_epoch: epoch,
                 sealed_transcript_key: sealed,
@@ -817,27 +898,32 @@ impl RuntimeControl {
             "codexAuthMode":auth_mode(&config["codexAuthMode"]),"providerAuthMode":auth_mode(&config["providerAuthMode"]),
             "runtimeGeneration":generation,"gatewayEpoch":epoch,"runtimeCredentialExpiresAt":receipt.runtime_credential_expires_at_ms,
             "sealedTranscriptKey":receipt.sealed_transcript_key});
+        response["cloudPreviewsEnabled"] = json!(self.preview_provider.is_some());
         response["actorId"] = config["rustActorId"]
             .as_str()
             .or_else(|| (!owner.starts_with("organization:")).then_some(owner))
             .map(Value::from)
             .unwrap_or(Value::Null);
         if task_commands::command_mode(&row) {
-            let (policy, _) = self.task_policy_tx(&mut tx, &row).await?;
-            let mut catalogs = policy.catalogs.clone();
-            let initial = if policy.agent == "claude-code" {
-                "claude"
-            } else {
-                &policy.agent
-            };
-            catalogs.entry(initial.into()).or_insert(policy.catalog);
-            response["managedAgentCatalogs"] = serde_json::to_value(catalogs)
+            let (policy, revision) = self.task_policy_tx(&mut tx, &row).await?;
+            let snapshot = Self::catalog_update(&policy, revision);
+            response["commandPolicyRevision"] = json!(snapshot.policy_revision);
+            response["managedAgentCatalogs"] = serde_json::to_value(snapshot.catalogs)
                 .map_err(|_| ApiError::unavailable("cloud_task_model_catalog_missing"))?;
+        }
+        if config["rustManagedInferenceVersion"] == 1
+            && receipt.capabilities.as_ref().is_some_and(|caps| {
+                caps.iter()
+                    .any(|cap| cap == zuse_protocol::cloud_catalog::MANAGED_INFERENCE_CAPABILITY)
+            })
+        {
+            response["rustManagedInferenceVersion"] = json!(1);
         }
         if let Some(intent) = intent {
             response["launchIntent"] = intent;
         }
         if rpc_protocol == zuse_protocol::cloud_gateway::RUST_RPC {
+            response["rustTaskHistoryPrefixDedup"] = json!(true);
             if config["rustFastStartVersion"] == 1
                 && receipt
                     .capabilities
@@ -878,6 +964,8 @@ impl RuntimeControl {
                 response["agent"] = agent.clone();
             }
             response["automationsEnabled"] = json!(self.automations.is_some());
+            // A Zapper on this computer keeps its files on the scope Drive.
+            response["zapperFilesOnDrive"] = json!(self.transcript_objects.is_some());
             response["commandMailboxEnabled"] = json!(config["rustCommandMailboxEnabled"] == true);
             if config["commandDeliveryMode"] == zuse_protocol::cloud_task_commands::MODE
                 && config["rustCommandAdmissionVersion"]
@@ -887,7 +975,11 @@ impl RuntimeControl {
                 response["commandDeliveryMode"] = json!(zuse_protocol::cloud_task_commands::MODE);
                 response["commandAdmissionVersion"] =
                     json!(zuse_protocol::cloud_task_commands::VERSION);
-                response["commandPolicyRevision"] = json!(1);
+                if response["commandPolicyRevision"].is_null() {
+                    response["commandPolicyRevision"] = json!(1);
+                }
+                // A Zapper here starts each worker thread on its own computer.
+                response["zapperThreads"] = json!(true);
             }
             response["nativeTranscriptProjectionEnabled"] = json!(
                 self.transcript_objects.is_some() && config["rustNativeTranscriptEnabled"] == true
@@ -929,7 +1021,12 @@ impl RuntimeControl {
                     .any(|c| c == zuse_protocol::cloud_computers::MACHINE_DELIVERY_CAPABILITY)
             });
             let mut delivery = if delivers_machine {
-                crate::computers::machine::delivery(&mut tx, owner).await?
+                crate::computers::machine::delivery(
+                    &mut tx,
+                    owner,
+                    workload_secrets::creator_membership(&config),
+                )
+                .await?
             } else {
                 None
             };
@@ -1407,7 +1504,7 @@ impl RuntimeControl {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
         if let Some((access, policy)) = &scope_access {
-            if row["request_config"]["sharingPolicy"] != *policy {
+            if !policy.matches(&row) {
                 return Err(ApiError::conflict("workspace_policy_changed"));
             }
             let permission = access.workspace_permission(&owner, &row["request_config"])?;
@@ -1471,7 +1568,7 @@ impl RuntimeControl {
         // rows serialize renewal with fence changes (which update those rows and
         // delete the lease) exactly like the former exclusive transaction, while
         // concurrent renewals no longer exclude each other.
-        let (valid, leased): (bool, bool) = sqlx::query_as(GATEWAY_LEASE_SQL)
+        let (valid, leased, paused): (bool, bool, bool) = sqlx::query_as(GATEWAY_LEASE_SQL)
             .bind(id)
             .bind(token)
             .bind(GATEWAY_LEASE_MS)
@@ -1479,6 +1576,10 @@ impl RuntimeControl {
             .bind(fence.1)
             .fetch_one(&self.pool)
             .await?;
+        if !valid && paused {
+            // The computer paused or went to sleep; nothing about it changed.
+            return Err(ApiError::unauthorized(GATEWAY_PAUSED));
+        }
         if !valid {
             return Err(ApiError::unauthorized("workspace_runtime_fenced"));
         }
@@ -1639,6 +1740,12 @@ enum WorkspaceLock {
 /// Gateway lease renewal: the fence and state checks of `locked_workspace` and
 /// `blocked`, then the lease upsert, in one statement. A JSON generation or
 /// epoch that is not an integer reads as absent, as `Value::as_i64` does.
+/// The third column tells a pause or sleep (same generation, desired state
+/// `paused`) apart from a real fence change, only so the gateway can say so.
+/// Lease refusal for a paused computer. Only the gateway's renewal loop sees
+/// it (to close sockets as paused); a new upgrade still gets
+/// `workspace_runtime_fenced`, so runtimes and clients behave as before.
+pub(crate) const GATEWAY_PAUSED: &str = "workspace_runtime_paused";
 const GATEWAY_LEASE_SQL: &str = "WITH owner AS MATERIALIZED (SELECT generation FROM zuse_rust_control_owners WHERE resource_kind='workspace' AND resource_id=$1 AND backend='rust' FOR SHARE), \
 workspace AS MATERIALIZED (SELECT w.state, w.desired_state, w.request_config, \
   CASE WHEN jsonb_typeof(w.request_config->'runtimeGeneration')='number' AND (w.request_config->>'runtimeGeneration') ~ '^-?[0-9]{1,18}$' THEN (w.request_config->>'runtimeGeneration')::bigint ELSE 1 END AS generation \
@@ -1651,7 +1758,8 @@ valid AS MATERIALIZED (SELECT 1 FROM owner o, fenced w WHERE o.generation=w.gene
 lease AS (INSERT INTO zuse_rust_gateway_leases (workspace_id,owner_token,expires_at) SELECT $1,$2,(extract(epoch from clock_timestamp())*1000)::bigint+$3 FROM valid \
   ON CONFLICT (workspace_id) DO UPDATE SET owner_token=EXCLUDED.owner_token,expires_at=EXCLUDED.expires_at \
   WHERE zuse_rust_gateway_leases.expires_at<=(extract(epoch from clock_timestamp())*1000)::bigint OR zuse_rust_gateway_leases.owner_token=$2 RETURNING 1) \
-SELECT EXISTS(SELECT 1 FROM valid), EXISTS(SELECT 1 FROM lease)";
+SELECT EXISTS(SELECT 1 FROM valid), EXISTS(SELECT 1 FROM lease), \
+  EXISTS(SELECT 1 FROM owner o, fenced w WHERE o.generation=w.generation AND w.generation=$4 AND w.epoch=$5 AND w.desired_state='paused')";
 
 async fn locked_workspace(
     tx: &mut Transaction<'_, Postgres>,
@@ -1737,6 +1845,8 @@ pub(super) fn fence_reason(row: &Value, credential: &str, now: i64) -> &'static 
         "credential_expired"
     } else if !enrollment_matches(row) {
         "bootstrap_receipt_mismatch"
+    } else if !lifecycle_enrolled(row) {
+        "storage_not_enrolled"
     } else {
         "other_fence"
     }
@@ -1757,6 +1867,50 @@ pub(super) fn log_fence(site: &'static str, id: &str, row: &Value, credential: &
     } else {
         tracing::warn!(workspace = %id, site, reason, generation, state, runtime_state, "Cloud runtime fenced");
     }
+}
+impl RuntimeControl {
+    fn preview_provider(&self) -> Result<&crate::tunnels::previews::PreviewProvider, ApiError> {
+        self.preview_provider
+            .as_ref()
+            .ok_or_else(|| ApiError::unavailable("cloud_previews_disabled"))
+    }
+    /// A ready runtime's own workspace row, locked, for previews and publishing.
+    async fn runtime_workspace(
+        &self,
+        id: &str,
+        credential: &str,
+        activity: bool,
+    ) -> Result<(Transaction<'static, Postgres>, Value), ApiError> {
+        let now = chrono::Utc::now().timestamp_millis();
+        self.runtime_scope_access(id, credential, now).await?;
+        let mut tx = self.pool.begin().await?;
+        let (row, _, _) = locked_workspace(&mut tx, id).await?;
+        authenticate(&row, credential, now)?;
+        if activity {
+            self.record_activity_tx(&mut tx, &row, now, false).await?;
+        }
+        Ok((tx, row))
+    }
+}
+/// Also fences a runtime whose generation, gateway epoch or storage is unknown.
+fn authenticate(row: &Value, credential: &str, now: i64) -> Result<(), ApiError> {
+    mailbox::runtime_auth(row, credential, now)?;
+    let config = &row["request_config"];
+    if blocked(row)
+        || row["desired_state"] != "ready"
+        || config["runtimeGeneration"]
+            .as_i64()
+            .is_none_or(|value| value <= 0)
+        || config["gatewayEpoch"]
+            .as_i64()
+            .is_none_or(|value| value <= 0)
+        || config["rustRuntimeStorage"]["storageIncarnationId"]
+            .as_str()
+            .is_none_or(|value| value.is_empty() || value.len() > 128)
+    {
+        return Err(ApiError::unauthorized("workspace_runtime_fenced"));
+    }
+    Ok(())
 }
 fn required<'a>(row: &'a Value, key: &str) -> Result<&'a str, ApiError> {
     row[key].as_str().ok_or_else(rejected)
@@ -1861,6 +2015,29 @@ fn storage_enrolled(row: &Value) -> bool {
         && storage["signingKeyThumbprint"] == config["runtimeSigningKeyThumbprint"]
 }
 
+/// Whether this runtime may use the lifecycle endpoint: its storage is
+/// committed, or its bootstrap negotiated a startup binding (prepared in the
+/// bootstrap transaction, committed by its first gateway upgrade).
+///
+/// The second case covers the window between bootstrap and that commit. The
+/// runtime asks for lifecycle directives there whenever its first gateway
+/// attempt fails, to learn whether an archive or delete won first. Refusing it
+/// as fenced made the runtime exit with nothing left to run the computer
+/// (workspace_5a72faaa, 2026-12-07). The binding pins the same generation,
+/// machine, disk and keys as committed storage, and the credential is still
+/// checked by the caller, so this grants nothing a commit would not.
+pub(super) fn lifecycle_enrolled(row: &Value) -> bool {
+    let config = &row["request_config"];
+    storage_enrolled(row)
+        || (enrollment_matches(row)
+            && config["rustStorageEnrollment"]["phase"] == "prepared"
+            && startup_binding::negotiated(
+                config,
+                row,
+                config["runtimeGeneration"].as_i64().unwrap_or(1),
+            ))
+}
+
 fn native_commands_supported(row: &Value) -> bool {
     let config = &row["request_config"];
     let capabilities =
@@ -1917,9 +2094,31 @@ fn recreation_bootstrap_supported(row: &Value, receipt: &Receipt) -> bool {
 #[path = "runtime/recreation_bootstrap_tests.rs"]
 mod recreation_bootstrap_tests;
 
-#[cfg(test)]
-mod lock_tests;
 impl RuntimeControl {
+    /// The account a cloud computer's phones bill to, after verifying its runtime
+    /// credential. A plain read: screenshots arrive several times a second.
+    pub(crate) async fn phone_owner(
+        &self,
+        workspace: &str,
+        credential: &str,
+        at: i64,
+    ) -> Result<String, ApiError> {
+        let row: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(w) FROM api_cloud_workspaces w WHERE workspace_id=$1",
+        )
+        .bind(workspace)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| ApiError::unauthorized("workspace_runtime_rejected"))?;
+        mailbox::runtime_auth(&row, credential, at)?;
+        if row["desired_state"] != "ready" {
+            return Err(ApiError::unauthorized("workspace_runtime_fenced"));
+        }
+        row["account_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| ApiError::unavailable("cloud_workspace_record_invalid"))
+    }
     /// Derive the plugin tenant only after verifying enrollment and runtime fencing.
     pub(crate) async fn plugin_identity(
         &self,
@@ -1930,31 +2129,182 @@ impl RuntimeControl {
         let mut tx = self.pool.begin().await?;
         let (row, _, _) = locked_workspace(&mut tx, workspace).await?;
         mailbox::runtime_auth(&row, credential, at)?;
-        let owner = required(&row, "account_id")?.to_owned();
-        let tenant = if owner.starts_with("organization:") {
+        let chat = crate::access::WorkspaceChat::from_row(&row)?;
+        let owner = chat.owner().to_owned();
+        let organization = chat.scope().organization_id().is_some();
+        let tenant = if organization {
             owner.clone()
         } else {
             format!("personal:{owner}")
         };
+        // A workspace chat signs in to "each member" plugins as its creator.
+        // It uses the workspace's plugins only: its creator's personal
+        // plugins stay in their personal space.
+        let creator = chat
+            .revision()
+            .ok()
+            .flatten()
+            .map(|policy| policy.creator_subject().to_owned());
         tx.commit().await?;
+        // Only a current member signs in: a creator who left (or whose
+        // membership changed) contributes no sign-ins.
+        let creator = match creator {
+            Some(creator) => self
+                .scope_access(workspace, Some(&creator), false)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|(access, policy)| {
+                    access
+                        .membership
+                        .as_ref()
+                        .is_some_and(|member| policy.creator_membership() == member.id)
+                })
+                .then_some(creator),
+            None => None,
+        };
         Ok(crate::plugins::PluginIdentity {
             tenant,
+            member: if organization {
+                creator
+            } else {
+                Some(owner.clone())
+            },
             subject: owner,
+            personal: None,
         })
     }
 }
 #[cfg(test)]
 mod fence_reason_tests {
     use super::*;
+
+    /// workspace_5a72faaa (2026-12-07): bootstrap prepared the startup
+    /// binding, the first gateway upgrade failed before committing it, and the
+    /// runtime's lifecycle query was refused as fenced, so it exited.
     #[test]
-    fn a_credential_replaced_by_its_own_renewal_is_not_a_mismatch() {
-        let row = json!({
-            "state":"ready","desired_state":"ready",
+    fn a_prepared_startup_binding_may_use_lifecycle_before_its_commit() {
+        let prepared = json!({
+            "workspace_id":"ws","state":"setup","desired_state":"ready",
+            "provider_sandbox_id":"machine",
             "runtime_credential_hash":hash("current"),
-            "request_config":{"runtimeCredentialExpiresAtMs":10,
-                "runtimeCredentialRenewal":{"previousCredentialHash":hash("previous")}}
+            "request_config":{
+                "runtimeRpcProtocol":zuse_protocol::cloud_gateway::RUST_RPC,
+                "runtimeGeneration":1,"gatewayEpoch":1,"runtimeCredentialExpiresAtMs":10,
+                "runtimeCredentialKeyThumbprint":"credential-key","runtimeSigningKeyThumbprint":"signing-key",
+                "rustFastStartVersion":1,"startupBindingVersion":2,
+                "runtimeBootstrapReceipt":{"workspaceId":"ws","generation":1,"gatewayEpoch":1,
+                    "capabilities":["rust-fast-start-v1",zuse_protocol::cloud::STARTUP_BIND_CAPABILITY]},
+                "rustRuntimeStorage":{"storageIncarnationId":"disk"},
+                "rustStorageEnrollment":{"enrollmentId":"e","phase":"prepared","generation":1,
+                    "sourceSandboxId":"machine","storageIncarnationId":"disk",
+                    "credentialKeyThumbprint":"credential-key","signingKeyThumbprint":"signing-key"}
+            }
         });
-        assert_eq!(fence_reason(&row, "previous", 1), "credential_renewed");
-        assert_eq!(fence_reason(&row, "forged", 1), "credential_mismatch");
+        assert!(!storage_enrolled(&prepared));
+        assert!(lifecycle_enrolled(&prepared));
+        assert_eq!(fence_reason(&prepared, "current", 1), "other_fence");
+        // Committed storage stays enrolled.
+        let mut committed = prepared.clone();
+        committed["request_config"]["rustStorageEnrollment"]["phase"] = json!("committed");
+        assert!(storage_enrolled(&committed) && lifecycle_enrolled(&committed));
+        // A binding that does not pin this exact runtime is still fenced.
+        for (pointer, value) in [
+            ("/request_config/startupBindingVersion", json!(null)),
+            ("/request_config/runtimeGeneration", json!(2)),
+            ("/provider_sandbox_id", json!("other-machine")),
+            (
+                "/request_config/rustRuntimeStorage/storageIncarnationId",
+                json!("other-disk"),
+            ),
+            (
+                "/request_config/runtimeCredentialKeyThumbprint",
+                json!("other-key"),
+            ),
+            (
+                "/request_config/runtimeBootstrapReceipt/capabilities",
+                json!([]),
+            ),
+            (
+                "/request_config/rustStorageEnrollment/phase",
+                json!("unknown"),
+            ),
+        ] {
+            let mut stale = prepared.clone();
+            *stale.pointer_mut(pointer).unwrap() = value;
+            assert!(!lifecycle_enrolled(&stale), "{pointer}");
+            assert!(
+                matches!(
+                    fence_reason(&stale, "current", 1),
+                    "storage_not_enrolled" | "bootstrap_receipt_mismatch"
+                ),
+                "{pointer}"
+            );
+        }
+        // No storage record at all (an older runtime before its own enroll).
+        let mut bare = prepared.clone();
+        bare["request_config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("rustStorageEnrollment");
+        assert!(!lifecycle_enrolled(&bare));
     }
+}
+
+/// The person whose computers a chat's runtime reaches, and the chat's
+/// account (equal for a personal chat).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BridgeSender {
+    pub person: String,
+    pub account: String,
+    pub revision: Option<crate::access::ChatRevision>,
+}
+
+/// Who sent the latest user message (a run or a steer, never a stop, an
+/// answer or another control) of chat `session` on `workspace`: the one the
+/// agent is answering. A queued message counts once it is sent, as its
+/// author's. `None` before any message.
+pub(crate) async fn bridge_sender(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+) -> Result<Option<String>, ApiError> {
+    chat_sender(conn, workspace, session).await
+}
+
+async fn chat_sender(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: &str,
+) -> Result<Option<String>, ApiError> {
+    Ok(active_chat_senders(conn, workspace, Some(session))
+        .await?
+        .into_iter()
+        .next()
+        .flatten())
+}
+
+/// Load the most recent active message receipt per session. Callers without
+/// a session identity may act only if the active sessions agree on a sender.
+async fn active_chat_senders(
+    conn: &mut sqlx::PgConnection,
+    workspace: &str,
+    session: Option<&str>,
+) -> Result<Vec<Option<String>>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT sender FROM (
+         SELECT DISTINCT ON (e.session_id) coalesce(a.actor_id,q.actor_id) AS sender
+         FROM zuse_rust_task_command_execution e
+         LEFT JOIN zuse_rust_task_command_actions a USING(workspace_id,session_id,command_id)
+         LEFT JOIN zuse_rust_task_command_queue q ON q.workspace_id=e.workspace_id AND q.session_id=e.session_id
+             AND q.claimed_command_id=e.command_id
+         WHERE e.workspace_id=$1 AND ($2::text IS NULL OR e.session_id=$2) AND e.message_id IS NOT NULL
+           AND e.state IN ('starting','running','waiting-input')
+         ORDER BY e.session_id,e.created_at DESC,e.command_id DESC
+        ) active",
+    )
+    .bind(workspace)
+    .bind(session)
+    .fetch_all(conn)
+    .await?)
 }

@@ -11,6 +11,7 @@ pub(super) struct Sse {
     line: Vec<u8>,
     event: Vec<u8>,
     total: usize,
+    skip_lf: bool,
 }
 impl Sse {
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
@@ -23,10 +24,12 @@ impl Sse {
         }
         let mut result = Vec::new();
         for &byte in bytes {
-            if byte == b'\n' {
-                if self.line.last() == Some(&b'\r') {
-                    self.line.pop();
-                }
+            if self.skip_lf && byte == b'\n' {
+                self.skip_lf = false;
+                continue;
+            }
+            self.skip_lf = byte == b'\r';
+            if byte == b'\n' || byte == b'\r' {
                 if self.line.is_empty() {
                     if !self.event.is_empty() {
                         if self.event.last() == Some(&b'\n') {
@@ -133,8 +136,8 @@ impl Assembly {
             }
             return Err(failed("stream_after_completion"));
         }
-        if event.get("error").is_some() || event["type"] == "error" {
-            return Err(failed("provider_stream_error"));
+        if event.get("error").is_some_and(|error| !error.is_null()) || event["type"] == "error" {
+            return Err(provider_error(&event));
         }
         let meaningful = match protocol {
             Protocol::Messages => {
@@ -218,9 +221,8 @@ impl Assembly {
                     self.merge_usage(&response["usage"]);
                     self.done = true;
                 }
-                "response.failed" | "response.incomplete" => {
-                    return Err(failed("response_incomplete"));
-                }
+                "response.failed" => return Err(provider_error(&event["response"])),
+                "response.incomplete" => return Err(failed("response_incomplete")),
                 _ => {}
             },
             Protocol::Messages => match event["type"].as_str().unwrap_or("") {
@@ -603,6 +605,29 @@ impl Assembly {
             text: self.text,
             usage,
         })
+    }
+}
+/// Preserve only recognized codes: provider messages may echo private inputs.
+fn provider_error(event: &Value) -> Error {
+    let error = event.get("error").filter(|v| !v.is_null()).unwrap_or(event);
+    let code = error["code"]
+        .as_str()
+        .or_else(|| error["type"].as_str())
+        .unwrap_or("");
+    let (code, status) = match code {
+        "server_error" | "internal_server_error" | "overloaded_error" => (code, Some(503)),
+        "rate_limit_exceeded" | "rate_limit_error" => (code, Some(429)),
+        "invalid_api_key" | "authentication_error" => (code, Some(401)),
+        "insufficient_quota"
+        | "context_length_exceeded"
+        | "invalid_request_error"
+        | "invalid_request"
+        | "permission_error" => (code, None),
+        _ => ("provider_stream_error", None),
+    };
+    Error::Model {
+        code: code.into(),
+        status,
     }
 }
 fn number(value: &Value, key: &str) -> Option<u64> {

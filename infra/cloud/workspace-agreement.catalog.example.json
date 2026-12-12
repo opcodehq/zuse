@@ -1,0 +1,14 @@
+{
+  "features": [{"id":"zuse-usd","kind":"consumable"}],
+  "plans": [{
+    "id":"partner-example-v1",
+    "name":"Negotiated platform access",
+    "public":false,
+    "kind":"subscription",
+    "currency":"usd",
+    "amount":"30",
+    "interval":"month",
+    "stripePriceId":"price_REPLACE_WITH_NEGOTIATED_PRICE",
+    "items":[]
+  }]
+}

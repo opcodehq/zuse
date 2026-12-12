@@ -64,7 +64,26 @@ class Vault(context: Context) {
         return cipher.doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
     }
 
+    /** Every identity with a record, so account data can be told apart from a computer's. */
+    private var index: MutableSet<String>? = null
+
+    private fun indexUnsafe(): MutableSet<String> =
+        index
+            ?: (readUnsafe(INDEX)
+                    ?.let { runCatching { WireJson.decodeFromString<Set<String>>(it) }.getOrNull() }
+                    .orEmpty()
+                    .toMutableSet())
+                .also { index = it }
+
     private fun writeUnsafe(identity: String, value: String?) {
+        storeUnsafe(identity, value)
+        if (identity == INDEX) return
+        val known = indexUnsafe()
+        val changed = if (value == null) known.remove(identity) else known.add(identity)
+        if (changed) storeUnsafe(INDEX, WireJson.encodeToString(known.toSet()))
+    }
+
+    private fun storeUnsafe(identity: String, value: String?) {
         val file = file(identity)
         if (value == null) {
             file.delete()
@@ -92,10 +111,50 @@ class Vault(context: Context) {
 
     suspend fun write(identity: String, value: String?) = storage { writeUnsafe(identity, value) }
 
+    /** Whether records written before the index existed are still on disk, unnamed. */
+    suspend fun hasUnindexed(): Boolean = storage {
+        val named = (indexUnsafe() + INDEX).map { file(it).baseFile.name }.toSet()
+        directory.listFiles().orEmpty().any { it.name.removeSuffix(".new").removeSuffix(".bak") !in named }
+    }
+
+    private fun adoptUnsafe(identities: Collection<String>) {
+        val known = indexUnsafe()
+        val found = identities.filter { it != INDEX && it !in known && file(it).baseFile.exists() }
+        if (found.isEmpty()) return
+        known.addAll(found)
+        storeUnsafe(INDEX, WireJson.encodeToString(known.toSet()))
+    }
+
+    /**
+     * Names records written before the index existed: each of [identities] that has a record
+     * joins the index. File names are one-way hashes, so this is how old records get known.
+     */
+    suspend fun adopt(identities: Collection<String>) = storage { adoptUnsafe(identities) }
+
+    /**
+     * Removes the account's records, which [accountScoped] picks out of the index, after adopting
+     * whichever of [legacy] predate it. Records still unnamed are kept: nothing proves they are the
+     * account's rather than a directly paired computer's.
+     */
+    suspend fun wipeAccount(accountScoped: (String) -> Boolean, legacy: Collection<String>) = storage {
+        adoptUnsafe(legacy)
+        val known = indexUnsafe()
+        val removed = known.filter(accountScoped).toSet()
+        removed.forEach { identity ->
+            val record = file(identity)
+            record.delete()
+            // AtomicFile keeps its in-progress and backup copies beside the record.
+            listOf(".new", ".bak").forEach { File(directory, record.baseFile.name + it).delete() }
+        }
+        known.removeAll(removed)
+        storeUnsafe(INDEX, WireJson.encodeToString(known.toSet()))
+    }
+
     private fun prepareIntentUnsafe(
         identity: String,
         body: kotlinx.serialization.json.JsonObject,
         prompt: String? = null,
+        id: String? = null,
     ): kotlinx.serialization.json.JsonElement {
         val stored = readUnsafe(identity)?.let(WireJson::parseToJsonElement)
         require(stored == null || stored.field("body") == body) {
@@ -103,7 +162,7 @@ class Vault(context: Context) {
         }
         return stored
             ?: obj(
-                    "id" to java.util.UUID.randomUUID().toString().json(),
+                    "id" to (id ?: java.util.UUID.randomUUID().toString()).json(),
                     "body" to body,
                     "prompt" to prompt?.json(),
                 )
@@ -114,8 +173,9 @@ class Vault(context: Context) {
         identity: String,
         body: kotlinx.serialization.json.JsonObject,
         idField: String = "idempotencyKey",
+        id: String? = null,
     ): kotlinx.serialization.json.JsonObject = storage {
-        val record = prepareIntentUnsafe(identity, body)
+        val record = prepareIntentUnsafe(identity, body, id = id)
         kotlinx.serialization.json.JsonObject(
             body + (idField to requireNotNull(record.text("id")).json())
         )
@@ -172,5 +232,9 @@ class Vault(context: Context) {
 
     suspend fun saveHistory(identity: String, messages: List<Message>) = storage {
         writeUnsafe("history:$identity", WireJson.encodeToString(messages))
+    }
+
+    private companion object {
+        const val INDEX = "vault-index"
     }
 }

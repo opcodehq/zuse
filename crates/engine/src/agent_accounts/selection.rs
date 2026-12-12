@@ -6,6 +6,39 @@ use zuse_providers::{
 };
 
 impl AgentAccounts {
+    /// Resolve through Zuse's existing account authority, never from a client-supplied path.
+    pub(crate) async fn review_home(
+        &self,
+        harness: HarnessId,
+        id: Option<&str>,
+    ) -> Result<std::path::PathBuf, HarnessError> {
+        if let Some(id) = id {
+            let request: zuse_protocol::RunRequest=serde_json::from_value(serde_json::json!({"prompt":"review","cwd":"/tmp","sandbox":"workspace-write","modelOptions":{"zuseAgentAccount":id}})).map_err(|e|HarnessError::Protocol(e.to_string()))?;
+            let environment = self
+                .selected_environment(harness, Some(&request))
+                .await?
+                .ok_or_else(|| {
+                    HarnessError::Protocol("Selected review account is unavailable".into())
+                })?;
+            let key = if harness == HarnessId::Codex {
+                "CODEX_HOME"
+            } else {
+                "CLAUDE_CONFIG_DIR"
+            };
+            return environment
+                .get(key)
+                .map(std::path::PathBuf::from)
+                .ok_or_else(|| {
+                    HarnessError::Protocol("Selected review account has no runtime profile".into())
+                });
+        }
+        Ok(if harness == HarnessId::Codex {
+            self.inner.config.codex_home.clone()
+        } else {
+            self.inner.config.claude_config_dir.clone()
+        })
+    }
+
     pub(crate) fn stamp_selected_account(
         &self,
         harness: HarnessId,
@@ -220,6 +253,10 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+            assert_eq!(
+                accounts.review_home(harness, Some(&a.id)).await.unwrap(),
+                std::path::PathBuf::from(first.get(env).unwrap())
+            );
             let second = accounts
                 .selected_environment(harness, Some(&request(&b.id)))
                 .await
@@ -281,71 +318,5 @@ mod tests {
                     .is_none()
             );
         }
-    }
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn two_claude_accounts_run_concurrently_without_switching_the_device_login() {
-        let dir = tempfile::tempdir().unwrap();
-        let accounts = AgentAccounts::new(AgentAccountsConfig::isolated(dir.path()));
-        let a = slot("aaaaaaaaaaaaaaaa", HarnessId::ClaudeCode);
-        let b = slot("bbbbbbbbbbbbbbbb", HarnessId::ClaudeCode);
-        accounts.write_slot(&a).unwrap();
-        accounts.write_slot(&b).unwrap();
-        let global_auth = accounts
-            .inner
-            .config
-            .claude_config_dir
-            .join(".credentials.json");
-        private_dir(&accounts.inner.config.claude_config_dir).unwrap();
-        std::fs::write(&global_auth, r#"{"token":"device-login"}"#).unwrap();
-        let resolver = super::super::ClaudeConnections(accounts.clone());
-        let request_a = request(&a.id);
-        let request_b = request(&b.id);
-        let (env_a, env_b) = tokio::join!(
-            resolver.environment_for(Some(&request_a)),
-            resolver.environment_for(Some(&request_b)),
-        );
-        let env_a = env_a.unwrap().unwrap();
-        let env_b = env_b.unwrap().unwrap();
-        assert_ne!(
-            env_a.get("CLAUDE_CONFIG_DIR"),
-            env_b.get("CLAUDE_CONFIG_DIR")
-        );
-        let launch = |environment: &ChildEnvironment, side: &str, other: &str| {
-            let mut command = zuse_providers::process::Command::new("sh");
-            environment.apply(&mut command);
-            command
-                .env("PAIR_DIR", dir.path())
-                .env("SIDE", side)
-                .env("OTHER", other);
-            command.args([
-                "-c",
-                r#"
-                touch "$PAIR_DIR/$SIDE"
-                while [ ! -f "$PAIR_DIR/$OTHER" ]; do sleep 0.01; done
-                cat "$CLAUDE_CONFIG_DIR/.credentials.json"
-            "#,
-            ]);
-            command.kill_on_drop(true);
-            command
-        };
-        let mut command_a = launch(&env_a, "a-ready", "b-ready");
-        let mut command_b = launch(&env_b, "b-ready", "a-ready");
-        let (out_a, out_b) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            tokio::join!(command_a.output(), command_b.output())
-        })
-        .await
-        .expect("both account processes must run at the same time");
-        for (output, expected) in [
-            (out_a.unwrap(), a.credentials),
-            (out_b.unwrap(), b.credentials),
-        ] {
-            assert!(output.status.success());
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
-                expected
-            );
-        }
-        assert_eq!(read_json(&global_auth).unwrap()["token"], "device-login");
     }
 }

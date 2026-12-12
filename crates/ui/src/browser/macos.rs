@@ -30,6 +30,7 @@ struct BrowserStore {
     profile: Option<super::profile::BrowserProfile>,
     store: Option<Retained<objc2_web_kit::WKWebsiteDataStore>>,
     preview_hosts: std::collections::BTreeSet<String>,
+    preview_port: Option<u16>,
 }
 #[derive(Clone, Default)]
 pub(super) struct BrowserData(Rc<RefCell<BrowserStore>>);
@@ -51,6 +52,17 @@ impl BrowserData {
         PROFILES.with(|profiles| {
             let mut profiles = profiles.borrow_mut();
             if let Some(store) = profiles.get(&profile.root) {
+                // A retained cookie store is not a retained proxy authority.
+                // A freshly opened profile must receive its current catalogue.
+                let mut data = store.borrow_mut();
+                data.preview_hosts.clear();
+                data.preview_port = None;
+                if let Some(store) = &data.store {
+                    if let Err(error) = configure_preview_proxy(store, &data.preview_hosts, None) {
+                        tracing::warn!(%error,"preview hostname proxy unavailable");
+                    }
+                }
+                drop(data);
                 return Self(store.clone());
             }
             let root = profile.root.clone();
@@ -78,9 +90,11 @@ impl BrowserData {
                     _ => objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(mtm),
                 }
             });
-            if let Err(error) =
-                configure_preview_proxy(data.store.as_ref().unwrap(), &data.preview_hosts)
-            {
+            if let Err(error) = configure_preview_proxy(
+                data.store.as_ref().unwrap(),
+                &data.preview_hosts,
+                data.preview_port,
+            ) {
                 tracing::warn!(%error, "preview hostname proxy unavailable");
             }
         }
@@ -114,25 +128,37 @@ impl BrowserData {
             store.removeDataOfTypes_modifiedSince_completionHandler(&types, &date, &done);
         }
     }
-    pub(super) fn register_preview(&self, address: &str) {
-        let Ok(url) = url::Url::parse(address) else {
-            return;
-        };
-        let Some(host) = url.host_str() else {
-            return;
-        };
-        if url.scheme() != "http"
-            || url.port() != Some(zuse_protocol::PREVIEW_PROXY_PORT)
-            || !host.ends_with(".localhost")
-        {
-            return;
-        }
+    pub(super) fn set_previews(&self, snapshot: &zuse_protocol::PreviewSnapshot) {
+        let hosts: std::collections::BTreeSet<String> = snapshot
+            .services
+            .iter()
+            .filter_map(|service| {
+                let url = url::Url::parse(&service.url(snapshot.proxy_port)).ok()?;
+                super::model::trusted_preview(snapshot, &url)
+                    .then(|| url.host_str().unwrap().to_owned())
+            })
+            .collect();
+        let port =
+            (snapshot.error.is_none() && snapshot.proxy_port != 0).then_some(snapshot.proxy_port);
         let mut data = self.0.borrow_mut();
-        if !data.preview_hosts.insert(host.into()) {
+        let mut registered = if data.preview_port == port && port.is_some() {
+            data.preview_hosts.clone()
+        } else {
+            Default::default()
+        };
+        // Each browser watches one chat's catalogue. Keep the other tabs'
+        // previously authenticated domains at this same profile/port; the
+        // proxy itself checks that a service still exists on every request.
+        registered.extend(hosts);
+        if data.preview_hosts == registered && data.preview_port == port {
             return;
         }
+        data.preview_hosts = registered;
+        data.preview_port = port;
         if let Some(store) = &data.store {
-            if let Err(error) = configure_preview_proxy(store, &data.preview_hosts) {
+            if let Err(error) =
+                configure_preview_proxy(store, &data.preview_hosts, data.preview_port)
+            {
                 tracing::warn!(%error, "preview hostname proxy unavailable");
             }
         }
@@ -160,16 +186,22 @@ impl BrowserData {
 fn configure_preview_proxy(
     store: &objc2_web_kit::WKWebsiteDataStore,
     hosts: &std::collections::BTreeSet<String>,
+    port: Option<u16>,
 ) -> Result<(), String> {
-    if hosts.is_empty() {
-        return Ok(());
-    }
     use objc2_foundation::{NSArray, NSObject};
     use std::ffi::{CStr, CString, c_char};
     unsafe {
         let supported: bool = msg_send![store, respondsToSelector: sel!(setProxyConfigurations:)];
         if !supported {
+            if hosts.is_empty() {
+                return Ok(());
+            }
             return Err("Automatic preview hostnames require macOS 14 or later".into());
+        }
+        if hosts.is_empty() || port.is_none() {
+            let proxies = NSArray::<NSObject>::new();
+            let _: () = msg_send![store,setProxyConfigurations:&*proxies];
+            return Ok(());
         }
         static NETWORK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         let handle = *NETWORK.get_or_init(|| {
@@ -192,7 +224,8 @@ fn configure_preview_proxy(
             std::mem::transmute(symbol(c"nw_proxy_config_create_http_connect")?);
         let match_domain: unsafe extern "C" fn(*mut NSObject, *const c_char) =
             std::mem::transmute(symbol(c"nw_proxy_config_add_match_domain")?);
-        let endpoint = Retained::from_raw(endpoint(c"127.0.0.1".as_ptr(), c"7331".as_ptr()))
+        let port = CString::new(port.unwrap().to_string()).map_err(|_| "Invalid preview port")?;
+        let endpoint = Retained::from_raw(endpoint(c"127.0.0.1".as_ptr(), port.as_ptr()))
             .ok_or("Could not create preview endpoint")?;
         let config = Retained::from_raw(proxy(
             Retained::as_ptr(&endpoint) as *mut _,
@@ -611,7 +644,6 @@ impl NativePage {
     }
     pub fn load(&self, url: &str) -> Result<(), String> {
         let host = self.0.borrow();
-        host.data.register_preview(url);
         set_page_user_agent(&host.view, url);
         host.observer.ivars().error.borrow_mut().take();
         *host.observer.ivars().requested_url.borrow_mut() = Some(url.into());

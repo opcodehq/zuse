@@ -16,18 +16,29 @@ public struct PendingMessage: Codable, Identifiable, Sendable, Equatable {
   public let modelOptions: [String: String]?
   public let createdAt: Date
   public var delivery: Delivery
+  /// Sent while the agent was working: it waits for the turn to end.
+  public var followUp: Bool?
 
   public init(
-    sessionID: String, text: String, input: JSONValue? = nil, modelOptions: [String: String]? = nil
+    sessionID: String, text: String, input: JSONValue? = nil, modelOptions: [String: String]? = nil,
+    messageID: String? = nil, followUp: Bool = false
   ) {
     id = UUID().uuidString
-    messageID = UUID().uuidString
+    self.messageID = messageID ?? UUID().uuidString
+    self.followUp = followUp ? true : nil
     self.sessionID = sessionID
     self.text = text
     self.input = input
     self.modelOptions = modelOptions
     createdAt = Date()
     delivery = .queued
+  }
+  /// A message's input when it carries uploaded files.
+  public static func input(text: String, attachments: [JSONValue]) -> JSONValue {
+    .object([
+      "text": .string(text), "attachments": .array(attachments), "fileRefs": .array([]),
+      "skillRefs": .array([]), "annotations": .array([]),
+    ])
   }
   /// This message as its chat will show it, under the identity the host gives it, so the real one
   /// takes its place unnoticed. Nothing for one that is only attachments.

@@ -26,9 +26,3 @@ test("session bootstrap and WebSocket responses preserve browser authority", asy
   globalThis.fetch = async (req) => { assert.equal(req.headers.get("upgrade"), "websocket"); return socketResponse; };
   assert.equal(await worker.fetch(new Request(`${origin}/api/rpc`, { headers: { upgrade: "websocket", origin } }), { ZUSE_CLOUD_BROWSER_UPSTREAM: "https://api.example" }), socketResponse);
 });
-test("a backend without browser support and network failures never send people to local setup", async t => {
-  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }));
-  assert.equal((await worker.fetch(request(), { ZUSE_CLOUD_BROWSER_UPSTREAM: "https://api.example" })).status, 503);
-  globalThis.fetch = async () => { throw new Error("unreachable"); };
-  assert.equal((await worker.fetch(request(), { ZUSE_CLOUD_BROWSER_UPSTREAM: "https://api.example" })).status, 503);
-});

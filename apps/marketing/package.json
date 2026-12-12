@@ -1,0 +1,45 @@
+{
+	"name": "marketing",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "astro dev --port 4321",
+		"build": "astro build",
+		"preview": "astro build && wrangler dev",
+		"check": "astro check",
+		"deploy": "astro build && wrangler deploy",
+		"test": "vitest run",
+		"seo:indexnow": "node scripts/submit-indexnow.mjs",
+		"copy:marketing": "bun scripts/marketing-copy.ts"
+	},
+	"dependencies": {
+		"@astrojs/cloudflare": "^14.4.10",
+		"@astrojs/mdx": "^8.1.6",
+		"@astrojs/react": "^7.1.9",
+		"@base-ui/react": "^1.5.0",
+		"@fontsource-variable/geist": "^5.3.1",
+		"@fontsource-variable/geist-mono": "^5.3.1",
+		"@hugeicons/core-free-icons": "4.2.1",
+		"@hugeicons/react": "^1.1.7",
+		"@resvg/resvg-wasm": "2.4.1",
+		"astro": "^7.4.14",
+		"clsx": "^2.1.1",
+		"lucide-react": "^1.88.0",
+		"posthog-js": "^1.406.2",
+		"react": "^19.3.1",
+		"react-dom": "^19.3.1",
+		"satori": "0.29.0",
+		"tailwind-merge": "^3.7.3"
+	},
+	"devDependencies": {
+		"@astrojs/check": "^0.9.12",
+		"@tailwindcss/vite": "^4.3.5",
+		"@types/react": "^19.3.3",
+		"@types/react-dom": "^19.3.0",
+		"tailwindcss": "^4.3.5",
+		"typescript": "^6",
+		"vitest": "^5.1.2",
+		"wrangler": "^4.171.1"
+	}
+}

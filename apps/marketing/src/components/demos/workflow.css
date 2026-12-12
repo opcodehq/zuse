@@ -1,0 +1,358 @@
+/* "Get days of work done in an afternoon" (Workflow.tsx). The panel is a tile
+   (tiles.css); the cards are raised surfaces with no outline or shadow, each
+   holding one title and one picture. Lines are plain right angles. */
+
+.wk-panel {
+	position: relative;
+	padding: 20px;
+	border-radius: var(--tile-radius);
+	background: var(--tile);
+}
+@media (min-width: 1024px) {
+	.wk-panel {
+		padding: 56px 48px;
+	}
+}
+.wk {
+	position: relative;
+}
+.wk-lines {
+	position: absolute;
+	inset: 0;
+	display: none;
+	width: 100%;
+	height: 100%;
+	overflow: visible;
+	pointer-events: none;
+}
+@media (min-width: 1024px) {
+	.wk-lines {
+		display: block;
+	}
+}
+.wk-lines path {
+	fill: none;
+	stroke: var(--tile-fill-strong);
+	stroke-width: 1.5;
+	transition: stroke 0.25s ease;
+}
+.wk-lines path[data-lit] {
+	stroke: var(--accent-text);
+}
+
+.wk-grid {
+	position: relative;
+	display: grid;
+	gap: 16px;
+}
+@media (min-width: 1024px) {
+	.wk-grid {
+		grid-template-columns: minmax(0, 300px) minmax(0, 360px) minmax(0, 300px);
+		align-items: center;
+		justify-content: space-between;
+	}
+}
+.wk-col {
+	display: grid;
+	gap: 16px;
+}
+
+/* ---------- Cards ---------- */
+.wk-card {
+	padding: 22px;
+	border-radius: 18px;
+	background: var(--tile-raised);
+	color: var(--ink);
+}
+.wk-title {
+	color: var(--ink);
+	font-size: 15px;
+	font-weight: 500;
+	letter-spacing: -0.01em;
+}
+.wk-sub {
+	margin-top: 2px;
+	color: var(--muted);
+	font-size: 13px;
+}
+.wk-faint {
+	margin-left: auto;
+	color: var(--faint);
+	font-size: 13px;
+}
+
+/* Plans: one square per agent */
+.wk-marks {
+	display: flex;
+	gap: 8px;
+	margin-top: 16px;
+}
+.wk-mark {
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	border-radius: 12px;
+	background: var(--tile-fill);
+}
+
+/* Tools */
+.wk-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 16px;
+}
+.wk-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	height: 32px;
+	padding: 0 11px;
+	border-radius: 9px;
+	background: var(--tile-fill);
+	color: var(--ink);
+	font-size: 13px;
+}
+
+/* Prompt */
+.wk-input {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 44px;
+	margin-top: 16px;
+	padding: 0 6px 0 14px;
+	border-radius: 12px;
+	background: var(--tile-fill);
+	font-size: 14px;
+}
+.wk-send {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	margin-left: auto;
+	border-radius: 9px;
+	background: var(--ink);
+	color: var(--bg);
+}
+
+/* ---------- The task ---------- */
+.wk-task {
+	padding: 26px;
+}
+.wk-task-head {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+.wk-app {
+	flex: none;
+	border-radius: 10px;
+}
+.wk-task-title {
+	overflow: hidden;
+	font-size: 16px;
+	font-weight: 500;
+	letter-spacing: -0.01em;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.wk-steps {
+	display: grid;
+	gap: 2px;
+	margin: 20px 0 22px;
+	padding: 0;
+	list-style: none;
+}
+.wk-step {
+	display: grid;
+	grid-template-columns: 16px minmax(0, 1fr) 14px;
+	align-items: center;
+	gap: 12px;
+	height: 38px;
+	font-size: 14px;
+	transition: color 0.3s ease;
+}
+.wk-step[data-state="todo"] {
+	color: var(--faint);
+}
+.wk-step[data-state="todo"] > :last-child {
+	opacity: 0.35;
+}
+.wk-bar {
+	height: 4px;
+	margin-bottom: 10px;
+	overflow: hidden;
+	border-radius: 999px;
+	background: var(--tile-fill);
+}
+.wk-bar span {
+	display: block;
+	height: 100%;
+	border-radius: inherit;
+	background: var(--tile-ok);
+	transform-origin: left;
+	transition: transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Step marks */
+.wk-mark-done {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 16px;
+	height: 16px;
+	border-radius: 999px;
+	background: var(--tile-ok);
+	color: #fff;
+}
+.dark .wk-mark-done {
+	color: #0b0b0c;
+}
+.wk-mark-now {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	animation: dl-spin 0.9s linear infinite;
+}
+.wk-mark-todo {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	border-radius: 999px;
+	box-shadow: inset 0 0 0 1.5px var(--tile-fill-strong);
+}
+
+/* ---------- Pull request ---------- */
+.wk-pr {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	margin-top: 16px;
+	font-size: 14px;
+	font-weight: 500;
+}
+.wk-pr-icon {
+	display: grid;
+	color: var(--tile-ok);
+}
+.wk-diff {
+	margin-top: 4px;
+	color: var(--faint);
+	font-family: var(--font-mono);
+	font-size: 12px;
+}
+.wk-add {
+	color: var(--tile-ok);
+}
+.wk-del {
+	color: #dc2626;
+}
+.dark .wk-del {
+	color: #f87171;
+}
+.wk-checks {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 16px;
+	margin-top: 14px;
+	padding-top: 14px;
+	border-top: 1px solid var(--tile-fill-strong);
+	font-size: 13px;
+}
+.wk-checks > span {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+}
+.wk-merge {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	height: 40px;
+	margin-top: 16px;
+	border-radius: 11px;
+	background: var(--tile-fill);
+	color: var(--faint);
+	font-size: 14px;
+	font-weight: 500;
+	transition:
+		background 0.4s ease,
+		color 0.4s ease;
+}
+.wk-merge[data-ready] {
+	background: var(--tile-ok);
+	color: #fff;
+}
+.dark .wk-merge[data-ready] {
+	color: #0b0b0c;
+}
+
+/* ---------- Preview ---------- */
+.wk-browser {
+	margin-top: 16px;
+	overflow: hidden;
+	border-radius: 12px;
+	background: var(--tile-fill);
+}
+.wk-url {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 34px;
+	padding: 0 12px;
+	color: var(--muted);
+	font-family: var(--font-mono);
+	font-size: 12px;
+}
+.wk-dots {
+	width: 26px;
+	height: 6px;
+	background: radial-gradient(circle 3px at 3px 3px, var(--tile-fill-strong) 98%, transparent) 0 0 / 10px 6px repeat-x;
+}
+.wk-page {
+	display: grid;
+	gap: 6px;
+	margin: 0 4px 4px;
+	padding: 12px;
+	border-radius: 9px;
+	background: var(--tile-raised);
+}
+.wk-notice {
+	padding: 7px 10px;
+	border-radius: 7px;
+	background: rgb(245 158 11 / 0.14);
+	color: var(--tile-wait);
+	font-size: 12px;
+}
+.wk-field {
+	display: flex;
+	align-items: center;
+	height: 30px;
+	padding: 0 10px;
+	border-radius: 7px;
+	background: var(--tile-fill);
+	color: var(--muted);
+	font-size: 12px;
+}
+.wk-button {
+	display: grid;
+	place-items: center;
+	height: 30px;
+	border-radius: 7px;
+	background: var(--ink);
+	color: var(--bg);
+	font-size: 12px;
+	font-weight: 500;
+}
+.wk-glyph {
+	min-width: 14px;
+	color: var(--muted);
+	font-family: var(--font-mono);
+	font-size: 12px;
+	text-align: center;
+}

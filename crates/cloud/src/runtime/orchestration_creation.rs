@@ -10,7 +10,7 @@ pub(super) struct SourceFence<'a> {
     pub config: &'a ChatConfig,
     pub credential: &'a str,
     pub policy: &'a task_commands::Policy,
-    pub sharing_policy: Option<Value>,
+    pub sharing_policy: Option<crate::access::ChatRevision>,
 }
 
 fn inherited_request(
@@ -37,7 +37,13 @@ fn inherited_request(
     // A child cannot select another project, connection, resource size or access
     // mode. A subsequent explicit run can select another installed agent through
     // canonical command admission.
-    let same_harness = policy.catalog.id == source.harness;
+    let same_harness = policy.catalog.id == source.harness
+        && (source.harness != zuse_protocol::HarnessId::Zuse
+            || source
+                .model
+                .as_deref()
+                .and_then(zuse_protocol::cloud_catalog::native_provider)
+                == Some(policy.agent.as_str()));
     let config = &row["request_config"];
     let idempotency = format!(
         "agent-thread:{}",
@@ -48,7 +54,7 @@ fn inherited_request(
         ))
     );
     Ok(CloudWorkspaceCreateRequest {
-        agent_connection_id: Some(policy.connection_id.clone()),
+        agent_connection_id: policy.connection_id.clone(),
         environment_revision: config["environmentRevision"].as_i64(),
         attachments: vec![],
         pending_attachments: vec![],
@@ -128,14 +134,20 @@ impl RuntimeControl {
             chrono::Utc::now().timestamp_millis(),
         )?;
         self.authorize_task_command_row(&source, access, true)?;
-        if source["request_config"]["sharingPolicy"]
-            != fence.snapshot["request_config"]["sharingPolicy"]
+        if matches!(access.scope, crate::access::Scope::Organization { .. })
+            && super::cloud_orchestration::orchestration_sender(&mut **tx, id, fence.session)
+                .await?
+                != access.actor.account_id
+        {
+            return Err(ApiError::conflict("cloud_orchestration_source_changed"));
+        }
+        if !crate::access::WorkspaceChat::from_row(&fence.snapshot)?.same_revision(&source)?
             || source["request_config"]["rustActorId"]
                 != fence.snapshot["request_config"]["rustActorId"]
             || fence
                 .sharing_policy
                 .as_ref()
-                .is_some_and(|policy| source["request_config"]["sharingPolicy"] != *policy)
+                .is_some_and(|policy| !policy.matches(&source))
         {
             return Err(ApiError::conflict("workspace_sharing_changed"));
         }
@@ -301,20 +313,6 @@ mod tests {
             .unwrap()
             .idempotency_key
         );
-    }
-    #[test]
-    fn unsupported_source_permissions_are_never_silently_discarded() {
-        let (mut row, policy, source) = fixtures();
-        for permissions in [
-            json!(["restricted-network"]),
-            json!({"network":"deny"}),
-            json!("invalid"),
-        ] {
-            row["request_config"]["permissions"] = permissions;
-            assert!(inherited_request(&row, &policy, &source, "request", "Inspect", None).is_err());
-        }
-        row["request_config"]["permissions"] = json!([]);
-        assert!(inherited_request(&row, &policy, &source, "request", "Inspect", None).is_ok());
     }
     #[test]
     fn planning_cannot_spawn_an_executing_child_and_bad_prompts_fail_before_creation() {

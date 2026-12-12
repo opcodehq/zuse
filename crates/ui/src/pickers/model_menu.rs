@@ -9,12 +9,27 @@ use zuse_viewport::model_picker_style as ui;
 const HAIRLINE: f32 = 0.45;
 
 /// The list card's width (rail included) and tallest height.
-pub(super) const MENU_WIDTH: f32 = 344.;
-const SEARCH_INSET: f32 = 10.;
-pub(super) const MENU_HEIGHT: f32 = 380.;
-const RAIL_WIDTH: f32 = 44.;
+pub(super) const MENU_WIDTH: f32 = 376.;
+const LIST_INSET: f32 = 8.;
+pub(super) const MENU_HEIGHT: f32 = 405.;
+const DETAIL_GAP: f32 = 8.;
 const ROW_HEIGHT: f32 = compact::COMPACT_ROW_HEIGHT;
-const HEADER_HEIGHT: f32 = 30.;
+const HEADER_HEIGHT: f32 = 32.;
+
+/// The engine appends the local login to the searchable label. Show it
+/// separately from the model name, without rewriting third-party labels.
+pub(super) fn display_label(model: &Model) -> (&str, Option<&str>) {
+    if let Some((login, _)) = model
+        .id
+        .strip_prefix("local/")
+        .and_then(|id| id.split_once('/'))
+        && let Some((name, suffix)) = model.label.rsplit_once(" · ")
+        && suffix.strip_suffix(" (local)") == Some(login)
+    {
+        return (name, Some(suffix));
+    }
+    (&model.label, None)
+}
 
 fn split_address(message: &str) -> Option<(&str, &str, &str)> {
     let start = message[..message.find("://")?].rfind(' ')? + 1;
@@ -33,80 +48,39 @@ fn picker_brand(harness: HarnessId, fallback: gpui::Hsla) -> (&'static str, gpui
     (path, tint.unwrap_or(fallback))
 }
 
-/// The rail's way to set up CLIProxyAPI for Claude Code.
-pub(super) const ADD_PROXY_LABEL: &str = "Claude Code · Add CLIProxyAPI address";
-
-/// A provider mark with a small round badge on its corner, as a rail tab
-/// tells one of a provider's ways to run apart.
-fn badged_mark(mark: impl IntoElement, badge: AnyElement, theme: &Theme) -> AnyElement {
-    div()
-        .relative()
-        .size(px(16.))
-        .child(mark)
-        .child(
-            div()
-                .absolute()
-                .right(px(-5.))
-                .bottom(px(-5.))
-                .size(px(11.))
-                .rounded_full()
-                .border_1()
-                .border_color(theme.border.opacity(0.8))
-                .bg(theme.bg)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(badge),
-        )
-        .into_any_element()
-}
-
-/// CLIProxyAPI's badge: a link, the proxy between Claude Code and its models.
-fn proxy_badge(theme: &Theme) -> AnyElement {
-    crate::icons::icon(crate::icons::BROWSER_LINK)
-        .size(px(7.))
-        .text_color(theme.text)
-        .into_any_element()
-}
-
-/// A saved account's badge: the letter that tells it from the provider's
-/// other accounts.
-fn account_badge(letter: SharedString, theme: &Theme) -> AnyElement {
-    div()
-        .text_size(px(7.))
-        .line_height(px(9.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(theme.text)
-        .child(letter)
-        .into_any_element()
-}
-
-/// A rail tab's narrowing: a provider, and one of its saved accounts.
-type RailScope = (HarnessId, Option<String>);
-
-#[derive(Clone)]
+#[derive(PartialEq)]
 enum Item {
     /// The starred models' section label.
-    Favorites,
+    Favorites(usize),
     /// A provider's group heading. `first` drops the separator above it.
     Header {
+        count: usize,
+        /// The provider whose ways (accounts or CLIProxyAPI) the heading names.
         provider: HarnessId,
         name: SharedString,
         first: bool,
     },
-    Row {
-        row: ModelRowData,
-        index: usize,
-    },
+    Row(usize),
 }
+// Share the exact row snapshot used by navigation. Headers only affect
+// list offsets, never the row index used by keyboard and pointer actions.
 struct Cache {
-    key: ModelRowsKey,
-    signature: String,
-    items: Arc<Vec<Item>>,
+    rows: Arc<Vec<ModelRowData>>,
+    items: Vec<Item>,
+    offsets: Vec<usize>,
+}
+
+struct MakerIndex {
+    cloud: bool,
+    revision: u64,
+    ordered: Vec<(ModelMaker, usize)>,
+    tabs: Vec<ModelMaker>,
 }
 pub(super) struct MenuState {
+    rail_expanded: bool,
     list: gpui::ListState,
-    cache: RefCell<Option<Cache>>,
+    cache: RefCell<Option<Arc<Cache>>>,
+    makers: RefCell<Option<Arc<MakerIndex>>>,
     /// Pointer intent from a row toward the detail card: moving diagonally
     /// across other rows on the way into the card keeps the card's model.
     pub(super) hover: popover::HoverIntent<usize>,
@@ -121,11 +95,87 @@ pub(super) struct MenuState {
     /// never jumps sides while the pointer moves between rows.
     pub(super) card_side_decided: bool,
     frame_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    #[cfg(test)]
+    rows_built: usize,
 }
 
 /// The gutter the detail card keeps from the window's edge, both when
 /// choosing its side and when the card is laid out.
 const CARD_WINDOW_GUTTER: f32 = 4.;
+
+/// Account badge colors, in the order a provider's accounts are listed.
+const WAY_TINTS: [u32; 5] = [0xe9a86b, 0x7aa7ff, 0x8fcf7a, 0xc79bf2, 0xef8a8a];
+
+fn way_tint(index: usize) -> gpui::Hsla {
+    gpui::rgb(WAY_TINTS[index % WAY_TINTS.len()]).into()
+}
+
+/// Each way's badge letters: its label's first letter, or its first two
+/// where that letter alone would match another way's.
+fn way_initials(ways: &[accounts::WayChoice]) -> Vec<SharedString> {
+    let first = |label: &str| {
+        label
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map(|c| c.to_uppercase().collect::<String>())
+            .unwrap_or_default()
+    };
+    let firsts: Vec<String> = ways.iter().map(|w| first(&w.label)).collect();
+    ways.iter()
+        .zip(&firsts)
+        .map(|(w, letter)| {
+            if firsts.iter().filter(|f| *f == letter).count() < 2 {
+                return letter.clone().into();
+            }
+            let mut chars = w.label.chars().filter(|c| c.is_alphanumeric());
+            let one = chars
+                .next()
+                .map(|c| c.to_uppercase().collect::<String>())
+                .unwrap_or_default();
+            let two = chars
+                .next()
+                .map(|c| c.to_lowercase().collect::<String>())
+                .unwrap_or_default();
+            format!("{one}{two}").into()
+        })
+        .collect()
+}
+
+/// A provider's mark with an account's initial on a small colored badge at
+/// its corner, ringed in the rail's color so it reads as its own shape.
+fn way_mark(
+    mark: impl IntoElement,
+    initial: SharedString,
+    color: gpui::Hsla,
+    theme: &Theme,
+) -> AnyElement {
+    div()
+        .relative()
+        .size(px(16.))
+        .child(mark)
+        .child(
+            div()
+                .absolute()
+                .right(px(-6.))
+                .bottom(px(-5.))
+                .h(px(12.))
+                .min_w(px(12.))
+                .px(px(2.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme.surface)
+                .bg(color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(8.))
+                .line_height(px(10.))
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(gpui::rgb(0x141414))
+                .child(initial),
+        )
+        .into_any_element()
+}
 
 /// Whether the detail card must open on the left of a menu whose right edge
 /// sits at `menu_right` in a window `window_width` wide (both logical px, in
@@ -149,14 +199,18 @@ impl MenuState {
 impl Default for MenuState {
     fn default() -> Self {
         Self {
+            rail_expanded: false,
             list: gpui::ListState::new(0, gpui::ListAlignment::Top, px(256.)),
             cache: RefCell::new(None),
+            makers: RefCell::new(None),
             hover: popover::HoverIntent::default(),
             card_bounds: None,
             card_left: false,
             card_side_decided: false,
             open_option: None,
             frame_bounds: None,
+            #[cfg(test)]
+            rows_built: 0,
         }
     }
 }
@@ -254,26 +308,13 @@ impl Pickers {
         }
     }
 
-    fn reference_key(&self, cx: &App) -> ModelRowsKey {
-        ModelRowsKey {
-            query: self.search.read(cx).text().trim().to_lowercase(),
-            rail: self.model_rail,
-            scope: self.model_scope,
-            account: self.model_account.clone(),
-            effective: self.effective_harness(cx),
-            locked: self.harness_locked(cx),
-            catalog_rev: self.catalog_rev,
-            selected: self.effective_model_id(cx).map(str::to_owned),
-        }
-    }
-
     /// The menu's rows in display order: starred models first, then every
     /// other model grouped by provider (the current provider's group first
     /// while browsing). A provider picked on the rail narrows the list to it;
     /// search matches names and ids within the current view.
     pub(super) fn reference_model_rows(&self, cx: &App) -> Vec<ModelRowData> {
         let query = self.search.read(cx).text().trim().to_lowercase();
-        let current = self.effective_harness(cx);
+        let current = self.selection(cx).harness;
         let mut providers = self.rail_descriptors(cx);
         if self.model_scope.is_none() && query.is_empty() {
             providers.sort_by_key(|p| Some(p.id) != current);
@@ -286,11 +327,15 @@ impl Pickers {
         let mut favorites = vec![];
         let mut rows = vec![];
         for provider in providers {
-            if self.model_scope.is_some_and(|scope| scope != provider.id) {
+            if self
+                .model_scope
+                .is_some_and(|scope| scope != accounts::family(provider.id))
+            {
                 continue;
             }
             let Some(models) = self
-                .model_catalog(cx)
+                .catalog(cx)
+                .models
                 .get(&provider.id)
                 .and_then(Loadable::ready)
             else {
@@ -303,7 +348,7 @@ impl Pickers {
                     rows.push(row);
                 }
             };
-            for model in models {
+            let mut add = |model: &Model| {
                 if matches(&model.id, &model.label) {
                     push(ModelRowData {
                         account_id: None,
@@ -314,14 +359,28 @@ impl Pickers {
                         ambiguous: false,
                     });
                 }
+            };
+            if provider.id == HarnessId::Zuse {
+                for &(maker, index) in &self.zuse_makers(cx).ordered {
+                    if self.model_maker.is_none_or(|filter| filter == maker) {
+                        add(&models[index]);
+                    }
+                }
+            } else {
+                models.iter().for_each(add);
             }
             if Some(provider.id) == current
                 && let Some(id) = self
-                    .effective_model_id(cx)
+                    .selection(cx)
+                    .model_id
                     .filter(|id| !models.iter().any(|m| m.id == *id))
             {
-                let label = self.selected_model_label(cx).unwrap_or_else(|| id.into());
-                if matches(id, &label) {
+                let label = self.selection(cx).label().unwrap_or_else(|| id.into());
+                if matches(id, &label)
+                    && self.model_maker.is_none_or(|maker| {
+                        provider.id != HarnessId::Zuse || ModelMaker::of(id, &label) == maker
+                    })
+                {
                     push(ModelRowData {
                         account_id: None,
                         harness: provider.id,
@@ -349,88 +408,102 @@ impl Pickers {
         rows
     }
 
-    /// The leading run of starred rows in [`Self::model_rows`].
-    pub(super) fn favorite_row_count(&self, cx: &App) -> usize {
-        self.model_rows(cx)
-            .iter()
-            .take_while(|row| self.defaults.is_favorite(row.harness, &row.model.id))
-            .count()
-    }
-
-    fn reference_items(&self, cx: &App) -> Arc<Vec<Item>> {
-        let key = self.reference_key(cx);
+    fn reference_items(&self, cx: &App) -> Arc<Cache> {
+        let rows = self.model_rows(cx);
         if let Some(cache) = self
             .model_menu
             .cache
             .borrow()
             .as_ref()
-            .filter(|c| c.key == key)
+            .filter(|c| Arc::ptr_eq(&c.rows, &rows))
         {
-            return cache.items.clone();
+            return cache.clone();
         }
-        let rows = self.model_rows(cx);
-        let starred = self.favorite_row_count(cx);
-        let signature = serde_json::json!([
-            key.query,
-            self.model_scope,
-            self.model_account,
-            starred,
-            rows.iter()
-                .map(|r| (
-                    &r.harness,
-                    &r.model.id,
-                    &r.model.label,
-                    &r.harness_name,
-                    &r.account_id
-                ))
-                .collect::<Vec<_>>()
-        ])
-        .to_string();
-        let mut items = vec![];
+        let starred = rows
+            .iter()
+            .take_while(|row| self.defaults.is_favorite(row.harness, &row.model.id))
+            .count();
+        let mut items = Vec::with_capacity(rows.len() + 8);
+        let mut offsets = Vec::with_capacity(rows.len());
+        let mut previous = None;
         if starred > 0 {
-            items.push(Item::Favorites);
+            items.push(Item::Favorites(starred));
         }
+        let mut heading = 0;
         for (index, row) in rows.iter().enumerate() {
+            let group = super::ModelGroup::of(row.harness, &row.model);
             if index >= starred
                 && (index == starred
-                    || rows[index - 1].harness != row.harness
-                    || rows[index - 1].account_id != row.account_id)
+                    || rows[index - 1].account_id != row.account_id
+                    || previous != Some(group))
             {
+                let family = accounts::family(row.harness);
+                let provider = if family != row.harness && !self.ways(family, cx).is_empty() {
+                    family
+                } else {
+                    row.harness
+                };
+                heading = items.len();
                 items.push(Item::Header {
-                    provider: row.harness,
-                    name: row.harness_name.clone(),
+                    count: 0,
+                    provider,
+                    name: group.name(&row.harness_name),
                     first: items.is_empty(),
                 });
             }
-            items.push(Item::Row {
-                row: row.clone(),
-                index,
-            });
+            if let Some(Item::Header { count, .. }) = items.get_mut(heading) {
+                *count += 1;
+            }
+            previous = Some(group);
+            offsets.push(items.len());
+            items.push(Item::Row(index));
         }
-        let items = Arc::new(items);
+        // Fixed-height rows: metadata refreshes need no remeasurement.
         if self
             .model_menu
             .cache
             .borrow()
             .as_ref()
-            .is_none_or(|c| c.signature != signature)
+            .is_none_or(|c| c.items != items)
         {
+            let offset = self.model_menu.list.logical_scroll_top();
+            let old = self.model_menu.cache.borrow();
+            let anchor = old
+                .as_ref()
+                .and_then(|cache| match cache.items.get(offset.item_ix) {
+                    Some(Item::Row(index)) => cache.rows.get(*index),
+                    _ => None,
+                });
+            let position = anchor
+                .and_then(|anchor| rows.iter().position(|row| row.same_choice(anchor)))
+                .and_then(|index| offsets.get(index).copied());
             self.model_menu.list.reset(items.len());
+            if let Some(item_ix) = position {
+                self.model_menu.list.scroll_to(gpui::ListOffset {
+                    item_ix,
+                    offset_in_item: offset.offset_in_item,
+                });
+            }
         }
-        *self.model_menu.cache.borrow_mut() = Some(Cache {
-            key,
-            signature,
-            items: items.clone(),
+        let cache = Arc::new(Cache {
+            rows,
+            items,
+            offsets,
         });
-        items
+        *self.model_menu.cache.borrow_mut() = Some(cache.clone());
+        cache
     }
     pub(super) fn scroll_reference_row(&self, row: usize, cx: &App) {
         let items = self.reference_items(cx);
-        if let Some(index) = items
-            .iter()
-            .position(|i| matches!(i,Item::Row{index,..}if *index==row))
-        {
-            self.model_menu.list.scroll_to_reveal_item(index);
+        if let Some(&index) = items.offsets.get(row) {
+            if self.model_menu.list.bounds_for_item(index).is_some() {
+                self.model_menu.list.scroll_to_reveal_item(index);
+            } else {
+                self.model_menu.list.scroll_to(gpui::ListOffset {
+                    item_ix: index,
+                    offset_in_item: px(0.),
+                });
+            }
         }
     }
     pub(super) fn reset_reference_scroll(&self) {
@@ -496,55 +569,73 @@ impl Pickers {
         }
     }
 
-    fn reference_item(&mut self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+    fn reference_item(
+        &mut self,
+        cache: &Cache,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::of(cx).for_popup();
-        match item {
-            Item::Favorites => div()
+        match &cache.items[index] {
+            Item::Favorites(count) => div()
                 .h(px(HEADER_HEIGHT))
                 .px(px(8.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .text_size(crate::typography::text_xs())
+                .text_size(px(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(theme.text_muted)
                 .child(
-                    crate::icons::icon(crate::icons::DITHER_BOOKMARK)
+                    crate::icons::icon(crate::icons::STAR_BOLD)
                         .size(px(14.))
                         .flex_none()
                         .text_color(theme.text_muted),
                 )
-                .child("Favorites")
+                .child(div().flex_1().child("Favorites"))
+                .child(count.to_string())
                 .into_any_element(),
             Item::Header {
+                count,
                 provider,
                 name,
                 first,
-            } => {
-                let (path, tint) = picker_brand(*provider, theme.text_muted);
-                div()
-                    .w_full()
-                    .when(!first, |el| {
-                        el.mt(px(4.))
-                            .border_t_1()
-                            .border_color(theme.border.opacity(HAIRLINE))
-                    })
-                    .h(px(HEADER_HEIGHT))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(crate::typography::text_xs())
-                    .text_color(theme.text_muted)
-                    .child(
-                        div()
-                            .opacity(0.8)
-                            .child(crate::icons::brand_icon(path, 13., tint)),
-                    )
-                    .child(div().min_w_0().truncate().child(name.clone()))
-                    .into_any_element()
-            }
-            Item::Row { row, index } => self.reference_row(row, *index, cx),
+            } => div()
+                .w_full()
+                .when(!first, |el| {
+                    el.mt(px(4.))
+                        .border_t_1()
+                        .border_color(theme.border.opacity(HAIRLINE))
+                })
+                .h(px(HEADER_HEIGHT))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(11.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .child(div().flex_1().min_w_0().truncate().child(self.way_heading(
+                    *provider,
+                    name.clone(),
+                    cx,
+                )))
+                .child(count.to_string())
+                .into_any_element(),
+            Item::Row(index) => self.reference_row(&cache.rows[*index], *index, cx),
         }
+    }
+
+    /// A provider's group heading, naming the way (account or CLIProxy)
+    /// its models are listed for when it has more than one.
+    fn way_heading(&self, family: HarnessId, name: SharedString, cx: &App) -> SharedString {
+        let Some(current) = self.current_way(family, cx) else {
+            return name;
+        };
+        self.ways(family, cx)
+            .into_iter()
+            .find(|w| w.way == current)
+            .map_or(name.clone(), |w| format!("{name} · {}", w.label).into())
     }
 
     fn reference_row(
@@ -553,8 +644,12 @@ impl Pickers {
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(test)]
+        {
+            self.model_menu.rows_built += 1;
+        }
         let theme = Theme::of(cx).for_popup();
-        let (path, tint) = picker_brand(row.harness, theme.text_muted);
+        let favorite = self.defaults.is_favorite(row.harness, &row.model.id);
         let selected = self.row_is_selected(row, cx);
         let highlighted = self.active == index;
         let is_default = crate::settings::default_model(cx).is_some_and(|model| {
@@ -573,16 +668,40 @@ impl Pickers {
                 .to_owned()
                 .into()
         });
-        let label: SharedString = row.model.label.clone().into();
+        let (name, _) = display_label(&row.model);
+        let label: SharedString = name.to_owned().into();
         let selector = format!("model-row-{}-{}", row.harness_name, row.model.id);
         // Favorites mix accounts under one heading; the account's short name
         // says whose copy each row is. Provider groups name it in their heading.
-        let account = (self.model_account.is_none()
-            && self.defaults.is_favorite(row.harness, &row.model.id))
-        .then(|| self.account_tag(row))
-        .flatten();
+        let account = (self.model_account.is_none() && favorite)
+            .then(|| self.account_tag(row, cx))
+            .flatten();
+        let runs_on = if self.cloud_models_active(cx) {
+            self.cloud_model_runs_on(row.harness, row.account_id.as_deref(), &row.model.id)
+        } else {
+            zuse_viewport::model_runs_on::harness(&String::from(row.harness), &row.model.id, None)
+        };
+        let runs_on = runs_on
+            .filter(|source| {
+                favorite
+                    || highlighted
+                    || selected
+                    || source.kind == zuse_viewport::model_runs_on::Kind::Key
+            })
+            .map(|runs_on| {
+                ui::runs_on_badge(
+                    ("model-runs-on", index),
+                    gpui::svg()
+                        .path(SharedString::from(format!("icons/{}.svg", runs_on.glyph)))
+                        .text_color(theme.text_muted),
+                    runs_on.tooltip,
+                )
+            });
         let item = div()
             .id(("model-row", index))
+            .when(name.chars().count() > 25 || row.ambiguous, |el| {
+                el.tip(SharedString::from(row.model.label.clone()))
+            })
             .debug_selector(move || selector)
             .role(gpui::Role::ListBoxOption)
             .aria_label(SharedString::from(match &attribution {
@@ -601,13 +720,12 @@ impl Pickers {
             .items_center()
             .gap(px(8.))
             .cursor_pointer()
-            .text_size(crate::typography::text_xs())
+            .text_size(crate::typography::text_sm())
             .text_color(theme.text)
-            .when(selected, |el| {
-                el.bg(theme.accent.opacity(if highlighted { 0.14 } else { 0.10 }))
-            })
-            .when(!selected && highlighted, |el| {
-                el.bg(theme.muted_fill().opacity(0.6))
+            .when(selected, |el| el.text_color(theme.text_strong))
+            .when(highlighted, |el| {
+                el.bg(theme.text.opacity(0.09))
+                    .text_color(theme.text_strong)
             })
             .when(self.compact_keyboard && highlighted, |el| {
                 el.aria_active_descendant()
@@ -631,7 +749,11 @@ impl Pickers {
                 }
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.activate_model_index(index, cx)))
-            .child(crate::icons::brand_icon(path, 15., tint))
+            .child(crate::icons::brand_icon(
+                super::ModelGroup::of(row.harness, &row.model).icon().0,
+                15.,
+                theme.text_muted,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -641,10 +763,9 @@ impl Pickers {
                     .gap(px(6.))
                     .child(
                         div()
-                            .flex_none()
-                            .max_w_full()
+                            .min_w_0()
                             .truncate()
-                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .when(selected, |el| el.font_weight(gpui::FontWeight::MEDIUM))
                             .child(label),
                     )
                     .when_some(account, |el, account| {
@@ -659,12 +780,34 @@ impl Pickers {
                                 .text_color(theme.text_muted)
                                 .child(account),
                         )
+                    })
+                    .when(super::is_billed_by_zuse(&row.model.id), |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .rounded(px(4.))
+                                .bg(theme.accent.opacity(0.14))
+                                .text_size(px(10.))
+                                .text_color(theme.accent)
+                                .child("Credits"),
+                        )
                     }),
             )
+            .when(favorite, |el| {
+                el.child(
+                    crate::icons::icon(crate::icons::STAR_BOLD)
+                        .size(px(12.))
+                        .flex_none()
+                        .text_color(theme.text_muted),
+                )
+            })
+            .when_some(runs_on, |el, badge| el.child(badge))
             .when(is_default, |el| {
                 el.child(
                     div()
                         .flex_none()
+                        .text_size(px(11.))
                         .text_color(theme.text_muted)
                         .child("Default"),
                 )
@@ -683,11 +826,25 @@ impl Pickers {
         let Some(scope) = self.model_scope else {
             return;
         };
-        if !matches!(self.harness_catalog(cx), Loadable::Ready(_)) {
+        if !matches!(self.catalog(cx).harnesses, Loadable::Ready(_)) {
             return;
         }
-        if !self.rail_descriptors(cx).iter().any(|p| p.id == scope) {
+        let missing_maker = self.model_maker.is_some_and(|maker| {
+            self.catalog(cx)
+                .models
+                .get(&HarnessId::Zuse)
+                .and_then(Loadable::ready)
+                .is_some()
+                && !self.zuse_makers(cx).tabs.contains(&maker)
+        });
+        if missing_maker
+            || !self
+                .rail_descriptors(cx)
+                .iter()
+                .any(|p| accounts::family(p.id) == scope)
+        {
             self.model_scope = None;
+            self.model_maker = None;
             self.model_account = None;
             self.model_rail = ModelRail::All;
             self.model_menu.hover.reset();
@@ -719,49 +876,101 @@ impl Pickers {
         account: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.apply_model_scope(scope, account, None, cx);
+    }
+
+    fn apply_model_scope(
+        &mut self,
+        scope: Option<HarnessId>,
+        account: Option<String>,
+        maker: Option<ModelMaker>,
+        cx: &mut Context<Self>,
+    ) {
+        let scope = scope.map(accounts::family);
         self.model_scope = scope;
         self.model_account = account.filter(|_| scope.is_some());
+        self.model_maker = maker;
         self.model_rail = if scope.is_none() {
             ModelRail::All
         } else {
             ModelRail::Harness
         };
         if let Some(provider) = scope {
-            self.ensure_models(provider, false, cx);
+            let proxy = provider == HarnessId::ClaudeCode
+                && (self.current_way(provider, cx) == Some(accounts::Way::Proxy)
+                    || !self.rail_descriptors(cx).iter().any(|p| p.id == provider));
+            self.ensure_models(
+                if proxy {
+                    HarnessId::ClaudeProxy
+                } else {
+                    provider
+                },
+                false,
+                cx,
+            );
         } else {
             self.prefetch_models(false, cx);
         }
         self.model_menu.hover.reset();
         self.active = self.selected_model_index(cx);
         self.reset_reference_scroll();
+        if self.active > 0 {
+            self.scroll_reference_row(self.active, cx);
+        }
         self.refresh_compact_placeholder(cx);
         cx.notify();
     }
 
-    /// A rail click narrows the list to that provider (or saved account);
-    /// clicking the highlighted tab again returns to every model.
-    fn toggle_model_scope(&mut self, scope: Option<RailScope>, cx: &mut Context<Self>) {
-        let current = self
-            .model_scope
-            .map(|harness| (harness, self.model_account.clone()));
-        match scope.filter(|scope| current.as_ref() != Some(scope)) {
-            Some((harness, account)) => self.scope_model_account(Some(harness), account, cx),
-            None => self.scope_model_menu(None, cx),
-        }
+    /// A rail click narrows the list to that provider; clicking the
+    /// highlighted tab again returns to every model.
+    fn toggle_model_scope(&mut self, scope: Option<HarnessId>, cx: &mut Context<Self>) {
+        let scope = scope.filter(|scope| self.model_scope != Some(*scope));
+        self.scope_model_menu(scope, cx);
     }
 
-    /// Whether the rail offers CLIProxyAPI's setup beside Claude Code: the
-    /// computer has none yet (one that is set up but off stays hidden).
-    fn offers_proxy_setup(&self, providers: &[HarnessDescriptor], cx: &App) -> bool {
-        !self.cloud_models_active(cx)
-            && !self.is_settings_model()
-            && self.title.is_none()
-            && !self.harness_locked(cx)
-            && providers.iter().any(|p| p.id == HarnessId::ClaudeCode)
-            && self
-                .harness_catalog(cx)
-                .ready()
-                .is_some_and(|list| !list.iter().any(|d| d.id == HarnessId::ClaudeProxy))
+    /// The makers of the models the Zuse agent offers, in picker order.
+    fn zuse_makers(&self, cx: &App) -> Arc<MakerIndex> {
+        let cloud = self.cloud_models_active(cx);
+        if let Some(index) = self
+            .model_menu
+            .makers
+            .borrow()
+            .as_ref()
+            .filter(|index| index.revision == self.catalog_rev && index.cloud == cloud)
+        {
+            return index.clone();
+        }
+        let mut ordered: Vec<_> = self
+            .catalog(cx)
+            .models
+            .get(&HarnessId::Zuse)
+            .and_then(Loadable::ready)
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, model)| (ModelMaker::of(&model.id, &model.label), i))
+            .collect();
+        ordered.sort_unstable();
+        let mut tabs: Vec<_> = ordered.iter().map(|&(maker, _)| maker).collect();
+        tabs.dedup();
+        let index = Arc::new(MakerIndex {
+            cloud,
+            revision: self.catalog_rev,
+            ordered,
+            tabs,
+        });
+        *self.model_menu.makers.borrow_mut() = Some(index.clone());
+        index
+    }
+
+    /// A maker's rail tab narrows the Zuse agent's models to that maker;
+    /// clicking the highlighted tab again returns to every model.
+    fn pick_maker_tab(&mut self, maker: ModelMaker, cx: &mut Context<Self>) {
+        if self.model_scope == Some(HarnessId::Zuse) && self.model_maker == Some(maker) {
+            self.scope_model_menu(None, cx);
+            return;
+        }
+        self.apply_model_scope(Some(HarnessId::Zuse), None, Some(maker), cx);
     }
 
     /// The device whose Settings → Providers holds this picker's proxy.
@@ -770,45 +979,82 @@ impl Pickers {
             .or_else(|| self.state.read(cx).local_device_id.clone())
     }
 
-    /// Claude Code's CLIProxyAPI tab before a proxy is set up: picking it
-    /// opens the one place its address is added.
-    fn add_proxy_tab(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let (path, tint) = picker_brand(HarnessId::ClaudeCode, theme.text_muted);
-        let mark = div()
-            .opacity(0.55)
-            .child(crate::icons::brand_icon(path, 16., tint));
-        let badge = div()
-            .text_size(px(9.))
-            .line_height(px(9.))
-            .font_weight(gpui::FontWeight::SEMIBOLD)
+    fn account_tab(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        label: SharedString,
+        active: bool,
+        glyph: Option<AnyElement>,
+        theme: &Theme,
+    ) -> gpui::Stateful<gpui::Div> {
+        let expanded = self.model_menu.rail_expanded && glyph.is_some();
+        ui::provider_tab(id, label.clone(), active, false, glyph)
+            .w_full()
+            .h(px(34.))
             .text_color(theme.text)
-            .child("+")
-            .into_any_element();
-        let label: SharedString = ADD_PROXY_LABEL.into();
-        let open = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            let device = this.proxy_device(cx);
-            this.close(cx);
-            if let Some(device) = device {
-                window.dispatch_action(Box::new(crate::shell::OpenProxySettings(device)), cx);
-            }
-        };
-        ui::provider_tab(
-            "model-tab-add-proxy",
-            label.clone(),
-            false,
-            false,
-            Some(badged_mark(mark, badge, theme)),
+            .when(active, |el| el.bg(theme.text.opacity(0.11)))
+            .when(expanded, |el| {
+                let (title, provider) = match label.split_once(" · ") {
+                    Some((provider, account)) => (account, Some(provider)),
+                    None => (label.as_ref(), None),
+                };
+                el.justify_start().px(px(9.)).gap(px(11.)).child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .line_height(px(14.))
+                        .child(div().truncate().child(title.to_owned()))
+                        .when_some(provider, |el, provider| {
+                            el.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.))
+                                    .text_color(theme.text_muted)
+                                    .child(provider.to_owned()),
+                            )
+                        }),
+                )
+            })
+            .cursor_pointer()
+            .tip(label)
+    }
+
+    fn toggle_account_labels(&mut self, cx: &mut Context<Self>) {
+        self.model_menu.rail_expanded = !self.model_menu.rail_expanded;
+        self.model_menu.reset_card_side();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn maker_tab(
+        &self,
+        index: usize,
+        maker: ModelMaker,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (path, tint) = super::maker_brand_icon(maker);
+        let label: SharedString = maker.name().into();
+        let active = self.model_scope == Some(HarnessId::Zuse) && self.model_maker == Some(maker);
+        let selector = format!("model-tab {label}");
+        let glyph = crate::icons::brand_icon(path, 16., tint.unwrap_or(theme.text_muted));
+        self.account_tab(
+            ("maker-tab", index),
+            label,
+            active,
+            Some(glyph.into_any_element()),
+            theme,
         )
-        .debug_selector(|| "model-tab-add-proxy".into())
-        .cursor_pointer()
-        .tip(label)
-        .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+        .debug_selector(move || selector)
+        .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
             if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                 cx.stop_propagation();
-                open(this, window, cx);
+                this.pick_maker_tab(maker, cx);
             }
         }))
-        .on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)))
+        .on_click(cx.listener(move |this, _, _, cx| this.pick_maker_tab(maker, cx)))
         .into_any_element()
     }
 
@@ -818,24 +1064,49 @@ impl Pickers {
         label: SharedString,
         active: bool,
         glyph: Option<AnyElement>,
-        scope: Option<RailScope>,
+        scope: Option<HarnessId>,
+        way: Option<accounts::Way>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let on_key = scope.clone();
         // The shared provider tab: "All" as text, providers as their marks.
         let selector = format!("model-tab {label}");
-        ui::provider_tab(id, label.clone(), active, false, glyph)
+        let key_way = way.clone();
+        let theme = Theme::of(cx).for_popup();
+        self.account_tab(id, label, active, glyph, &theme)
             .debug_selector(move || selector)
-            .cursor_pointer()
-            .tip(label)
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
                 if matches!(e.keystroke.key.as_str(), "enter" | "space") {
                     cx.stop_propagation();
-                    this.toggle_model_scope(on_key.clone(), cx);
+                    this.pick_rail_tab(scope, key_way.clone(), cx);
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_model_scope(scope.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_rail_tab(scope, way.clone(), cx)))
             .into_any_element()
+    }
+
+    /// A rail click. A provider tab narrows the list to that provider; an
+    /// account's tab narrows it to the provider as that account runs it.
+    /// Clicking the highlighted tab again returns to every model.
+    fn pick_rail_tab(
+        &mut self,
+        scope: Option<HarnessId>,
+        way: Option<accounts::Way>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(family), Some(way)) = (scope, way) else {
+            self.toggle_model_scope(scope, cx);
+            return;
+        };
+        if self.model_scope == Some(family) && self.current_way(family, cx) == Some(way.clone()) {
+            self.scope_model_menu(None, cx);
+        } else {
+            // Apply the route and scope together: rebuilding the full list
+            // between them would immediately discard that snapshot.
+            self.ways_view.insert(family, way);
+            self.catalog_rev += 1;
+            self.config_row = None;
+            self.scope_model_menu(Some(family), cx);
+        }
     }
 
     pub(super) fn render_reference_menu(
@@ -847,11 +1118,17 @@ impl Pickers {
         self.heal_model_scope(cx);
         let theme = Theme::of(cx).for_popup();
         let items = self.reference_items(cx);
-        let empty = items.is_empty();
-        let proxy_down = (!matches!(self.harness_catalog(cx), Loadable::Error(_)))
+        let total = items.rows.len();
+        let empty = total == 0;
+        let proxy_down = (!matches!(self.catalog(cx).harnesses, Loadable::Error(_)))
             .then(|| {
                 self.proxy_down_note(
-                    self.model_scope.or_else(|| self.effective_harness(cx)),
+                    // The proxy's trouble shows where its models would list.
+                    (self.model_scope.is_none_or(|s| s == HarnessId::ClaudeCode)
+                        && self.current_way(HarnessId::ClaudeCode, cx)
+                            == Some(accounts::Way::Proxy))
+                    .then_some(HarnessId::ClaudeProxy)
+                    .or(self.model_scope),
                     &theme,
                     window,
                     cx,
@@ -864,129 +1141,205 @@ impl Pickers {
         } else {
             None
         }
-        .or_else(|| match self.harness_catalog(cx) {
+        .or_else(|| match self.catalog(cx).harnesses {
             Loadable::Error(message) => Some(message.clone()),
             _ => (!self.cloud_models_active(cx) && !proxy_shown)
                 .then(|| self.scoped_model_refresh_error(cx))
                 .flatten(),
         });
-        let loading = matches!(self.harness_catalog(cx), Loadable::Loading | Loadable::Idle)
-            || self.rail_descriptors(cx).iter().any(|p| {
-                self.model_scope.is_none_or(|scope| scope == p.id)
-                    && matches!(
-                        self.model_catalog(cx).get(&p.id),
-                        None | Some(Loadable::Loading | Loadable::Idle)
-                    )
-            });
         let providers = self.rail_descriptors(cx);
+        let loading = matches!(
+            self.catalog(cx).harnesses,
+            Loadable::Loading | Loadable::Idle
+        ) || providers.iter().any(|p| {
+            self.model_scope.is_none_or(|scope| scope == p.id)
+                && matches!(
+                    self.catalog(cx).models.get(&p.id),
+                    None | Some(Loadable::Loading | Loadable::Idle)
+                )
+        });
         self.compact_motion.frame_height = MENU_HEIGHT.min(self.menu_geometry().height);
-        // A narrowed list always keeps its way back to every model.
-        let rail = (providers.len() > 1 || self.model_scope.is_some()).then(|| {
-            let mut rail = div()
-                .id("model-provider-rail")
-                .overflow_y_scroll()
-                .w(px(RAIL_WIDTH))
-                .flex_none()
-                // Full height beside the search and the list, on a faint
-                // wash of its own.
-                .p(px(6.))
-                .border_r_1()
-                .border_color(theme.border.opacity(0.5))
-                .bg(theme.muted_fill().opacity(0.2))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(4.))
-                .child(self.rail_tab(
-                    "model-tab-all",
-                    "All models".into(),
-                    self.model_scope.is_none(),
-                    None,
-                    None,
-                    cx,
-                ));
-            let add_proxy = self.offers_proxy_setup(&providers, cx);
-            for (index, p) in providers.iter().enumerate() {
-                let (path, tint) = picker_brand(p.id, theme.text_muted);
-                let mark = crate::icons::brand_icon(path, 16., tint);
-                let scoped = self.model_scope == Some(p.id);
-                // A provider with several saved accounts gets a tab per
-                // account: its mark, badged with the account's letter.
-                let saved = self.account_choices(p.id, cx);
-                if saved.is_empty() {
-                    // CLIProxyAPI sits with Claude Code's tabs: Claude's mark,
-                    // badged as the proxy.
-                    let glyph = if p.id == HarnessId::ClaudeProxy {
-                        badged_mark(mark, proxy_badge(&theme), &theme)
-                    } else {
-                        mark.into_any_element()
-                    };
-                    rail = rail.child(self.rail_tab(
-                        ("harness-tab", index),
-                        p.name.clone().into(),
-                        scoped,
-                        Some(glyph),
-                        Some((p.id, None)),
-                        cx,
-                    ));
-                } else {
-                    let tabs: Vec<_> = saved
-                        .iter()
-                        .map(|a| (a.id.clone(), accounts::tab_label(&p.name, a)))
-                        .zip(accounts::badges(&saved))
-                        .collect();
-                    for (n, ((id, label), badge)) in tabs.into_iter().enumerate() {
-                        let active = scoped && self.model_account.as_ref() == Some(&id);
-                        let glyph = badged_mark(
-                            crate::icons::brand_icon(path, 16., tint),
-                            account_badge(badge, &theme),
-                            &theme,
-                        );
+        // A narrowed list always keeps its way back to every model, and a
+        // provider with several accounts needs the rail to switch between them.
+        let several_ways = providers
+            .iter()
+            .any(|p| !self.ways(accounts::family(p.id), cx).is_empty());
+        let maker_tabs = providers.iter().any(|p| p.id == HarnessId::Zuse)
+            && self.zuse_makers(cx).tabs.len() > 1;
+        let expanded = self.model_menu.rail_expanded;
+        let rail = (providers.len() > 1
+            || self.model_scope.is_some()
+            || several_ways
+            || maker_tabs)
+            .then(|| {
+                let mut rail = div()
+                    .id("model-provider-rail")
+                    .overflow_y_scroll()
+                    .min_h_0()
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.));
+                let mut way_id = 0;
+                // One tab per provider, and one per account where a provider
+                // has several (its saved accounts, CLIProxyAPI): the provider's
+                // mark with the account's initial on a colored badge.
+                let claude = providers.iter().any(|p| p.id == HarnessId::ClaudeCode);
+                for (index, p) in providers.iter().enumerate() {
+                    // The Zuse agent is not a choice users make: its models are
+                    // offered under their makers' marks.
+                    if p.id == HarnessId::Zuse {
+                        for (n, maker) in self.zuse_makers(cx).tabs.iter().copied().enumerate() {
+                            rail = rail.child(self.maker_tab(n, maker, &theme, cx));
+                        }
+                        continue;
+                    }
+                    if p.id == HarnessId::ClaudeProxy && claude {
+                        continue;
+                    }
+                    let family = accounts::family(p.id);
+                    let name: SharedString = p.name.clone().into();
+                    let ways = self.ways(family, cx);
+                    if ways.is_empty() {
+                        let (path, tint) = picker_brand(p.id, theme.text_muted);
                         rail = rail.child(self.rail_tab(
-                            ("account-tab", index * 64 + n),
-                            label,
-                            active,
-                            Some(glyph),
-                            Some((p.id, Some(id))),
+                            ("harness-tab", index),
+                            name,
+                            self.model_scope == Some(family),
+                            Some(crate::icons::brand_icon(path, 16., tint).into_any_element()),
+                            Some(family),
+                            None,
+                            cx,
+                        ));
+                        continue;
+                    }
+                    let current = self.current_way(family, cx);
+                    let initials = way_initials(&ways);
+                    let mut tint_index = 0;
+                    for (choice, initial) in ways.into_iter().zip(initials) {
+                        let proxy = choice.way == accounts::Way::Proxy;
+                        let (path, tint) = if proxy {
+                            picker_brand(HarnessId::ClaudeProxy, theme.text_muted)
+                        } else {
+                            picker_brand(family, theme.text_muted)
+                        };
+                        let color = if proxy {
+                            theme.text_muted
+                        } else {
+                            tint_index += 1;
+                            way_tint(tint_index - 1)
+                        };
+                        let mark = crate::icons::brand_icon(
+                            path,
+                            16.,
+                            if proxy { theme.text_muted } else { tint },
+                        );
+                        way_id += 1usize;
+                        rail = rail.child(self.rail_tab(
+                            ("way-tab", way_id),
+                            format!("{name} · {}", choice.label).into(),
+                            self.model_scope == Some(family)
+                                && current.as_ref() == Some(&choice.way),
+                            Some(way_mark(mark, initial, color, &theme)),
+                            Some(family),
+                            Some(choice.way),
                             cx,
                         ));
                     }
                 }
-                if add_proxy && p.id == HarnessId::ClaudeCode {
-                    rail = rail.child(self.add_proxy_tab(&theme, cx));
-                }
-            }
-            rail
-        });
-        let list = gpui::list(
-            self.model_menu.list.clone(),
-            cx.processor(move |this, index, _, cx| this.reference_item(&items[index], cx)),
-        )
-        .size_full();
-        // A bordered field at the top of the list column, over a hairline.
-        let search = div()
-            .flex_none()
-            .p(px(SEARCH_INSET))
-            .border_b_1()
-            .border_color(theme.border.opacity(0.5))
-            .child(
-                div()
-                    .h(px(32.))
-                    .px(px(10.))
-                    .rounded(px(MODEL_ROW_RADIUS))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.bg)
+                let action = if expanded {
+                    "Collapse accounts"
+                } else {
+                    "Expand accounts"
+                };
+                let toggle = div()
+                    .id("model-rail-expand")
+                    .role(gpui::Role::Button)
+                    .aria_label(action)
+                    .tab_index(0)
+                    .w_full()
+                    .h(px(34.))
+                    .flex_none()
+                    .rounded(px(7.))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .justify_center()
+                    .cursor_pointer()
+                    .tip(action)
+                    .hover(|el| el.bg(theme.text.opacity(0.08)))
                     .child(
-                        crate::icons::icon(crate::icons::MAGNIFER)
-                            .size(px(14.))
-                            .flex_none()
-                            .text_color(theme.text_muted),
+                        div()
+                            .w(px(15.))
+                            .h(px(13.))
+                            .rounded(px(3.))
+                            .border_1()
+                            .border_color(theme.text_muted)
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(px(5.))
+                                    .border_r_1()
+                                    .border_color(theme.text_muted),
+                            ),
                     )
-                    .child(div().flex_1().min_w_0().child(self.search.clone())),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_account_labels(cx)))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            this.toggle_account_labels(cx);
+                        }
+                    }));
+                div()
+                    .w(px(if expanded { 142. } else { 48. }))
+                    .flex_none()
+                    .h_full()
+                    .p(px(6.))
+                    .gap(px(4.))
+                    .flex()
+                    .flex_col()
+                    .bg(theme.surface_dialog)
+                    .child(self.rail_tab(
+                        "model-tab-all",
+                        "All models".into(),
+                        self.model_scope.is_none(),
+                        None,
+                        None,
+                        None,
+                        cx,
+                    ))
+                    .child(rail)
+                    .child(toggle)
+            });
+        let list = gpui::list(
+            self.model_menu.list.clone(),
+            cx.processor(move |this, index, _, cx| this.reference_item(&items, index, cx)),
+        )
+        .size_full();
+        let search = div()
+            .flex_none()
+            .mx(px(10.))
+            .mt(px(10.))
+            .mb(px(4.))
+            .rounded(px(7.))
+            .bg(theme.bg)
+            .h(px(34.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                crate::icons::icon(crate::icons::MAGNIFER)
+                    .size(px(14.))
+                    .flex_none()
+                    .text_color(theme.text_muted),
+            )
+            .child(div().flex_1().min_w_0().child(self.search.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted)
+                    .child(total.to_string()),
             );
         let body = div()
             .flex()
@@ -1010,7 +1363,7 @@ impl Pickers {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .px(px(SEARCH_INSET - 4.))
+                    .px(px(LIST_INSET))
                     .pt(px(4.))
                     .pb(px(6.))
                     .when(!empty, |v| v.child(list))
@@ -1032,9 +1385,53 @@ impl Pickers {
                         )
                     }),
             );
-        // The card opens on the right when it fits, else on the left. The
-        // side is decided once per opening, from this opening's frame; until
-        // the frame is measured (the first frame) the card waits.
+        // Reserve the detail column even for an empty search so the anchored list stays put.
+        let available = (f32::from(window.viewport_size().width) - 16.).max(0.);
+        let detail_width = DETAIL_GAP + model_detail::CARD_WIDTH;
+        let panel_width = MENU_WIDTH + if expanded && rail.is_some() { 60. } else { 0. };
+        if !self.is_settings_model() && available >= MENU_WIDTH + detail_width {
+            self.model_menu.card_left = false;
+            let width = panel_width.min(available - detail_width);
+            let height = self.compact_motion.frame_height;
+            let detail = self.render_model_detail(true, cx);
+            if detail.is_none() {
+                self.model_menu.card_bounds = None;
+            }
+            let content = div()
+                .size_full()
+                .flex()
+                .items_end()
+                .gap(px(DETAIL_GAP))
+                .child(
+                    popover::popover_card_flush(&theme)
+                        .bg(theme.surface_card)
+                        .w(px(width))
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .gap_0()
+                        .children(rail)
+                        .child(body),
+                )
+                .when_some(detail, |el, detail| {
+                    el.child(
+                        popover::popover_card_flush(&theme)
+                            .bg(theme.surface)
+                            .w(px(model_detail::CARD_WIDTH))
+                            .flex_none()
+                            .child(
+                                div()
+                                    .id("model-inspector-scroll")
+                                    .max_h(px(height))
+                                    .overflow_y_scroll()
+                                    .child(detail),
+                            ),
+                    )
+                })
+                .into_any_element();
+            return self.model_popover_frame(div(), width + detail_width, content, cx);
+        }
+        // In narrow windows and settings retain a single list column.
         if !self.model_menu.card_side_decided
             && let Some(frame) = self.model_menu.frame_bounds
         {
@@ -1047,7 +1444,7 @@ impl Pickers {
         let card = self
             .model_menu
             .card_side_decided
-            .then(|| self.render_model_detail(cx))
+            .then(|| self.render_model_detail(false, cx))
             .flatten();
         if card.is_none() {
             self.model_menu.card_bounds = None;
@@ -1085,33 +1482,315 @@ impl Pickers {
             )
             .children(card)
             .into_any_element();
-        self.popover_frame_flush(MENU_WIDTH, content, cx)
+        self.popover_frame_flush(panel_width.min(available), content, cx)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::card_opens_left;
-
-    // The card needs its 10px gap, 240px width and 4px window gutter.
-    const NEEDED: f32 = 254.;
+    use super::super::tests::{bare_model, descriptor};
+    use super::*;
 
     #[test]
-    fn detail_card_opens_right_when_it_fits() {
-        // Field report: a ~256px strip right of the menu took the card left.
-        assert!(!card_opens_left(828., 1084.));
-        assert!(!card_opens_left(400., 1200.));
+    fn only_split_a_verified_local_login() {
+        let label = "GPT · Astra · codex (local)";
+        let model = bare_model("local/codex/astra", label);
+        assert_eq!(
+            display_label(&model),
+            ("GPT · Astra", Some("codex (local)"))
+        );
+        assert_eq!(
+            display_label(&bare_model("api/codex/astra", label)),
+            (label, None)
+        );
+        assert_eq!(
+            display_label(&bare_model("local/other/astra", label)),
+            (label, None)
+        );
     }
 
-    #[test]
-    fn detail_card_opens_left_when_it_does_not_fit() {
-        assert!(card_opens_left(900., 1000.));
-        assert!(card_opens_left(1000., 1000.));
+    #[gpui::test]
+    fn maker_tabs_share_navigation_rows_and_refresh_with_catalog(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+            crate::composer::init(cx, Default::default());
+        });
+        let handle = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            Pickers::new(state, cx)
+        });
+        handle
+            .update(cx, |picker, _, cx| {
+                let provider = HarnessId::Zuse;
+                picker.config.harness = Some(provider);
+                picker.config.model = Some("gpt-b".into());
+                picker.harnesses = Loadable::Ready(vec![descriptor(provider, "Zuse")]);
+                picker.models.insert(
+                    provider,
+                    Loadable::Ready(vec![
+                        bare_model("gpt-a", "GPT A"),
+                        bare_model("claude", "Claude"),
+                        bare_model("gpt-b", "GPT B"),
+                    ]),
+                );
+                picker.catalog_rev += 1;
+                picker.open.open(PickerKind::HarnessModel);
+                let makers = picker.zuse_makers(cx);
+                assert_eq!(makers.tabs, [ModelMaker::Claude, ModelMaker::OpenAi]);
+                let menu = picker.reference_items(cx);
+                assert_eq!(menu.offsets, [1, 3, 4]);
+                assert_eq!(picker.selected_model_index(cx), 2);
+                picker.active = 1;
+                assert!(Arc::ptr_eq(&menu, &picker.reference_items(cx)));
+                assert!(Arc::ptr_eq(&menu.rows, &picker.model_rows(cx)));
+                picker.pick_maker_tab(ModelMaker::OpenAi, cx);
+                assert!(Arc::ptr_eq(&makers, &picker.zuse_makers(cx)));
+                let filtered = picker.reference_items(cx);
+                assert_eq!(filtered.offsets, [1, 2]);
+                assert_eq!(filtered.rows[picker.active].model.id, "gpt-b");
+                picker.models.insert(
+                    provider,
+                    Loadable::Ready(vec![bare_model("claude", "Claude")]),
+                );
+                picker.catalog_rev += 1;
+                picker.heal_model_scope(cx);
+                assert_eq!(picker.model_maker, None);
+                assert_eq!(picker.zuse_makers(cx).tabs, [ModelMaker::Claude]);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn large_model_menu_virtualizes_rows_and_keeps_its_place(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            cx.set_reduce_motion(true);
+            let mut settings = crate::settings::UiSettings::default();
+            settings.compact_model_picker = true;
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let models: Vec<_> = (0..300)
+            .map(|index| {
+                super::super::tests::bare_model(
+                    &format!("managed/gpt-{index}"),
+                    &format!("GPT {index}"),
+                )
+            })
+            .collect();
+        let (picker, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let mut picker = Pickers::new(state, cx);
+            picker.harnesses = Loadable::Ready(vec![super::super::tests::descriptor(
+                HarnessId::Zuse,
+                "Zuse",
+            )]);
+            picker
+                .models
+                .insert(HarnessId::Zuse, Loadable::Ready(models.clone()));
+            picker
+        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, _| picker.model_menu.rows_built = 0);
+            window.refresh();
+            window.draw(cx).clear();
+        });
+        let (items, initial_rows_built) = picker.read_with(cx, |picker, cx| {
+            assert_eq!(picker.model_rows(cx).len(), 300);
+            (picker.reference_items(cx), picker.model_menu.rows_built)
+        });
+        assert!(
+            (1..48).contains(&initial_rows_built),
+            "{initial_rows_built} rows on first frame"
+        );
+
+        let row = cx
+            .debug_bounds("model-row-Zuse-managed/gpt-3")
+            .expect("visible model");
+        picker.update(cx, |picker, _| picker.model_menu.rows_built = 0);
+        cx.simulate_mouse_move(row.center(), None, gpui::Modifiers::default());
+        picker.read_with(cx, |picker, cx| {
+            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-3");
+            assert!(Arc::ptr_eq(&items, &picker.reference_items(cx)));
+            assert!(
+                picker.model_menu.rows_built < 48,
+                "{} rows on hover",
+                picker.model_menu.rows_built
+            );
+        });
+
+        picker.update(cx, |picker, cx| {
+            let offset = gpui::ListOffset {
+                item_ix: 81,
+                offset_in_item: px(4.),
+            };
+            picker.model_menu.list.scroll_to(offset);
+            let mut refreshed = models;
+            refreshed.insert(
+                0,
+                super::super::tests::bare_model("managed/gpt-new", "GPT new"),
+            );
+            picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(refreshed), cx);
+            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-3");
+            let _ = picker.reference_items(cx);
+            assert_eq!(picker.model_menu.list.logical_scroll_top().item_ix, 82);
+        });
+    }
+    #[gpui::test]
+    fn search_edits_reset_compact_scroll_even_when_rows_are_identical(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            cx.set_reduce_motion(true);
+            let mut settings = crate::settings::UiSettings::default();
+            settings.compact_model_picker = true;
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let models: Vec<_> = (0..300)
+            .map(|index| {
+                super::super::tests::bare_model(
+                    &format!("managed/gpt-{index}"),
+                    &format!("GPT {index}"),
+                )
+            })
+            .collect();
+        let (picker, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let mut picker = Pickers::new(state, cx);
+            picker.harnesses = Loadable::Ready(vec![super::super::tests::descriptor(
+                HarnessId::Zuse,
+                "Zuse",
+            )]);
+            picker
+                .models
+                .insert(HarnessId::Zuse, Loadable::Ready(models.clone()));
+            picker
+        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
+        cx.run_until_parked();
+        for query in ["gpt", "GPT", " GPT ", ""] {
+            picker.update(cx, |picker, cx| {
+                let _ = picker.reference_items(cx);
+                picker.active = 80;
+                picker.model_menu.list.scroll_to(gpui::ListOffset {
+                    item_ix: 81,
+                    offset_in_item: px(4.),
+                });
+                picker
+                    .search
+                    .update(cx, |input, cx| input.set_text(query, cx));
+            });
+            cx.run_until_parked();
+            picker.read_with(cx, |picker, cx| {
+                assert_eq!(picker.model_rows(cx).len(), 300);
+                assert_eq!(picker.active, 0);
+                assert_eq!(
+                    picker.model_menu.list.logical_scroll_top().item_ix,
+                    0,
+                    "query {query:?}"
+                );
+                assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-0");
+            });
+        }
+        picker.update(cx, |picker, cx| {
+            picker.activate_model_row(cx);
+            assert_eq!(picker.selection(cx).model_id, Some("managed/gpt-0"));
+        });
     }
 
-    #[test]
-    fn detail_card_that_fits_exactly_opens_right() {
-        assert!(!card_opens_left(1000. - NEEDED, 1000.));
-        assert!(card_opens_left(1000. - NEEDED + 0.5, 1000.));
+    #[gpui::test]
+    fn compact_navigation_reveals_unmeasured_rows(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            cx.set_reduce_motion(true);
+            let mut settings = crate::settings::UiSettings::default();
+            settings.compact_model_picker = true;
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let models: Vec<_> = (0..300)
+            .map(|index| {
+                super::super::tests::bare_model(
+                    &format!("managed/gpt-{index}"),
+                    &format!("GPT {index}"),
+                )
+            })
+            .collect();
+        let (picker, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let mut picker = Pickers::new(state, cx);
+            picker.harnesses = Loadable::Ready(vec![super::super::tests::descriptor(
+                HarnessId::Zuse,
+                "Zuse",
+            )]);
+            picker
+                .models
+                .insert(HarnessId::Zuse, Loadable::Ready(models.clone()));
+            picker
+        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| {
+                picker.on_key_down(
+                    &gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("up").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(picker.active, 299);
+                assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-299");
+            })
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            "keyboard target must be rendered"
+        );
+        picker.update(cx, |picker, cx| {
+            picker.pick_model("managed/gpt-299".into(), cx);
+            assert_eq!(picker.selection(cx).model_id, Some("managed/gpt-299"));
+            picker.scope_model_menu(Some(HarnessId::Zuse), cx);
+            assert_eq!(picker.active, 299);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            "tab switch must reveal the active model"
+        );
+        picker.update(cx, |picker, cx| {
+            let mut refreshed = models.clone();
+            refreshed.rotate_right(1);
+            picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(refreshed), cx);
+            assert_eq!(picker.active, 0);
+            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-299");
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            "catalog reorder must reveal the keyboard target"
+        );
+        picker.update(cx, |picker, cx| {
+            picker.activate_model_row(cx);
+            assert_eq!(picker.selection(cx).model_id, Some("managed/gpt-299"));
+            picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(models), cx);
+        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            "opening must reveal the selected model"
+        );
     }
 }

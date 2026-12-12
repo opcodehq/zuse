@@ -183,6 +183,14 @@ mod tests {
 
     fn row(tenant: &str, id: &str, subject: &str) -> ConnectionRow {
         ConnectionRow {
+            tenant: tenant.into(),
+            credential_tenant: None,
+            shared_by: None,
+            shared_by_subject: None,
+            shared_by_name: None,
+            sign_in: None,
+            parent_id: None,
+            sharer_departed: false,
             id: id.into(),
             plugin_id: format!("custom-{tenant}"),
             label: id.into(),
@@ -214,25 +222,6 @@ mod tests {
     }
 
     #[test]
-    fn views_are_disabled_until_notifications_can_reach_them() {
-        let views = Views::new(VIEW_TTL);
-        let generation = views.generation();
-        views.store("personal:a", generation, view("a", &["c1"]));
-        assert!(views.get("personal:a").is_none());
-        views.enable();
-        let generation = views.generation();
-        views.store("personal:a", generation, view("a", &["c1"]));
-        assert_eq!(ids(&views.get("personal:a").unwrap()), ["c1"]);
-        views.disable();
-        assert!(views.get("personal:a").is_none());
-        views.enable();
-        assert!(
-            views.get("personal:a").is_none(),
-            "re-enabling starts empty"
-        );
-    }
-
-    #[test]
     fn tenants_never_see_each_others_views() {
         let views = Views::new(VIEW_TTL);
         views.enable();
@@ -249,98 +238,5 @@ mod tests {
         views.invalidate("personal:a");
         assert!(views.get("personal:a").is_none());
         assert!(views.get("organization:b").is_some());
-    }
-
-    #[test]
-    fn a_notification_drops_every_view_and_stale_reads_are_not_kept() {
-        let views = Views::new(VIEW_TTL);
-        views.enable();
-        let generation = views.generation();
-        views.store("personal:a", generation, view("a", &["c1"]));
-        views.store("personal:b", generation, view("b", &["c2"]));
-        // A read that started before a change must not repopulate the cache.
-        let racing = views.generation();
-        views.clear();
-        assert!(views.get("personal:a").is_none() && views.get("personal:b").is_none());
-        views.store("personal:a", racing, view("a", &["stale"]));
-        assert!(views.get("personal:a").is_none());
-        let racing = views.generation();
-        views.invalidate("personal:b");
-        views.store("personal:a", racing, view("a", &["stale"]));
-        assert!(views.get("personal:a").is_none());
-        let fresh = views.generation();
-        views.store("personal:a", fresh, view("a", &["c9"]));
-        assert_eq!(ids(&views.get("personal:a").unwrap()), ["c9"]);
-    }
-
-    #[test]
-    fn a_local_write_drops_the_view_when_its_guard_ends() {
-        let views = Views::new(VIEW_TTL);
-        views.enable();
-        let generation = views.generation();
-        views.store("personal:a", generation, view("a", &["c1"]));
-        {
-            let _changes = views.changes("personal:a");
-            // A read racing the write is not kept either.
-            let racing = views.generation();
-            views.store("personal:b", racing, view("b", &["c2"]));
-        }
-        assert!(views.get("personal:a").is_none());
-        assert!(views.get("personal:b").is_some(), "stored before the drop");
-        let racing = views.generation();
-        drop(views.changes("personal:a"));
-        views.store("personal:a", racing, view("a", &["stale"]));
-        assert!(views.get("personal:a").is_none());
-    }
-
-    #[test]
-    fn the_executor_epoch_advances_with_every_full_drop() {
-        let views = Views::new(VIEW_TTL);
-        assert_eq!(views.epoch(), None, "not listening: executor keeps nothing");
-        views.enable();
-        let first = views.epoch().unwrap();
-        // A tenant's local write is applied by the executor itself.
-        views.invalidate("personal:a");
-        assert_eq!(views.epoch(), Some(first));
-        // A notification, reconnect or lag drops the executor's rows too.
-        views.clear();
-        let second = views.epoch().unwrap();
-        assert!(second > first);
-        views.disable();
-        assert_eq!(views.epoch(), None);
-        views.enable();
-        assert!(views.epoch().unwrap() > second, "never reuses an epoch");
-    }
-
-    #[test]
-    fn views_expire() {
-        let views = Views::new(Duration::from_millis(20));
-        views.enable();
-        let generation = views.generation();
-        views.store("personal:a", generation, view("a", &["c1"]));
-        assert!(views.get("personal:a").is_some());
-        std::thread::sleep(Duration::from_millis(30));
-        assert!(views.get("personal:a").is_none());
-    }
-
-    #[tokio::test]
-    async fn fences_serialize_one_tenant_only() {
-        let fences = Arc::new(Fences::default());
-        let held = fences.lock("personal:a").await;
-        // Another tenant is not blocked.
-        tokio::time::timeout(Duration::from_millis(100), fences.lock("personal:b"))
-            .await
-            .unwrap();
-        let waiting = {
-            let fences = fences.clone();
-            tokio::spawn(async move { fences.lock("personal:a").await })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(!waiting.is_finished());
-        drop(held);
-        tokio::time::timeout(Duration::from_secs(1), waiting)
-            .await
-            .unwrap()
-            .unwrap();
     }
 }

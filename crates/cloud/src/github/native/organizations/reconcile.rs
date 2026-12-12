@@ -95,7 +95,18 @@ impl Joining {
                         && Some(m.id.as_str()) == e.member_id.as_deref()
                         && m.status == "active"
                 }) {
-                    self.directory.deactivate(&member.id).await?;
+                    // Ownership changes require the explicit workspace owner flow.
+                    if member.role.slug != "owner" {
+                        crate::routes::workspace_members::queue_removal(
+                            &mut tx,
+                            &observed.organization_id,
+                            member,
+                            "github-roster-sync",
+                            false,
+                        )
+                        .await?;
+                        self.directory.remove(&member.id).await?;
+                    }
                 }
             }
             tx.commit().await?;
@@ -137,20 +148,31 @@ impl Joining {
             .iter()
             .filter(|m| m.organization_id == org && m.user_id == actor && m.status == "active")
         {
+            if m.role.slug == "owner" {
+                return Err(ApiError::forbidden("workspace_owner_change_required"));
+            }
             if m.role.slug == "admin"
                 && members
                     .iter()
                     .filter(|other| {
                         other.organization_id == org
                             && other.status == "active"
-                            && other.role.slug == "admin"
+                            && matches!(other.role.slug.as_str(), "admin" | "owner")
                     })
                     .count()
                     <= 1
             {
                 return Err(ApiError::conflict("organization_last_admin"));
             }
-            self.directory.deactivate(&m.id).await?;
+            crate::routes::workspace_members::queue_removal(
+                &mut tx,
+                org,
+                m,
+                &access.actor.account_id,
+                false,
+            )
+            .await?;
+            self.directory.remove(&m.id).await?;
         }
         e.blocked = true;
         e.reserved_until = 0;

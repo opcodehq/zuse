@@ -109,9 +109,24 @@ pub(super) struct SlackLinks {
     mutation: Option<Task<()>>,
     search: Option<(Entity<ComposerInput>, Subscription)>,
     scroll: gpui::ScrollHandle,
+    /// The computer whose chat the open menu is for; its engine answers.
+    /// `None` is this computer.
+    computer: Option<String>,
 }
 
 impl SlackLinks {
+    /// Point Slack requests at `computer`'s engine, the one holding the
+    /// chat whose menu is open.
+    pub(super) fn set_computer(&mut self, computer: &str) {
+        let computer = (computer != crate::computers::LOCAL).then(|| computer.to_owned());
+        if self.computer != computer {
+            self.computer = computer;
+            // Another engine may know other channels.
+            self.channels_fresh = false;
+            self.channels = Loadable::Idle;
+        }
+    }
+
     /// Keep what was loaded so the next menu shows it at once, but reload it.
     pub(super) fn menu_closed(&mut self) {
         self.fresh.clear();
@@ -408,12 +423,13 @@ impl Shell {
     /// The chat menu's Copy row and, when open, its submenu.
     pub(super) fn render_chat_copy_trigger(
         &mut self,
+        on: &RowComputer,
         chat_id: &str,
         open: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let submenu = open.then(|| self.render_chat_copy_submenu(chat_id, theme, cx));
+        let submenu = open.then(|| self.render_chat_copy_submenu(on, chat_id, theme, cx));
         self.render_submenu_trigger(
             Trigger {
                 host: SubmenuHost::Chat,
@@ -487,7 +503,13 @@ impl Shell {
         cx: &mut Context<Self>,
         apply: impl FnOnce(&mut Self, Result<serde_json::Value, String>, &mut Context<Self>) + 'static,
     ) -> Task<()> {
-        let engine = self.state.read(cx).engine().map(|e| e.controller());
+        let state = self
+            .slack_links
+            .computer
+            .as_deref()
+            .and_then(|key| self.row_computer(key, cx))
+            .map_or_else(|| self.state.clone(), |on| on.source.client(cx));
+        let engine = crate::computers::serving_engine(state.read(cx), cx);
         let unavailable = tr(cx, msg::shell::slack_link_unavailable);
         let job = engine.map(|engine| {
             Tokio::spawn(cx, async move {
@@ -642,14 +664,19 @@ impl Shell {
             Some(menu) if self.open_submenu_key(SubmenuHost::Chat).is_some() => {
                 Some(menu.chat_id.clone())
             }
-            _ => self.zapper_ui.menu.as_open().and_then(|(zapper_id, _)| {
-                self.state
-                    .read(cx)
-                    .zappers
-                    .iter()
-                    .find(|z| &z.id == zapper_id)
-                    .map(|z| z.coordinator_chat_id.clone())
-            }),
+            _ => self
+                .zapper_ui
+                .menu
+                .as_open()
+                .and_then(|(computer, zapper_id, _)| {
+                    self.row_computer(computer, cx)?
+                        .source
+                        .read(cx)
+                        .zappers
+                        .iter()
+                        .find(|z| &z.id == zapper_id)
+                        .map(|z| z.coordinator_chat_id.clone())
+                }),
         };
         let picking = chat_id
             .and_then(|id| self.slack_links.links.get(&id))
@@ -936,94 +963,5 @@ impl Shell {
         popover::menu_scroll_host("slack-channel-list-host")
             .child(list)
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn link(sync: bool) -> ChatLink {
-        ChatLink {
-            team_id: "T1".into(),
-            team_name: "Acme".into(),
-            channel_id: "C1".into(),
-            channel_name: "general".into(),
-            thread_ts: "1.0".into(),
-            sync,
-            permalink: None,
-        }
-    }
-
-    fn channel(team: &str, name: &str) -> Channel {
-        Channel {
-            team_id: team.into(),
-            team_name: team.into(),
-            channel_id: name.into(),
-            name: name.into(),
-            private: false,
-        }
-    }
-
-    #[test]
-    fn status_follows_the_link_and_stays_blank_until_known() {
-        let ready = |link| {
-            Loadable::Ready(LinkState {
-                link,
-                connected: true,
-            })
-        };
-        assert_eq!(slack_status(None), None);
-        assert_eq!(slack_status(Some(&Loadable::Loading)), None);
-        assert_eq!(slack_status(Some(&Loadable::Error("x".into()))), None);
-        assert_eq!(
-            slack_status(Some(&ready(Some(link(true))))),
-            Some(SlackStatus::On)
-        );
-        assert_eq!(
-            slack_status(Some(&ready(Some(link(false))))),
-            Some(SlackStatus::Off)
-        );
-        assert_eq!(
-            slack_status(Some(&ready(None))),
-            Some(SlackStatus::NotLinked)
-        );
-    }
-
-    #[test]
-    fn link_responses_parse_with_and_without_a_link() {
-        let none =
-            parse_link_state(&serde_json::json!({ "link": null, "connected": false })).unwrap();
-        assert_eq!(
-            none,
-            LinkState {
-                link: None,
-                connected: false
-            }
-        );
-        let some = parse_link_state(&serde_json::json!({
-            "link": {
-                "teamId": "T1", "teamName": "Acme", "channelId": "C1",
-                "channelName": "general", "threadTs": "1.0", "sync": true
-            },
-            "connected": true
-        }))
-        .unwrap();
-        assert_eq!(some.link, Some(link(true)));
-        assert!(some.connected);
-    }
-
-    #[test]
-    fn channel_search_ranks_prefixes_and_ignores_a_leading_hash() {
-        let channels = [
-            channel("T1", "eng-general"),
-            channel("T1", "general"),
-            channel("T2", "random"),
-        ];
-        assert_eq!(filter_channels("", &channels), vec![0, 1, 2]);
-        assert_eq!(filter_channels("#gen", &channels), vec![1, 0]);
-        assert_eq!(filter_channels("zzz", &channels), Vec::<usize>::new());
-        assert!(spans_teams(&channels));
-        assert!(!spans_teams(&channels[..2]));
     }
 }

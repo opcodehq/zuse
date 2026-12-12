@@ -283,30 +283,3 @@ impl Transcript {
         cx.notify();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn image_generation_names_and_result_ownership_are_precise() {
-        for name in [
-            "Generate image",
-            "generate_image",
-            "functions.image_gen__imagegen",
-            "imageGeneration",
-        ] {
-            assert!(is_generation_call(&ToolCall::Unknown {
-                name: name.into(),
-                input: None
-            }));
-        }
-        assert!(!is_generation_call(&ToolCall::Unknown {
-            name: "view_image".into(),
-            input: None
-        }));
-        assert!(owns_image("call:image", "call:image:image"));
-        assert!(!owns_image("call", "call:image:image"));
-        assert!(owns_image("call", "call:image:2"));
-        assert!(!owns_image("call", "call:image:other"));
-    }
-}

@@ -7,9 +7,8 @@ use std::{
     collections::HashSet,
     path::Path,
     sync::{Arc, Mutex},
-    time::Duration,
 };
-use zuse_cloud_projection::{Head, TranscriptKey, Upload};
+use zuse_cloud_projection::{Cursor, Head, TranscriptKey, Upload};
 use zuse_cloud_runtime::{Authority, projection::Publisher};
 use zuse_engine::{EngineCore, EngineProfile, HarnessRegistry};
 use zuse_protocol::{HarnessId, cloud::CloudRuntimeBootstrap, methods};
@@ -79,7 +78,7 @@ async fn chunk(
 async fn setup(root: &Path) -> Arc<EngineCore> {
     let core = Arc::new(
         EngineCore::assemble_with_profile(
-            EngineProfile::synced(root, "task", "owner")
+            EngineProfile::legacy_personal(root, "owner")
                 .with_durable_command_commits()
                 .with_managed_recovery()
                 .with_preparation_pending(),
@@ -133,74 +132,10 @@ fn append_tool(core: &EngineCore, handle: &Arc<zuse_engine::doc_host::ChatDocHan
 }
 
 #[tokio::test]
-async fn cold_finish_publishes_new_tool_reference_before_its_chunk_when_old_head_is_pending() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = setup(dir.path()).await;
-    let database = EngineProfile::synced(dir.path(), "task", "owner")
-        .store_root()
-        .join("docs.sqlite3");
-    let key = URL_SAFE_NO_PAD.encode([7_u8; 32]);
-    let publisher = Publisher::open(&database, &key).unwrap();
-    let boot = boot();
-    let handle = core.doc_host.open_local("session").unwrap();
-    publisher
-        .capture(&core, &boot, &[handle.clone()], false)
-        .await
-        .unwrap();
-    let reference = append_tool(&core, &handle);
-    // A previous durable head is still pending while the new tool completes.
-    publisher
-        .capture(&core, &boot, &[handle.clone()], false)
-        .await
-        .unwrap();
-    let published = Arc::new(Mutex::new(Published::default()));
-    let server = Server {
-        key,
-        published: published.clone(),
-    };
-    let app = Router::new()
-        .route(
-            "/v1/cloud/workspaces/task/runtime/transcript-checkpoint",
-            post(head),
-        )
-        .route("/v1/cloud/workspaces/task/runtime/tool-output", post(chunk))
-        .with_state(server);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let authority = Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
-    let http = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    tokio::time::timeout(Duration::from_secs(3), core.shutdown())
-        .await
-        .expect("real engine shutdown must complete");
-    let result = tokio::time::timeout(
-        Duration::from_secs(3),
-        publisher.finish(&core, &authority, &boot, &[handle]),
-    )
-    .await
-    .unwrap();
-    let (rejected, order, authorized) = {
-        let state = published.lock().unwrap();
-        (
-            state.rejected_chunks,
-            state.order.clone(),
-            state.references.contains(&reference),
-        )
-    };
-    http.abort();
-    result.expect(
-        "cold shutdown must publish the current reference before attempting its tool chunk",
-    );
-    assert_eq!(rejected, 0, "never send an unreferenced chunk");
-    assert!(authorized);
-    assert_eq!(order, ["head:1", "head:2", "chunk"]);
-}
-
-#[tokio::test]
 async fn committed_head_recovers_failed_tool_capture_without_holding_a_sqlite_writer() {
     let dir = tempfile::tempdir().unwrap();
     let core = setup(dir.path()).await;
-    let database = EngineProfile::synced(dir.path(), "task", "owner")
+    let database = EngineProfile::legacy_personal(dir.path(), "owner")
         .store_root()
         .join("docs.sqlite3");
     let key = URL_SAFE_NO_PAD.encode([8_u8; 32]);
@@ -270,4 +205,359 @@ async fn committed_head_recovers_failed_tool_capture_without_holding_a_sqlite_wr
     drop(state);
     core.shutdown().await;
     http.abort();
+}
+
+#[derive(Default)]
+struct PrefixMockState {
+    heads: Vec<(Upload, usize)>,
+    pages: Vec<(Upload, usize)>,
+    preserved_mode: bool,
+}
+
+async fn prefix_head(
+    State(state): State<Arc<Mutex<PrefixMockState>>>,
+    Json(upload): Json<Upload>,
+) -> Json<Value> {
+    let wire_bytes = serde_json::to_vec(&upload).unwrap().len();
+    let mut guard = state.lock().unwrap();
+    let preserved = if guard.preserved_mode {
+        upload.preserved_prefix_count.unwrap_or(0)
+    } else {
+        0
+    };
+    let cursor = upload.cursor.clone();
+    guard.heads.push((upload, wire_bytes));
+    if guard.preserved_mode {
+        Json(
+            json!({"applied": true, "cursor": cursor, "archiveRequested": false, "preservedPrefixCount": preserved}),
+        )
+    } else {
+        Json(json!({"applied": true, "cursor": cursor, "archiveRequested": false}))
+    }
+}
+
+async fn prefix_page(
+    State(state): State<Arc<Mutex<PrefixMockState>>>,
+    Json(upload): Json<Upload>,
+) -> Json<Value> {
+    let wire_bytes = serde_json::to_vec(&upload).unwrap().len();
+    state.lock().unwrap().pages.push((upload, wire_bytes));
+    Json(json!({"applied": true}))
+}
+
+fn push_text_message(
+    core: &EngineCore,
+    handle: &Arc<zuse_engine::doc_host::ChatDocHandle>,
+    idx: usize,
+    text: &str,
+) {
+    let entry: zuse_doc::SessionMessageEntry = serde_json::from_value(json!({
+        "id": format!("msg-{idx}"),
+        "role": if idx % 2 == 0 { "user" } else { "assistant" },
+        "deviceId": core.device_id,
+        "createdAt": idx as i64 + 1,
+        "parts": [{"kind": "text", "id": format!("t-{idx}"), "text": text}]
+    }))
+    .unwrap();
+    handle.doc_arc().push_message(&entry).unwrap();
+}
+
+async fn start_prefix_harness() -> (
+    tempfile::TempDir,
+    Arc<EngineCore>,
+    Arc<zuse_engine::doc_host::ChatDocHandle>,
+    Publisher,
+    String,
+    CloudRuntimeBootstrap,
+    Authority,
+    Arc<Mutex<PrefixMockState>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let core = setup(dir.path()).await;
+    let database = EngineProfile::legacy_personal(dir.path(), "owner")
+        .store_root()
+        .join("docs.sqlite3");
+    let key = URL_SAFE_NO_PAD.encode([9_u8; 32]);
+    let publisher = Publisher::open(&database, &key).unwrap();
+    let mut boot = boot();
+    boot.extra
+        .insert("rustTaskHistoryPrefixDedup".into(), json!(true));
+    let handle = core.doc_host.open_local("session").unwrap();
+    let state = Arc::new(Mutex::new(PrefixMockState {
+        preserved_mode: true,
+        ..Default::default()
+    }));
+    let app = Router::new()
+        .route(
+            "/v1/cloud/workspaces/task/runtime/transcript-checkpoint",
+            post(prefix_head),
+        )
+        .route(
+            "/v1/cloud/workspaces/task/runtime/transcript-message-page",
+            post(prefix_page),
+        )
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let authority = Authority::new(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (
+        dir, core, handle, publisher, key, boot, authority, state, server,
+    )
+}
+
+#[tokio::test]
+async fn prefix_dedup_skips_unchanged_older_pages_across_turns() {
+    let (_dir, core, handle, publisher, key, boot, authority, state, server) =
+        start_prefix_harness().await;
+    let transcript_key = TranscriptKey::parse(&key).unwrap();
+    for i in 0..220 {
+        push_text_message(
+            &core,
+            &handle,
+            i,
+            &format!(
+                "Turn {i:03} [tok:{:08x}]: inspected file crates/module_{}/handler_{}.rs line {} and verified projection diff.",
+                (i as u64).wrapping_mul(2654435761) & 0xffff_ffff,
+                i % 19,
+                i % 11,
+                (i * 17) % 900
+            ),
+        );
+    }
+    publisher
+        .capture(&core, &boot, &[handle.clone()], false)
+        .await
+        .unwrap();
+    publisher.publish(&authority, &boot).await.unwrap();
+    {
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.heads.len(), 1);
+        assert_eq!(guard.pages.len(), 3, "turn 1 uploads all 3 older pages");
+        assert!(guard.heads[0].0.preserved_prefix_count.is_none());
+    }
+
+    // Turns 2 and 3 append messages cleanly: server preserves unchanged older pages.
+    let mut baseline_bytes = 0usize;
+    let mut dedup_bytes = 0usize;
+    let mut pages_skipped = 0usize;
+    for turn in 0..2 {
+        let head_before = state.lock().unwrap().heads.len();
+        let pages_before = state.lock().unwrap().pages.len();
+        let base_idx = 220 + turn * 5;
+        for j in 0..5 {
+            let id = base_idx + j;
+            push_text_message(
+                &core,
+                &handle,
+                id,
+                &format!(
+                    "Followup {id:03} [tok:{:08x}]: cloud workspace turn delta only.",
+                    (id as u64).wrapping_mul(2654435761) & 0xffff_ffff
+                ),
+            );
+        }
+        publisher
+            .capture(&core, &boot, &[handle.clone()], false)
+            .await
+            .unwrap();
+        let head: Head = Head {
+            slack_results: handle.doc_arc().slack_turn_results(),
+            agent_usage: None,
+            schema_version: 1,
+            payload_format: zuse_cloud_projection::FORMAT.into(),
+            workspace_id: boot.workspace_id.clone(),
+            session_id: "session".into(),
+            runtime_generation: boot.runtime_generation,
+            cursor: Cursor {
+                epoch: "baseline".into(),
+                version: (turn + 2) as i64,
+            },
+            chat: core.workspace.chat("session").unwrap().unwrap(),
+            conversations: vec![core.workspace.chat("session").unwrap().unwrap()],
+            transcript: zuse_doc::TranscriptUpdate {
+                frame: zuse_doc::TranscriptFrame::Reset {
+                    reset: handle.doc_arc().read_entries().unwrap().into(),
+                },
+                context_usage: handle.doc_arc().context_usage(),
+                replay_baseline: None,
+            },
+            queue: serde_json::to_value(handle.doc_arc().read_queue().unwrap()).unwrap(),
+            queue_paused: false,
+            older_message_sequence: None,
+        };
+        let all_uploads = zuse_cloud_projection::encode(head, &transcript_key).unwrap();
+        pages_skipped += all_uploads.len() - 1;
+        baseline_bytes += all_uploads
+            .iter()
+            .map(|u| serde_json::to_vec(u).unwrap().len())
+            .sum::<usize>();
+
+        publisher.publish(&authority, &boot).await.unwrap();
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.heads.len(), head_before + 1);
+        assert_eq!(
+            guard.pages.len(),
+            pages_before,
+            "unchanged prefix pages must be skipped on turn {}",
+            turn + 2
+        );
+        let (ref sent_head, head_bytes) = guard.heads[head_before];
+        assert!(sent_head.preserved_prefix_count.is_some());
+        dedup_bytes += head_bytes;
+    }
+    let saved = 100.0 * (1.0 - dedup_bytes as f64 / baseline_bytes as f64);
+    println!(
+        "MEASURED_PR7_DEDUP baseline_bytes={} dedup_bytes={} saved={:.1}% pages_skipped={}",
+        baseline_bytes, dedup_bytes, saved, pages_skipped
+    );
+    assert!(saved > 50.0, "expected >50% deduction, got {saved:.1}%");
+
+    core.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn prefix_dedup_falls_back_to_uploading_all_pages_when_server_returns_zero() {
+    let (_dir, core, handle, publisher, _key, boot, authority, state, server) =
+        start_prefix_harness().await;
+    for i in 0..140 {
+        push_text_message(&core, &handle, i, &format!("Initial message {i}"));
+    }
+    publisher
+        .capture(&core, &boot, &[handle.clone()], false)
+        .await
+        .unwrap();
+    publisher.publish(&authority, &boot).await.unwrap();
+
+    // Simulate an older server (omits preservedPrefixCount) or PG miss (0).
+    state.lock().unwrap().preserved_mode = false;
+    let pages_before = state.lock().unwrap().pages.len();
+    push_text_message(&core, &handle, 140, "Next message on older server");
+    publisher
+        .capture(&core, &boot, &[handle.clone()], false)
+        .await
+        .unwrap();
+    publisher.publish(&authority, &boot).await.unwrap();
+    let pages_after = state.lock().unwrap().pages.len();
+    assert_eq!(
+        pages_after - pages_before,
+        2,
+        "all older pages must upload cleanly when preservedPrefixCount is absent or 0"
+    );
+
+    core.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn oversized_older_entry_stops_prefix_before_itself_and_uploads_its_page() {
+    let (_dir, core, handle, publisher, _key, boot, authority, state, server) =
+        start_prefix_harness().await;
+    let huge = "large_entry_chunk_".repeat(31 * 1024); // > 512 KiB uncompressed
+    for i in 0..140 {
+        if i == 20 {
+            push_text_message(&core, &handle, i, &huge);
+        } else {
+            push_text_message(&core, &handle, i, &format!("Regular message {i}"));
+        }
+    }
+    publisher
+        .capture(&core, &boot, &[handle.clone()], false)
+        .await
+        .unwrap();
+    publisher.publish(&authority, &boot).await.unwrap();
+
+    let pages_before = state.lock().unwrap().pages.len();
+    push_text_message(&core, &handle, 140, "Turn 2 message");
+    publisher
+        .capture(&core, &boot, &[handle.clone()], false)
+        .await
+        .unwrap();
+    publisher.publish(&authority, &boot).await.unwrap();
+
+    let guard = state.lock().unwrap();
+    let last_head = &guard.heads.last().unwrap().0;
+    assert_eq!(
+        last_head.preserved_prefix_count,
+        Some(20),
+        "prefix must stop before oversized index 20 (1-based seq 21)"
+    );
+    let uploaded_pages = &guard.pages[pages_before..];
+    assert_eq!(
+        uploaded_pages.len(),
+        1,
+        "earlier clean page (before=13) skipped; page containing oversized entry (before=77) uploaded"
+    );
+    assert_eq!(uploaded_pages[0].0.before_sequence, Some(77));
+
+    drop(guard);
+    core.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn editing_an_older_entry_invalidates_prefix_from_edited_index_onward() {
+    let (_dir, core, handle, publisher, _key, boot, authority, state, server) =
+        start_prefix_harness().await;
+    for i in 0..140 {
+        if i == 39 {
+            let entry: zuse_doc::SessionMessageEntry = serde_json::from_value(json!({
+                "id": "msg-39",
+                "role": "assistant",
+                "deviceId": core.device_id,
+                "createdAt": 40,
+                "parts": [{
+                    "kind": "tool",
+                    "id": "tool-part-39",
+                    "call": {"kind": "exec", "command": "echo before"},
+                    "resolved": true
+                }]
+            }))
+            .unwrap();
+            handle.doc_arc().push_message(&entry).unwrap();
+        } else {
+            push_text_message(&core, &handle, i, &format!("Entry {i}"));
+        }
+    }
+    publisher
+        .capture(&core, &boot, &[handle.clone()], false)
+        .await
+        .unwrap();
+    publisher.publish(&authority, &boot).await.unwrap();
+
+    // Mutate older entry at 0-based index 39 (1-based sequence 40) and append msg 140.
+    let updated_call: zuse_protocol::ToolCall =
+        serde_json::from_value(json!({"kind": "exec", "command": "echo edited"})).unwrap();
+    assert!(
+        handle
+            .doc_arc()
+            .update_tool_call("tool-part-39", &updated_call)
+            .unwrap()
+    );
+    push_text_message(&core, &handle, 140, "Turn 2 entry");
+
+    let pages_before = state.lock().unwrap().pages.len();
+    publisher
+        .capture(&core, &boot, &[handle.clone()], false)
+        .await
+        .unwrap();
+    publisher.publish(&authority, &boot).await.unwrap();
+
+    let guard = state.lock().unwrap();
+    let last_head = &guard.heads.last().unwrap().0;
+    assert_eq!(
+        last_head.preserved_prefix_count,
+        Some(39),
+        "prefix must stop before edited entry at index 39"
+    );
+    let uploaded_pages = &guard.pages[pages_before..];
+    assert_eq!(uploaded_pages.len(), 1);
+    assert_eq!(uploaded_pages[0].0.before_sequence, Some(77));
+
+    drop(guard);
+    core.shutdown().await;
+    server.abort();
 }

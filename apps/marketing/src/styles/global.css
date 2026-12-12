@@ -1,0 +1,203 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+	color-scheme: light;
+	--bg: #f2f2ef;
+	--bg-subtle: #e8e8e4;
+	--surface: #ffffff;
+	--ink: #0d0d0e;
+	--ink-2: #36363a;
+	--muted: #6b6b70;
+	--faint: #a3a3a8;
+	--line: rgb(13 13 14 / 0.08);
+	--line-strong: rgb(13 13 14 / 0.14);
+	--accent: #b8f03f;
+	--accent-ink: #1f3304;
+	--accent-text: #4a7a0c;
+	--shadow-sm: 0 1px 2px rgb(13 13 14 / 0.05);
+	--shadow-lg:
+		0 0 0 1px rgb(13 13 14 / 0.06), 0 24px 48px -16px rgb(13 13 14 / 0.18);
+}
+
+.dark {
+	color-scheme: dark;
+	--bg: #0b0b0c;
+	--bg-subtle: #141416;
+	--surface: #161618;
+	--ink: #f4f4f5;
+	--ink-2: #d2d2d6;
+	--muted: #9a9aa1;
+	--faint: #5f5f66;
+	--line: rgb(255 255 255 / 0.08);
+	--line-strong: rgb(255 255 255 / 0.14);
+	--accent-text: #c3f25c;
+	--shadow-sm: 0 0 0 1px rgb(255 255 255 / 0.06);
+	--shadow-lg:
+		0 0 0 1px rgb(255 255 255 / 0.08), 0 24px 48px -16px rgb(0 0 0 / 0.7);
+}
+
+@theme inline {
+	--color-bg: var(--bg);
+	--color-bg-subtle: var(--bg-subtle);
+	--color-surface: var(--surface);
+	--color-ink: var(--ink);
+	--color-ink-2: var(--ink-2);
+	--color-muted: var(--muted);
+	--color-faint: var(--faint);
+	--color-line: var(--line);
+	--color-line-strong: var(--line-strong);
+	--color-accent: var(--accent);
+	--color-accent-ink: var(--accent-ink);
+	--color-accent-text: var(--accent-text);
+	--font-sans:
+		"Geist Variable", ui-sans-serif, system-ui, "PingFang SC", "Hiragino Sans",
+		"Noto Sans CJK SC", sans-serif;
+	--font-mono: "Geist Mono Variable", ui-monospace, monospace;
+	--shadow-sm: var(--shadow-sm);
+	--shadow-lg: var(--shadow-lg);
+
+	/* Names the blog figures and the app demo were written against. They read
+	   their own variables (set in :root below) so the demo can scope its palette. */
+	--color-foreground: var(--foreground);
+	--color-background: var(--background);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-border: var(--border);
+	--color-card: var(--card);
+	--color-primary: var(--primary);
+}
+
+:root {
+	--foreground: var(--ink);
+	--background: var(--bg);
+	--muted-foreground: var(--muted);
+	--border: var(--line-strong);
+	--card: var(--surface);
+	--primary: var(--accent-text);
+	--font-geist: "Geist Variable";
+	--font-geist-mono: "Geist Mono Variable";
+}
+
+@layer base {
+	html {
+		background: var(--bg);
+		color: var(--ink-2);
+		font-family: var(--font-sans);
+		-webkit-font-smoothing: antialiased;
+		-moz-osx-font-smoothing: grayscale;
+		text-rendering: optimizeLegibility;
+		scroll-behavior: smooth;
+	}
+
+	body {
+		font-size: 16px;
+		line-height: 1.6;
+		overflow-x: clip;
+	}
+
+	h1,
+	h2,
+	h3 {
+		color: var(--ink);
+		font-weight: 450;
+		letter-spacing: -0.035em;
+		line-height: 1.04;
+		text-wrap: balance;
+	}
+
+	p {
+		text-wrap: pretty;
+	}
+
+	/* Translated pages: Japanese headings break between phrases, Korean keeps words whole. */
+	:lang(ja) :is(h1, h2, h3) {
+		word-break: auto-phrase;
+	}
+	:lang(ko) {
+		word-break: keep-all;
+		overflow-wrap: break-word;
+	}
+
+	::selection {
+		background: var(--accent);
+		color: var(--accent-ink);
+	}
+
+	:focus-visible {
+		outline: 2px solid var(--ink);
+		outline-offset: 2px;
+		border-radius: 6px;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		html {
+			scroll-behavior: auto;
+		}
+	}
+}
+
+/* Shared pieces */
+@utility container-page {
+	margin-inline: auto;
+	width: 100%;
+	max-width: 1200px;
+	padding-inline: 24px;
+}
+
+@utility eyebrow {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	font-weight: 500;
+	letter-spacing: 0.02em;
+	color: var(--muted);
+}
+
+@utility btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	height: 40px;
+	padding-inline: 16px;
+	border-radius: 10px;
+	font-size: 14px;
+	font-weight: 500;
+	white-space: nowrap;
+	transition:
+		background-color 150ms ease,
+		border-color 150ms ease,
+		color 150ms ease,
+		transform 150ms ease;
+	&:active {
+		transform: translateY(1px);
+	}
+}
+
+@utility btn-primary {
+	background: var(--ink);
+	color: var(--bg);
+	&:hover {
+		background: color-mix(in srgb, var(--ink) 86%, var(--bg));
+	}
+}
+
+@utility btn-secondary {
+	background: var(--surface);
+	color: var(--ink);
+	box-shadow:
+		inset 0 0 0 1px var(--line-strong),
+		var(--shadow-sm);
+	&:hover {
+		background: var(--bg-subtle);
+	}
+}
+
+@utility btn-sm {
+	height: 32px;
+	padding-inline: 12px;
+	border-radius: 8px;
+	font-size: 13px;
+}
+
+/* The product tour's tabs live in tiles.css (.tour-*). */

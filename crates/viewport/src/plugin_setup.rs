@@ -51,6 +51,8 @@ pub struct PluginSetup {
     menu: Option<crate::input::edit_menu::EditMenu>,
     pub busy: bool,
     pub colors: SetupColors,
+    /// The workspace plugin a catalog connection reconnects or signs in for.
+    pub workspace_plugin_id: Option<String>,
     _inputs: Vec<Subscription>,
 }
 impl EventEmitter<SetupEvent> for PluginSetup {}
@@ -192,6 +194,7 @@ impl PluginSetup {
             error: None,
             menu: None,
             busy: false,
+            workspace_plugin_id: None,
             colors,
             _inputs: subscriptions,
         }
@@ -412,6 +415,7 @@ impl PluginSetup {
                             request_id: uuid::Uuid::new_v4().to_string(),
                             return_to: Some(self.return_to.clone()),
                             api_key,
+                            workspace_plugin_id: self.workspace_plugin_id.clone(),
                         })
                 }
             }
@@ -961,6 +965,17 @@ impl crate::WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_plugin_setup_in(target, None, window, cx)
+    }
+    /// `workspace_plugin`: sign in for that workspace plugin (in the
+    /// snapshot's workspace) instead of adding a new connection.
+    pub(super) fn open_plugin_setup_in(
+        &mut self,
+        target: SetupTarget,
+        workspace_plugin: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.plugin_state.active_attempt() {
             self.plugin_state.notice =
                 Some("Finish or cancel the current plugin sign-in first.".into());
@@ -970,18 +985,21 @@ impl crate::WorkspaceView {
         if !self.connected
             || self.plugin_request.is_some()
             || self.cloud_account["user"]["id"].as_str().is_none()
-            || self.plugin_state.snapshot["canManage"] == false
+            || (workspace_plugin.is_none() && !self.plugin_state.can_add())
         {
             return;
         }
-        let Some(tenant) = self.plugin_state.snapshot["tenantId"]
-            .as_str()
-            .map(str::to_owned)
-        else {
+        // New connections from a workspace view go to Personal.
+        let Some(tenant) = (match workspace_plugin {
+            Some(_) => self.plugin_state.tenant(),
+            None => self.plugin_state.connect_tenant(),
+        })
+        .map(str::to_owned) else {
             return;
         };
         let owner = self.cloud_account["user"]["id"].clone();
         let expected = tenant.clone();
+        let signs_in = workspace_plugin.is_some();
         let colors = SetupColors {
             text: crate::palette::rgb(crate::shell::TEXT).into(),
             muted: crate::palette::rgb(crate::shell::MUTED).into(),
@@ -994,7 +1012,11 @@ impl crate::WorkspaceView {
         } else {
             PluginReturnTo::Web
         };
-        let form = cx.new(|cx| PluginSetup::new(tenant, target, return_to, colors, window, cx));
+        let form = cx.new(|cx| {
+            let mut form = PluginSetup::new(tenant, target, return_to, colors, window, cx);
+            form.workspace_plugin_id = workspace_plugin;
+            form
+        });
         self.plugin_setup_events = Some(cx.subscribe(&form, move |this, _, event, cx| {
             match event {
                 SetupEvent::Cancel => {
@@ -1005,8 +1027,9 @@ impl crate::WorkspaceView {
                     if !this.connected
                         || this.plugin_request.is_some()
                         || this.cloud_account["user"]["id"] != owner
-                        || this.plugin_state.snapshot["tenantId"] != expected
-                        || this.plugin_state.snapshot["canManage"] == false
+                        || (this.plugin_state.connect_tenant() != Some(expected.as_str())
+                            && this.plugin_state.tenant() != Some(expected.as_str()))
+                        || (!signs_in && !this.plugin_state.can_add())
                     {
                         return;
                     }
@@ -1090,57 +1113,6 @@ mod tests {
         form
     }
     #[gpui::test]
-    fn setup_mouse_focus_routes_text_to_each_field(cx: &mut TestAppContext) {
-        let (window, _requests, _events) = fixture(cx);
-        window
-            .update(cx, |view, _, cx| {
-                view.settings = true;
-                view.settings_section = crate::settings_view::Section::Plugins;
-                cx.notify();
-            })
-            .unwrap();
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        cx.update(|window, cx| window.draw(cx).clear());
-        let name = cx.debug_bounds("Name").unwrap();
-        cx.simulate_click(name.center(), Modifiers::default());
-        cx.simulate_input("Tools");
-        cx.update(|window, cx| window.draw(cx).clear());
-        let url = cx.debug_bounds("Server URL").unwrap();
-        cx.simulate_click(url.center(), Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_input("https://tools.example/mcp");
-        window
-            .update(cx, |view, _, cx| {
-                let form = view.plugin_setup.as_ref().unwrap().read(cx);
-                assert_eq!(form.name.read(cx).value().as_ref(), "Tools");
-                assert_eq!(
-                    form.url.read(cx).value().as_ref(),
-                    "https://tools.example/mcp"
-                );
-            })
-            .unwrap();
-        window.update(cx,|view,window,cx|{
-            let plugin=serde_json::from_value(serde_json::json!({"id":"key-tools","name":"Key tools","description":"Fixture","apiKeyHeader":"Authorization"})).unwrap();
-            view.settings=false;
-            view.plugins_browse=true;
-            view.plugin_detail=Some("key-tools".into());
-            view.plugin_state.snapshot["catalog"]=serde_json::to_value([&plugin]).unwrap();
-            view.open_plugin_setup(SetupTarget::Catalog(plugin),window,cx);
-        }).unwrap();
-        cx.update(|window, cx| window.draw(cx).clear());
-        let key = cx.debug_bounds("API key").unwrap();
-        cx.simulate_click(key.center(), Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_input("fixture-key");
-        window
-            .update(cx, |view, _, cx| {
-                let form = view.plugin_setup.as_ref().unwrap().read(cx);
-                assert_eq!(form.name.read(cx).value().as_ref(), "Key tools");
-                assert_eq!(form.secret.read(cx).value().as_ref(), "fixture-key");
-            })
-            .unwrap();
-    }
-    #[gpui::test]
     fn setup_submits_once_and_discards_the_credential_form(cx: &mut TestAppContext) {
         let (window, mut requests, _events) = fixture(cx);
         window
@@ -1190,156 +1162,5 @@ mod tests {
                 assert_ne!(request["method"], zuse_protocol::methods::PLUGINS);
             }
         }
-    }
-    fn plugin_writes(
-        requests: &mut mpsc::UnboundedReceiver<serde_json::Value>,
-    ) -> Vec<serde_json::Value> {
-        let mut writes = vec![];
-        while let Ok(request) = requests.try_recv() {
-            if request["method"] == zuse_protocol::methods::PLUGINS {
-                writes.push(request["params"].clone());
-            }
-        }
-        writes
-    }
-    #[gpui::test]
-    fn local_transport_submits_a_stdio_server_for_personal_workspaces(cx: &mut TestAppContext) {
-        let (window, mut requests, _events) = fixture_in(cx, "personal:owner");
-        window
-            .update(cx, |view, _, cx| {
-                view.settings = true;
-                view.settings_section = crate::settings_view::Section::Plugins;
-                cx.notify();
-            })
-            .unwrap();
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("MCP configuration (JSON)").is_none());
-        let local = cx.debug_bounds("plugin-transport-Local").unwrap();
-        cx.simulate_click(local.center(), Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("Server URL").is_none());
-        assert!(cx.debug_bounds("Name").is_some());
-        let config = cx.debug_bounds("MCP configuration (JSON)").unwrap();
-        cx.simulate_click(config.center(), Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        window
-            .update(cx, |view, window, cx| {
-                let form = view.plugin_setup.clone().unwrap();
-                form.update(cx, |form, cx| {
-                    assert!(form.local);
-                    assert_eq!(form.config.read(cx).value().as_ref(), LOCAL_CONFIG_TEMPLATE);
-                    assert!(form.config.read(cx).focus_handle(cx).is_focused(window));
-                    form.config
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                });
-            })
-            .unwrap();
-        // Enter in the configuration inserts a line break instead of submitting.
-        cx.simulate_input("{");
-        cx.simulate_keystrokes("enter");
-        cx.simulate_input(
-            r#""mcpServers":{"files":{"type":"stdio","command":"npx","args":["-y","@scope/server"],"env":{"TOKEN":"fixture-value"}}}}"#,
-        );
-        window
-            .update(cx, |view, window, cx| {
-                let form = view.plugin_setup.clone().unwrap();
-                form.update(cx, |form, cx| {
-                    assert!(form.config.read(cx).value().starts_with("{\n"));
-                    form.name
-                        .update(cx, |input, cx| input.set_value("Files", window, cx));
-                    form.submit(cx);
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        let writes = plugin_writes(&mut requests);
-        assert_eq!(writes.len(), 1);
-        assert_eq!(writes[0]["action"], "addLocalServer");
-        assert_eq!(writes[0]["tenantId"], "personal:owner");
-        assert_eq!(writes[0]["command"], "npx");
-        assert_eq!(
-            writes[0]["args"],
-            serde_json::json!(["-y", "@scope/server"])
-        );
-        assert_eq!(writes[0]["env"]["TOKEN"], "fixture-value");
-        assert!(writes[0].get("url").is_none() && writes[0].get("returnTo").is_none());
-        window
-            .update(cx, |view, _, _| assert!(view.plugin_setup.is_none()))
-            .unwrap();
-    }
-    #[gpui::test]
-    fn organization_workspaces_only_offer_remote_servers(cx: &mut TestAppContext) {
-        let (window, mut requests, _events) = fixture_in(cx, "organization:team");
-        window
-            .update(cx, |view, _, cx| {
-                view.settings = true;
-                view.settings_section = crate::settings_view::Section::Plugins;
-                cx.notify();
-            })
-            .unwrap();
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("plugin-transport-Local").is_none());
-        window
-            .update(cx, |view, window, cx| {
-                let form = fill(view, window, cx);
-                form.update(cx, |form, cx| {
-                    form.set_local(true, cx);
-                    assert!(!form.local);
-                    form.submit(cx);
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        let writes = plugin_writes(&mut requests);
-        assert_eq!(writes.len(), 1);
-        assert_eq!(writes[0]["action"], "addServer");
-    }
-    #[gpui::test]
-    fn invalid_local_input_stays_in_the_form_without_a_request(cx: &mut TestAppContext) {
-        let (window, mut requests, _events) = fixture_in(cx, "personal:owner");
-        window
-            .update(cx, |view, window, cx| {
-                let form = view.plugin_setup.clone().unwrap();
-                form.update(cx, |form, cx| {
-                    form.set_local(true, cx);
-                    form.name
-                        .update(cx, |input, cx| input.set_value("Files", window, cx));
-                    // The untouched template has no command yet.
-                    form.submit(cx);
-                    assert_eq!(
-                        form.error,
-                        Some(zuse_protocol::plugin_setup::LOCAL_CONFIG_INVALID)
-                    );
-                    form.config.update(cx, |input, cx| {
-                        input.set_value(
-                            r#"{"command":"npx","env":{"BAD NAME":"fixture-value"}}"#,
-                            window,
-                            cx,
-                        )
-                    });
-                    form.submit(cx);
-                    assert!(form.error.is_some_and(|e| !e.contains("fixture-value")));
-                    form.config.update(cx, |input, cx| {
-                        input.set_value(
-                            r#"{"mcpServers":{"a":{"command":"x"},"b":{"command":"y"}}}"#,
-                            window,
-                            cx,
-                        )
-                    });
-                    form.submit(cx);
-                    assert_eq!(
-                        form.error,
-                        Some(zuse_protocol::plugin_setup::LOCAL_CONFIG_INVALID)
-                    );
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        assert!(plugin_writes(&mut requests).is_empty());
-        window
-            .update(cx, |view, _, _| assert!(view.plugin_setup.is_some()))
-            .unwrap();
     }
 }

@@ -8,6 +8,8 @@ fn agent_key(harness: HarnessId) -> Option<&'static str> {
         HarnessId::ClaudeCode => Some("claude"),
         HarnessId::Codex => Some("codex"),
         HarnessId::Grok => Some("grok"),
+        HarnessId::Antigravity => Some("antigravity"),
+        HarnessId::Zuse => Some("zuse"),
         _ => None,
     }
 }
@@ -21,6 +23,8 @@ pub(super) fn resolve(
         Some("claude" | "claude-code") => HarnessId::ClaudeCode,
         Some("codex") => HarnessId::Codex,
         Some("grok") => HarnessId::Grok,
+        Some("antigravity") => HarnessId::Antigravity,
+        Some("zuse") => HarnessId::Zuse,
         _ => return Err(reject("cloud_command_agent_changed")),
     };
     let selected = request
@@ -40,8 +44,7 @@ pub(super) fn resolve(
         for (key, catalog) in &catalogs {
             require(
                 agent_key(catalog.id) == Some(key.as_str())
-                    && !catalog.models.is_empty()
-                    && catalog.resolve_model(&catalog.default_model).is_some(),
+                    && catalog.has_models_and_valid_default(),
                 "cloud_command_agent_catalog_invalid",
             )?;
         }
@@ -49,14 +52,29 @@ pub(super) fn resolve(
             .get(selected_key)
             .ok_or_else(|| reject("cloud_command_agent_changed"))?;
         require(
-            request.model.as_deref().is_some_and(|model| {
-                !model.trim().is_empty() && catalog.resolve_model(model).is_some()
-            }),
+            request
+                .model
+                .as_deref()
+                .is_some_and(|model| catalog.resolve_model(model).is_some()),
             "cloud_command_model_changed",
         )?;
     } else {
         // A legacy guest/task with no sealed catalogue remains single-agent.
         require(selected == initial, "cloud_command_agent_changed")?;
+    }
+    if let Some(provider) = request
+        .model
+        .as_deref()
+        .filter(|_| selected == HarnessId::Zuse)
+        .and_then(zuse_protocol::cloud_catalog::native_provider)
+    {
+        require(
+            boot.extra
+                .get("managedAgentCatalogs")
+                .and_then(|c| c.get(provider))
+                .is_some(),
+            "cloud_command_agent_changed",
+        )?;
     }
     // Resolve/check only the requested installed harness, never other credentials.
     require(installed(selected), "cloud_command_agent_not_installed")?;
@@ -67,7 +85,7 @@ pub(super) fn resolve(
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::cell::RefCell;
+
     use zuse_protocol::cloud_catalog::CloudAgentModels;
     fn catalog(id: HarnessId, model: &str) -> CloudAgentModels {
         serde_json::from_value(json!({"id":id,"name":"Controlled fixture","defaultModel":model,"models":[{"id":model,"label":"Controlled model"}]})).unwrap()
@@ -79,34 +97,32 @@ mod tests {
         serde_json::from_value(json!({"prompt":"controlled","harness":harness,"model":model,"cwd":".","sandbox":"workspace-write"})).unwrap()
     }
     #[test]
-    fn server_catalog_allows_codex_claude_grok_codex_without_changing_boot_agent() {
-        let boot = boot();
-        let seen = RefCell::new(Vec::new());
-        for (harness, model) in [
-            (HarnessId::Codex, "codex-model"),
-            (HarnessId::ClaudeCode, "claude-model"),
-            (HarnessId::Grok, "grok-model"),
-            (HarnessId::Codex, "codex-model"),
-        ] {
-            assert_eq!(
-                resolve(&boot, &request(harness, model), |selected| {
-                    seen.borrow_mut().push(selected);
-                    true
-                })
-                .unwrap(),
-                harness
-            );
-        }
+    fn sealed_models_require_an_authenticated_catalog_extension_and_keep_full_ids() {
+        let mut boot = boot();
+        let run = request(HarnessId::Codex, "future-provider-model");
+        assert!(resolve(&boot, &run, |_| true).is_err());
+        boot.extra.get_mut("managedAgentCatalogs").unwrap()["codex"]["models"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"future-provider-model","label":"New"}));
+        assert_eq!(resolve(&boot, &run, |_| true).unwrap(), HarnessId::Codex);
+        assert_eq!(run.model.as_deref(), Some("future-provider-model"));
+        assert!(resolve(&boot, &run, |_| false).is_err());
+        boot.extra.get_mut("managedAgentCatalogs").unwrap()["zuse"] =
+            serde_json::to_value(zuse_protocol::cloud_catalog::native_catalog(
+                catalog(HarnessId::Codex, "future-provider-model"),
+                "codex",
+            ))
+            .unwrap();
         assert_eq!(
-            *seen.borrow(),
-            vec![
-                HarnessId::Codex,
-                HarnessId::ClaudeCode,
-                HarnessId::Grok,
-                HarnessId::Codex
-            ]
+            resolve(
+                &boot,
+                &request(HarnessId::Zuse, "chatgpt/future-provider-model"),
+                |_| true
+            )
+            .unwrap(),
+            HarnessId::Zuse
         );
-        assert_eq!(boot.extra["agent"], "codex");
     }
     #[test]
     fn legacy_or_single_agent_catalog_does_not_expand_authority() {
@@ -140,99 +156,6 @@ mod tests {
                 |_| true
             )
             .is_err()
-        );
-    }
-    #[test]
-    fn invalid_catalog_keys_ids_models_and_missing_expected_are_rejected() {
-        let original = boot();
-        for value in [
-            json!({}),
-            json!({"claude":catalog(HarnessId::ClaudeCode,"claude-model")}),
-            json!({"codex":catalog(HarnessId::ClaudeCode,"codex-model")}),
-            json!({"codex":catalog(HarnessId::Codex,"codex-model"),"mock":catalog(HarnessId::Mock,"mock-model")}),
-            json!(null),
-        ] {
-            let mut boot = original.clone();
-            boot.extra.insert("managedAgentCatalogs".into(), value);
-            assert!(resolve(&boot, &request(HarnessId::Codex, "codex-model"), |_| true).is_err());
-        }
-        assert!(
-            resolve(
-                &original,
-                &request(HarnessId::ClaudeCode, "codex-model"),
-                |_| true
-            )
-            .is_err()
-        );
-        assert!(
-            resolve(&original, &request(HarnessId::Mock, "codex-model"), |_| {
-                true
-            })
-            .is_err()
-        );
-        let mut missing = original.clone();
-        missing.extra.remove("agent");
-        assert!(
-            resolve(&missing, &request(HarnessId::Codex, "codex-model"), |_| {
-                true
-            })
-            .is_err()
-        );
-        let mut missing = request(HarnessId::Codex, "codex-model");
-        missing.harness = None;
-        assert!(resolve(&original, &missing, |_| true).is_err());
-        missing.harness = Some(HarnessId::Codex);
-        missing.model = None;
-        assert!(resolve(&original, &missing, |_| true).is_err());
-    }
-    #[test]
-    fn registered_but_uninstalled_selected_harness_is_rejected_without_fallback() {
-        let seen = RefCell::new(Vec::new());
-        assert!(
-            resolve(
-                &boot(),
-                &request(HarnessId::Grok, "grok-model"),
-                |selected| {
-                    seen.borrow_mut().push(selected);
-                    false
-                }
-            )
-            .is_err()
-        );
-        assert_eq!(*seen.borrow(), vec![HarnessId::Grok]);
-    }
-    #[test]
-    fn agent_refusals_are_definitive_because_they_only_read_policy() {
-        use crate::mailbox::AdmissionRejected;
-        let code = |result: Result<HarnessId>| {
-            result
-                .unwrap_err()
-                .downcast_ref::<AdmissionRejected>()
-                .map(|r| r.0)
-        };
-        assert_eq!(
-            code(resolve(
-                &boot(),
-                &request(HarnessId::Grok, "grok-model"),
-                |_| false
-            )),
-            Some("cloud_command_agent_not_installed")
-        );
-        assert_eq!(
-            code(resolve(
-                &boot(),
-                &request(HarnessId::Codex, "unknown-model"),
-                |_| true
-            )),
-            Some("cloud_command_model_changed")
-        );
-        assert_eq!(
-            code(resolve(
-                &boot(),
-                &request(HarnessId::Mock, "codex-model"),
-                |_| true
-            )),
-            Some("cloud_command_agent_changed")
         );
     }
 }

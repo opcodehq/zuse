@@ -1,5 +1,5 @@
 // Request admission and stream lifetime over one transport. Mirrors crates/rpc framing.
-import { retryableRead } from "./methods";
+import { M, retryableRead } from "./methods";
 import type { Transport } from "./transport";
 
 interface ServerFrame {
@@ -41,6 +41,7 @@ export class RpcClient {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private transport: Transport | null = null;
+  private profileBinding: string | undefined;
 
   /** Attach a freshly opened transport. Earlier work is failed, never replayed. */
   attach(transport: Transport) {
@@ -49,10 +50,23 @@ export class RpcClient {
     transport.onMessage = (text) => this.receive(text);
   }
 
+  /** Discover the engine generation before sending workspace-bound requests. */
+  async bindWorkspaceProfile() {
+    const transport = this.transport;
+    const prefix = "workspace-runtime-binding:";
+    const info = await this.call<{ capabilities?: string[] }>(M.ENGINE_INFO).catch(error => {
+      if (error instanceof RpcError && /unknown method|not supported/i.test(error.message)) return null;
+      throw error;
+    });
+    if (this.transport !== transport) return;
+    this.profileBinding = info?.capabilities?.find(value => value.startsWith(prefix))?.slice(prefix.length) || undefined;
+  }
+
   /** The connection is gone: reads report a retryable failure, mutations an unknown outcome. */
   /** Returns how many mutations were in flight, whose outcome is now unknown. */
   detach(reason: string): number {
     this.transport = null;
+    this.profileBinding = undefined;
     const pending = [...this.pending.values()];
     this.pending.clear();
     let uncertainCount = 0;
@@ -109,7 +123,10 @@ export class RpcClient {
     }
     const id = this.nextId++;
     try {
-      this.transport.send(JSON.stringify({ id, method, params }));
+      const bound = this.profileBinding && params && typeof params === "object" && !Array.isArray(params)
+        ? { ...params, _zuseProfile: this.profileBinding }
+        : params;
+      this.transport.send(JSON.stringify({ id, method, params: bound }));
     } catch {
       fail(new RpcError("The engine is not connected. This request was not sent."));
       return null;

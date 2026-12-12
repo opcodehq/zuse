@@ -310,6 +310,34 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
     if (!flushTimer) flushTimer = setTimeout(flush, COALESCE_MS);
   };
 
+  // Output coalescing: a replay arrives as many small frames; one write per animation frame keeps xterm's parser busy less often.
+  // A background tab pauses animation frames while messages still arrive, so a byte limit drains the queue too.
+  const OUTPUT_FLUSH_BYTES = 256 * 1024;
+  let output: Uint8Array[] = [];
+  let outputBytes = 0;
+  let outputFrame: number | undefined;
+  const flushOutput = () => {
+    if (outputFrame !== undefined) cancelAnimationFrame(outputFrame);
+    outputFrame = undefined;
+    if (!output.length) return;
+    const size = output.reduce((n, b) => n + b.length, 0);
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const chunk of output) {
+      bytes.set(chunk, at);
+      at += chunk.length;
+    }
+    output = [];
+    outputBytes = 0;
+    term?.write(bytes);
+  };
+  const queueOutput = (bytes: Uint8Array) => {
+    output.push(bytes);
+    outputBytes += bytes.length;
+    if (outputBytes >= OUTPUT_FLUSH_BYTES) flushOutput();
+    else outputFrame ??= requestAnimationFrame(flushOutput);
+  };
+
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
   const sendResize = () => {
     clearTimeout(resizeTimer);
@@ -380,6 +408,7 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
       clearTimeout(flushTimer);
       clearTimeout(resizeTimer);
       flush();
+      flushOutput();
       term?.dispose();
       term = undefined;
     });
@@ -436,9 +465,11 @@ function TerminalView(props: { target: Target; tab: TermTab; visible: boolean })
             attempt = 0;
             if (event.seq <= lastSeq) return;
             lastSeq = event.seq;
-            if (event.type === "data") term?.write(decodeBase64Bytes(event.data));
-            else {
+            if (event.type === "data") {
+              queueOutput(decodeBase64Bytes(event.data));
+            } else {
               exited = true;
+              flushOutput();
               term?.write(`\r\n\x1b[90m[process exited ${event.exitCode}]\x1b[0m\r\n`);
               updateTab(chatId, key, { exited: event.exitCode });
             }

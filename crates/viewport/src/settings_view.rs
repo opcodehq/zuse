@@ -1,4 +1,5 @@
 //! Settings uses the same rail, framed groups and card rows as Zuse.
+mod model;
 use super::*;
 use crate::localization::message as tr;
 use crate::{
@@ -10,47 +11,112 @@ use zuse_i18n::messages as msg;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section {
     General,
+    Workspace,
+    /// Cloud computer → Overview.
     Cloud,
+    CloudRepositories,
+    CloudEnvironments,
+    CloudMachine,
+    CloudAgents,
     Providers,
     Defaults,
     Devices,
     Plugins,
     Usage,
+    Billing,
     Shortcuts,
     Archived,
 }
 impl Section {
-    const NAV: [Self; 8] = [
+    /// Pages that show billing data and refresh it on billing changes.
+    pub(super) fn shows_billing(self) -> bool {
+        matches!(self, Self::Cloud | Self::Billing | Self::Usage)
+    }
+    /// Grouped like the desktop settings: workspace, agents on this computer,
+    /// the cloud computer, what it all costs, then the app. See [`Self::heading`].
+    const NAV: [Self; 15] = [
         Self::General,
+        Self::Shortcuts,
+        Self::Devices,
+        Self::Archived,
+        Self::Workspace,
+        Self::Usage,
+        Self::Billing,
         Self::Providers,
         Self::Defaults,
         Self::Plugins,
-        Self::Devices,
         Self::Cloud,
-        Self::Shortcuts,
-        Self::Archived,
+        Self::CloudRepositories,
+        Self::CloudEnvironments,
+        Self::CloudMachine,
+        Self::CloudAgents,
     ];
     /// Tabs this build shows. Cloud and Plugins need the Zuse account and
     /// Remote access pairs other devices; local-only builds hide all three.
     fn nav() -> Vec<Self> {
         Self::NAV.into_iter().filter(|s| s.visible()).collect()
     }
+    /// The Cloud computer page a section shows, for the Cloud computer group.
+    pub(super) fn cloud_page(self) -> Option<crate::cloud_repositories::CloudPage> {
+        use crate::cloud_repositories::CloudPage;
+        Some(match self {
+            Self::Cloud => CloudPage::Overview,
+            Self::CloudRepositories => CloudPage::Repositories,
+            Self::CloudEnvironments => CloudPage::Environments,
+            Self::CloudMachine => CloudPage::Machine,
+            Self::CloudAgents => CloudPage::Agents,
+            _ => return None,
+        })
+    }
+    /// The section that shows a Cloud computer page.
+    pub(super) fn from_cloud_page(page: crate::cloud_repositories::CloudPage) -> Self {
+        use crate::cloud_repositories::CloudPage;
+        match page {
+            CloudPage::All | CloudPage::Overview => Self::Cloud,
+            CloudPage::Repositories => Self::CloudRepositories,
+            CloudPage::Environments => Self::CloudEnvironments,
+            CloudPage::Machine => Self::CloudMachine,
+            CloudPage::Agents => Self::CloudAgents,
+        }
+    }
+    /// One of the Cloud computer pages.
+    pub(super) fn is_cloud(self) -> bool {
+        self.cloud_page().is_some()
+    }
     fn visible(self) -> bool {
         match self {
-            Self::Cloud | Self::Plugins => crate::cloud_gate::enabled(),
+            _ if self.is_cloud() => crate::cloud_gate::enabled(),
+            Self::Plugins => crate::cloud_gate::enabled(),
             Self::Devices => crate::cloud_gate::remote_enabled(),
             _ => true,
         }
     }
+
+    /// The group heading this section opens, if any.
+    fn heading(self) -> Option<&'static str> {
+        match self {
+            Self::General => Some("App"),
+            Self::Workspace => Some("Workspace"),
+            Self::Providers => Some("Local agents"),
+            Self::Cloud => Some("Cloud computer"),
+            _ => None,
+        }
+    }
     fn title(self, cx: &App) -> String {
         match self {
-            Self::Cloud => tr(cx, msg::native::cloud_workspaces),
+            Self::Cloud => "Overview".into(),
+            Self::CloudRepositories => "Repositories".into(),
+            Self::CloudEnvironments => "Environments".into(),
+            Self::CloudMachine => "Machine".into(),
+            Self::CloudAgents => "Agent accounts".into(),
             Self::General => tr(cx, msg::settings::settings_page_general),
+            Self::Workspace => "Members & settings".into(),
             Self::Providers => tr(cx, msg::providers::opencode_provider_manager_providers),
             Self::Defaults => tr(cx, msg::settings::settings_page_default_models),
             Self::Devices => tr(cx, msg::settings::settings_page_remote_access),
             Self::Plugins => tr(cx, msg::plugins::plugins_title),
-            Self::Usage => tr(cx, msg::native::accounts_usage),
+            Self::Usage => "Usage".into(),
+            Self::Billing => "Billing".into(),
             Self::Shortcuts => tr(cx, msg::settings::keybindings_editor_keyboard_shortcuts),
             Self::Archived => tr(cx, msg::chat::archived_chats_page_archived_chats),
         }
@@ -58,12 +124,18 @@ impl Section {
     fn icon(self) -> &'static str {
         match self {
             Self::Cloud => "cloud",
+            Self::CloudRepositories => "git-branch",
+            Self::CloudEnvironments => "terminal",
+            Self::CloudMachine => "monitor",
+            Self::CloudAgents => "key-minimalistic",
             Self::General => "settings-general",
+            Self::Workspace => "tool-agent",
             Self::Providers => "settings-providers",
             Self::Defaults => "settings-defaults",
             Self::Devices => "settings-remote",
             Self::Plugins => "settings-plugins",
-            Self::Usage => "clock-circle",
+            Self::Usage => "analytics",
+            Self::Billing => "tag",
             Self::Shortcuts => "keyboard",
             Self::Archived => "archive-minimalistic",
         }
@@ -71,16 +143,30 @@ impl Section {
     fn description(self, cx: &App) -> String {
         match self {
             Self::Cloud => {
-                tr(cx, msg::native::connect_github_and_your_coding_agents_then_keep_work_running_when_this_app_is_closed)
+                "Agents run on fresh cloud computers that keep working after you close Zuse.".into()
+            }
+            Self::CloudRepositories => {
+                "Connect GitHub and choose which repositories cloud computers can check out.".into()
+            }
+            Self::CloudEnvironments => {
+                "Setup commands, services and secrets for each repository, applied when a task's computer starts.".into()
+            }
+            Self::CloudMachine => {
+                "One machine image for all your repositories: the tools, packages and instructions every task starts with.".into()
+            }
+            Self::CloudAgents => {
+                "The subscriptions and keys cloud chats run on: yours first, then the workspace's, then Zuse credits.".into()
             }
             Self::General => tr(cx, msg::native::workspace_defaults_and_your_personal_app_preferences),
+            Self::Workspace => "Members, roles and settings for the workspace you're in.".into(),
             Self::Providers => {
                 tr(cx, msg::native::verify_what_s_installed_signed_in_and_which_subscription_each_provider_runs_on_bc027e5e)
             }
             Self::Defaults => tr(cx, msg::native::choose_how_new_chats_start),
             Self::Devices => tr(cx, msg::native::use_this_computer_from_your_phone_a_browser_or_another_computer),
             Self::Plugins => tr(cx, msg::native::your_zuse_account_and_the_tools_shared_across_your_agents),
-            Self::Usage => tr(cx, msg::native::provider_accounts_plans_and_current_usage),
+            Self::Usage => "Spend across models, cloud computers and members, plus your agents' plan limits.".into(),
+            Self::Billing => "Plan, balance and invoices for the workspace you're in.".into(),
             Self::Shortcuts => tr(cx, msg::native::keyboard_shortcuts_for_the_browser_workspace),
             Self::Archived => tr(cx, msg::native::read_saved_conversations_or_restore_them_to_your_workspace),
         }
@@ -100,11 +186,19 @@ impl WorkspaceView {
         self.close_plugins_browse();
         self.plugins_add_menu = false;
         self.settings_section = section;
+        if section == Section::Workspace {
+            self.team_card
+                .update(cx, |card, cx| card.refresh_workspace_settings(cx));
+        }
         self.completion_preset_menu = false;
         self.default_permission_menu = false;
         self.model_picker = false;
-        if section == Section::Cloud {
+        if section.is_cloud() || matches!(section, Section::Billing | Section::Usage) {
             self.refresh_billing(false);
+        }
+        if let Some(page) = section.cloud_page() {
+            self.repository_panel
+                .update(cx, |panel, cx| panel.set_page(page, cx));
         }
         if section == Section::General {
             self.refresh_worktree_settings();
@@ -143,12 +237,13 @@ impl WorkspaceView {
         self.select_settings_section(nav[self.settings_nav_active], cx);
         cx.stop_propagation();
     }
-    fn shortcuts_settings(&self) -> AnyElement {
+    fn shortcuts_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let groups = [
             (
                 "Navigation",
                 vec![
                     ("Search sessions", "Cmd K / Ctrl K"),
+                    ("Switch workspace", "Cmd Option W / Ctrl Alt W"),
                     ("New chat", "Cmd N / Ctrl N"),
                     ("Close settings or a preview", "Esc"),
                 ],
@@ -175,8 +270,41 @@ impl WorkspaceView {
                 ],
             ),
         ];
+        let mut custom=column().gap(px(8.)).child("Application shortcuts").child("Use mod for Command on Mac or Control on other platforms. Leave a binding empty to disable it.");
+        for (index, (command, input)) in self.shortcut_inputs.iter().enumerate() {
+            let command = *command;
+            custom =
+                custom.child(
+                    row()
+                        .gap(px(8.))
+                        .child(div().flex_1().child(command.label()))
+                        .child(div().w(px(180.)).child(input.clone()))
+                        .child(
+                            s::button(("shortcut-apply", index), "Apply").on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    let key =
+                                        view.shortcut_inputs[index].1.read(cx).value(cx).to_owned();
+                                    view.set_browser_shortcut(command, key, cx);
+                                },
+                            )),
+                        )
+                        .child(s::button(("shortcut-reset", index), "Reset").on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.set_browser_shortcut(
+                                    command,
+                                    command.default_combo().into(),
+                                    cx,
+                                )
+                            }),
+                        )),
+                );
+        }
+        if let Some(error) = &self.shortcut_error {
+            custom = custom.child(div().text_color(s::destructive_text()).child(error.clone()));
+        }
         column()
             .gap_4()
+            .child(s::frame().child(custom))
             .children(groups.into_iter().map(|(title, items)| {
                 s::frame().child(s::header(title, "")).child(
                     s::card().children(items.into_iter().enumerate().map(
@@ -231,13 +359,11 @@ impl WorkspaceView {
             .py_3()
             .gap(px(2.))
             .children(Section::nav().into_iter().enumerate().map(|(index, item)| {
-                row()
+                let heading = item.heading().filter(|_| !compact);
+                let entry = row()
                     .id(("settings-section", index))
                     .role(Role::Tab)
-                    .aria_selected(
-                        item == section
-                            || (item == Section::Providers && section == Section::Usage),
-                    )
+                    .aria_selected(item == section)
                     .aria_label(item.title(cx))
                     .cursor_pointer()
                     .min_h(px(28.))
@@ -261,9 +387,23 @@ impl WorkspaceView {
                         this.settings_nav_active = index;
                         window.focus(&this.settings_nav_focus, cx);
                         this.select_settings_section(item, cx);
-                    }))
+                    }));
+                column()
+                    .when_some(heading, |group, heading| {
+                        group.child(
+                            div()
+                                .px(px(10.))
+                                .pt(px(14.))
+                                .pb(px(4.))
+                                .text_size(px(11.))
+                                .text_color(rgb(crate::shell::FAINT))
+                                .child(heading),
+                        )
+                    })
+                    .child(entry)
             }));
         let content = match section {
+            Section::Workspace => self.team_card.clone().into_any_element(),
             Section::General => column()
                 .gap_4()
                 .when(crate::cloud_gate::enabled(), |view| {
@@ -278,11 +418,20 @@ impl WorkspaceView {
                 .into_any_element(),
             Section::Defaults => self.default_model_settings(cx),
             Section::Providers => self.providers_settings(cx),
-            Section::Cloud => self.billing_settings(cx),
+            Section::Cloud
+            | Section::CloudRepositories
+            | Section::CloudEnvironments
+            | Section::CloudMachine
+            | Section::CloudAgents => self.billing_settings(cx),
             Section::Devices => self.pairing_settings(cx),
             Section::Plugins => self.cloud_settings(cx),
-            Section::Usage => self.usage_settings(cx),
-            Section::Shortcuts => self.shortcuts_settings(),
+            Section::Usage => column()
+                .gap_4()
+                .child(self.workspace_usage_page(cx))
+                .child(self.usage_settings(cx))
+                .into_any_element(),
+            Section::Billing => self.billing_page(window, cx),
+            Section::Shortcuts => self.shortcuts_settings(cx),
             Section::Archived => self.archive_list(window, cx),
         };
         let content_panel = if section == Section::Archived && self.project_archive.global {
@@ -320,7 +469,7 @@ impl WorkspaceView {
                                         .line_height(px(28.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(if section == Section::Cloud {
-                                            tr(cx, msg::native::cloud_workspaces_beta)
+                                            "Cloud computer".to_string()
                                         } else {
                                             (section.title(cx)).to_string()
                                         }),
@@ -411,7 +560,9 @@ impl WorkspaceView {
                                 )
                                 .size(px(14.)),
                             )
-                            .child(if self.cloud_controller {
+                            .child(if self.cloud_account["user"]["id"].is_string() {
+                                self.team_card.read(cx).current_name()
+                            } else if self.cloud_controller {
                                 ("Cloud").to_string()
                             } else if self.account_remote {
                                 ("Account computer").to_string()
@@ -509,7 +660,26 @@ impl WorkspaceView {
         };
         self.account_card
             .update(cx, |card, cx| card.set_properties(properties, cx));
-        self.account_card.clone().into_any_element()
+        let owner = self.cloud_account["user"]["id"].as_str().map(|account| {
+            (
+                account.to_owned(),
+                self.cloud_account["orgId"].as_str().map(str::to_owned),
+            )
+        });
+        let name = self.cloud_account["user"]["name"]
+            .as_str()
+            .or(self.cloud_account["user"]["email"].as_str())
+            .map(str::to_owned);
+        self.team_card.update(cx, |card, cx| {
+            card.set_account_name(name, cx);
+            card.set_owner(owner, cx)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(self.account_card.clone())
+            .into_any_element()
     }
     fn appearance_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         use zuse_protocol::presentation::AppearanceMode;
@@ -585,239 +755,6 @@ impl WorkspaceView {
                 .child(s::setting_row(false).child(s::details(tr(cx, msg::native::pause_animations_in_background),tr(cx, msg::native::keep_animations_still_while_the_app_is_out_of_focus)))
                     .child(s::toggle("pause-animations-background",paused,tr(cx, msg::native::pause_animations_in_background)).tab_index(0)
                         .on_click(cx.listener(|this,_,_,cx|{this.preferences.pause_animations_in_background=!this.preferences.pause_animations_in_background;this.save_preferences();cx.notify();}))))).into_any_element()
-    }
-    fn default_model_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        use super::model_picker::TriggerBounds;
-        let model_bounds = self.picker_menu.trigger.clone();
-        let model_bounds_measure = model_bounds.clone();
-        let permission_bounds = TriggerBounds::default();
-        let permission_bounds_measure = permission_bounds.clone();
-        let provider = self.preferences.default_provider.as_deref();
-        let model = provider.and_then(|provider| self.preferences.default_models.get(provider));
-        let label = model
-            .and_then(|id| {
-                provider
-                    .and_then(|provider| self.picker_catalog.providers.get(provider))
-                    .and_then(|catalog| catalog.models.iter().find(|model| model.id == *id))
-            })
-            .map(|model| model.label.as_str())
-            .or_else(|| model.map(String::as_str).filter(|id| *id != "default"))
-            .unwrap_or("Agent default")
-            .to_owned();
-        let trigger = column()
-            .relative()
-            .w(px(256.))
-            .child(
-                canvas(
-                    move |bounds, _, _| model_bounds_measure.set(Some(bounds)),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(
-                s::button("settings-default-model", "")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .w_full()
-                    .px(px(10.))
-                    .text_size(px(12.))
-                    .justify_between()
-                    .role(Role::ComboBox)
-                    .aria_label(format!("Default model: {label}"))
-                    .aria_expanded(
-                        self.model_picker
-                            && self.picker_target == model_picker::PickerTarget::Defaults,
-                    )
-                    .track_focus(&self.default_model_focus)
-                    .tab_index(0)
-                    .child(
-                        row()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
-                            .when_some(provider, |view, provider| {
-                                view.child(icon(provider_icon(provider)).size(px(14.)))
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(label),
-                            ),
-                    )
-                    .child(icon("alt-arrow-down").size(px(14.)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings_model_picker(
-                            model_picker::PickerTarget::Defaults,
-                            window,
-                            cx,
-                        );
-                        this.default_permission_menu = false;
-                        if !this.model_picker {
-                            window.focus(&this.default_model_focus, cx);
-                        }
-                        cx.notify();
-                    })),
-            )
-            .when(
-                self.model_picker && self.picker_target == model_picker::PickerTarget::Defaults,
-                |view| {
-                    view.child(
-                        deferred(self.composer_picker(cx, Some(model_bounds.clone()))).priority(1),
-                    )
-                },
-            );
-        use zuse_protocol::presentation::PermissionMode;
-        let selected = self.preferences.default_permission_mode;
-        let permission = column()
-            .id("default-permission-control")
-            .track_focus(&self.default_permission_focus)
-            .on_key_down(cx.listener(Self::on_default_permission_key))
-            .relative()
-            .child(
-                canvas(
-                    move |bounds, _, _| permission_bounds_measure.set(Some(bounds)),
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(
-                s::button("settings-default-permission", selected.label())
-                    .w(px(256.))
-                    .px(px(10.))
-                    .text_size(px(12.))
-                    .justify_between()
-                    .role(Role::ComboBox)
-                    .tab_index(0)
-                    .aria_label(tr(cx, msg::settings::settings_page_default_permission_mode))
-                    .aria_expanded(self.default_permission_menu)
-                    .child(icon("alt-arrow-down").size(px(14.)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.default_permission_focus, cx);
-                        this.default_permission_active = PermissionMode::ALL
-                            .iter()
-                            .position(|mode| *mode == selected)
-                            .unwrap_or(0);
-                        this.default_permission_menu = !this.default_permission_menu;
-                        this.model_picker = false;
-                        cx.notify();
-                    })),
-            )
-            .when(self.default_permission_menu, |view| {
-                view.child(
-                    deferred(
-                        column()
-                            .id("default-permission-options")
-                            .on_mouse_down_out(cx.listener(
-                                move |this, event: &MouseDownEvent, window, cx| {
-                                    if !permission_bounds
-                                        .get()
-                                        .is_some_and(|bounds| bounds.contains(&event.position))
-                                    {
-                                        this.default_permission_menu = false;
-                                        window.focus(&this.default_permission_focus, cx);
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .role(Role::ListBox)
-                            .absolute()
-                            .top_full()
-                            .right_0()
-                            .mt_1()
-                            .w(px(256.))
-                            .p_1()
-                            .rounded(px(10.))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .bg(s::card_bg())
-                            .shadow_lg()
-                            .occlude()
-                            .children(PermissionMode::ALL.into_iter().enumerate().map(
-                                |(index, mode)| {
-                                    row()
-                                        .id(("default-permission-mode", index))
-                                        .role(Role::ListBoxOption)
-                                        .aria_selected(selected == mode)
-                                        .when(self.default_permission_active == index, |view| {
-                                            view.bg(s::frame_bg())
-                                        })
-                                        .cursor_pointer()
-                                        .h(px(28.))
-                                        .px_2()
-                                        .gap_2()
-                                        .rounded(px(7.))
-                                        .text_size(px(12.))
-                                        .hover(|view| view.bg(s::frame_bg()))
-                                        .child(div().flex_1().child(mode.label()))
-                                        .when(selected == mode, |view| {
-                                            view.child(icon("check").size(px(14.)))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.preferences.default_permission_mode = mode;
-                                            this.default_permission_menu = false;
-                                            this.save_preferences();
-                                            cx.notify();
-                                        }))
-                                },
-                            )),
-                    )
-                    .priority(1),
-                )
-            });
-        let description = provider
-            .and_then(|id| self.providers.iter().find(|provider| provider["id"] == id))
-            .and_then(|provider| provider["name"].as_str())
-            .map(|name| format!("Model for new chats · {name}"))
-            .unwrap_or_else(|| "Model for new chats.".into());
-        let card = s::card()
-            .child(s::setting_row(true).child(s::details(tr(cx, msg::settings::settings_page_default_model), description)).child(trigger))
-            .child(s::setting_row(false).child(s::details(tr(cx, msg::settings::settings_page_default_permission_mode), tr(cx, msg::settings::settings_page_how_new_chats_handle_tool_calls_each_chat_can_override_this_from_the_c))).child(permission));
-        column()
-            .child(s::frame().child(s::header(tr(cx, msg::settings::settings_page_chat_defaults), tr(cx, msg::settings::settings_page_these_choices_apply_when_you_start_a_new_chat_you_can_still_change_eit))).child(card))
-            .into_any_element()
-    }
-    fn on_default_permission_key(
-        &mut self,
-        event: &KeyDownEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use zuse_protocol::presentation::PermissionMode;
-        match event.keystroke.key.as_str() {
-            "escape" => self.default_permission_menu = false,
-            "enter" | "space" if !event.is_held => {
-                if self.default_permission_menu {
-                    self.preferences.default_permission_mode =
-                        PermissionMode::ALL[self.default_permission_active];
-                    self.save_preferences();
-                } else {
-                    self.default_permission_active = PermissionMode::ALL
-                        .iter()
-                        .position(|mode| *mode == self.preferences.default_permission_mode)
-                        .unwrap_or(0);
-                }
-                self.default_permission_menu = !self.default_permission_menu;
-            }
-            "up" | "down" if self.default_permission_menu => {
-                let count = PermissionMode::ALL.len();
-                self.default_permission_active = if event.keystroke.key == "up" {
-                    (self.default_permission_active + count - 1) % count
-                } else {
-                    (self.default_permission_active + 1) % count
-                };
-            }
-            "home" if self.default_permission_menu => self.default_permission_active = 0,
-            "end" if self.default_permission_menu => {
-                self.default_permission_active = PermissionMode::ALL.len() - 1
-            }
-            _ => return,
-        }
-        cx.stop_propagation();
-        cx.notify();
     }
     fn usage_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let accounts = self.accounts["accounts"].as_array();

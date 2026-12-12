@@ -11,7 +11,7 @@ ROOT = File.expand_path('..', __dir__)
 PROJECT_PATH = File.join(ROOT, 'Zuse.xcodeproj')
 PROFILE = JSON.parse(File.read(File.join(ROOT, 'config/deployment-profiles.json'))).fetch('production')
 SWIFT_VERSION = '6.0'
-MARKETING_VERSION = '2.1.0'
+MARKETING_VERSION = '2.2.0'
 # The App Store team; the iOS app ships as the existing Zuse app (com.zuse.sh).
 TEAM = 'HMCST4VV42'
 # Bundled as-is; see README.md for where each resource comes from.
@@ -145,8 +145,12 @@ ios_info = {
   'CFBundleVersion' => '$(CURRENT_PROJECT_VERSION)',
   'LSRequiresIPhoneOS' => true,
   'UILaunchScreen' => {},
-  'NSCameraUsageDescription' => 'Scan a pairing QR code to connect to your computer.',
+  # Animations run at the screen's full rate, 120 Hz on iPhone Pro, instead of 60.
+  'CADisableMinimumFrameDurationOnPhone' => true,
+  'NSCameraUsageDescription' => 'Take photos to add to a chat, and scan a pairing QR code to connect to your computer.',
   'NSLocalNetworkUsageDescription' => 'Connect to your Zuse computer on the local network.',
+  'NSMicrophoneUsageDescription' => 'Dictate messages instead of typing them. What you say is turned into text on your device.',
+  'NSSpeechRecognitionUsageDescription' => 'Turn what you say into text for your message, on your device.',
   # A tailnet address (*.ts.net) carries only end-to-end encrypted pairing records, so plain
   # HTTP to it is allowed, as on the local network.
   'NSAppTransportSecurity' => {
@@ -175,7 +179,7 @@ ios_info = {
   # key is true but the code is empty and documentation is on file.
 }
 Xcodeproj::Plist.write_to_path(ios_info, File.join(ROOT, 'App/Info.plist'))
-mac_info = ios_info.reject { |key, _| key.start_with?('UI') || key == 'LSRequiresIPhoneOS' }
+mac_info = ios_info.reject { |key, _| key.start_with?('UI') || %w[LSRequiresIPhoneOS CADisableMinimumFrameDurationOnPhone].include?(key) }
 mac_info['NSPrincipalClass'] = 'NSApplication'
 mac_info['LSMinimumSystemVersion'] = '$(MACOSX_DEPLOYMENT_TARGET)'
 Xcodeproj::Plist.write_to_path(mac_info, File.join(ROOT, 'App/MacInfo.plist'))

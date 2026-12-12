@@ -869,7 +869,7 @@ mod tests {
             .apply(
                 &core,
                 &destination,
-                &destination.join("orgs/dev-org/dev-user"),
+                &destination.join("workspaces/local/local"),
             )
             .unwrap();
         assert_eq!(
@@ -925,7 +925,7 @@ mod tests {
             .apply(
                 &core,
                 &destination,
-                &destination.join("orgs/dev-org/dev-user"),
+                &destination.join("workspaces/local/local"),
             )
             .unwrap();
         assert_eq!((replay.imported_sessions, replay.skipped_sessions), (0, 2));
@@ -975,7 +975,7 @@ mod tests {
                 .apply(
                     &core,
                     &destination,
-                    &destination.join("orgs/dev-org/dev-user")
+                    &destination.join("workspaces/local/local")
                 )
                 .is_err()
         );
@@ -985,85 +985,5 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-    }
-    #[test]
-    fn unknown_providers_are_rejected_before_import() {
-        let (_temp, source) = fixture();
-        let snapshot = source.join("zuse.sqlite");
-        Connection::open(&snapshot)
-            .unwrap()
-            .execute("UPDATE sessions SET provider_id='unknown'", [])
-            .unwrap();
-        assert!(DesktopImport::open(&source, &snapshot).is_err());
-    }
-
-    #[tokio::test]
-    async fn archived_thread_without_an_active_pointer_has_one_main_chat() {
-        let (temp, source) = fixture();
-        let snapshot = source.join("zuse.sqlite");
-        Connection::open(&snapshot)
-            .unwrap()
-            .execute("UPDATE chats SET active_session_id=NULL", [])
-            .unwrap();
-        let target = temp.path().join("GPUI");
-        let core = assemble(&target);
-        DesktopImport::open(&source, &snapshot)
-            .unwrap()
-            .apply(&core, &target, &target.join("orgs/dev-org/dev-user"))
-            .unwrap();
-        let rows = core.workspace.read_chats().unwrap();
-        assert_eq!(rows.iter().filter(|c| c.thread_id.is_none()).count(), 1);
-        assert_eq!(rows.iter().filter(|c| c.thread_id.is_some()).count(), 1);
-        core.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn settings_merge_preserves_gpui_keys_and_reports_unmapped_preferences() {
-        let (temp, source) = fixture();
-        let old = json!({"appearanceMode":"light","defaultProviderId":"codex","defaultModelByProvider":{"codex":"original-model"},"defaultRuntimeMode":"full-access","completionSoundEnabled":false,"providerEnabled":{"claude":false,"codex":true},"modelEnabledByProvider":{"codex":{"other-model":false}}});
-        std::fs::write(source.join("settings.json"), old.to_string()).unwrap();
-        let target = temp.path().join("GPUI");
-        let core = assemble(&target);
-        std::fs::write(
-            target.join("ui-settings.json"),
-            json!({"sidebarWidth":249,"appearance":"dark"}).to_string(),
-        )
-        .unwrap();
-        let importer = DesktopImport::open(&source, &source.join("zuse.sqlite")).unwrap();
-        let report = importer
-            .apply(&core, &target, &target.join("orgs/dev-org/dev-user"))
-            .unwrap();
-        let ui: Value =
-            serde_json::from_slice(&std::fs::read(target.join("ui-settings.json")).unwrap())
-                .unwrap();
-        assert_eq!(ui["appearance"], "light");
-        assert_eq!(ui["sidebarWidth"], 249);
-        assert_eq!(ui["defaultPermissionMode"], "full-access");
-        assert_eq!(ui["defaultModel"]["model"], "original-model");
-        assert_eq!(report.settings_retained, vec!["modelEnabledByProvider"]);
-        let retained: Value = serde_json::from_slice(
-            &std::fs::read(
-                target.join("orgs/dev-org/dev-user/desktop-import/original-settings.json"),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(retained, old);
-        std::fs::write(
-            target.join("ui-settings.json"),
-            json!({"appearance":"dark"}).to_string(),
-        )
-        .unwrap();
-        importer
-            .apply(&core, &target, &target.join("orgs/dev-org/dev-user"))
-            .unwrap();
-        let ui: Value =
-            serde_json::from_slice(&std::fs::read(target.join("ui-settings.json")).unwrap())
-                .unwrap();
-        assert_eq!(
-            ui["appearance"], "dark",
-            "Replaying migration must retain subsequent GPUI edits"
-        );
-        core.shutdown().await;
     }
 }

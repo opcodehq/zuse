@@ -4,6 +4,8 @@ use futures::StreamExt;
 use serde_json::Value;
 use std::time::Duration;
 
+pub mod previews;
+
 pub struct Provider {
     #[cfg(test)]
     test_origin: Option<String>,
@@ -22,84 +24,12 @@ mod tests {
     use serde_json::json;
     use std::{collections::VecDeque, sync::Arc};
     use tokio::sync::Mutex;
-    type Log = Arc<Mutex<(VecDeque<Value>, Vec<(String, Value)>)>>;
-    #[tokio::test]
-    async fn provider_failures_are_redacted_and_redirects_are_not_followed() {
-        use axum::{
-            http::{StatusCode, header},
-            response::IntoResponse,
-        };
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let hits = Arc::new(AtomicUsize::new(0));
-        let counter = hits.clone();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let redirect = format!("{origin}/credential-target");
-        let app = Router::new().fallback(move |uri: Uri| {
-            let hits = counter.clone();
-            let redirect = redirect.clone();
-            async move {
-                hits.fetch_add(1, Ordering::SeqCst);
-                match uri.path() {
-                    "/redirect" => {
-                        (StatusCode::FOUND, [(header::LOCATION, redirect)]).into_response()
-                    }
-                    "/envelope" => Json(
-                        json!({"success":false,"errors":[{"message":"PRIVATE_PROVIDER_DETAIL"}]}),
-                    )
-                    .into_response(),
-                    "/large" => "x".repeat(2_000_001).into_response(),
-                    _ => (StatusCode::FORBIDDEN, "PRIVATE_PROVIDER_DETAIL").into_response(),
-                }
-            }
-        });
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut provider = Provider::new(
-            "test-secret".into(),
-            "b".repeat(32),
-            "c".repeat(32),
-            "connect.example".into(),
-            "staging".into(),
-        )
-        .unwrap();
-        provider.test_origin = Some(origin);
-        provider.http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
-        for path in ["/redirect", "/envelope", "/large", "/forbidden"] {
-            let error = provider
-                .request(reqwest::Method::GET, path, None)
-                .await
-                .unwrap_err();
-            assert_eq!(error.code, "tunnel_provider_unavailable");
-            assert!(!format!("{error:?}").contains("PRIVATE"));
-        }
-        assert_eq!(
-            hits.load(Ordering::SeqCst),
-            4,
-            "Redirect must not forward credentials"
-        );
-        assert!(
-            provider
-                .provision("user-alice", "desktop", 0)
-                .await
-                .is_err()
-        );
-        assert!(
-            provider
-                .provision("user/alice", "desktop", 28655)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            hits.load(Ordering::SeqCst),
-            4,
-            "Invalid inputs must fail before provider calls"
-        );
-        task.abort();
-    }
-    async fn reply(State(log): State<Log>, uri: Uri, body: axum::body::Bytes) -> Json<Value> {
+    pub(super) type Log = Arc<Mutex<(VecDeque<Value>, Vec<(String, Value)>)>>;
+    pub(super) async fn reply(
+        State(log): State<Log>,
+        uri: Uri,
+        body: axum::body::Bytes,
+    ) -> Json<Value> {
         let mut log = log.lock().await;
         log.1.push((
             uri.to_string(),
@@ -183,65 +113,14 @@ mod tests {
         assert!(log.lock().await.1.is_empty());
         task.abort();
     }
-    #[tokio::test]
-    async fn named_tunnel_provisioning_configures_loopback_dns_and_token() {
-        let tunnel = "11111111-1111-4111-8111-111111111111";
-        let dns = "a".repeat(32);
-        let log: Log = Arc::new(Mutex::new((
-            VecDeque::from(vec![
-                json!([]),
-                json!({"id":tunnel}),
-                json!({}),
-                json!([]),
-                json!({"id":dns}),
-                json!("test-connector-token"),
-            ]),
-            vec![],
-        )));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new().fallback(reply).with_state(log.clone());
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut provider = Provider::new(
-            "test-api-token".into(),
-            "b".repeat(32),
-            "c".repeat(32),
-            "connect.example".into(),
-            "staging".into(),
-        )
-        .unwrap();
-        provider.test_origin = Some(origin);
-        provider.http = reqwest::Client::new();
-        let allocation = provider
-            .provision("user-alice", "desktop", 28655)
-            .await
-            .unwrap();
-        assert_eq!(allocation.tunnel_id, tunnel);
-        assert_eq!(allocation.dns_record_id, dns);
-        assert_eq!(allocation.connector_token.as_str(), "test-connector-token");
-        let log = log.lock().await;
-        assert_eq!(log.1.len(), 6);
-        assert!(log.0.is_empty());
-        assert_eq!(log.1[1].1["config_src"], "cloudflare");
-        assert_eq!(
-            log.1[2].1["config"]["ingress"][0]["service"],
-            "http://127.0.0.1:28655"
-        );
-        assert_eq!(
-            log.1[2].1["config"]["ingress"][0]["hostname"],
-            allocation.hostname
-        );
-        assert_eq!(log.1[4].1["content"], format!("{tunnel}.cfargotunnel.com"));
-        assert_eq!(log.1[4].1["proxied"], true);
-        assert!(log.1[5].0.ends_with("/token"));
-        task.abort();
-    }
 }
+#[derive(Clone)]
 pub struct Allocation {
     pub hostname: String,
     pub tunnel_id: String,
     pub dns_record_id: String,
     pub connector_token: zeroize::Zeroizing<String>,
+    pub access: Option<zuse_protocol::cloud_previews::AccessScope>,
 }
 impl Provider {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
@@ -288,9 +167,6 @@ impl Provider {
         environment: &str,
         port: u16,
     ) -> Result<Allocation, ApiError> {
-        use reqwest::Method;
-        use serde_json::json;
-        use sha2::{Digest, Sha256};
         let valid_identity = |s: &str| {
             !s.is_empty()
                 && s.len() <= 256
@@ -300,12 +176,20 @@ impl Provider {
         if port == 0 || !valid_identity(account) || !valid_identity(environment) {
             return Err(ApiError::bad_request("invalid_tunnel_origin"));
         }
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(format!("{}:{account}:{environment}", self.namespace).as_bytes())
-        );
-        let name = format!("{}-{}", self.namespace, &digest[..32]);
-        let hostname = format!("{name}.{}", self.domain);
+        let (name, hostname) = self.address(account, environment);
+        self.provision_named_origin(name, hostname, port, None)
+            .await
+    }
+
+    async fn provision_named_origin(
+        &self,
+        name: String,
+        hostname: String,
+        port: u16,
+        access: Option<serde_json::Value>,
+    ) -> Result<Allocation, ApiError> {
+        use reqwest::Method;
+        use serde_json::json;
         if hostname.len() > 253 {
             return Err(ApiError::bad_request("invalid_tunnel_hostname"));
         }
@@ -341,7 +225,16 @@ impl Provider {
             .filter(|s| uuid::Uuid::parse_str(s).is_ok())
             .ok_or_else(|| ApiError::unavailable("invalid_tunnel_response"))?
             .to_owned();
-        self.request(Method::PUT,&format!("{base}/{id}/configurations"),Some(json!({"config":{"ingress":[{"hostname":hostname,"service":format!("http://127.0.0.1:{port}")},{"service":"http_status:404"}]}}))).await?;
+        let mut ingress = json!({"hostname":hostname,"service":format!("http://127.0.0.1:{port}")});
+        if let Some(access) = access {
+            ingress["originRequest"] = json!({"access":access});
+        }
+        self.request(
+            Method::PUT,
+            &format!("{base}/{id}/configurations"),
+            Some(json!({"config":{"ingress":[ingress,{"service":"http_status:404"}]}})),
+        )
+        .await?;
         let dns = format!("/zones/{}/dns_records", self.zone);
         let records = self
             .request(
@@ -382,7 +275,19 @@ impl Provider {
             tunnel_id: id,
             dns_record_id,
             connector_token: zeroize::Zeroizing::new(token.into()),
+            access: None,
         })
+    }
+
+    fn address(&self, account: &str, environment: &str) -> (String, String) {
+        use sha2::{Digest, Sha256};
+        let digest = format!(
+            "{:x}",
+            Sha256::digest(format!("{}:{account}:{environment}", self.namespace).as_bytes())
+        );
+        let name = format!("{}-{}", self.namespace, &digest[..32]);
+        let hostname = format!("{name}.{}", self.domain);
+        (name, hostname)
     }
 
     /// Removes a linked computer's tunnel and its DNS name. Removing one that

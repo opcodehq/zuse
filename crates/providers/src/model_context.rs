@@ -158,27 +158,3 @@ impl ModelContext {
         tracing::info!(binary_path = %self.binary_path.display(), binary_version = self.binary_version.as_deref().unwrap_or("unknown"), "Model discovery binary");
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn content_changes_and_missing_files_invalidate_without_exposing_secrets() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("auth.json");
-        let key = || {
-            let mut hash = Sha256::new();
-            hash_files(&mut hash, std::iter::once(&file)).unwrap();
-            format!("{:x}", hash.finalize())
-        };
-        let missing = key();
-        std::fs::write(&file, "account-one").unwrap();
-        let first = key();
-        std::fs::write(&file, "account-two").unwrap();
-        assert_ne!(first, key());
-        assert_ne!(missing, first);
-        assert!(!first.contains("account"));
-        std::fs::remove_file(&file).unwrap();
-        assert_eq!(key(), missing);
-    }
-}

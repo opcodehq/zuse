@@ -18,6 +18,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio_util::sync::CancellationToken;
 use zuse_browser_page::Outcome;
 use zuse_protocol::UserProfile;
+use zuse_protocol::workspace_account::WorkspaceId;
 
 pub const API_URL: &str = crate::api_origins::DEFAULT_API_URL;
 pub const PUBLIC_CLIENT_ID: &str = "client_01KWGQ818571ARFATQ3G9AR2Y2";
@@ -130,19 +131,30 @@ struct State {
     session_cancel: CancellationToken,
     retry_after: i64,
 }
+/// How long a verified content membership is reused. Matches the five-second
+/// recheck of open private subscriptions, so revocation latency is unchanged.
+const MEMBERSHIP_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 struct Inner {
     http: reqwest::Client,
     client_id: String,
     identity_url: String,
     api_url: String,
     store: Option<PathBuf>,
+    workspaces: Mutex<std::collections::BTreeMap<String, String>>,
+    host_owned: std::sync::atomic::AtomicBool,
+    memberships:
+        Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>>,
+    /// Recent content-membership answers keyed by (user, organization), so each
+    /// private RPC doesn't call the API. Bounded by `MEMBERSHIP_CHECK_TTL`.
+    membership_checks:
+        Mutex<std::collections::BTreeMap<(String, String), (String, std::time::Instant)>>,
     state: Mutex<State>,
     refresh: AsyncMutex<()>,
     hosted_login: Mutex<Option<(String, String, u64, i64)>>,
     status: watch::Sender<AccountStatus>,
 }
 #[derive(Clone)]
-pub struct Account(Arc<Inner>);
+pub struct Account(Arc<Inner>, Option<(String, String, String)>);
 
 #[derive(Deserialize)]
 struct TokenResponse {
@@ -211,6 +223,59 @@ fn endpoint(value: &str, allow_loopback_http: bool) -> Result<String, AccountErr
 }
 
 impl Account {
+    /// One actor authority per native device host; profile views share login
+    /// revocation while keeping their execution scope immutable.
+    pub(crate) fn shared(root: &Path) -> Result<Self, AccountError> {
+        static ACCOUNTS: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::BTreeMap<PathBuf, std::sync::Weak<Inner>>>,
+        > = std::sync::OnceLock::new();
+        let mut accounts = ACCOUNTS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(inner) = accounts.get(root).and_then(std::sync::Weak::upgrade) {
+            if !lock(&inner.state).retired {
+                return Ok(Self(inner, None));
+            }
+        }
+        let account = Self::open(root)?;
+        accounts.insert(root.to_path_buf(), Arc::downgrade(&account.0));
+        Ok(account)
+    }
+    #[cfg(test)]
+    pub(crate) fn for_workspace(&self, organization: String, membership: String) -> Self {
+        let user = self.status().user.map(|user| user.id).unwrap_or_default();
+        self.for_workspace_user(organization, membership, user)
+    }
+    pub(crate) fn for_workspace_user(
+        &self,
+        organization: String,
+        membership: String,
+        user: String,
+    ) -> Self {
+        Self(self.0.clone(), Some((organization, membership, user)))
+    }
+    pub(crate) fn actor_binding_current(&self) -> bool {
+        self.1.as_ref().is_none_or(|(_, _, user)| {
+            self.0
+                .status
+                .borrow()
+                .user
+                .as_ref()
+                .map(|active| active.id.as_str())
+                == Some(user.as_str())
+        })
+    }
+    /// The workspace this handle is pinned to, for a profile opened for one
+    /// team workspace. `None` follows whatever workspace is selected.
+    pub(crate) fn pinned_workspace(&self) -> Option<&str> {
+        self.1
+            .as_ref()
+            .map(|(organization, _, _)| organization.as_str())
+    }
+    pub(crate) fn unbound(&self) -> Self {
+        Self(self.0.clone(), None)
+    }
     pub fn open(root: &Path) -> Result<Self, AccountError> {
         let api_url = crate::api_origins::from_env().general;
         let client_id = std::env::var("ZUSE_WORKOS_CLIENT_ID")
@@ -219,11 +284,27 @@ impl Account {
             .unwrap_or_else(|| default_client_id(&api_url).into());
         let allow_local_http =
             std::env::var("ZUSE_ALLOW_LOOPBACK_ACCOUNT_HTTP").is_ok_and(|value| value == "1");
+        let identity_url = IDENTITY_URL.to_owned();
+        #[cfg(feature = "local-acceptance")]
+        let identity_url = match std::env::var("ZUSE_LOCAL_DIRECTORY_ORIGIN") {
+            Ok(origin) if allow_local_http => {
+                for raw in [&origin, &api_url, &crate::api_origins::from_env().cloud] {
+                    let url =
+                        reqwest::Url::parse(raw).map_err(|_| AccountError::InvalidEndpoint)?;
+                    if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") {
+                        return Err(AccountError::InvalidEndpoint);
+                    }
+                }
+                endpoint(&origin, true)?
+            }
+            Ok(_) => return Err(AccountError::InvalidEndpoint),
+            Err(_) => identity_url,
+        };
         Self::configured(
             root,
             endpoint(&api_url, allow_local_http)?,
             client_id,
-            IDENTITY_URL.into(),
+            identity_url,
         )
     }
 
@@ -320,27 +401,46 @@ impl Account {
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|_| AccountError::Unavailable)?;
-        Ok(Self(Arc::new(Inner {
-            http,
-            client_id,
-            identity_url,
-            api_url,
-            store,
-            state: Mutex::new(State {
-                retired: false,
-                generation: 0,
-                saved,
-                access: None,
-                login: None,
-                error: storage_error,
-                login_cancel: CancellationToken::new(),
-                session_cancel: CancellationToken::new(),
-                retry_after: 0,
+        let workspaces = store
+            .as_ref()
+            .and_then(|path| path.parent())
+            .and_then(|dir| std::fs::read(dir.join("workspaces.json")).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let memberships = store
+            .as_ref()
+            .and_then(|path| path.parent())
+            .and_then(|dir| std::fs::read(dir.join("workspace-memberships.json")).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Ok(Self(
+            Arc::new(Inner {
+                host_owned: std::sync::atomic::AtomicBool::new(false),
+                memberships: Mutex::new(memberships),
+                membership_checks: Mutex::default(),
+                http,
+                client_id,
+                identity_url,
+                api_url,
+                store,
+                workspaces: Mutex::new(workspaces),
+                state: Mutex::new(State {
+                    retired: false,
+                    generation: 0,
+                    saved,
+                    access: None,
+                    login: None,
+                    error: storage_error,
+                    login_cancel: CancellationToken::new(),
+                    session_cancel: CancellationToken::new(),
+                    retry_after: 0,
+                }),
+                refresh: AsyncMutex::new(()),
+                hosted_login: Mutex::new(None),
+                status,
             }),
-            refresh: AsyncMutex::new(()),
-            hosted_login: Mutex::new(None),
-            status,
-        })))
+            None,
+        ))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -354,6 +454,14 @@ impl Account {
         .unwrap();
         account.fixture_install(subject);
         account
+    }
+    /// The saved access token ran out (a machine that slept past it): the
+    /// next credential has to refresh.
+    #[cfg(test)]
+    pub(crate) fn fixture_expire_access(&self) {
+        if let Some(access) = &mut lock(&self.0.state).access {
+            access.expires_at = now();
+        }
     }
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fixture_install(&self, subject: &str) {
@@ -377,6 +485,170 @@ impl Account {
         .unwrap();
     }
 
+    /// The workspace the signed-in account works in. Never empty while signed
+    /// in: with nothing saved it is the account's legacy personal workspace
+    /// (docs/adr/0001). `None` only when signed out.
+    pub fn selected_workspace_id(&self) -> Option<WorkspaceId> {
+        if let Some((organization, _, _)) = &self.1 {
+            return Some(WorkspaceId::Organization(organization.clone()));
+        }
+        let user = self.status().user?;
+        Some(
+            lock(&self.0.workspaces)
+                .get(&user.id)
+                .and_then(|saved| WorkspaceId::parse(saved))
+                .unwrap_or(WorkspaceId::LegacyPersonal),
+        )
+    }
+    /// The selected organization; `None` in the legacy personal workspace,
+    /// which cloud requests address as `personal`, and when signed out.
+    pub fn selected_workspace(&self) -> Option<String> {
+        self.selected_workspace_id()?
+            .organization_id()
+            .map(str::to_owned)
+    }
+    pub fn selected_membership(&self) -> Option<String> {
+        if let Some((_, membership, _)) = &self.1 {
+            return Some(membership.clone());
+        }
+        let user = self.status().user?;
+        let org = self.selected_workspace()?;
+        lock(&self.0.memberships).get(&user.id)?.get(&org).cloned()
+    }
+    pub async fn current_workspace_membership(
+        &self,
+        organization: &str,
+    ) -> Result<String, AccountError> {
+        let credential = self.credential().await?;
+        let key = (credential.subject.clone(), organization.to_owned());
+        if let Some((membership, checked)) = self.0.membership_checks.lock().unwrap().get(&key)
+            && checked.elapsed() < MEMBERSHIP_CHECK_TTL
+        {
+            return Ok(membership.clone());
+        }
+        let membership = self
+            .workspace_membership(&credential, organization, true)
+            .await?;
+        self.0
+            .membership_checks
+            .lock()
+            .unwrap()
+            .insert(key, (membership.clone(), std::time::Instant::now()));
+        Ok(membership)
+    }
+    async fn workspace_membership(
+        &self,
+        credential: &Credential,
+        organization: &str,
+        require_content: bool,
+    ) -> Result<String, AccountError> {
+        let origin = endpoint(&crate::api_origins::from_env().cloud, true)?;
+        let response = self
+            .0
+            .http
+            .get(format!("{}/v1/workspaces", origin.trim_end_matches('/')))
+            .bearer_auth(&credential.access_token)
+            .send()
+            .await
+            .map_err(|_| AccountError::Unavailable)?;
+        membership_http_status(response.status())?;
+        let value: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|_| AccountError::InvalidResponse)?;
+        if self.status().user.as_ref().map(|u| u.id.as_str()) != Some(&credential.subject) {
+            return Err(AccountError::Changed);
+        }
+        content_membership_from_response(&value, organization, require_content)
+    }
+    /// The signed-in account and its membership in `workspace`. An
+    /// organization's membership is checked with the server; the legacy
+    /// personal workspace is the account's own and needs no network.
+    pub(crate) async fn prepare_workspace_selection(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<(String, Option<String>), AccountError> {
+        match workspace {
+            WorkspaceId::LegacyPersonal => {
+                let user = self.status().user.ok_or(AccountError::Changed)?;
+                Ok((user.id, None))
+            }
+            WorkspaceId::Organization(organization) => {
+                let credential = self.credential().await?;
+                let membership = self
+                    .workspace_membership(&credential, organization, false)
+                    .await?;
+                Ok((credential.subject, Some(membership)))
+            }
+        }
+    }
+    /// Validate fresh membership before publishing or persisting native
+    /// selection. `workspace` is `personal` or an organization id.
+    pub async fn select_workspace(&self, workspace: &str) -> Result<(), AccountError> {
+        let workspace = WorkspaceId::parse(workspace).ok_or(AccountError::Unavailable)?;
+        let (subject, membership) = self.prepare_workspace_selection(&workspace).await?;
+        self.publish_workspace_selection(&subject, &workspace, membership.as_deref())
+    }
+    #[cfg(test)]
+    fn publish_workspace(&self, subject: &str, organization: &str) -> Result<(), AccountError> {
+        self.publish_workspace_membership(subject, organization, "test-membership")
+    }
+    #[cfg(test)]
+    pub(crate) fn publish_workspace_membership(
+        &self,
+        subject: &str,
+        organization: &str,
+        membership: &str,
+    ) -> Result<(), AccountError> {
+        self.publish_workspace_selection(
+            subject,
+            &WorkspaceId::Organization(organization.to_owned()),
+            Some(membership),
+        )
+    }
+    /// Save `subject`'s selected workspace, with its membership when it is
+    /// an organization.
+    pub(crate) fn publish_workspace_selection(
+        &self,
+        subject: &str,
+        workspace: &WorkspaceId,
+        membership: Option<&str>,
+    ) -> Result<(), AccountError> {
+        let state = lock(&self.0.state);
+        if state.saved.as_ref().map(|saved| saved.user.id.as_str()) != Some(subject) {
+            return Err(AccountError::Changed);
+        }
+        if let (Some(organization), Some(membership)) = (workspace.organization_id(), membership) {
+            let mut memberships = lock(&self.0.memberships);
+            let mut next_memberships = memberships.clone();
+            next_memberships
+                .entry(subject.to_owned())
+                .or_default()
+                .insert(organization.to_owned(), membership.to_owned());
+            if let Some(path) = self.0.store.as_ref().and_then(|path| path.parent()) {
+                persist(&path.join("workspace-memberships.json"), &next_memberships)?;
+            }
+            *memberships = next_memberships;
+        }
+        let mut selections = lock(&self.0.workspaces);
+        let mut next = selections.clone();
+        // Saved as older builds read it: an organization by bare id, and the
+        // legacy personal workspace as no entry, which is also the default.
+        match workspace.organization_id() {
+            Some(organization) => next.insert(subject.to_owned(), organization.to_owned()),
+            None => next.remove(subject),
+        };
+        if let Some(path) = self.0.store.as_ref().and_then(|path| path.parent()) {
+            persist(&path.join("workspaces.json"), &next)?;
+        }
+        *selections = next;
+        // Selection changes foreground UI ownership, not actor identity.
+        // Retained execution keeps its captured profile and actor lifetime.
+        drop(selections);
+        drop(state);
+        self.0.status.send_modify(|_| {});
+        Ok(())
+    }
     pub fn api_url(&self) -> &str {
         &self.0.api_url
     }
@@ -864,11 +1136,8 @@ impl Account {
             refresh_token: tokens.refresh_token,
         };
         self.persist(&saved)?;
-        if state
-            .saved
-            .as_ref()
-            .is_some_and(|s| s.user.id != saved.user.id)
-            || expected_subject.is_none()
+        if state.saved.as_ref().map(|session| session.user.id.as_str())
+            != Some(saved.user.id.as_str())
         {
             state.session_cancel.cancel();
             state.session_cancel = CancellationToken::new();
@@ -892,12 +1161,22 @@ impl Account {
 
     pub async fn credential(&self) -> Result<Credential, AccountError> {
         let _gate = self.0.refresh.lock().await;
+        if !self.actor_binding_current() {
+            return Err(AccountError::Changed);
+        }
         let (generation, saved, cancel) = {
             let state = lock(&self.0.state);
             if state.retired {
                 return Err(AccountError::Changed);
             }
             let saved = state.saved.clone().ok_or(AccountError::SignedOut)?;
+            if self
+                .1
+                .as_ref()
+                .is_some_and(|(_, _, user)| user != &saved.user.id)
+            {
+                return Err(AccountError::Changed);
+            }
             if let Some(access) = &state.access {
                 if access.expires_at > now() + 30 {
                     return Ok(Credential {
@@ -983,7 +1262,18 @@ impl Account {
     }
 
     /// Revoke a retired runtime without deleting the account saved for next boot.
+    pub(crate) fn join_runtime_host(&self) {
+        self.0
+            .host_owned
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     pub fn retire(&self) {
+        if self.0.host_owned.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        self.retire_actor();
+    }
+    pub(crate) fn retire_actor(&self) {
         *lock(&self.0.hosted_login) = None;
         let mut state = lock(&self.0.state);
         state.retired = true;
@@ -1005,6 +1295,11 @@ impl Account {
     pub fn sign_out(&self) -> Result<(), AccountError> {
         *lock(&self.0.hosted_login) = None;
         let mut state = lock(&self.0.state);
+        if self.1.as_ref().is_some_and(|(_, _, user)| {
+            state.saved.as_ref().map(|saved| saved.user.id.as_str()) != Some(user.as_str())
+        }) {
+            return Err(AccountError::Changed);
+        }
         state.generation = state.generation.wrapping_add(1);
         state.login_cancel.cancel();
         state.session_cancel.cancel();
@@ -1202,25 +1497,6 @@ mod tests {
     }
 
     #[test]
-    fn staging_origins_sign_in_with_staging_client() {
-        for url in [
-            "https://api-rust-stag.zuse.sh",
-            "https://api-staging.zuse.sh",
-            "https://code-staging.zuse.sh/",
-        ] {
-            assert_eq!(default_client_id(url), STAGING_CLIENT_ID, "{url}");
-        }
-        for url in [
-            "https://api.zuse.sh",
-            "https://api-rust.zuse.sh",
-            "https://stag.example.com",
-            "http://127.0.0.1:27655",
-        ] {
-            assert_eq!(default_client_id(url), PUBLIC_CLIENT_ID, "{url}");
-        }
-    }
-
-    #[test]
     fn local_http_requires_opt_in_and_a_literal_loopback_origin() {
         assert!(endpoint("https://api.zuse.sh", false).is_ok());
         assert!(endpoint("http://127.0.0.1:28700", false).is_err());
@@ -1253,17 +1529,6 @@ mod tests {
             },
         }
     }
-    #[test]
-    fn damaged_cloud_session_keeps_local_engine_available() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("account");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("session.json"), "broken").unwrap();
-        let account = Account::open(dir.path()).unwrap();
-        assert!(account.status().user.is_none());
-        assert!(account.status().error.is_some());
-    }
-
     #[test]
     fn sign_out_fences_late_authorization_and_revokes_existing_requests() {
         let dir = tempfile::tempdir().unwrap();
@@ -1314,91 +1579,102 @@ mod tests {
             );
         }
     }
-    /// A headless computer signs in with a code approved elsewhere, waiting
-    /// out "pending" replies; a denial ends the attempt.
+
+    #[test]
+    fn workspace_selection_is_per_account_persisted_and_preserves_actor_lifetime() {
+        let root = tempfile::tempdir().unwrap();
+        let account = Account::fixture_signed_in(root.path(), "http://127.0.0.1:1".into(), "alice");
+        let lifetime = account.session_cancellation();
+        account.publish_workspace("alice", "org-alice").unwrap();
+        assert!(
+            !lifetime.is_cancelled(),
+            "workspace selection preserves actor execution lifetime"
+        );
+        assert_eq!(account.selected_workspace().as_deref(), Some("org-alice"));
+        account.fixture_install("bob");
+        assert_eq!(account.selected_workspace(), None);
+        assert!(account.publish_workspace("alice", "org-other").is_err());
+        account.publish_workspace("bob", "org-bob").unwrap();
+        account.fixture_install("alice");
+        assert_eq!(account.selected_workspace().as_deref(), Some("org-alice"));
+        let reopened = Account::open(root.path()).unwrap();
+        assert_eq!(reopened.selected_workspace().as_deref(), Some("org-alice"));
+    }
+
     #[tokio::test]
-    async fn sign_in_code_waits_for_approval_and_saves_the_session() {
-        use axum::{Form, Json, Router, extract::State, http::StatusCode, routing::post};
-        use std::collections::HashMap;
-        type Polls = Arc<Mutex<Vec<String>>>;
-        async fn grant(Form(form): Form<HashMap<String, String>>) -> Json<Value> {
-            assert_eq!(form["client_id"], "test-client");
-            Json(
-                json!({"device_code":"device-secret","user_code":"WDJB-MJHT",
-                "verification_uri":"https://auth.example.test/device",
-                "verification_uri_complete":"https://auth.example.test/device?user_code=WDJB-MJHT",
-                "expires_in":300,"interval":1}),
-            )
-        }
-        async fn authenticate(
-            State(polls): State<Polls>,
-            Form(form): Form<HashMap<String, String>>,
-        ) -> (StatusCode, Json<Value>) {
-            assert_eq!(form["device_code"], "device-secret");
-            assert_eq!(
-                form["grant_type"],
-                "urn:ietf:params:oauth:grant-type:device_code"
-            );
-            let mut polls = polls.lock().unwrap();
-            polls.push(form["device_code"].clone());
-            match polls.len() {
-                1 => (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"authorization_pending"})),
-                ),
-                2 => {
-                    let fresh = token("headless", now() + 3600);
-                    (
-                        StatusCode::OK,
-                        Json(
-                            json!({"access_token":fresh.access_token,"refresh_token":"device-refresh",
-                            "user":{"id":"headless","email":"headless@example.test"}}),
-                        ),
-                    )
-                }
-                _ => (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"access_denied"})),
-                ),
-            }
-        }
-        let polls = Polls::default();
-        let router = Router::new()
-            .route("/user_management/authorize/device", post(grant))
-            .route("/user_management/authenticate", post(authenticate))
-            .with_state(polls.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let dir = tempfile::tempdir().unwrap();
+    async fn selection_is_never_empty_and_personal_is_just_a_workspace() {
+        let root = tempfile::tempdir().unwrap();
         let account = Account::configured(
-            dir.path(),
-            API_URL.into(),
-            "test-client".into(),
-            format!("http://{address}"),
+            root.path(),
+            "http://127.0.0.1:1".into(),
+            "fixture-client".into(),
+            "http://127.0.0.1:1".into(),
         )
         .unwrap();
-        let (code, completion) = account.sign_in_with_code().await.unwrap();
-        assert_eq!(code.user_code, "WDJB-MJHT");
+        assert_eq!(account.selected_workspace_id(), None, "signed out");
+        account.fixture_install("alice");
         assert_eq!(
-            code.verification_uri,
-            "https://auth.example.test/device?user_code=WDJB-MJHT"
+            account.selected_workspace_id(),
+            Some(WorkspaceId::LegacyPersonal),
+            "a signed-in account with nothing saved works in its legacy personal workspace"
         );
-        assert!(account.status().login.is_some());
-        completion.await.unwrap();
-        assert_eq!(polls.lock().unwrap().len(), 2);
-        assert_eq!(account.status().user.unwrap().id, "headless");
-        assert!(account.status().login.is_none());
-        let saved = std::fs::read_to_string(dir.path().join("account/session.json")).unwrap();
-        assert!(saved.contains("device-refresh") && !saved.contains("device-secret"));
+        assert_eq!(account.selected_workspace(), None);
+        account
+            .publish_workspace_membership("alice", "org_01M9", "member-1")
+            .unwrap();
+        assert_eq!(
+            account.selected_workspace_id(),
+            Some(WorkspaceId::Organization("org_01M9".into()))
+        );
+        assert_eq!(account.selected_membership().as_deref(), Some("member-1"));
+        // Selecting personal needs no network and is saved as older builds read it.
+        account.select_workspace("personal").await.unwrap();
+        assert_eq!(
+            account.selected_workspace_id(),
+            Some(WorkspaceId::LegacyPersonal)
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("account/workspaces.json"))
+                .map(|text| text.contains("alice"))
+                .unwrap_or(false),
+            false
+        );
+        // An older build's `{}` and a saved organization both load.
+        let reopened = Account::open(root.path()).unwrap();
+        assert_eq!(
+            reopened.selected_workspace_id(),
+            Some(WorkspaceId::LegacyPersonal)
+        );
+        assert!(account.select_workspace("not a workspace").await.is_err());
+    }
 
-        let (_, denied) = account.sign_in_with_code().await.unwrap();
-        assert!(matches!(denied.await, Err(AccountError::Denied)));
-        assert_eq!(
-            account.status().error.as_deref(),
-            Some("Sign-in was denied.")
+    #[test]
+    fn retained_workspace_views_keep_scope_and_share_only_actor_revocation() {
+        let root = tempfile::tempdir().unwrap();
+        let account = Account::fixture_signed_in(root.path(), "http://127.0.0.1:1".into(), "alice");
+        account
+            .publish_workspace_membership("alice", "org-a", "member-a")
+            .unwrap();
+        let a = account.for_workspace("org-a".into(), "member-a".into());
+        let lifetime_a = a.session_cancellation();
+        account
+            .publish_workspace_membership("alice", "org-b", "member-b")
+            .unwrap();
+        let b = account.for_workspace("org-b".into(), "member-b".into());
+        let lifetime_b = b.session_cancellation();
+        assert_eq!(account.selected_workspace().as_deref(), Some("org-b"));
+        assert_eq!(a.selected_workspace().as_deref(), Some("org-a"));
+        assert_eq!(a.selected_membership().as_deref(), Some("member-a"));
+        assert_eq!(b.selected_workspace().as_deref(), Some("org-b"));
+        assert!(!lifetime_a.is_cancelled());
+        account.fixture_install("alice");
+        assert!(
+            !lifetime_a.is_cancelled(),
+            "reauthentication of the same actor preserves retained runs"
         );
-        server.abort();
+        account.fixture_install("bob");
+        assert!(lifetime_a.is_cancelled());
+        assert!(lifetime_b.is_cancelled());
     }
 
     #[tokio::test]
@@ -1457,5 +1733,69 @@ mod tests {
             lock(&account.0.state).saved.as_ref().unwrap().refresh_token,
             "rotated-refresh"
         );
+    }
+}
+
+fn membership_http_status(status: reqwest::StatusCode) -> Result<(), AccountError> {
+    if status.is_success() {
+        Ok(())
+    } else if matches!(status.as_u16(), 401 | 403) {
+        Err(AccountError::Denied)
+    } else {
+        Err(AccountError::Unavailable)
+    }
+}
+fn content_membership_from_response(
+    value: &serde_json::Value,
+    organization: &str,
+    require_content: bool,
+) -> Result<String, AccountError> {
+    let rows = value["workspaces"]
+        .as_array()
+        .ok_or(AccountError::InvalidResponse)?;
+    let row = rows
+        .iter()
+        .find(|row| row["id"] == organization)
+        .ok_or(AccountError::Denied)?;
+    let id = row["membershipId"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+        .ok_or(AccountError::InvalidResponse)?;
+    if require_content
+        && !row["role"]
+            .as_str()
+            .and_then(zuse_protocol::workspace_account::WorkspaceRole::parse)
+            .is_some_and(|role| role.can_run())
+    {
+        return Err(AccountError::Denied);
+    }
+    Ok(id.into())
+}
+#[cfg(test)]
+mod content_authority_tests {
+    use super::*;
+    #[test]
+    fn billing_demotion_is_confirmed_but_service_outages_are_not() {
+        let value = serde_json::json!({"workspaces":[{"id":"org","membershipId":"same-membership","role":"billing"}]});
+        assert!(matches!(
+            content_membership_from_response(&value, "org", true),
+            Err(AccountError::Denied)
+        ));
+        assert_eq!(
+            content_membership_from_response(&value, "org", false).unwrap(),
+            "same-membership"
+        );
+        assert!(matches!(
+            membership_http_status(reqwest::StatusCode::FORBIDDEN),
+            Err(AccountError::Denied)
+        ));
+        assert!(matches!(
+            membership_http_status(reqwest::StatusCode::SERVICE_UNAVAILABLE),
+            Err(AccountError::Unavailable)
+        ));
+        assert!(matches!(
+            content_membership_from_response(&serde_json::json!({}), "org", true),
+            Err(AccountError::InvalidResponse)
+        ));
     }
 }

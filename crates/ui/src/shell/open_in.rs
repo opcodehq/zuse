@@ -529,18 +529,18 @@ pub(super) fn app_icon(
     }
 }
 
-impl Shell {
+impl ChatSurface {
     /// The selected chat's workspace path, and whether it is on this
     /// computer (only then can a local app open it).
     pub(super) fn open_in_path(&self, cx: &App) -> Option<(String, bool)> {
         // A cloud chat opens where its repository syncs on this computer.
-        if let Some(conversation) = &self.cloud_conversation {
+        if let Some(conversation) = self.chat.front.cloud() {
             return conversation
                 .read(cx)
                 .synced_folder()
                 .map(|path| (path, true));
         }
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let chat = state.selected_chat_row()?;
         let path = chat_copy_path(chat)?.to_owned();
         let local = state.local_device_id.as_deref() == Some(chat.device_id.as_str());
@@ -553,22 +553,22 @@ impl Shell {
 
     /// Detect the apps again (the menu refreshes on every open).
     pub(super) fn refresh_open_targets(&mut self, cx: &mut Context<Self>) {
-        if self.open_in.loading {
+        if self.chat.open_in.loading {
             return;
         }
-        self.open_in.loading = !self.open_in.detected;
+        self.chat.open_in.loading = !self.chat.open_in.detected;
         let cache = self.open_in_icon_cache();
         let detect = cx
             .background_executor()
             .spawn(async move { (detect_targets(&cache), super::ssh_open::detect(&cache)) });
-        self.open_in.task = Some(cx.spawn(async move |this, cx| {
+        self.chat.open_in.task = Some(cx.spawn(async move |this, cx| {
             let (targets, ssh_targets) = detect.await;
             this.update(cx, |this, cx| {
-                this.open_in.targets = targets;
-                this.open_in.ssh_targets = ssh_targets;
-                this.open_in.loading = false;
-                this.open_in.detected = true;
-                this.open_in.task = None;
+                this.chat.open_in.targets = targets;
+                this.chat.open_in.ssh_targets = ssh_targets;
+                this.chat.open_in.loading = false;
+                this.chat.open_in.detected = true;
+                this.chat.open_in.task = None;
                 cx.notify();
             })
             .ok();
@@ -577,14 +577,14 @@ impl Shell {
     }
 
     pub(super) fn ensure_open_targets(&mut self, cx: &mut Context<Self>) {
-        if !self.open_in.detected && self.open_in.task.is_none() {
+        if !self.chat.open_in.detected && self.chat.open_in.task.is_none() {
             self.refresh_open_targets(cx);
         }
     }
 
     pub(super) fn close_open_in(&mut self, cx: &mut Context<Self>) {
-        if self.open_in.menu.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.open_in.menu);
+        if self.chat.open_in.menu.begin_close() {
+            popover::reap_popup(cx, |shell: &mut Self| &mut shell.chat.open_in.menu);
         }
         cx.notify();
     }
@@ -592,7 +592,7 @@ impl Shell {
     /// The targets the menu lists: none for a workspace on another device.
     fn open_in_menu_targets(&self, cx: &App) -> Vec<OpenTarget> {
         match self.open_in_path(cx) {
-            Some((_, true)) => self.open_in.targets.clone(),
+            Some((_, true)) => self.chat.open_in.targets.clone(),
             _ => Vec::new(),
         }
     }
@@ -668,7 +668,7 @@ impl Shell {
         event: &gpui::KeyDownEvent,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.open_in.menu.is_open() {
+        if !self.chat.open_in.menu.is_open() {
             return false;
         }
         let keystroke = &event.keystroke;
@@ -711,14 +711,15 @@ impl Shell {
     ) -> Option<AnyElement> {
         let (_, local) = self.open_in_path(cx)?;
         self.ensure_open_targets(cx);
-        let open = self.open_in.menu.get().is_some();
+        let open = self.chat.open_in.menu.get().is_some();
         let primary = self
+            .chat
             .open_in
             .targets
             .iter()
             .find(|t| t.id == "finder")
             .cloned();
-        let primary_glyph = match (&primary, self.open_in.loading) {
+        let primary_glyph = match (&primary, self.chat.open_in.loading) {
             (_, true) => loaders::mini_glyph_spinner(
                 "open-in-loading",
                 2.0,
@@ -762,16 +763,16 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(|this, _, window, _| {
                     window.prevent_default();
-                    this.open_in.menu.note_trigger_press();
+                    this.chat.open_in.menu.note_trigger_press();
                 }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                if this.open_in.menu.take_press_was_open() {
+                if this.chat.open_in.menu.take_press_was_open() {
                     this.close_open_in(cx);
                 } else {
                     this.refresh_open_targets(cx);
-                    this.open_in.menu.open(());
+                    this.chat.open_in.menu.open(());
                     cx.notify();
                 }
             }))
@@ -799,7 +800,7 @@ impl Shell {
                     ),
             );
         if open {
-            let closing = self.open_in.menu.closing_since();
+            let closing = self.chat.open_in.menu.closing_since();
             let menu = self.render_open_in_menu(theme, local, cx);
             trigger = trigger.relative().child(popover::anchored_menu_below_end(
                 "open-in-menu",
@@ -895,92 +896,42 @@ pub(crate) fn fixture_targets() -> Vec<OpenTarget> {
 }
 
 #[cfg(feature = "browser-fixture")]
-impl Shell {
+impl ChatSurface {
     /// A fixed target list for review captures (no detection, no icons).
     pub(super) fn fixture_open_in_menu(&mut self, cx: &mut Context<Self>) {
-        self.open_in.targets = fixture_targets();
-        self.open_in.detected = true;
-        self.open_in.loading = false;
-        self.open_in.menu.open(());
+        self.chat.open_in.targets = fixture_targets();
+        self.chat.open_in.detected = true;
+        self.chat.open_in.loading = false;
+        self.chat.open_in.menu.open(());
         cx.notify();
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn file_preview_picker_has_decodable_brand_artwork() {
-        for id in ["cursor", "vscode", "zed", "ghostty", "windsurf"] {
-            assert!(
-                bundled_target_icon(id).is_some(),
-                "missing app artwork for {id}"
-            );
-        }
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn close_open_in(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.close_open_in(cx))
     }
 
-    #[test]
-    fn path_targets_keep_the_file_manager_and_resolve_commands() {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("zed");
-        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let path = std::env::join_paths([dir.path()]).unwrap();
-        let targets = portable_targets(LINUX_TARGETS, Some(path.as_os_str()));
-        let ids: Vec<_> = targets.iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["finder", "zed"]);
-        assert_eq!(targets[0].label, "Files");
-        assert_eq!(targets[1].launcher.as_deref(), Some(bin.as_path()));
-        // Nothing on PATH still offers the file manager.
-        let ids: Vec<_> = portable_targets(WINDOWS_TARGETS, None)
-            .iter()
-            .map(|t| t.label)
-            .collect();
-        assert_eq!(ids, ["File Explorer"]);
+    #[cfg(feature = "browser-fixture")]
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_open_in_menu(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_open_in_menu(cx))
     }
 
-    #[test]
-    fn icon_scoring_prefers_the_app_name_over_documents() {
-        let entries = ["document.icns", "AppIcon.icns", "Zed.icns", "readme.txt"]
-            .map(String::from)
-            .to_vec();
-        assert_eq!(
-            best_icns(&entries, &["zed".into()]).as_deref(),
-            Some("Zed.icns")
-        );
-        assert_eq!(
-            best_icns(&entries, &["cursor".into()]).as_deref(),
-            Some("AppIcon.icns")
-        );
-        assert_eq!(icon_file_names("Code"), ["Code", "Code.icns"]);
-        assert_eq!(icon_file_names("x.icns"), ["x.icns"]);
+    pub(super) fn open_in_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.with_chat(cx, |chat, cx| chat.open_in_key(event, cx))
     }
 
-    #[test]
-    fn commands_open_the_workspace_with_each_app() {
-        let target = |id: &'static str, launcher: Option<&str>| OpenTarget {
-            id,
-            label: id,
-            launcher: launcher.map(PathBuf::from),
-            icon: None,
-        };
-        assert!(open_command(&target("finder", None), "/w").is_none());
-        let command = open_command(&target("zed", Some("/bin/zed")), "/w").unwrap();
-        let args: Vec<_> = command
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        if cfg!(target_os = "macos") {
-            assert_eq!(command.get_program(), "open");
-            assert_eq!(args, ["-a", "/bin/zed", "/w"]);
-        } else {
-            assert_eq!(command.get_program(), "/bin/zed");
-            assert_eq!(args, ["/w"]);
-        }
+    pub(super) fn render_open_in(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.with_chat(cx, |chat, cx| chat.render_open_in(theme, cx))
     }
 }

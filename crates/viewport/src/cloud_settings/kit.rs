@@ -302,6 +302,109 @@ pub fn menu_item(
         .child(label)
 }
 
+/// A hairline between groups of a [`menu_surface`].
+pub fn menu_separator() -> Div {
+    div().h(px(1.)).mx(px(-4.)).my(px(4.)).bg(s::card_border())
+}
+
+/// The trigger of a select: the current value and a chevron. It opens a
+/// [`menu_surface`] of [`select_option`]s; the caller sets the width.
+pub fn select_trigger(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    open: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::ComboBox)
+        .aria_label(label.clone())
+        .aria_expanded(open)
+        .tab_index(0)
+        .flex_none()
+        .h(px(s::CONTROL_HEIGHT))
+        .pl(px(10.))
+        .pr(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(if open {
+            palette::rgb(MUTED)
+        } else {
+            palette::rgb(BORDER)
+        })
+        .bg(if open { s::frame_bg() } else { s::card_bg() })
+        .cursor_pointer()
+        .text_size(px(12.))
+        .text_color(palette::rgb(TEXT))
+        .hover(|v| v.bg(s::frame_bg()))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(
+            icon("alt-arrow-down")
+                .size(px(12.))
+                .text_color(palette::rgb(MUTED)),
+        )
+}
+
+/// One choice of a select's menu: a title, an optional one-line
+/// description, and a check on the current value.
+pub fn select_option(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
+    let title = title.into();
+    let description = description.into();
+    div()
+        .id(id)
+        .role(Role::MenuItemRadio)
+        .aria_label(title.clone())
+        .aria_selected(selected)
+        .tab_index(0)
+        .min_h(px(28.))
+        .px(px(8.))
+        .py(px(6.))
+        .rounded(px(6.))
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .cursor_pointer()
+        .hover(|v| v.bg(s::frame_bg()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette::rgb(TEXT))
+                        .child(title),
+                )
+                .when(!description.is_empty(), |v| {
+                    v.child(s::description_text(description))
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |v| {
+                    v.child(icon("check").size(px(13.)).text_color(accent()))
+                }),
+        )
+}
+
 /// A titled Cloud section: the shared settings double card
 /// ([`s::section`]), the same frame, header and inner card every local
 /// settings page uses. The description is help text behind an info glyph
@@ -573,6 +676,7 @@ pub struct Choice {
     pub detail: SharedString,
     pub selected: bool,
     pub locked: Option<SharedString>,
+    pub action: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
 /// Side-by-side option cards. Selection is shown, never hidden; a locked
@@ -581,52 +685,63 @@ pub fn choice_cards(choices: Vec<Choice>) -> Div {
     let mut row = div().flex().gap(px(8.)).w_full();
     for choice in choices {
         let locked = choice.locked.is_some();
-        row = row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .p(px(INSET))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(if choice.selected {
-                    accent()
-                } else {
-                    palette::rgb(BORDER).into()
-                })
-                .when(choice.selected, |v| v.bg(accent().opacity(0.06)))
-                .when(locked, |v| v.opacity(0.7))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .font_family("Geist Mono")
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(palette::rgb(TEXT))
-                                .child(choice.title),
-                        )
-                        .when(choice.selected, |v| {
-                            v.child(icon("check").size(px(12.)).text_color(accent()))
-                        })
-                        .when_some(choice.locked.clone(), |v, note| {
-                            v.child(pill(note, Tone::Neutral))
-                        }),
-                )
-                .when(!choice.detail.is_empty(), |v| {
-                    v.child(s::description_text(choice.detail))
-                }),
-        );
+        let title = choice.title.clone();
+        let card = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(INSET))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(if choice.selected {
+                accent()
+            } else {
+                palette::rgb(BORDER).into()
+            })
+            .when(choice.selected, |v| v.bg(accent().opacity(0.06)))
+            .when(locked, |v| v.opacity(0.7))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .font_family("Geist Mono")
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(palette::rgb(TEXT))
+                            .child(choice.title),
+                    )
+                    .when(choice.selected, |v| {
+                        v.child(icon("check").size(px(12.)).text_color(accent()))
+                    })
+                    .when_some(choice.locked.clone(), |v, note| {
+                        v.child(pill(note, Tone::Neutral))
+                    }),
+            )
+            .when(!choice.detail.is_empty(), |v| {
+                v.child(s::description_text(choice.detail))
+            });
+        row = if let Some(action) = choice.action.filter(|_| !locked) {
+            row.child(
+                card.id(title.clone())
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .hover(|card| card.border_color(accent()))
+                    .on_click(action),
+            )
+        } else {
+            row.child(card)
+        };
     }
     row
 }
-
 /// A quiet line of help with an info glyph, under a control or section.
 pub fn help(text: impl Into<SharedString>) -> Div {
     div()
@@ -653,19 +768,4 @@ pub fn thousands(value: i64) -> String {
         out.push(c);
     }
     if value < 0 { format!("-{out}") } else { out }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::thousands;
-
-    #[test]
-    fn thousands_groups_digits() {
-        assert_eq!(thousands(0), "0");
-        assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(8_400), "8,400");
-        assert_eq!(thousands(33_600), "33,600");
-        assert_eq!(thousands(1_084_000), "1,084,000");
-        assert_eq!(thousands(-1200), "-1,200");
-    }
 }

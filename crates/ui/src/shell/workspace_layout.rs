@@ -67,7 +67,7 @@ impl Shell {
     }
 
     pub(super) fn workspace_sidebar_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let width = self.sidebar_now();
+        let width = self.sidebar_now(cx);
         if self.workspace_gutter() == 0. || width < 1. {
             return Empty.into_any_element();
         }

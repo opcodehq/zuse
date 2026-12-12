@@ -210,10 +210,7 @@ struct ChatEmptyState: View {
   var body: some View {
     Group {
       if loading {
-        VStack(spacing: 10) {
-          ProgressView()
-          Text("Loading chat").font(.footnote).foregroundStyle(.secondary)
-        }
+        LoadingConversation()
       } else if let zapper {
         VStack(spacing: 0) {
           ZapperTile(zapper: zapper, size: 76).padding(.bottom, 18)
@@ -237,9 +234,50 @@ struct ChatEmptyState: View {
         }
       }
     }
-    .padding(.horizontal, 32)
+    .padding(.horizontal, loading ? 0 : 32)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .accessibilityElement(children: .combine)
+  }
+}
+
+/// The shape of a conversation that is still loading, gently breathing above the composer. It
+/// waits a moment first, so a chat that opens quickly never flashes it.
+private struct LoadingConversation: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var shown = false
+  @State private var dim = false
+  var body: some View {
+    VStack(spacing: 34) {
+      exchange(bubble: 212, lines: [1, 0.94, 0.62])
+      exchange(bubble: 156, lines: [0.97, 1, 0.9, 0.44])
+    }
+    .foregroundStyle(Color.primary.opacity(0.07))
+    .opacity(dim ? 0.55 : 1).opacity(shown ? 1 : 0)
+    .padding(.horizontal, 20).padding(.top, 24)
+    .frame(maxWidth: 720).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    .task {
+      try? await Task.sleep(for: .milliseconds(350))
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeOut(duration: 0.3)) { shown = true }
+      guard !reduceMotion else { return }
+      withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { dim = true }
+    }
+    .accessibilityElement()
+    .accessibilityLabel("Loading chat")
+  }
+  private func exchange(bubble: CGFloat, lines: [CGFloat]) -> some View {
+    VStack(spacing: 24) {
+      RoundedRectangle(cornerRadius: 18, style: .continuous).frame(width: bubble, height: 42)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+      VStack(spacing: 13) {
+        ForEach(lines.indices, id: \.self) { index in
+          GeometryReader { geometry in
+            Capsule().frame(width: geometry.size.width * lines[index])
+          }
+          .frame(height: 11)
+        }
+      }
+    }
   }
 }
 

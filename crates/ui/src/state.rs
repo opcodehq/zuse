@@ -45,6 +45,49 @@ use crate::change_requests::{
 const TRANSCRIPT_CACHE_CAP: usize = 12;
 const TRANSCRIPT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
+/// Startup attempts to reach a remote computer. A failed one waits for the
+/// user's Retry rather than trying again on its own.
+#[derive(Default)]
+struct BootAttempt {
+    in_flight: Option<uuid::Uuid>,
+    /// The last attempt failed on the network, not a refusal.
+    unreachable: bool,
+    /// The remote computer this workspace opens, kept for Retry.
+    remote: Option<EngineBootConfig>,
+    /// The cloud computer this workspace opens, kept for Wake.
+    cloud: Option<EngineBootConfig>,
+    /// A sleeping cloud computer is being woken.
+    waking: Option<uuid::Uuid>,
+    wake_error: Option<String>,
+}
+
+/// A cloud computer's connection ended because the computer is asleep or
+/// going to sleep, not because access changed.
+pub(crate) fn asleep_error(error: &str) -> bool {
+    use zuse_engine::cloud::environment::{PAUSED_MESSAGE, PAUSING_MESSAGE};
+    error.contains(PAUSED_MESSAGE) || error.contains(PAUSING_MESSAGE)
+}
+
+/// The failure is the network, not the computer refusing: it reads as offline.
+fn unreachable_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<RpcError>(),
+            Some(RpcError::Transport(_) | RpcError::Closed)
+        )
+    })
+}
+
+/// How long opening another computer may take before it shows as offline.
+const REMOTE_CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn targets_remote_computer(config: &EngineBootConfig) -> bool {
+    matches!(
+        config.target,
+        Some(RemoteTarget::Paired(_) | RemoteTarget::Account(_) | RemoteTarget::Routes(_))
+    )
+}
+
 struct CachedTranscript {
     prepared: Option<Arc<crate::transcript::PreparedTranscript>>,
     chat_id: String,
@@ -87,18 +130,19 @@ mod history_window;
 use history_window::{HistoryFrame, NativeHistory, WatchSeed};
 
 mod account_connection;
+mod cloud_availability;
 mod cloud_connection;
 mod cloud_plan;
 mod cloud_sidebar;
+mod overlay;
 mod pull_request_route;
+pub(crate) use cloud_availability::{Access, CloudAvailability, Controls, Lifecycle, Tools};
 pub use cloud_connection::CloudTarget;
 pub use cloud_plan::CloudAccess;
-pub(crate) use cloud_sidebar::{CloudLiveActivity, CloudSidebarScope, ProjectLabels};
+pub(crate) use cloud_sidebar::{CloudArchive, CloudChatActivity, CloudLiveActivity, ProjectLabels};
 pub(crate) use pull_request_route::{PullRequestRoute, observe_pull_request_routes};
-#[cfg(test)]
-mod attention_tests;
 mod remote_connection;
-pub use account_connection::{AccountTarget, RemoteTarget};
+pub use account_connection::{AccountTarget, ComputerRoutes, RemoteTarget, RouteTarget};
 
 /// Everything needed to reach (or start) an engine.
 #[derive(Debug, Clone)]
@@ -136,9 +180,6 @@ pub enum EngineMode {
 #[async_trait]
 trait EngineBackend: Send + Sync {
     fn client(&self) -> &RpcClient;
-    fn controller(&self) -> Option<EngineHandle> {
-        None
-    }
     fn cloud_workspace(&self) -> Option<String> {
         None
     }
@@ -186,30 +227,10 @@ trait EngineBackend: Send + Sync {
     async fn shutdown(&self);
 }
 
-#[cfg(test)]
-struct TestComputer(
-    Arc<dyn EngineBackend>,
-    tokio::sync::watch::Sender<remote_connection::Status>,
-);
-#[cfg(test)]
-#[async_trait]
-impl EngineBackend for TestComputer {
-    fn client(&self) -> &RpcClient {
-        self.0.client()
-    }
-    fn mode(&self) -> EngineMode {
-        self.0.mode()
-    }
-    fn remote_status(&self) -> Option<tokio::sync::watch::Receiver<remote_connection::Status>> {
-        Some(self.1.subscribe())
-    }
-    async fn shutdown(&self) {
-        self.0.shutdown().await
-    }
-}
-
 /// Embedded engine: owns the [`EngineCore`] and an in-memory RPC loop.
 struct InProcessEngine {
+    ipc_port: u16,
+    host: Arc<std::sync::OnceLock<Arc<zuse_engine::runtime_host::NativeRuntimeHost>>>,
     service: Arc<dyn RpcService>,
     runtime: Arc<tokio::sync::Mutex<Option<EngineRuntime>>>,
     boot_task: tokio::task::JoinHandle<()>,
@@ -220,10 +241,19 @@ struct InProcessEngine {
     client: RpcClient,
 }
 
+fn embedded_owners()
+-> &'static std::sync::Mutex<std::collections::BTreeMap<u16, Arc<InProcessEngine>>> {
+    static OWNERS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<u16, Arc<InProcessEngine>>>,
+    > = std::sync::OnceLock::new();
+    OWNERS.get_or_init(Default::default)
+}
 #[async_trait]
 impl EngineBackend for InProcessEngine {
     async fn media_client(&self) -> Result<RpcClient, RpcError> {
-        Ok(memory_client(self.service.clone()))
+        let client = memory_client(self.service.clone());
+        let _ = query_engine_info(&client).await?;
+        Ok(client)
     }
     fn client(&self) -> &RpcClient {
         &self.client
@@ -235,6 +265,9 @@ impl EngineBackend for InProcessEngine {
         true
     }
     fn prepare_update_restart(&self) -> Result<(), String> {
+        if let Some(host) = self.host.get() {
+            return host.checkpoint_for_update();
+        }
         let runtime = self
             .runtime
             .try_lock()
@@ -249,6 +282,9 @@ impl EngineBackend for InProcessEngine {
         Ok(())
     }
     fn interrupted_by_restart(&self) -> usize {
+        if let Some(host) = self.host.get() {
+            return host.active_turn_count_now();
+        }
         match self.runtime.try_lock() {
             Ok(runtime) => runtime
                 .as_ref()
@@ -258,6 +294,10 @@ impl EngineBackend for InProcessEngine {
         }
     }
     fn cancel_update_restart(&self) {
+        if let Some(host) = self.host.get() {
+            host.cancel_update_restart();
+            return;
+        }
         if let Ok(runtime) = self.runtime.try_lock()
             && let Some(runtime) = runtime.as_ref()
         {
@@ -275,10 +315,22 @@ impl EngineBackend for InProcessEngine {
             // listener is closed before bootstrap reports an assembly failure.
             let _ = ipc.await;
         }
+        if let Some(host) = self.host.get() {
+            host.shutdown().await;
+        }
         if let Some(runtime) = self.runtime.lock().await.take() {
             runtime.shutdown().await;
         }
         self.refresh_task.abort();
+        let mut owners = embedded_owners()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if owners
+            .get(&self.ipc_port)
+            .is_some_and(|owner| std::ptr::eq(owner.as_ref(), self))
+        {
+            owners.remove(&self.ipc_port);
+        }
     }
 }
 
@@ -301,8 +353,26 @@ struct DeferredEngineRpc {
 
 #[async_trait]
 impl RpcService for DeferredEngineRpc {
+    async fn capture_connection(&self) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        match self.service.get() {
+            Some(service) => service.capture_connection().await,
+            None => Ok(None),
+        }
+    }
+    async fn capture_operation(
+        &self,
+        binding: Option<String>,
+    ) -> Result<Option<Arc<dyn RpcService>>, RpcError> {
+        self.service
+            .get()
+            .ok_or(RpcError::Closed)?
+            .capture_operation(binding)
+            .await
+    }
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        if method == methods::ENGINE_INFO {
+        if method == methods::ENGINE_INFO
+            && !matches!(*self.state.borrow(), DeferredEngineState::Ready)
+        {
             return RpcReply::value(&self.engine_info);
         }
         if method == methods::ENGINE_READY {
@@ -369,6 +439,7 @@ async fn wait_for_deferred_engine(
 
 /// External daemon over `ws://127.0.0.1:{port}`.
 struct RemoteEngine {
+    owner: Option<Arc<InProcessEngine>>,
     client: Arc<RpcClient>,
     url: String,
     lifecycle_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -377,14 +448,34 @@ struct RemoteEngine {
 #[async_trait]
 impl EngineBackend for RemoteEngine {
     async fn media_client(&self) -> Result<RpcClient, RpcError> {
-        connect_ws(&self.url).await
+        let client = connect_ws(&self.url).await?;
+        query_engine_info(&client).await?;
+        Ok(client)
     }
     fn client(&self) -> &RpcClient {
         &self.client
     }
     fn mode(&self) -> EngineMode {
+        if self.owner.is_some() {
+            return EngineMode::InProcess;
+        }
         EngineMode::Remote {
             url: self.url.clone(),
+        }
+    }
+    fn prepare_update_restart(&self) -> Result<(), String> {
+        self.owner
+            .as_ref()
+            .map_or(Ok(()), |owner| owner.prepare_update_restart())
+    }
+    fn interrupted_by_restart(&self) -> usize {
+        self.owner
+            .as_ref()
+            .map_or(0, |owner| owner.interrupted_by_restart())
+    }
+    fn cancel_update_restart(&self) {
+        if let Some(owner) = &self.owner {
+            owner.cancel_update_restart();
         }
     }
     /// The daemon behind the local IPC port.
@@ -392,7 +483,10 @@ impl EngineBackend for RemoteEngine {
         true
     }
     async fn shutdown(&self) {
-        // The daemon outlives this viewport; only stop our readiness probe.
+        if let Some(owner) = &self.owner {
+            owner.shutdown().await;
+        }
+        // The external daemon outlives this viewport; stop our readiness probe.
         if let Some(task) = self.lifecycle_task.lock().await.take() {
             task.abort();
         }
@@ -435,9 +529,11 @@ impl EngineHandle {
         if let Some(target) = config.target {
             return match target {
                 RemoteTarget::Cloud(target) => cloud_connection::bootstrap(target).await,
-                RemoteTarget::Account(target) => account_connection::bootstrap(target).await,
-                RemoteTarget::Paired(target) => {
-                    remote_connection::paired(target, &config.data_dir).await
+                // Every other computer has one connection owner over its
+                // ordered routes, a single route included.
+                computer => {
+                    let routes = computer.routes().unwrap_or_default();
+                    remote_connection::routes::connect(routes, &config.data_dir).await
                 }
             };
         }
@@ -447,10 +543,12 @@ impl EngineHandle {
         // Remote instead of racing it for the data dir.
         static BOOTSTRAP_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _gate = BOOTSTRAP_GATE.lock().await;
+        let mut boot = zuse_engine::boot_timing::BootPhases::start("desktop embed");
 
         if let Some(handle) = Self::attach_to_daemon(config.ipc_port).await {
             return Ok(handle);
         }
+        boot.mark("probe");
 
         tracing::info!(data_dir = %config.data_dir.display(), "no daemon on port; embedding engine");
         let engine_config = EngineConfig {
@@ -487,11 +585,15 @@ impl EngineHandle {
             }
         };
 
+        boot.mark("instance_lock");
         let auth = Engine::build_auth(&engine_config).await;
-        let workspace_scope = Engine::initial_workspace_scope(&auth);
-        let initial_profile = Engine::resolve_profile(&engine_config, &auth, workspace_scope)?;
-        let profile_is_resolved = initial_profile.is_some();
-        let engine_info = Engine::engine_info(&engine_config, workspace_scope)?;
+        // The account's selected workspace (the local one when signed out);
+        // older profile folders move into workspace folders first, once.
+        let profile = Engine::resolve_profile(&engine_config)?;
+        let mut engine_info = Engine::engine_info(&engine_config)?;
+        engine_info
+            .capabilities
+            .push(zuse_engine::runtime_host::CAPABILITY.into());
         let refresh_task = auth.spawn_refresh_loop();
         let (state_tx, mut state_rx) = tokio::sync::watch::channel(DeferredEngineState::Waiting);
         let assembled_service = Arc::new(tokio::sync::OnceCell::new());
@@ -503,6 +605,7 @@ impl EngineHandle {
         });
         let client = memory_client(service.clone());
 
+        boot.mark("auth_profile");
         // Serve the same service on the IPC port so a terminal viewport can
         // attach to this window's engine with no setup. Deliberately the
         // *deferred* service, not the assembled one: a viewport that connects
@@ -523,59 +626,36 @@ impl EngineHandle {
             }
         };
         let runtime = Arc::new(tokio::sync::Mutex::new(None));
-        let runtime_for_boot = runtime.clone();
+        let host = Arc::new(std::sync::OnceLock::new());
+        let host_for_boot = host.clone();
         let service_for_boot = assembled_service.clone();
         // Agents only learn a port THIS window serves: a lost bind race must
         // not point their injected MCP server at some other engine.
-        let served_ipc_port = ipc_task.as_ref().map(|_| engine_config.ipc_port);
+        // Each profile receives its own private IPC listener from the host.
         // The instance lock rides into the boot task and is consumed by
         // assembly — held through sign-in onboarding too, because this process
         // owns the data dir from the moment it decided to embed.
+        let owned_ipc_port = engine_config.ipc_port;
         let boot_task = tokio::spawn(async move {
-            let profile = match initial_profile {
-                Some(profile) => profile,
-                None => {
-                    let mut auth_state = auth.watch_state();
-                    while !auth_state.borrow().is_signed_in() {
-                        if auth_state.changed().await.is_err() {
-                            state_tx.send_replace(DeferredEngineState::Failed(
-                                "authentication state closed before workspace onboarding".into(),
-                            ));
-                            return;
-                        }
-                    }
-                    match Engine::resolve_profile(&engine_config, &auth, workspace_scope) {
-                        Ok(Some(profile)) => profile,
-                        Ok(None) => {
-                            state_tx.send_replace(DeferredEngineState::Failed(
-                                "workspace onboarding completed without an organization".into(),
-                            ));
-                            return;
-                        }
-                        Err(err) => {
-                            state_tx.send_replace(DeferredEngineState::Failed(err.to_string()));
-                            return;
-                        }
-                    }
-                }
-            };
-
-            match Engine::assemble_runtime_with_lock(&engine_config, auth, profile, lock).await {
+            match Engine::assemble_runtime_with_lock(&engine_config, auth.clone(), profile, lock)
+                .await
+            {
                 Ok(engine_runtime) => {
-                    let service: Arc<dyn RpcService> = engine_runtime.core().rpc_service();
-                    if let Some(port) = served_ipc_port {
-                        engine_runtime.core().sessions.set_ipc_port(port);
-                    }
-                    engine_runtime
-                        .core()
-                        .managed_host
-                        .control()
-                        .restore_listener(
-                            &engine_runtime.core().browser_access.control(),
-                            service.clone(),
-                        )
-                        .await;
-                    *runtime_for_boot.lock().await = Some(engine_runtime);
+                    let runtime_host = match zuse_engine::runtime_host::NativeRuntimeHost::new(
+                        engine_config.clone(),
+                        auth.clone(),
+                        engine_runtime,
+                    )
+                    .await
+                    {
+                        Ok(host) => host,
+                        Err(error) => {
+                            state_tx.send_replace(DeferredEngineState::Failed(error.to_string()));
+                            return;
+                        }
+                    };
+                    let service: Arc<dyn RpcService> = runtime_host.clone();
+                    let _ = host_for_boot.set(runtime_host);
                     if service_for_boot.set(service).is_err() {
                         state_tx.send_replace(DeferredEngineState::Failed(
                             "embedded engine RPC service was assembled more than once".into(),
@@ -590,27 +670,38 @@ impl EngineHandle {
                 }
             }
         });
-        let handle = EngineHandle {
-            inner: Arc::new(InProcessEngine {
-                service,
-                runtime,
-                boot_task,
-                refresh_task,
-                ipc_task: tokio::sync::Mutex::new(ipc_task),
-                client,
-            }),
+        let owner = Arc::new(InProcessEngine {
+            ipc_port: owned_ipc_port,
+            service,
+            host,
+            runtime,
+            boot_task,
+            refresh_task,
+            ipc_task: tokio::sync::Mutex::new(ipc_task),
+            client,
+        });
+        embedded_owners()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(owned_ipc_port, owner.clone());
+        let mut handle = EngineHandle {
+            inner: owner,
             engine_info,
             deferred_state: Some(state_rx.clone()),
             connection_revision: 0,
         };
-        // Local, development, and already-resolved synced profiles need no
-        // authentication UI while assembling. Keep the viewport Connecting
-        // until their stores and journals are actually open, and surface a
-        // boot failure through the existing bootstrap error path.
-        if profile_is_resolved && let Err(message) = wait_for_deferred_engine(&mut state_rx).await {
+        boot.mark("ipc");
+        // Keep the viewport Connecting until the workspace's stores and
+        // journals are actually open, and surface a boot failure through the
+        // existing bootstrap error path.
+        if let Err(message) = wait_for_deferred_engine(&mut state_rx).await {
             handle.shutdown().await;
             return Err(anyhow::anyhow!(message));
         }
+        boot.mark("assembly");
+        handle.engine_info = query_engine_info(handle.client()).await?;
+        boot.mark("engine_info");
+        boot.finish();
         Ok(handle)
     }
 
@@ -654,6 +745,11 @@ impl EngineHandle {
                     });
                     Some(EngineHandle {
                         inner: Arc::new(RemoteEngine {
+                            owner: embedded_owners()
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .get(&ipc_port)
+                                .cloned(),
                             client,
                             url,
                             lifecycle_task: tokio::sync::Mutex::new(Some(lifecycle_task)),
@@ -686,11 +782,13 @@ impl EngineHandle {
     pub(crate) fn from_test_client(client: RpcClient) -> Self {
         Self {
             inner: Arc::new(RemoteEngine {
+                owner: None,
                 client: Arc::new(client),
                 url: "memory://test".into(),
                 lifecycle_task: tokio::sync::Mutex::new(None),
             }),
             engine_info: EngineInfo {
+                profile_id: None,
                 device_id: "local".into(),
                 workspace_scope: WorkspaceScope::Local,
                 cursor_sdk_version: None,
@@ -701,18 +799,11 @@ impl EngineHandle {
         }
     }
 
+    /// A test engine that reports `capabilities`.
     #[cfg(test)]
     pub(crate) fn with_test_capabilities(mut self, capabilities: &[&str]) -> Self {
-        self.engine_info.capabilities = capabilities.iter().map(|value| (*value).into()).collect();
+        self.engine_info.capabilities = capabilities.iter().map(|c| (*c).to_owned()).collect();
         self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_test_computer(client: RpcClient) -> Self {
-        let mut handle = Self::from_test_client(client);
-        let (status, _) = tokio::sync::watch::channel(remote_connection::Status::Ready);
-        handle.inner = Arc::new(TestComputer(handle.inner.clone(), status));
-        handle
     }
 
     pub(crate) fn retry_connection(&self) -> bool {
@@ -723,9 +814,6 @@ impl EngineHandle {
         self.inner.connection_stopped()
     }
 
-    pub(crate) fn controller(&self) -> Self {
-        self.inner.controller().unwrap_or_else(|| self.clone())
-    }
     pub(crate) fn cloud_workspace(&self) -> Option<String> {
         self.inner.cloud_workspace()
     }
@@ -740,6 +828,19 @@ impl EngineHandle {
     /// through the browser's loopback redirect; a remote one uses a device code.
     pub(crate) fn account_sign_in_params(&self) -> serde_json::Value {
         serde_json::json!({ "browser": self.inner.signs_in_on_this_machine() })
+    }
+    /// Starts the account's browser sign-in and returns the secure link to
+    /// open, if the engine gave one.
+    pub(crate) async fn start_account_sign_in(&self) -> Result<Option<String>, String> {
+        let value = self
+            .client()
+            .call_scoped(
+                zuse_rpc::methods::CLOUD_ACCOUNT_SIGN_IN,
+                self.account_sign_in_params(),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(zuse_viewport::onboarding::sign_in_url(&value).map(str::to_owned))
     }
     pub fn mode(&self) -> EngineMode {
         self.inner.mode()
@@ -757,6 +858,9 @@ impl EngineHandle {
         self.inner.link_status()?.borrow().clone()
     }
 
+    pub fn profile_id(&self) -> Option<&str> {
+        self.engine_info.profile_id.as_deref()
+    }
     pub fn engine_info(&self) -> &EngineInfo {
         &self.engine_info
     }
@@ -785,11 +889,20 @@ impl EngineHandle {
 /// Query the current protocol first, with a conservative fallback for daemons
 /// from before `EngineInfo` existed. Old daemons are always treated as synced.
 async fn query_engine_info(client: &RpcClient) -> Result<EngineInfo, RpcError> {
+    client.bind_workspace_profile(None);
     match client
         .call_as(methods::ENGINE_INFO, serde_json::json!({}))
         .await
     {
-        Ok(info) => Ok(info),
+        Ok(info) => {
+            let info: EngineInfo = info;
+            client.bind_workspace_profile(info.capabilities.iter().find_map(|value| {
+                value
+                    .strip_prefix("workspace-runtime-binding:")
+                    .map(str::to_owned)
+            }));
+            Ok(info)
+        }
         Err(RpcError::UnknownMethod(method)) if method == methods::ENGINE_INFO => {
             #[derive(serde::Deserialize)]
             #[serde(rename_all = "camelCase")]
@@ -800,6 +913,7 @@ async fn query_engine_info(client: &RpcClient) -> Result<EngineInfo, RpcError> {
                 .call_as(methods::LOCAL_DEVICE, serde_json::json!({}))
                 .await?;
             Ok(EngineInfo {
+                profile_id: None,
                 device_id: legacy.device_id,
                 workspace_scope: WorkspaceScope::Synced,
                 cursor_sdk_version: None,
@@ -835,43 +949,6 @@ fn session_presence(session: &Session, now: DateTime<Utc>) -> (Indicator, u32, u
         running_subagents(Some(session), now),
         zuse_protocol::view::background_work(Some(session), now),
     )
-}
-
-// ---------------------------------------------------------------------------
-// Org gate (pure)
-// ---------------------------------------------------------------------------
-
-/// One org membership row (tolerant local mirror of the engine's ListOrgs
-/// reply — `{orgs: [{id, organizationId, name}]}`).
-#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrgRow {
-    pub organization_id: String,
-    pub name: String,
-}
-
-/// Parse a ListOrgs reply tolerantly (accepts a bare array too).
-pub fn parse_orgs(value: &serde_json::Value) -> Vec<OrgRow> {
-    let list = value.get("orgs").unwrap_or(value);
-    serde_json::from_value(list.clone()).unwrap_or_default()
-}
-
-/// Workspace names must be non-empty (trimmed) and reasonably short.
-pub fn org_name_valid(name: &str) -> bool {
-    let trimmed = name.trim();
-    !trimmed.is_empty() && trimmed.chars().count() <= 64
-}
-
-/// Memberships sorted by name (case-insensitive), deduped by organization id.
-pub fn sort_memberships(mut orgs: Vec<OrgRow>) -> Vec<OrgRow> {
-    orgs.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    orgs.dedup_by(|a, b| a.organization_id == b.organization_id);
-    orgs
 }
 
 // ---------------------------------------------------------------------------
@@ -922,30 +999,6 @@ pub(crate) fn clock_now() -> DateTime<Utc> {
     Utc::now()
 }
 
-/// Pins [`clock_now`] on this test thread until dropped.
-#[cfg(test)]
-pub(crate) struct TestClock;
-
-#[cfg(test)]
-impl TestClock {
-    pub(crate) fn start(now: DateTime<Utc>) -> Self {
-        let clock = Self;
-        clock.set(now);
-        clock
-    }
-
-    pub(crate) fn set(&self, now: DateTime<Utc>) {
-        TEST_CLOCK.with(|clock| clock.set(Some(now)));
-    }
-}
-
-#[cfg(test)]
-impl Drop for TestClock {
-    fn drop(&mut self) {
-        TEST_CLOCK.with(|clock| clock.set(None));
-    }
-}
-
 /// A send's attachment-upload leg in flight. `done` is bumped by the upload
 /// task per completed chunk (binary bytes); the working label reads it every
 /// paint (the spinner already animates each frame), so no notify plumbing is
@@ -969,15 +1022,6 @@ pub(crate) struct CanvasTarget {
     space: Option<String>,
     no_project: bool,
     device: Option<String>,
-}
-
-/// Local archive intent stays visible until both the RPC and registry agree.
-struct PendingChatArchive {
-    request_id: u64,
-    archived: bool,
-    authoritative: bool,
-    observed: bool,
-    accepted: bool,
 }
 
 /// How long a row removed here stays hidden from older queue frames.
@@ -1009,10 +1053,30 @@ pub(crate) enum OptimisticState {
     Failed(String),
 }
 
+/// Registry frames arrive in order and never lag for good: a change holds
+/// until a frame agrees.
+impl overlay::Record for Chat {
+    const POLICY: overlay::Policy = overlay::Policy {
+        created: None,
+        archived: None,
+    };
+    fn key(&self) -> &str {
+        &self.id
+    }
+    fn archived(&self) -> bool {
+        self.archived
+    }
+    fn set_archived(&mut self, archived: bool, _: &Self) {
+        self.archived = archived;
+    }
+}
+
 /// Root application state. Reducer methods (`apply_*`, [`Self::session_for`], …)
 /// are plain `&mut self` functions so tests construct the struct directly; gpui
 /// glue ([`Self::bootstrap`], [`Self::select_chat`]) layers subscriptions on top.
 pub struct AppState {
+    pub workspace_switch_requested: bool,
+    pub workspace_content_revoked: bool,
     pub zappers: Vec<zuse_protocol::zappers::Zapper>,
     zapper_watches: HashMap<String, Task<()>>,
     /// Devices whose Zapper list has arrived since the runtime started.
@@ -1023,6 +1087,7 @@ pub struct AppState {
     pub connection: ConnectionStatus,
     /// An attached remote workspace remains readable during transport recovery.
     pub(crate) remote_reconnecting: bool,
+    boot_attempt: BootAttempt,
     /// Fixed data boundary of the attached engine. Authentication may change
     /// in place, but changing this scope requires assembling a new runtime.
     pub workspace_scope: Option<WorkspaceScope>,
@@ -1030,12 +1095,28 @@ pub struct AppState {
     pub auth: Option<AuthState>,
     /// Account identity for cloud features, independent of device/workspace auth.
     pub cloud_account: Option<serde_json::Value>,
-    cloud_sidebar: cloud_sidebar::Catalog,
+    /// This computer's way into the app's shared cloud catalogs.
+    cloud_feed: cloud_sidebar::Feed,
     /// The signed-in account's Cloud subscription; see [`Self::cloud_access`].
     cloud_plan: cloud_plan::Plan,
+    /// The account watches (status, cloud sidebar, plan) and the engine they
+    /// run on: always this computer's (`crate::computers::local_engine`),
+    /// whichever computer this state is.
+    cloud_watches: Option<(EngineHandle, Vec<Task<()>>)>,
+    /// Moves [`Self::cloud_watches`] when this computer's engine changes; set
+    /// on states that are not this computer's.
+    local_engine_observation: Option<gpui::Subscription>,
+    /// When this computer's projects, chats and transcript were last kept
+    /// current by a live connection, once it is not (see
+    /// `crate::computers::Freshness`). Losing the connection keeps them.
+    pub(crate) cached_as_of: Option<DateTime<Utc>>,
+    /// What this window calls the computer this state belongs to, for one
+    /// that is not this computer. Names its own device until the device
+    /// list says otherwise (an offline computer may never send it).
+    pub(crate) computer_label: Option<String>,
     pub devices: Vec<Device>,
     pub project_creations: HashMap<String, Vec<zuse_protocol::project_creation::ProjectCreation>>,
-    project_creation_watches: HashMap<String, Task<()>>,
+    project_creation_watches: HashMap<String, Option<Task<()>>>,
     // Last published device presentation. Heartbeats refresh the underlying
     // timestamps without invalidating every view when no displayed value changed.
     device_presentation: Option<Vec<(Device, bool, String)>>,
@@ -1053,21 +1134,18 @@ pub struct AppState {
     pub spaces: Vec<Space>,
     /// Sorted (see [`sort_chats`]); includes archived rows — views filter.
     pub chats: Vec<Chat>,
-    /// Created conversations awaiting their first registry watch frame.
-    pub(crate) pending_thread_conversations: HashMap<String, Chat>,
+    /// Chats created, archived or restored here that the registry has not
+    /// confirmed: a new conversation awaiting its first registry frame, a
+    /// fork whose RPC beat its row, a cloud conversation its computer has
+    /// not installed yet, an archive in flight. Each shows over
+    /// [`Self::chats`] until a frame confirms it.
+    chat_changes: overlay::Overlay<Chat>,
     pub(crate) runtime_generation: u64,
-    pending_chat_archives: HashMap<String, PendingChatArchive>,
-    next_archive_request_id: u64,
     pub(crate) chat_configuration: crate::chat_configuration::ChatConfiguration,
-    /// Fork RPC may arrive ahead of its registry row on a remote device.
-    pending_side_chat: Option<Chat>,
-    /// `pending_side_chat` was started by hand and nothing has minted it:
-    /// no registry row, no doc, until its first send.
+    /// This side chat's state holds its chat as created and it was started
+    /// by hand: nothing has minted it, no registry row, no doc, until its
+    /// first send.
     unsaved_side_chat: bool,
-    /// A cloud conversation the server registered that the computer has not
-    /// installed yet (it does on its first run): kept in the list until the
-    /// computer's own list has it, so its selection survives attaching.
-    pub(crate) pending_cloud_conversation: Option<Chat>,
     pub sessions: Vec<Session>,
     /// Chats whose background work finished while they were not open: they
     /// read as done until opened, like a turn that finished out of sight.
@@ -1112,15 +1190,16 @@ pub struct AppState {
     /// (a file tab opened while it sleeps). The conversation that owns the
     /// computer answers each new request once.
     pub(crate) cloud_wake_requests: u64,
-    /// Why the last wake did not bring the computer up; the next request
-    /// clears it.
-    pub(crate) cloud_wake_failure: Option<gpui::SharedString>,
-    /// The conversation that owns this cloud computer reports it running.
-    /// Its tools may still be unconnected (the connection is opening, or
-    /// closed meanwhile): a file waiting on it is loading, never waking.
-    pub(crate) cloud_computer_online: bool,
+    /// The computer's availability, as the conversation that owns it
+    /// publishes it. Online with its tools unconnected (the connection is
+    /// opening, or closed meanwhile), a file waiting on it is loading, never
+    /// waking.
+    pub(crate) cloud_computer: CloudAvailability,
     initial_cloud_chat: Option<String>,
     pub(crate) pending_cloud_resume: Option<(String, String, bool)>,
+    /// Where chats of this computer were handed off, once read (`None`:
+    /// they weren't). A chat that moved takes no messages here.
+    pub(crate) chat_moves: HashMap<String, Option<zuse_protocol::handoff::LocalMove>>,
     pub selected_chat: Option<String>,
     /// Boot auto-select happened (or a manual selection superseded it).
     pub auto_selected: bool,
@@ -1192,6 +1271,7 @@ pub struct AppState {
     /// Send-in-flight overlay per chat id: a queued doc command the host
     /// hasn't executed yet (see [`Self::begin_pending_send`]).
     pending_sends: HashMap<String, PendingSend>,
+    pending_send_tasks: HashMap<String, Task<()>>,
     /// The in-flight send's attachment upload, when it has one.
     upload_progress: Option<UploadProgress>,
     /// Engine-side queued-attachment transfers by uploadId (`WatchTransfers`
@@ -1222,6 +1302,7 @@ pub struct AppState {
     desktop_events: Option<tokio::sync::mpsc::Sender<DesktopAnalyticsMessage>>,
     pub(crate) desktop_epoch: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     desktop_delivery: Option<Task<()>>,
+    connection_tasks: Vec<Task<()>>,
     watch_tasks: Vec<Task<()>>,
     transcript_task: Option<Task<()>>,
     change_requests: ChangeRequestClientState,
@@ -1240,7 +1321,7 @@ pub struct AppState {
     /// Dropping a task cancels the engine-side watch and unpins the doc from
     /// the engine LRU — closing a tab MUST go through
     /// [`Self::unwatch_subagent_doc`].
-    sub_watch_tasks: HashMap<String, Task<()>>,
+    sub_watch_tasks: HashMap<String, Option<Task<()>>>,
 }
 
 /// Text/reasoning growth changes the transcript without changing session
@@ -1313,11 +1394,18 @@ impl AppState {
             zappers_watching_since: None,
             connection: ConnectionStatus::Connecting,
             remote_reconnecting: false,
+            boot_attempt: BootAttempt::default(),
             workspace_scope: None,
+            workspace_switch_requested: false,
+            workspace_content_revoked: false,
             auth: None,
             cloud_account: None,
-            cloud_sidebar: Default::default(),
+            cloud_feed: Default::default(),
             cloud_plan: Default::default(),
+            cloud_watches: None,
+            local_engine_observation: None,
+            cached_as_of: None,
+            computer_label: None,
             devices: Vec::new(),
             project_creations: HashMap::new(),
             project_creation_watches: HashMap::new(),
@@ -1327,14 +1415,10 @@ impl AppState {
             connectivity_observed: false,
             spaces: Vec::new(),
             chats: Vec::new(),
-            pending_thread_conversations: HashMap::new(),
+            chat_changes: Default::default(),
             runtime_generation: 0,
-            pending_chat_archives: HashMap::new(),
-            next_archive_request_id: 0,
             chat_configuration: Default::default(),
-            pending_side_chat: None,
             unsaved_side_chat: false,
-            pending_cloud_conversation: None,
             sessions: Vec::new(),
             background_settled: HashSet::new(),
             sidebar_preferences: SidebarPreferencesState::default(),
@@ -1349,11 +1433,11 @@ impl AppState {
             cloud_project: None,
             hosted_on_cloud_computer: false,
             cloud_wake_requests: 0,
-            cloud_wake_failure: None,
-            cloud_computer_online: false,
+            cloud_computer: CloudAvailability::default(),
             initial_cloud_chat: None,
             selected_chat: None,
             pending_cloud_resume: None,
+            chat_moves: HashMap::new(),
             transcript: Vec::new(),
             queue: Vec::new(),
             cloud_queue_revisions: HashMap::new(),
@@ -1376,6 +1460,7 @@ impl AppState {
             echoes: HashMap::new(),
             confirmed_echoes: HashMap::new(),
             pending_sends: HashMap::new(),
+            pending_send_tasks: HashMap::new(),
             upload_progress: None,
             transfers: HashMap::new(),
             review_comments: HashMap::new(),
@@ -1390,6 +1475,7 @@ impl AppState {
             desktop_events: None,
             desktop_epoch: Default::default(),
             desktop_delivery: None,
+            connection_tasks: Vec::new(),
             watch_tasks: Vec::new(),
             transcript_task: None,
             change_requests: ChangeRequestClientState::default(),
@@ -1474,57 +1560,60 @@ impl AppState {
             return;
         }
         let Some(engine) = self.engine.clone() else {
+            self.project_creation_watches.insert(device, None);
             return;
         };
-        let local = self.local_device_id.clone();
+        let params = if self.local_device_id.as_ref() == Some(&device) {
+            serde_json::json!({})
+        } else {
+            serde_json::json!({"targetDeviceId": device})
+        };
         let target = device.clone();
         let task = cx.spawn(async move |this, cx| {
-            let params = if local.as_deref() == Some(target.as_str()) {
-                serde_json::json!({})
-            } else {
-                serde_json::json!({"targetDeviceId": target})
-            };
+            let mut backoff = WatchBackoff::default();
             loop {
+                if !engine.same_connection(&engine.current_connection()) {
+                    return;
+                }
                 match engine
                     .client()
-                    .subscribe_scoped(zuse_protocol::project_creation::WATCH, params.clone())
+                    .subscribe_checked(zuse_protocol::project_creation::WATCH, params.clone())
                     .await
                 {
                     Ok(mut stream) => {
                         while let Some(value) = stream.recv().await {
-                            if let Ok(operations) = serde_json::from_value::<
+                            let Ok(operations) = serde_json::from_value::<
                                 Vec<zuse_protocol::project_creation::ProjectCreation>,
-                            >(value)
+                            >(value) else {
+                                continue;
+                            };
+                            backoff.received_frame();
+                            if this
+                                .update(cx, |state, cx| {
+                                    if state
+                                        .engine()
+                                        .is_some_and(|current| current.same_connection(&engine))
+                                        && state.project_creations.get(&target) != Some(&operations)
+                                    {
+                                        state.project_creations.insert(target.clone(), operations);
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
                             {
-                                if this
-                                    .update(cx, |state, cx| {
-                                        if state.project_creations.get(&target) != Some(&operations)
-                                        {
-                                            state
-                                                .project_creations
-                                                .insert(target.clone(), operations);
-                                            cx.notify();
-                                        }
-                                    })
-                                    .is_err()
-                                {
-                                    return;
-                                }
+                                return;
                             }
                         }
                     }
-                    Err(zuse_rpc::RpcError::UnknownMethod(_)) => return,
+                    Err(RpcError::UnknownMethod(_)) => return,
                     Err(_) => {}
                 }
-                if this.update(cx, |_, _| {}).is_err() {
+                if !backoff.retry(&engine, cx.background_executor()).await {
                     return;
                 }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(2))
-                    .await;
             }
         });
-        self.project_creation_watches.insert(device, task);
+        self.project_creation_watches.insert(device, Some(task));
     }
 
     /// Device to address terminal RPCs at, when it isn't this engine.
@@ -1643,8 +1732,33 @@ impl AppState {
         }
     }
 
+    /// Unstage the item `source` staged on `key`'s draft.
+    pub(crate) fn remove_context_source(&mut self, key: &str, source: &str) {
+        let staged = self.context_items(key);
+        if let Some(id) = staged
+            .iter()
+            .find(|item| item.source_key == source)
+            .map(|item| item.id.clone())
+        {
+            self.remove_context_item(key, &id);
+        }
+    }
+
     pub fn take_context_items(&mut self, key: &str) -> Vec<crate::context_items::ContextItem> {
         self.context_items.remove(key).unwrap_or_default()
+    }
+
+    /// The draft under `from` moved to `to`: its notes go with it.
+    pub(crate) fn rekey_draft_items(&mut self, from: &str, to: &str) {
+        if let Some(comments) = self.review_comments.remove(from) {
+            self.review_comments
+                .entry(to.to_owned())
+                .or_default()
+                .extend(comments);
+        }
+        for item in self.take_context_items(from) {
+            self.add_context_item(to, item);
+        }
     }
 
     pub fn purge_review_comments(&mut self, key: &str) {
@@ -1874,79 +1988,47 @@ impl AppState {
         Some(attention_label(policy.state(now), now))
     }
 
-    /// Apply intent synchronously. One worker per chat serializes rapid toggles;
+    /// Show `chat_id` archived (or restored) at once. Returns the write to
+    /// send, or `None` when nothing needs sending; one writer per chat sends
+    /// rapid toggles in turn (see [`Self::finish_chat_archive`]), and
     /// archiving different chats never cancels an earlier request.
-    pub(crate) fn begin_chat_archive(&mut self, chat_id: &str, archived: bool) -> Option<u64> {
-        let chat = self.chats.iter_mut().find(|chat| chat.id == chat_id)?;
-        if chat.archived == archived {
-            return None;
-        }
-        let previous = chat.archived;
-        chat.archived = archived;
-        self.next_archive_request_id = self.next_archive_request_id.wrapping_add(1);
-        let request_id = self.next_archive_request_id;
-        if let Some(pending) = self.pending_chat_archives.get_mut(chat_id) {
-            pending.archived = archived;
-            pending.observed = false;
-            // An accepted write has no running worker; start another one.
-            if !std::mem::replace(&mut pending.accepted, false) {
-                return None;
-            }
-            pending.request_id = request_id;
-        } else {
-            self.pending_chat_archives.insert(
-                chat_id.to_owned(),
-                PendingChatArchive {
-                    request_id,
-                    archived,
-                    authoritative: previous,
-                    observed: false,
-                    accepted: false,
-                },
-            );
-        }
-        Some(request_id)
+    pub(crate) fn begin_chat_archive(
+        &mut self,
+        chat_id: &str,
+        archived: bool,
+    ) -> Option<overlay::Write> {
+        self.chat_changes
+            .archive(&mut self.chats, chat_id, archived)
     }
 
     /// A restore on another surface supersedes this projection. Its own RPC
     /// and watch updates now own the row, including any failure recovery.
     pub(crate) fn clear_chat_archive_intent(&mut self, chat_id: &str) {
-        if let Some(pending) = self.pending_chat_archives.remove(chat_id)
-            && let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id)
-        {
-            chat.archived = pending.authoritative;
-        }
+        self.chat_changes
+            .take_back_archive(&mut self.chats, chat_id);
     }
 
-    /// Finish a write, returning newer intent for the same worker to send next.
+    /// The engine answered `write`. Returns the newer write for the same
+    /// writer to send next; a failure puts the row back.
     pub(crate) fn finish_chat_archive(
         &mut self,
         chat_id: &str,
-        request_id: u64,
-        sent: bool,
+        write: overlay::Write,
         succeeded: bool,
-    ) -> Option<bool> {
-        let pending = self.pending_chat_archives.get_mut(chat_id)?;
-        if pending.request_id != request_id {
-            return None;
-        }
-        if pending.archived != sent {
-            if succeeded {
-                pending.authoritative = sent;
-            }
-            pending.observed = false;
-            return Some(pending.archived);
-        }
-        if succeeded {
-            pending.accepted = true;
-            if !pending.observed {
-                return None;
-            }
-        } else if let Some(chat) = self.chats.iter_mut().find(|chat| chat.id == chat_id) {
-            chat.archived = pending.authoritative;
-        }
-        self.pending_chat_archives.remove(chat_id);
-        None
+    ) -> Option<overlay::Write> {
+        self.chat_changes
+            .settle(&mut self.chats, chat_id, write, succeeded)
+    }
+
+    /// `chat` was created here: list it now and keep it listed until a
+    /// registry frame has it.
+    pub(crate) fn note_created_chat(&mut self, chat: Chat) {
+        self.chat_changes.create(&mut self.chats, chat);
+    }
+
+    /// The chat created here, until a registry frame lists it.
+    pub(crate) fn created_chat(&self, id: &str) -> Option<&Chat> {
+        self.chat_changes.created(id)
     }
 
     /// Reconcile a pending row only with a direct read from its owning host.
@@ -1956,7 +2038,7 @@ impl AppState {
         id: &str,
         current: Option<Chat>,
     ) -> bool {
-        let Some(pending) = self.pending_thread_conversations.get(id) else {
+        let Some(pending) = self.chat_changes.created(id) else {
             return false;
         };
         if current
@@ -1965,7 +2047,7 @@ impl AppState {
         {
             return false;
         }
-        self.pending_thread_conversations.remove(id);
+        self.chat_changes.drop_created(|chat| chat.id == id);
         let mut chats = self.chats.clone();
         chats.retain(|chat| chat.id != id);
         if let Some(chat) = current {
@@ -1978,42 +2060,10 @@ impl AppState {
     /// identical lists (presence and sync churn elsewhere in the doc), and
     /// each notify re-renders the whole shell.
     pub fn apply_chats(&mut self, mut chats: Vec<Chat>) -> bool {
-        let mut changed = false;
-        self.pending_thread_conversations.retain(|id, pending| {
-            if chats.iter().any(|chat| &chat.id == id) {
-                false
-            } else {
-                chats.push(pending.clone());
-                true
-            }
-        });
-        if let Some(pending) = &self.pending_side_chat {
-            if chats.iter().any(|chat| chat.id == pending.id) {
-                self.pending_side_chat = None;
-                changed = true;
-            } else {
-                chats.push(pending.clone());
-            }
+        if self.workspace_content_revoked {
+            return false;
         }
-        if let Some(pending) = &self.pending_cloud_conversation {
-            if chats.iter().any(|chat| chat.id == pending.id) {
-                self.pending_cloud_conversation = None;
-            } else {
-                chats.push(pending.clone());
-            }
-        }
-        self.pending_chat_archives.retain(|id, pending| {
-            let Some(chat) = chats.iter_mut().find(|chat| &chat.id == id) else {
-                return false;
-            };
-            pending.authoritative = chat.archived;
-            pending.observed = chat.archived == pending.archived;
-            if pending.accepted && pending.observed {
-                return false;
-            }
-            chat.archived = pending.archived;
-            true
-        });
+        let mut changed = self.chat_changes.merge(&mut chats, true);
         self.overlay_chat_configuration(&mut chats);
         sort_chats(&mut chats);
         if !self.chats_synced || self.chats != chats {
@@ -2022,6 +2072,10 @@ impl AppState {
                 .extend(self.chats.iter().map(|chat| chat.id.clone()));
             self.vanished_chats
                 .retain(|id| !chats.iter().any(|chat| &chat.id == id));
+            self.pending_sends
+                .retain(|id, _| !self.vanished_chats.contains(id));
+            self.pending_send_tasks
+                .retain(|id, _| !self.vanished_chats.contains(id));
             self.chats = chats;
             self.link_roots_revision = self.link_roots_revision.wrapping_add(1);
             self.chats_synced = true;
@@ -2052,6 +2106,9 @@ impl AppState {
     }
 
     pub fn apply_sessions(&mut self, sessions: Vec<Session>) -> bool {
+        if self.workspace_content_revoked {
+            return false;
+        }
         self.apply_sessions_at(sessions, Utc::now())
     }
 
@@ -2099,7 +2156,12 @@ impl AppState {
     /// How much background work `chat_id` holds beside its turn (see
     /// [`zuse_protocol::view::background_work`]). The open chat also counts
     /// its transcript's running subagents, as its Background work row does.
+    /// An offline host can't report its work ending, so it counts none
+    /// rather than a loader stuck on cached state.
     pub fn background_work_for(&self, chat_id: &str, now: DateTime<Utc>) -> u32 {
+        if self.chat_device_offline(chat_id, now) {
+            return 0;
+        }
         let session = self.session_for(chat_id);
         let listed = zuse_protocol::view::background_work(session, now);
         if self.selected_chat.as_deref() != Some(chat_id) {
@@ -2112,6 +2174,9 @@ impl AppState {
 
     /// Returns whether the list or the healed selection changed.
     pub fn apply_spaces(&mut self, mut spaces: Vec<Space>) -> bool {
+        if self.workspace_content_revoked {
+            return false;
+        }
         sort_spaces(&mut spaces);
         let previous_selection = self.selected_space.clone();
         let mut changed = false;
@@ -2372,7 +2437,7 @@ impl AppState {
     /// Ask the conversation that owns this cloud computer to wake it.
     pub(crate) fn request_cloud_wake(&mut self, cx: &mut Context<Self>) {
         self.cloud_wake_requests = self.cloud_wake_requests.wrapping_add(1);
-        self.cloud_wake_failure = None;
+        self.cloud_computer.failure = None;
         cx.notify();
     }
 
@@ -2394,18 +2459,11 @@ impl AppState {
     /// the chips update on click; the next chats watch frame carries the same
     /// value once the engine applies the LWW write.
     pub fn apply_chat_config(&mut self, chat_id: &str, config: zuse_protocol::ChatConfig) {
-        // The pending side chat's copy is what `apply_chats` re-inserts and
-        // what an unsaved one is minted from.
-        if let Some(chat) = self
-            .pending_side_chat
-            .as_mut()
-            .filter(|chat| chat.id == chat_id)
-        {
-            chat.config = Some(config.clone());
-        }
-        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
-            chat.config = Some(config);
-        }
+        // A side chat held as created is re-listed, and an unsaved one
+        // minted, from the copy held for it.
+        self.chat_changes.edit(&mut self.chats, chat_id, |chat| {
+            chat.config = Some(config.clone())
+        });
     }
 
     /// Returns whether the posture changed. The first frame after attach always
@@ -2415,6 +2473,19 @@ impl AppState {
         self.connectivity = connectivity;
         self.connectivity_observed = true;
         changed
+    }
+
+    /// The computer hosting `chat_id` is unreachable: the attached remote
+    /// workspace is reconnecting, or the chat's device stopped checking in.
+    /// Its transcript is a cached copy until the device returns.
+    pub fn chat_device_offline(&self, chat_id: &str, now: DateTime<Utc>) -> bool {
+        if self.remote_reconnecting {
+            return true;
+        }
+        self.chats
+            .iter()
+            .find(|c| c.id == chat_id)
+            .is_some_and(|chat| !self.device_online(&chat.device_id, now))
     }
 
     /// Is this chat's delivery path degraded — will a send QUEUE rather than
@@ -2465,6 +2536,9 @@ impl AppState {
     }
 
     pub fn apply_devices(&mut self, devices: Vec<Device>) -> bool {
+        if self.workspace_content_revoked {
+            return false;
+        }
         self.apply_devices_at(devices, Utc::now())
     }
 
@@ -2586,6 +2660,13 @@ impl AppState {
             != Some((&value["user"]["id"], &value["orgId"]));
         if scope_changed {
             self.clear_cloud_sidebar();
+            if self
+                .cloud_account
+                .as_ref()
+                .is_some_and(|old| old["orgId"].is_string() || value["orgId"].is_string())
+            {
+                self.workspace_switch_requested = true;
+            }
         }
         self.cloud_account = Some(value);
         true
@@ -2794,14 +2875,15 @@ impl AppState {
         if self.sub_watch_tasks.contains_key(&doc_id) {
             return;
         }
+        self.sub_transcripts.entry(doc_id.clone()).or_default();
         let Some(handle) = self.engine.clone() else {
+            self.sub_watch_tasks.insert(doc_id, None);
             return;
         };
-        self.sub_transcripts.entry(doc_id.clone()).or_default();
         let history = self.sub_history.entry(doc_id.clone()).or_default();
         history.generation = uuid::Uuid::new_v4();
         let task = spawn_subagent_watch(cx, handle, doc_id.clone(), history.generation);
-        self.sub_watch_tasks.insert(doc_id, task);
+        self.sub_watch_tasks.insert(doc_id, Some(task));
     }
 
     /// Tab closed: drop the watch task (cancels the engine-side watch and
@@ -2842,6 +2924,28 @@ impl AppState {
             .insert(doc_id.clone(), prepared.navigation_baseline.clone());
         self.prepared_transcripts.insert(doc_id.clone(), prepared);
         self.sub_transcripts.insert(doc_id, entries);
+    }
+
+    /// A message this app just sent, as the chat shows it until the host's
+    /// copy arrives. Every echo is built here, so they all carry the same
+    /// device: this state's own, where the message was written.
+    pub(crate) fn user_echo(
+        &self,
+        id: &str,
+        part_id: String,
+        text: String,
+        created_at: i64,
+    ) -> SessionMessageEntry {
+        SessionMessageEntry {
+            id: id.to_owned(),
+            role: zuse_doc::MessageRole::User,
+            parts: vec![zuse_doc::MessagePart::Text { id: part_id, text }],
+            created_at,
+            device_id: self.local_device_id.clone().unwrap_or_default(),
+            status: None,
+            continuation_of: None,
+            duration_ms: None,
+        }
     }
 
     /// Add an optimistic user echo (composer send path).
@@ -2932,6 +3036,84 @@ impl AppState {
         );
     }
 
+    /// Delivery receipts outlive navigation, but may only watch a saved chat.
+    pub(crate) fn watch_pending_send(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_sends.get(chat_id).cloned() else {
+            return;
+        };
+        let Some(engine) = self.engine.clone() else {
+            return;
+        };
+        let chat = chat_id.to_owned();
+        let message = pending.message_id;
+        let params = serde_json::json!({
+            "chatId": chat, "tailLimit": 1, "tailAnchor": message,
+        });
+        let task = cx.spawn(async move |this, cx| {
+            const RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+            while this
+                .update(cx, |state, _| {
+                    state
+                        .pending_sends
+                        .get(&chat)
+                        .is_some_and(|p| p.message_id == message)
+                })
+                .unwrap_or(false)
+            {
+                let stream = engine
+                    .client()
+                    .subscribe_scoped(methods::WATCH_DOC_MESSAGES, params.clone())
+                    .await;
+                if let Ok(mut stream) = stream {
+                    while let Some(value) = stream.recv().await {
+                        let Ok(frame) = serde_json::from_value::<TranscriptFrame>(value) else {
+                            break;
+                        };
+                        let delivered = this.update(cx, |state, cx| {
+                            let waiting = state
+                                .pending_sends
+                                .get(&chat)
+                                .is_some_and(|p| p.message_id == message);
+                            if !waiting {
+                                return true;
+                            }
+                            if state.ack_pending_send_frame(&chat, &frame) {
+                                cx.notify();
+                                return true;
+                            }
+                            false
+                        });
+                        if delivered.ok() != Some(false) {
+                            return;
+                        }
+                    }
+                }
+                cx.background_executor().timer(RETRY).await;
+            }
+        });
+        self.pending_send_tasks.insert(chat_id.to_owned(), task);
+    }
+
+    /// Only a persisted user entry with the exact id proves adoption. A
+    /// newer session heartbeat or another turn completing is not a receipt.
+    fn ack_pending_send_frame(&mut self, chat: &str, frame: &TranscriptFrame) -> bool {
+        let Some(pending) = self.pending_sends.get(chat) else {
+            return false;
+        };
+        let matches = |entry: &SessionMessageEntry| {
+            entry.id == pending.message_id && entry.role == zuse_doc::MessageRole::User
+        };
+        let delivered = match frame {
+            TranscriptFrame::Reset { reset } => reset.iter().any(matches),
+            TranscriptFrame::Delta { upsert, .. } => upsert.iter().any(|row| matches(&row.entry)),
+        };
+        if delivered {
+            self.pending_sends.remove(chat);
+            self.pending_send_tasks.remove(chat);
+        }
+        delivered
+    }
+
     /// Send failed — drop the overlay so the dot tells the truth again. Only
     /// removes the overlay this message started: a quick resend must not lose
     /// its own overlay to the first send's failure cleanup.
@@ -2942,6 +3124,7 @@ impl AppState {
             .is_some_and(|p| p.message_id == message_id)
         {
             self.pending_sends.remove(chat_id);
+            self.pending_send_tasks.remove(chat_id);
         }
     }
 
@@ -3056,6 +3239,7 @@ impl AppState {
             && self.transcript.iter().any(|e| e.id == pending.message_id)
         {
             self.pending_sends.remove(chat_id);
+            self.pending_send_tasks.remove(chat_id);
         }
     }
 
@@ -3102,6 +3286,7 @@ impl AppState {
                 .is_some_and(|p| items.iter().any(|q| q.id == p.message_id))
             {
                 self.pending_sends.remove(chat_id);
+                self.pending_send_tasks.remove(chat_id);
             }
         }
         self.host_queue = items;
@@ -3277,7 +3462,7 @@ impl AppState {
     pub fn visible_chats(&self) -> impl Iterator<Item = &Chat> {
         self.chats
             .iter()
-            .filter(|c| !c.archived && c.is_top_level())
+            .filter(|c| !c.archived && c.is_top_level() && !self.chat_continues_elsewhere(&c.id))
     }
 
     pub(crate) fn restore_composer_target(
@@ -3435,6 +3620,11 @@ impl AppState {
             .iter()
             .find(|d| d.id == device_id)
             .map(|d| d.name.as_str())
+            .or_else(|| {
+                (self.local_device_id.as_deref() == Some(device_id))
+                    .then_some(self.computer_label.as_deref())
+                    .flatten()
+            })
     }
 
     /// Host-presence check: is this device's 15s presence heartbeat fresh?
@@ -3469,12 +3659,15 @@ impl AppState {
         self.selected_space_row().is_some_and(|s| s.git_detected)
     }
 
-    /// Full display status for a chat (tab dots, Active list). A send in
-    /// flight ([`Self::begin_pending_send`]) reads as Working — the queued
-    /// command is as good as running.
+    /// Full display status for a chat (tab dots, sidebar rows): its turn
+    /// activity while a turn runs or waits on the user (a send in flight
+    /// counts, see [`Self::begin_pending_send`]), else whether it settled
+    /// unseen or errored.
     pub fn display_status_for(&self, chat: &Chat, now: DateTime<Utc>) -> ChatIndicator {
-        if self.send_pending(&chat.id, now) {
-            return ChatIndicator::Working;
+        if let Some(live) =
+            crate::turn_activity::TurnActivity::local(self, &chat.id, now).indicator()
+        {
+            return live;
         }
         match display_status(chat, self.session_for(&chat.id), now) {
             ChatIndicator::Idle if self.background_settled.contains(&chat.id) => {
@@ -3683,7 +3876,15 @@ impl AppState {
         if self.send_pending(chat_id, now) {
             return Indicator::Working;
         }
-        effective_indicator(self.session_for(chat_id), now)
+        let indicator = effective_indicator(self.session_for(chat_id), now);
+        // An offline computer's sessions are what it last sent: they never
+        // claim work is running now.
+        if self.computer_offline()
+            && matches!(indicator, Indicator::Working | Indicator::AwaitingInput)
+        {
+            return Indicator::None;
+        }
+        indicator
     }
 
     /// The earliest moment after `now` at which a clock-derived value flips
@@ -3795,6 +3996,32 @@ impl AppState {
         });
     }
 
+    /// Where `chat` moved, when it was handed off (and moved back or not):
+    /// it continues elsewhere and takes no messages here.
+    pub(crate) fn chat_moved(&self, chat: &str) -> Option<&zuse_protocol::handoff::LocalMove> {
+        self.chat_moves.get(chat).and_then(Option::as_ref)
+    }
+
+    /// A chat of this computer whose move finished: the chat it moved into
+    /// (the cloud chat, or the chat that came back) is its row now, so the
+    /// sidebar lists the chat once, where it continues.
+    pub(crate) fn chat_continues_elsewhere(&self, chat: &str) -> bool {
+        self.chat_moved(chat).is_some_and(|entry| {
+            !entry.moving && (entry.returned_chat_id.is_some() || !entry.workspace_id.is_empty())
+        })
+    }
+
+    /// Whether the cloud chat of `workspace` is a chat of this computer that
+    /// is still moving there, or that moved back again: until the move
+    /// finishes, and after it returns, the chat here stands for it.
+    pub(crate) fn cloud_chat_shown_here(&self, workspace: &str) -> bool {
+        !workspace.is_empty()
+            && self.chat_moves.values().flatten().any(|entry| {
+                entry.workspace_id == workspace
+                    && (entry.moving || entry.returned_chat_id.is_some())
+            })
+    }
+
     pub fn selected_chat_row(&self) -> Option<&Chat> {
         let id = self.selected_chat.as_deref()?;
         self.chats.iter().find(|c| c.id == id)
@@ -3881,7 +4108,14 @@ impl AppState {
     }
 
     pub fn gate(&self) -> GatePhase {
-        let connection = if self.remote_reconnecting {
+        // A remote computer that isn't connected keeps its cached workspace
+        // on screen; the composer's tray says it is offline. One that never
+        // answered this session shows only this machine's saved snapshot;
+        // otherwise cached content still passes the account's sign-in gate.
+        if self.computer_offline() && self.workspace_scope.is_none() {
+            return GatePhase::Ready;
+        }
+        let connection = if self.computer_offline() {
             &ConnectionStatus::Ready
         } else {
             &self.connection
@@ -3903,13 +4137,6 @@ impl AppState {
         };
         if let Some(sender) = &self.desktop_events {
             let _ = sender.try_send(DesktopAnalyticsMessage::Events(epoch, events));
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn start_test_desktop_delivery(&mut self, cx: &mut Context<Self>) {
-        if let Some(engine) = self.engine.clone() {
-            self.start_desktop_delivery(engine, cx);
         }
     }
 
@@ -4101,6 +4328,13 @@ impl AppState {
         self.record_desktop_events(events, cx);
     }
 
+    pub fn has_workspace_runtime_host(&self) -> bool {
+        self.engine().is_some_and(|engine| {
+            engine
+                .engine_info()
+                .supports(zuse_engine::runtime_host::CAPABILITY)
+        })
+    }
     pub fn engine(&self) -> Option<&EngineHandle> {
         self.engine.as_ref()
     }
@@ -4110,23 +4344,86 @@ impl AppState {
         self.engine = Some(handle);
     }
 
+    pub fn apply_workspace_content_access(&mut self, value: serde_json::Value) -> bool {
+        match value["state"].as_str() {
+            Some("available") => {
+                let changed = self.workspace_content_revoked;
+                self.workspace_content_revoked = false;
+                changed
+            }
+            Some("revoked") if !self.workspace_content_revoked => {
+                self.workspace_content_revoked = true;
+                self.chats.clear();
+                self.spaces.clear();
+                self.devices.clear();
+                self.sessions.clear();
+                self.selected_chat = None;
+                self.selected_space = None;
+                self.selected_device = None;
+                self.canvas_target = None;
+                self.transcript_task = None;
+                self.queue_task = None;
+                self.transcript.clear();
+                self.transcript_baselines.clear();
+                self.transcript_cache.clear();
+                self.prepared_transcripts.clear();
+                self.transcript_history = NativeHistory::default();
+                self.transcript_revision = self.transcript_revision.wrapping_add(1);
+                self.transcript_replayed = false;
+                self.sub_watch_tasks.clear();
+                self.sub_transcripts.clear();
+                self.sub_history.clear();
+                self.echoes.clear();
+                self.pending_sends.clear();
+                self.context_usage = None;
+                self.upload_progress = None;
+                self.transfers.clear();
+                self.chat_changes.clear();
+                self.unsaved_side_chat = false;
+                self.change_request_tasks.clear();
+                self.diff_stat_tasks.clear();
+                self.checkout_diff_stats.clear();
+                self.change_requests = Default::default();
+                self.sidebar_preferences = Default::default();
+                self.session_presentation = None;
+                self.device_presentation = None;
+                self.session_presence_presentation.clear();
+                self.project_creation_watches.clear();
+                self.project_creations.clear();
+                self.zappers.clear();
+                self.zapper_watches.clear();
+                self.auto_selected = false;
+                true
+            }
+            _ => false, // A transport/5xx failure does not revoke previously authorized offline data.
+        }
+    }
+
     /// Drop every account-scoped view and subscription after its runtime has
     /// stopped. The next bootstrap must never render rows from the previous
     /// account while the local profile is opening.
     pub fn prepare_runtime_replacement(&mut self, cx: &mut Context<Self>) {
         self.runtime_generation = self.runtime_generation.wrapping_add(1);
+        self.boot_attempt.in_flight = None;
+        self.boot_attempt.waking = None;
+        self.boot_attempt.wake_error = None;
         if let Some(engine) = &self.engine {
             Self::retire_this_computer_engine(engine, cx);
         }
+        self.cloud_watches = None;
+        self.workspace_switch_requested = false;
+        self.workspace_content_revoked = false;
         self.zappers.clear();
         self.zapper_watches.clear();
         self.zappers_loaded.clear();
         self.zappers_watching_since = None;
         self.engine = None;
+        crate::computers::note_local_engine_changed(cx.entity_id(), cx);
         *self.desktop_epoch.lock().unwrap() = None;
         self.desktop_events = None;
         self.desktop_delivery = None;
         self.chat_configuration = Default::default();
+        self.connection_tasks.clear();
         self.watch_tasks.clear();
         self.project_creation_watches.clear();
         self.project_creations.clear();
@@ -4143,9 +4440,8 @@ impl AppState {
         self.session_presence_presentation.clear();
         self.spaces.clear();
         self.chats.clear();
-        self.pending_thread_conversations.clear();
-        self.pending_chat_archives.clear();
-        self.pending_side_chat = None;
+        self.cached_as_of = None;
+        self.chat_changes.clear();
         self.unsaved_side_chat = false;
         self.sessions.clear();
         self.background_settled.clear();
@@ -4178,6 +4474,7 @@ impl AppState {
         self.dispatched_queued.clear();
         self.queue_paused = None;
         self.pending_sends.clear();
+        self.pending_send_tasks.clear();
         self.upload_progress = None;
         self.transfers.clear();
         self.local_device_id = None;
@@ -4198,15 +4495,13 @@ impl AppState {
         let source = parent.read(cx);
         let engine = source.engine.clone();
         let mut state = Self::new();
+        state.workspace_content_revoked = source.workspace_content_revoked;
         state.chats = source.chats.clone();
-        if !state.chats.iter().any(|c| c.id == chat.id) {
-            state.chats.push(chat.clone());
-        }
         state.spaces = source.spaces.clone();
         state.devices = source.devices.clone();
         state.data_dir = source.data_dir.clone();
         state.auto_selected = true;
-        state.pending_side_chat = Some(chat.clone());
+        state.note_created_chat(chat.clone());
         state.unsaved_side_chat = unsaved;
         if let Some(engine) = engine {
             state.attach_engine(engine, cx);
@@ -4238,11 +4533,7 @@ impl AppState {
     }
 
     fn is_unsaved_side_chat(&self, chat_id: &str) -> bool {
-        self.unsaved_side_chat
-            && self
-                .pending_side_chat
-                .as_ref()
-                .is_some_and(|chat| chat.id == chat_id)
+        self.unsaved_side_chat && self.chat_changes.created(chat_id).is_some()
     }
 
     /// The `Mutate createChat` params that mint the unsaved side chat
@@ -4251,7 +4542,7 @@ impl AppState {
         if !self.is_unsaved_side_chat(chat_id) {
             return None;
         }
-        let chat = self.pending_side_chat.as_ref()?;
+        let chat = self.chat_changes.created(chat_id)?;
         Some(serde_json::json!({
             "op": "createChat",
             "chatId": chat.id,
@@ -4276,25 +4567,16 @@ impl AppState {
         }
     }
 
-    /// The connection came back: resubscribe the open chat at once instead
-    /// of waiting out the watch's retry backoff. Its opening frame (a resume
-    /// whose digest must match, else a full snapshot) replaces every entry,
-    /// so tool calls and thoughts that settled while it was down update too.
-    pub(crate) fn restart_chat_watches(&mut self, cx: &mut Context<Self>) {
-        if self.transcript_task.is_none() {
-            return;
-        }
-        let Some(chat_id) = self.selected_chat.clone() else {
-            return;
-        };
-        tracing::info!(%chat_id, "connection restored; resubscribing chat");
-        self.start_chat_watches(chat_id, cx);
-    }
-
     fn start_chat_watches(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        // An offline computer shows a chat as cached rather than waiting on
+        // it; a frame that arrives after it reconnects replaces it.
+        if self.computer_offline() {
+            self.transcript_replayed = true;
+        }
         let Some(handle) = self.engine.clone() else {
             return;
         };
+        self.queue_task = None;
         self.transcript_history.generation = uuid::Uuid::new_v4();
         self.transcript_task = Some(spawn_transcript_watch(
             cx,
@@ -4316,34 +4598,246 @@ impl AppState {
     /// tokio, then attach subscriptions. Safe to call again after `Failed`.
     pub fn bootstrap(state: Entity<AppState>, config: EngineBootConfig, cx: &mut App) {
         let data_dir = config.data_dir.clone();
-        state.update(cx, |s, cx| {
-            s.connection = ConnectionStatus::Connecting;
+        let remote = targets_remote_computer(&config);
+        let preserve_sleep = state.read(cx).computer_asleep();
+        let attempt = uuid::Uuid::new_v4();
+        let started = state.update(cx, |s, cx| {
+            if s.boot_attempt.in_flight.is_some() {
+                return false;
+            }
+            s.boot_attempt.waking = None;
+            s.boot_attempt.wake_error = None;
+            s.boot_attempt.in_flight = Some(attempt);
+            if remote {
+                s.boot_attempt.remote = Some(config.clone());
+            }
+            if matches!(config.target, Some(RemoteTarget::Cloud(_))) {
+                s.boot_attempt.cloud = Some(config.clone());
+            }
+            // A computer already shown offline stays that way while the next
+            // attempt runs, rather than blanking to a loading state.
+            if !preserve_sleep && !(remote && matches!(s.connection, ConnectionStatus::Failed(_))) {
+                s.connection = ConnectionStatus::Connecting;
+            }
             s.remote_reconnecting = false;
             s.workspace_scope = None;
             s.auth = None;
             s.data_dir = Some(data_dir);
             cx.notify();
+            true
         });
-        let boot = Tokio::spawn(cx, EngineHandle::bootstrap(config));
+        if !started {
+            return;
+        }
+        let started_at = std::time::Instant::now();
+        let boot = Tokio::spawn(cx, async move {
+            if !remote {
+                return EngineHandle::bootstrap(config).await;
+            }
+            // Another computer that never answers (asleep, or a relay that
+            // accepted and went quiet) must end as offline with Retry, never
+            // as "Connecting…" forever.
+            tokio::time::timeout(REMOTE_CONNECT_DEADLINE, EngineHandle::bootstrap(config))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(anyhow::Error::new(RpcError::Transport(
+                        "The computer didn't answer".into(),
+                    )))
+                })
+        });
         cx.spawn(async move |cx| {
             let outcome = match boot.await {
                 Ok(Ok(handle)) => Ok(handle),
-                Ok(Err(err)) => Err(format!("{err:#}")),
-                Err(join_err) => Err(join_err.to_string()),
+                Ok(Err(err)) => Err((format!("{err:#}"), unreachable_error(&err))),
+                Err(join_err) => Err((join_err.to_string(), false)),
             };
             // NB: at the pinned rev `Entity::update(&mut AsyncApp)` returns the
             // closure's value directly (no Result) — AsyncApp implements
             // AppContext like App does.
-            state.update(cx, |s, cx| match outcome {
-                Ok(handle) => s.attach_engine(handle, cx),
-                Err(message) => {
-                    tracing::error!(%message, "engine bootstrap failed");
-                    s.connection = ConnectionStatus::Failed(message);
-                    cx.notify();
+            // The window waits on this computer's attach; other computers
+            // load in their own states and never hold it up.
+            let ms = started_at.elapsed().as_millis() as u64;
+            state.update(cx, |s, cx| {
+                if s.boot_attempt.in_flight != Some(attempt) {
+                    return;
+                }
+                s.boot_attempt.in_flight = None;
+                match outcome {
+                    Ok(handle) => {
+                        tracing::info!(ms, remote, "engine attached");
+                        s.attach_engine(handle, cx)
+                    }
+                    Err((message, unreachable)) => {
+                        tracing::error!(%message, ms, remote, "engine bootstrap failed");
+                        if preserve_sleep && s.computer_asleep() {
+                            s.boot_attempt.wake_error = Some(message);
+                        } else {
+                            s.connection = ConnectionStatus::Failed(message);
+                        }
+                        s.boot_attempt.unreachable = unreachable && remote;
+                        // Nothing will arrive for an open chat: show what is
+                        // cached instead of waiting on it.
+                        if s.computer_offline() {
+                            s.transcript_replayed = true;
+                        }
+                        cx.notify();
+                    }
                 }
             });
         })
         .detach();
+    }
+
+    /// A remote computer this workspace can't reach right now: its first
+    /// connection failed on the network, or a live connection is still
+    /// reconnecting.
+    pub(crate) fn computer_unreachable(&self) -> bool {
+        matches!(self.connection, ConnectionStatus::Failed(_))
+            && (self.boot_attempt.unreachable
+                || self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| !engine.connection_stopped()))
+    }
+
+    pub(crate) fn remote_computer_connecting(&self) -> bool {
+        self.boot_attempt.remote.is_some() && self.connection == ConnectionStatus::Connecting
+    }
+
+    /// A connection attempt (or a sleeping computer's wake) is running
+    /// right now.
+    pub(crate) fn connecting_now(&self) -> bool {
+        self.boot_attempt.in_flight.is_some() || self.boot_attempt.waking.is_some()
+    }
+
+    /// The cloud computer behind this workspace is asleep: its connection
+    /// stopped (or could not open) because the computer was paused. Shown as
+    /// sleeping with Wake, never as a refusal or a lost account.
+    pub(crate) fn computer_asleep(&self) -> bool {
+        let ConnectionStatus::Failed(error) = &self.connection else {
+            return false;
+        };
+        if !asleep_error(error) {
+            return false;
+        }
+        match &self.engine {
+            Some(engine) => engine.cloud_workspace().is_some() && engine.connection_stopped(),
+            None => self.boot_attempt.cloud.is_some(),
+        }
+    }
+
+    /// Wake a sleeping cloud computer through this computer's engine (the
+    /// same interactive resume a cloud chat's Wake uses), then connect to it
+    /// again. Only a workspace opened on a cloud computer can; anything else
+    /// is retried as usual.
+    pub(crate) fn wake_computer(state: Entity<Self>, cx: &mut App) {
+        let s = state.read(cx);
+        if !s.computer_asleep() || s.connecting_now() {
+            return;
+        }
+        let Some(mut config) = s.boot_attempt.cloud.clone() else {
+            return Self::retry_computer(state, cx);
+        };
+        let Some(RemoteTarget::Cloud(mut target)) = config.target.clone() else {
+            return Self::retry_computer(state, cx);
+        };
+        if let Some(local) = crate::computers::local_engine(cx) {
+            target.controller = local;
+        }
+        config.target = Some(RemoteTarget::Cloud(target.clone()));
+        let attempt = uuid::Uuid::new_v4();
+        state.update(cx, |s, cx| {
+            s.boot_attempt.waking = Some(attempt);
+            s.boot_attempt.wake_error = None;
+            cx.notify();
+        });
+        let state = state.downgrade();
+        let wake = Tokio::spawn(cx, wake_cloud_computer(target));
+        cx.spawn(async move |cx| {
+            let failure = match wake.await {
+                Ok(Ok(())) => None,
+                Ok(Err(message)) => Some(message),
+                Err(error) => Some(error.to_string()),
+            };
+            let Some(state) = state.upgrade() else {
+                return;
+            };
+            let attach = state.update(cx, |s, cx| {
+                if s.boot_attempt.waking != Some(attempt) {
+                    return false;
+                }
+                s.boot_attempt.waking = None;
+                if let Some(message) = failure {
+                    tracing::warn!(error = %message, "cloud computer wake failed");
+                    s.boot_attempt.wake_error = Some(message);
+                    cx.notify();
+                    return false;
+                }
+                s.computer_asleep()
+            });
+            if attach {
+                cx.update(|cx| {
+                    if let Some(controller) = crate::computers::local_engine(cx)
+                        && let Some(RemoteTarget::Cloud(target)) = &mut config.target
+                    {
+                        target.controller = controller;
+                    }
+                    Self::bootstrap(state, config, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn computer_wake_error(&self) -> Option<&str> {
+        self.boot_attempt.wake_error.as_deref()
+    }
+
+    /// This workspace shows a remote computer that isn't connected, from
+    /// what it last cached: a live connection reconnecting, or one that
+    /// failed to open or was refused.
+    pub(crate) fn computer_offline(&self) -> bool {
+        self.computer_asleep()
+            || self.remote_reconnecting
+            || (self.boot_attempt.remote.is_some()
+                && matches!(self.connection, ConnectionStatus::Failed(_)))
+    }
+
+    /// Why an offline computer refused this window, when retrying alone
+    /// won't help (access ended, the computer changed).
+    pub(crate) fn computer_refusal(&self) -> Option<&str> {
+        let ConnectionStatus::Failed(error) = &self.connection else {
+            return None;
+        };
+        (self.computer_offline() && !self.computer_unreachable())
+            .then(|| error.strip_prefix("transport: ").unwrap_or(error))
+    }
+
+    /// Show a chat as a remote computer last cached it, until its live
+    /// transcript arrives. Never over one already showing.
+    pub(crate) fn show_cached_transcript(&mut self, entries: Vec<SessionMessageEntry>) {
+        if !self.transcript.is_empty() || entries.is_empty() {
+            return;
+        }
+        self.transcript = entries;
+        self.transcript_replayed = true;
+        self.transcript_revision = self.transcript_revision.wrapping_add(1);
+    }
+
+    /// Try an offline computer again: nudge a live connection's reconnect,
+    /// or open it afresh.
+    pub(crate) fn retry_computer(state: Entity<Self>, cx: &mut App) {
+        let s = state.read(cx);
+        if s.engine
+            .as_ref()
+            .is_some_and(|engine| engine.retry_connection())
+        {
+            return;
+        }
+        let Some(config) = s.boot_attempt.remote.clone() else {
+            return;
+        };
+        Self::bootstrap(state, config, cx);
     }
 
     fn apply_remote_status(
@@ -4370,6 +4864,10 @@ impl AppState {
             self.connectivity_observed = false;
             self.reset_configuration_transport();
         }
+        if !ready && matches!(self.connection, ConnectionStatus::Ready) {
+            // What it shows stops being live now; it stays, as of now.
+            self.cached_as_of = Some(Utc::now());
+        }
         self.remote_reconnecting = matches!(status, remote_connection::Status::Reconnecting)
             && matches!(self.gate(), GatePhase::Ready);
         self.connection=match status {
@@ -4387,10 +4885,24 @@ impl AppState {
     /// account-owned conversation, transcript, queue or current selection.
     pub(crate) fn detach_cloud_conversation_execution(&mut self, cx: &mut Context<Self>) {
         self.engine = None;
+        self.boot_attempt.in_flight = None;
+        self.boot_attempt.waking = None;
+        self.boot_attempt.wake_error = None;
         self.remote_reconnecting = false;
+        self.connection_tasks.clear();
         self.watch_tasks.clear();
+        self.cloud_watches = None;
         self.transcript_task = None;
+        self.queue_task = None;
         self.change_request_tasks.clear();
+        self.diff_stat_tasks.clear();
+        // Keep the live document keys so attachment can reopen those tabs.
+        for task in self.project_creation_watches.values_mut() {
+            *task = None;
+        }
+        for task in self.sub_watch_tasks.values_mut() {
+            *task = None;
+        }
         self.change_requests = ChangeRequestClientState::default();
         self.reset_configuration_transport();
         self.workspace_scope = None;
@@ -4411,12 +4923,71 @@ impl AppState {
         cx.notify();
     }
 
+    /// Run the account watches on this computer's engine. This computer's
+    /// state runs them on its own engine; any other computer's state (another
+    /// desktop, a cloud computer) follows this computer's engine as it comes
+    /// and goes, so cloud work never rides on a connection to another desktop.
+    pub(crate) fn start_cloud_watches(&mut self, cx: &mut Context<Self>) {
+        let this_computer = crate::computers::is_this_computer(cx.entity_id(), cx);
+        if !this_computer && self.local_engine_observation.is_none() {
+            self.local_engine_observation =
+                Some(crate::computers::observe_local_engine(cx, |state, cx| {
+                    if state.engine.is_some() {
+                        state.start_cloud_watches(cx);
+                    }
+                }));
+        }
+        let engine = if this_computer {
+            // Read our own engine directly: this state is being updated.
+            self.engine.clone()
+        } else {
+            crate::computers::local_engine(cx)
+        };
+        let unchanged = match (&self.cloud_watches, &engine) {
+            (Some((current, _)), Some(engine)) => current.same_engine(engine),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        if self.cloud_watches.take().is_some() {
+            // Another engine (or none) serves the account now.
+            self.cloud_account = None;
+            self.clear_cloud_sidebar();
+            cx.notify();
+        }
+        let Some(engine) = engine else {
+            return;
+        };
+        let tasks = vec![
+            spawn_watch(
+                cx,
+                engine.clone(),
+                methods::CLOUD_ACCOUNT_STATUS,
+                AppState::apply_cloud_account,
+            ),
+            cloud_sidebar::spawn(cx, engine.clone()),
+            cloud_plan::spawn(cx, engine.clone()),
+        ];
+        self.cloud_watches = Some((engine, tasks));
+    }
+
+    /// The engine this state's account watches run on, for tests.
+    #[cfg(test)]
+    pub(crate) fn cloud_watch_engine(&self) -> Option<&EngineHandle> {
+        self.cloud_watches.as_ref().map(|(engine, _)| engine)
+    }
+
     /// Wire the connected engine: mark Ready and start the standing watches.
     /// Methods the engine doesn't serve yet (chats/devices/auth land with the
     /// workspace doc in M4) fail their subscribe and are skipped gracefully.
     fn attach_engine(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
         self.remote_reconnecting = false;
-        self.project_creation_watches.clear();
+        self.boot_attempt.unreachable = false;
+        self.boot_attempt.in_flight = None;
+        self.boot_attempt.waking = None;
+        self.boot_attempt.wake_error = None;
         self.project_creations.clear();
         self.reset_configuration_transport();
         self.cloud_account = None;
@@ -4438,26 +5009,31 @@ impl AppState {
         Self::offer_this_computer_engine(&handle, cx);
         self.engine = Some(handle.clone());
         self.start_desktop_delivery(handle.clone(), cx);
-        self.watch_project_creations(engine_info.device_id.clone(), cx);
-        let mut watch_tasks = Vec::with_capacity(10);
+        self.connection_tasks.clear();
         if let Some(task) = spawn_deferred_engine_watch(cx, handle.clone()) {
-            watch_tasks.push(task);
+            self.connection_tasks.push(task);
         }
         if let Some(mut status) = handle.inner.remote_status() {
             let active = handle.clone();
-            watch_tasks.push(cx.spawn(async move |this, cx| {
+            self.connection_tasks.push(cx.spawn(async move |this, cx| {
                 loop {
                     let snapshot = status.borrow_and_update().clone();
                     if this
                         .update(cx, |state, cx| {
+                            let previous = state.engine.clone();
                             let was_down = matches!(state.connection, ConnectionStatus::Failed(_));
                             if !state.apply_remote_status(&active, &snapshot) {
                                 return;
                             }
-                            if matches!(snapshot, remote_connection::Status::Ready) {
+                            if matches!(snapshot, remote_connection::Status::Ready)
+                                && let Some(current) = state.engine.clone()
+                            {
+                                if previous.is_some_and(|old| !old.same_connection(&current)) {
+                                    state.rebuild_connection_watches(current, cx);
+                                }
                                 state.reconcile_configuration_watch(cx);
-                                if was_down {
-                                    state.restart_chat_watches(cx);
+                                if was_down && state.cloud_sidebar_error(cx).is_some() {
+                                    state.retry_cloud_sidebar(cx);
                                 }
                             }
                             cx.notify();
@@ -4472,7 +5048,31 @@ impl AppState {
                 }
             }));
         }
-        watch_tasks.extend([
+        self.cloud_watches = None;
+        self.start_cloud_watches(cx);
+        crate::computers::note_local_engine_changed(cx.entity_id(), cx);
+        self.reconcile_zapper_watches(cx);
+        // EngineInfo is part of the attachment boundary: views must know which
+        // data profile they reached before they are allowed to render Ready.
+        self.connection = ConnectionStatus::Ready;
+        self.rebuild_connection_watches(handle, cx);
+        self.reconcile_configuration_watch(cx);
+        cx.notify();
+    }
+
+    /// Replace lease-bound subscriptions together so their opening frames
+    /// use the new connection and retired subscriptions can't apply updates.
+    fn rebuild_connection_watches(&mut self, handle: EngineHandle, cx: &mut Context<Self>) {
+        let supports_harness_updates = handle
+            .engine_info()
+            .supports(zuse_protocol::capabilities::HARNESS_UPDATES_V1);
+        let mut watch_tasks = Vec::from([
+            spawn_watch(
+                cx,
+                handle.clone(),
+                methods::WATCH_WORKSPACE_CONTENT_ACCESS,
+                AppState::apply_workspace_content_access,
+            ),
             spawn_watch(
                 cx,
                 handle.clone(),
@@ -4517,15 +5117,7 @@ impl AppState {
                 methods::AUTH_STATUS,
                 AppState::apply_auth_value,
             ),
-            spawn_watch(
-                cx,
-                handle.controller(),
-                methods::CLOUD_ACCOUNT_STATUS,
-                AppState::apply_cloud_account,
-            ),
             spawn_local_device_probe(cx, handle.clone()),
-            cloud_sidebar::spawn(cx, handle.controller()),
-            cloud_plan::spawn(cx, handle.controller()),
         ]);
         if supports_harness_updates {
             watch_tasks.push(spawn_watch(
@@ -4536,29 +5128,23 @@ impl AppState {
             ));
         }
         self.watch_tasks = watch_tasks;
-        self.reconcile_zapper_watches(cx);
-        self.reconcile_change_request_watches(cx);
-        // EngineInfo is part of the attachment boundary: views must know which
-        // data profile they reached before they are allowed to render Ready.
-        self.connection = ConnectionStatus::Ready;
-        self.reconcile_configuration_watch(cx);
-        // Re-subscribe the transcript if a chat was already selected (reconnect path).
-        if let Some(chat_id) = self.selected_chat.clone() {
-            self.transcript_history.generation = uuid::Uuid::new_v4();
-            self.transcript_task = Some(spawn_transcript_watch(
-                cx,
-                handle.clone(),
-                chat_id.clone(),
-                self.transcript_history.generation,
-            ));
-            if handle
-                .engine_info()
-                .supports(zuse_protocol::capabilities::MESSAGE_QUEUE_V1)
-            {
-                self.queue_task = Some(spawn_queue_watch(cx, handle, chat_id));
-            }
+        let previous = std::mem::take(&mut self.project_creation_watches);
+        self.watch_project_creations(handle.engine_info().device_id.clone(), cx);
+        for device in previous.into_keys() {
+            self.watch_project_creations(device, cx);
         }
-        cx.notify();
+        self.change_request_tasks.clear();
+        self.diff_stat_tasks.clear();
+        self.reconcile_change_request_watches(cx);
+        if let Some(chat_id) = self.selected_chat.clone()
+            && !self.is_unsaved_side_chat(&chat_id)
+        {
+            self.start_chat_watches(chat_id, cx);
+        }
+        let previous = std::mem::take(&mut self.sub_watch_tasks);
+        for doc_id in previous.into_keys() {
+            self.watch_subagent_doc(doc_id, cx);
+        }
     }
 
     /// Keep sidebar diff sizes live on every device with chats, whichever
@@ -4672,12 +5258,12 @@ impl AppState {
             return true;
         }
         if let Some(workspace) = cloud {
-            if self.cloud_sidebar_workspace(workspace).is_some() {
+            if self.cloud_sidebar_workspace(workspace, cx).is_some() {
                 self.pending_deep_link = None;
                 self.cloud_deep_link = Some(workspace.to_owned());
                 return true;
             }
-            if self.cloud_sidebar_stale() || self.cloud_sidebar_loading() {
+            if self.cloud_sidebar_stale(cx) || self.cloud_sidebar_loading() {
                 return false;
             }
         }
@@ -5045,8 +5631,11 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
         // restart or RPC drop ends the stream, and a bare return here froze
         // the sidebar until app restart — new chats, renames and archives
         // from every device silently stopped arriving.
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let mut rx = match handle
                 .client()
                 .subscribe_scoped(methods::WATCH_CHATS, serde_json::json!({"delta":true}))
@@ -5058,7 +5647,9 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5076,7 +5667,15 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
                             continue;
                         }
                     };
+                backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
+                    if state.workspace_content_revoked
+                        || !state
+                            .engine()
+                            .is_some_and(|current| current.same_connection(&handle))
+                    {
+                        return;
+                    }
                     // Identical re-published lists skip the re-sort fan-out:
                     // watch reconciliation and a whole-shell re-render.
                     let changed = state.apply_chats(parsed);
@@ -5103,7 +5702,9 @@ fn spawn_chats_watch(cx: &mut Context<AppState>, handle: EngineHandle) -> Task<(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5120,7 +5721,11 @@ fn spawn_diff_stat_watch(
             Some(device) => serde_json::json!({ "summaryOnly": true, "targetDeviceId": device }),
             None => serde_json::json!({ "summaryOnly": true }),
         };
+        let mut backoff = WatchBackoff::default();
         loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let mut stream = match handle
                 .client()
                 .subscribe_checked(methods::WATCH_CHECKOUT_DIFFS, params.clone())
@@ -5138,8 +5743,13 @@ fn spawn_diff_stat_watch(
                 if !crate::changes::apply_diff_frame(&mut diffs, value) {
                     continue;
                 }
+                backoff.received_frame();
                 let published = this.update(cx, |state, cx| {
-                    if state.publish_checkout_diff_stats(&diffs) {
+                    if state
+                        .engine()
+                        .is_some_and(|engine| engine.same_connection(&handle))
+                        && state.publish_checkout_diff_stats(&diffs)
+                    {
                         cx.notify();
                     }
                 });
@@ -5147,9 +5757,9 @@ fn spawn_diff_stat_watch(
                     return;
                 }
             }
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(2))
-                .await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5161,8 +5771,11 @@ fn spawn_change_request_watch(
     local_device_id: Option<String>,
 ) -> Task<()> {
     cx.spawn(async move |this, cx| {
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let params = watch_params(&target, local_device_id.as_deref());
 
             let mut subscription = match handle
@@ -5177,6 +5790,12 @@ fn spawn_change_request_watch(
                         "checkout change requests unsupported on device"
                     );
                     this.update(cx, |state, cx| {
+                        if !state
+                            .engine()
+                            .is_some_and(|engine| engine.same_connection(&handle))
+                        {
+                            return;
+                        }
                         let engine_version = state
                             .devices
                             .iter()
@@ -5200,7 +5819,9 @@ fn spawn_change_request_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5218,9 +5839,14 @@ fn spawn_change_request_watch(
                         continue;
                     }
                 };
+                backoff.received_frame();
                 if this
                     .update(cx, |state, cx| {
-                        if state.change_requests.store(target.clone(), snapshot) {
+                        if state
+                            .engine()
+                            .is_some_and(|engine| engine.same_connection(&handle))
+                            && state.change_requests.store(target.clone(), snapshot)
+                        {
                             cx.notify();
                         }
                     })
@@ -5239,7 +5865,9 @@ fn spawn_change_request_watch(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5256,8 +5884,13 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
         // them for the rest of the app's life (remote Working dots staled out
         // to nothing after 45s, and Idle/Completed transitions from other
         // devices never arrived again — "the session never completes").
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         loop {
+            if method != methods::CLOUD_ACCOUNT_STATUS
+                && !handle.same_connection(&handle.current_connection())
+            {
+                return;
+            }
             let delta = method == methods::WATCH_SESSIONS;
             let mut rx = match handle
                 .client()
@@ -5277,7 +5910,9 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -5301,7 +5936,25 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
                         continue;
                     }
                 };
+                backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
+                    if !state
+                        .engine()
+                        .is_some_and(|current| current.same_connection(&handle))
+                    {
+                        return;
+                    }
+                    if state.workspace_content_revoked
+                        && matches!(
+                            method,
+                            methods::WATCH_SESSIONS
+                                | methods::WATCH_SPACES
+                                | methods::WATCH_DEVICES
+                                | methods::WATCH_SIDEBAR_PREFERENCES
+                        )
+                    {
+                        return;
+                    }
                     let changed = apply(state, parsed);
                     let linked = state.apply_pending_deep_link(cx);
                     if changed && matches!(method, methods::WATCH_SPACES | methods::WATCH_DEVICES) {
@@ -5320,7 +5973,9 @@ fn spawn_watch<T: DeserializeOwned + 'static>(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5344,6 +5999,13 @@ fn spawn_local_device_probe(cx: &mut Context<AppState>, handle: EngineHandle) ->
             .map(str::to_string);
         if let Some(id) = id {
             this.update(cx, |state, cx| {
+                if !state
+                    .engine()
+                    .is_some_and(|engine| engine.same_connection(&handle))
+                    || state.local_device_id.as_ref() == Some(&id)
+                {
+                    return;
+                }
                 state.local_device_id = Some(id);
                 state.link_roots_revision = state.link_roots_revision.wrapping_add(1);
                 state.apply_pending_deep_link(cx);
@@ -5359,6 +6021,137 @@ fn spawn_local_device_probe(cx: &mut Context<AppState>, handle: EngineHandle) ->
     })
 }
 
+/// Ask a sleeping cloud computer to resume and wait until it is ready.
+/// The error says why it did not come up.
+async fn wake_cloud_computer(target: CloudTarget) -> Result<(), String> {
+    let ready = async {
+        let mut stream = target
+            .controller
+            .client()
+            .subscribe_scoped(
+                methods::CLOUD_ENVIRONMENT,
+                serde_json::json!({
+                    "workspaceId": target.workspace,
+                    "expectedAccountId": target.subject,
+                    "expectedOrganizationId": target.organization,
+                    "interactiveResume": true,
+                }),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        while let Some(status) = stream.recv().await {
+            match status["state"].as_str() {
+                Some("ready") => return Ok(()),
+                Some("failed" | "blocked" | "error") => {
+                    return Err(status["message"]
+                        .as_str()
+                        .filter(|message| !message.is_empty())
+                        .unwrap_or("The computer couldn't start.")
+                        .to_owned());
+                }
+                _ => {}
+            }
+        }
+        Err("Couldn't reach the computer.".to_owned())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(150), ready)
+        .await
+        .unwrap_or_else(|_| Err("The computer didn't wake. Try again.".to_owned()))
+}
+
+/// What a watch whose subscribe failed does next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WatchRetry {
+    /// The connection ended for good (the computer went to sleep, access
+    /// ended): nothing will answer. A new attachment starts new watches.
+    Stop,
+    /// The connection is reconnecting: wait for it rather than poll it.
+    AwaitConnection,
+    /// Connected, or not a remote connection: try again after this long.
+    After(std::time::Duration),
+}
+
+/// First wait after a failed subscribe; doubles per failure up to
+/// [`WATCH_MAX_RETRY_DELAY`].
+const WATCH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+const WATCH_MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn watch_retry(
+    stopped: bool,
+    status: Option<&remote_connection::Status>,
+    failures: u32,
+) -> WatchRetry {
+    match status {
+        _ if stopped => WatchRetry::Stop,
+        Some(remote_connection::Status::Blocked(_)) => WatchRetry::Stop,
+        Some(remote_connection::Status::Reconnecting) => WatchRetry::AwaitConnection,
+        _ => WatchRetry::After(
+            WATCH_RETRY_DELAY
+                .saturating_mul(1 << failures.saturating_sub(1).min(3))
+                .min(WATCH_MAX_RETRY_DELAY),
+        ),
+    }
+}
+
+#[derive(Default)]
+struct WatchBackoff {
+    failures: u32,
+}
+
+impl WatchBackoff {
+    fn received_frame(&mut self) {
+        self.failures = 0;
+    }
+
+    /// A watch waits for a restored transport without sending requests into
+    /// it. The connection owner replaces lease-bound tasks on restoration.
+    async fn retry(&mut self, handle: &EngineHandle, executor: &gpui::BackgroundExecutor) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        let mut status = handle.inner.remote_status();
+        let mut waited = false;
+        loop {
+            let snapshot = status
+                .as_mut()
+                .map(|status| status.borrow_and_update().clone());
+            match watch_retry(
+                handle.connection_stopped(),
+                snapshot.as_ref(),
+                self.failures,
+            ) {
+                WatchRetry::Stop => return false,
+                WatchRetry::After(_) if waited => return true,
+                WatchRetry::After(delay) => {
+                    if let Some(status) = status.as_mut() {
+                        tokio::select! { biased;
+                            changed = status.changed() => {
+                                if changed.is_err() {
+                                    return false;
+                                }
+                            }
+                            _ = executor.timer(delay) => waited = true,
+                        }
+                    } else {
+                        executor.timer(delay).await;
+                        waited = true;
+                    }
+                }
+                WatchRetry::AwaitConnection => {
+                    let Some(status) = status.as_mut() else {
+                        return false;
+                    };
+                    if status.changed().await.is_err() {
+                        return false;
+                    }
+                    waited = true;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod watch_retry_tests;
+
 fn spawn_transcript_watch(
     cx: &mut Context<AppState>,
     handle: EngineHandle,
@@ -5368,21 +6161,13 @@ fn spawn_transcript_watch(
     // The scoped subscription cancels even a silent server stream on drop;
     // otherwise a deselected chat would retain its protected sync slot.
     cx.spawn(async move |this, cx| {
-        // Outer loop: a delta desync (missed frame) resubscribes immediately
-        // and the fresh stream's opening reset heals the copy; a subscribe
-        // failure, malformed frame, or stream end retries on a delay. Every
-        // path re-enters the loop — a return here freezes the transcript
-        // with no banner and no heal short of an app restart (this watch and
-        // its engine-side room are the ONLY transcript delivery path). The
-        // task itself is dropped by select_chat/apply_chats when the chat is
-        // deselected or deleted, so retrying can't outlive relevance.
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
-        // Subscribe failures back off to this. A connection that comes back
-        // restarts the watch at once (`restart_chat_watches`), so the longer
-        // wait only spares a dead connection the 2 s polling and its log.
-        const MAX_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
-        let mut failures = 0u32;
+        // A fresh opening frame also heals a missed delta. Keep the task
+        // scoped to this chat selection and connection revision.
+        let mut backoff = WatchBackoff::default();
         'resubscribe: loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let Ok(Some(seed)) = this.update(cx, |state, _| {
                 (state.selected_chat.as_deref() == Some(chat_id.as_str())
                     && state.transcript_history.generation == generation)
@@ -5411,25 +6196,16 @@ fn spawn_transcript_watch(
                 .subscribe_checked(methods::WATCH_DOC_MESSAGES, params)
                 .await
             {
-                Ok(rx) => {
-                    if failures > 0 {
-                        tracing::info!(%chat_id, failures, "transcript watch resubscribed");
-                    }
-                    failures = 0;
-                    rx
-                }
+                Ok(rx) => rx,
                 Err(err) => {
-                    if failures % 20 == 0 {
-                        tracing::warn!(%chat_id, failures, error = %err, "transcript watch failed; retrying");
+                    if backoff.failures % 20 == 0 {
+                        tracing::warn!(%chat_id, failures = backoff.failures, error = %err, "transcript watch failed; retrying");
                     }
-                    failures = failures.saturating_add(1);
-                    if this.update(cx, |_, _| {}).is_err() {
+                    if this.update(cx, |_, _| {}).is_err()
+                        || !backoff.retry(&handle, cx.background_executor()).await
+                    {
                         return;
                     }
-                    let delay = RETRY_DELAY
-                        .saturating_mul(1 << (failures - 1).min(3))
-                        .min(MAX_RETRY_DELAY);
-                    cx.background_executor().timer(delay).await;
                     continue 'resubscribe;
                 }
             };
@@ -5458,7 +6234,9 @@ fn spawn_transcript_watch(
                         // copy, so resubscribe for a fresh reset — delayed,
                         // in case the reset itself is what can't parse.
                         tracing::warn!(error = %err, "malformed transcript frame; resubscribing");
-                        cx.background_executor().timer(RETRY_DELAY).await;
+                        if !backoff.retry(&handle, cx.background_executor()).await {
+                            return;
+                        }
                         continue 'resubscribe;
                     }
                 };
@@ -5496,8 +6274,12 @@ fn spawn_transcript_watch(
                     return;
                 }
                 if desync {
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
+                backoff.received_frame();
             }
             // Stream ended: engine restart, RPC drop, or chat purge. Retry;
             // the purge case is cleaned up by apply_chats dropping this task.
@@ -5505,7 +6287,9 @@ fn spawn_transcript_watch(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5534,8 +6318,11 @@ fn spawn_queue_watch(
         read_at: Option<i64>,
     }
     cx.spawn(async move |this, cx| {
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         'resubscribe: loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let params = serde_json::json!({ "chatId": chat_id });
             let mut rx = match handle
                 .client()
@@ -5548,7 +6335,9 @@ fn spawn_queue_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
             };
@@ -5584,9 +6373,14 @@ fn spawn_queue_watch(
                         continue;
                     }
                 };
+                backoff.received_frame();
                 let alive = this.update(cx, |state, cx| {
                     // Guard against a stale pump racing a newer selection.
-                    if state.selected_chat.as_deref() == Some(chat_id.as_str()) {
+                    if state.selected_chat.as_deref() == Some(chat_id.as_str())
+                        && state
+                            .engine()
+                            .is_some_and(|engine| engine.same_connection(&handle))
+                    {
                         state
                             .cloud_queue_revisions
                             .retain(|(chat, _), _| chat != &chat_id);
@@ -5611,7 +6405,9 @@ fn spawn_queue_watch(
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5626,8 +6422,11 @@ fn spawn_subagent_watch(
     generation: uuid::Uuid,
 ) -> Task<()> {
     cx.spawn(async move |this, cx| {
-        const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+        let mut backoff = WatchBackoff::default();
         'resubscribe: loop {
+            if !handle.same_connection(&handle.current_connection()) {
+                return;
+            }
             let Ok(Some(seed)) = this.update(cx, |state, _| {
                 state
                     .sub_history
@@ -5664,7 +6463,9 @@ fn spawn_subagent_watch(
                     if this.update(cx, |_, _| {}).is_err() {
                         return;
                     }
-                    cx.background_executor().timer(RETRY_DELAY).await;
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
             };
@@ -5685,7 +6486,9 @@ fn spawn_subagent_watch(
                     Ok(frame) => frame,
                     Err(err) => {
                         tracing::warn!(error = %err, "malformed subagent frame; resubscribing");
-                        cx.background_executor().timer(RETRY_DELAY).await;
+                        if !backoff.retry(&handle, cx.background_executor()).await {
+                            return;
+                        }
                         continue 'resubscribe;
                     }
                 };
@@ -5736,14 +6539,20 @@ fn spawn_subagent_watch(
                     return;
                 }
                 if desync {
+                    if !backoff.retry(&handle, cx.background_executor()).await {
+                        return;
+                    }
                     continue 'resubscribe;
                 }
+                backoff.received_frame();
             }
             tracing::debug!(%doc_id, "subagent stream ended; resubscribing");
             if this.update(cx, |_, _| {}).is_err() {
                 return;
             }
-            cx.background_executor().timer(RETRY_DELAY).await;
+            if !backoff.retry(&handle, cx.background_executor()).await {
+                return;
+            }
         }
     })
 }
@@ -5783,195 +6592,27 @@ pub fn attention_label(state: zuse_protocol::AttentionState, now: DateTime<Utc>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A computer that never answers ends as unreachable (offline, with
+    /// Retry), the same as one the network refused.
+    #[test]
+    fn a_remote_connect_that_times_out_counts_as_unreachable() {
+        let timed_out =
+            anyhow::Error::new(RpcError::Transport("The computer didn't answer".into()));
+        assert!(unreachable_error(&timed_out));
+        assert!(REMOTE_CONNECT_DEADLINE <= std::time::Duration::from_secs(30));
+    }
     use chrono::TimeDelta;
     use gpui::AppContext;
-    use zuse_engine::{EngineCore, default_registry};
+
     // `SessionStatus` is only needed to build the fixtures below — the module
     // itself derives everything through `zuse_protocol::view`.
-    use zuse_protocol::{SessionStatus, UserProfile};
+    use zuse_protocol::UserProfile;
 
     /// A localhost port that was just free (bind :0, read, drop).
     async fn free_port() -> u16 {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         listener.local_addr().unwrap().port()
-    }
-
-    struct LegacyIdentityRpc;
-
-    #[async_trait]
-    impl RpcService for LegacyIdentityRpc {
-        async fn handle(
-            &self,
-            method: &str,
-            _params: serde_json::Value,
-        ) -> Result<RpcReply, RpcError> {
-            match method {
-                methods::LOCAL_DEVICE => {
-                    RpcReply::value(&serde_json::json!({ "deviceId": "legacy-device" }))
-                }
-                other => Err(RpcError::UnknownMethod(other.into())),
-            }
-        }
-    }
-
-    struct DeferredIdentityRpc {
-        engine_info: EngineInfo,
-        state: tokio::sync::watch::Receiver<DeferredEngineState>,
-    }
-
-    #[async_trait]
-    impl RpcService for DeferredIdentityRpc {
-        async fn handle(
-            &self,
-            method: &str,
-            _params: serde_json::Value,
-        ) -> Result<RpcReply, RpcError> {
-            match method {
-                methods::ENGINE_INFO => RpcReply::value(&self.engine_info),
-                methods::ENGINE_READY => {
-                    let mut state = self.state.clone();
-                    wait_for_deferred_engine(&mut state)
-                        .await
-                        .map_err(RpcError::Failed)?;
-                    RpcReply::value(&serde_json::json!({ "ready": true }))
-                }
-                other => Err(RpcError::UnknownMethod(other.into())),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn legacy_daemon_identity_falls_back_to_synced_scope() {
-        let client = memory_client(Arc::new(LegacyIdentityRpc));
-
-        let info = query_engine_info(&client).await.unwrap();
-
-        assert_eq!(info.device_id, "legacy-device");
-        assert_eq!(info.workspace_scope, WorkspaceScope::Synced);
-        assert_eq!(
-            gate_phase(
-                &ConnectionStatus::Ready,
-                Some(info.workspace_scope),
-                Some(&AuthState::SignedOut),
-            ),
-            GatePhase::SignIn
-        );
-    }
-
-    #[tokio::test]
-    async fn remote_viewport_treats_legacy_daemon_as_ready() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(zuse_rpc::serve_ws_listener(
-            listener,
-            Arc::new(LegacyIdentityRpc),
-        ));
-        let dir = tempfile::tempdir().unwrap();
-        let handle = EngineHandle::bootstrap(EngineBootConfig {
-            target: None,
-            data_dir: dir.path().to_path_buf(),
-            ipc_port: port,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: None,
-            default_harness: HarnessId::Mock,
-        })
-        .await
-        .expect("legacy daemon remains attachable");
-
-        let mut deferred = handle
-            .deferred_state()
-            .expect("remote viewport tracks readiness");
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            wait_for_deferred_engine(&mut deferred),
-        )
-        .await
-        .expect("legacy readiness fallback completes")
-        .expect("unknown EngineReady means the old daemon is assembled");
-
-        handle.shutdown().await;
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn bootstrap_embeds_engine_when_port_is_free() {
-        let dir = tempfile::tempdir().unwrap();
-        let handle = EngineHandle::bootstrap(EngineBootConfig {
-            target: None,
-            data_dir: dir.path().to_path_buf(),
-            ipc_port: free_port().await,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None, // offline
-            org_id: None,
-            workos_client_id: None,
-            default_harness: HarnessId::Mock,
-        })
-        .await
-        .unwrap();
-        assert_eq!(handle.mode(), EngineMode::InProcess);
-        assert!(matches!(
-            handle
-                .deferred_state()
-                .expect("embedded lifecycle")
-                .borrow()
-                .clone(),
-            DeferredEngineState::Ready
-        ));
-        // Same protocol over the in-memory transport: a real engine answers.
-        let harnesses = handle
-            .client()
-            .call(methods::LIST_HARNESSES, serde_json::json!({}))
-            .await
-            .unwrap();
-        assert!(harnesses.as_array().is_some_and(|h| !h.is_empty()));
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn bootstrap_reports_local_assembly_failure_before_returning_a_handle() {
-        let dir = tempfile::tempdir().unwrap();
-        zuse_engine::EngineProfile::local(dir.path()).unwrap();
-        std::fs::create_dir(dir.path().join("profiles")).unwrap();
-        std::fs::write(dir.path().join("profiles/local"), b"not a directory").unwrap();
-        let port = free_port().await;
-
-        let error = match EngineHandle::bootstrap(EngineBootConfig {
-            target: None,
-            data_dir: dir.path().to_path_buf(),
-            ipc_port: port,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: Some("client_test".into()),
-            default_harness: HarnessId::Mock,
-        })
-        .await
-        {
-            Ok(handle) => {
-                handle.shutdown().await;
-                panic!("a corrupt local store must fail bootstrap")
-            }
-            Err(error) => error,
-        };
-
-        assert!(!format!("{error:#}").is_empty());
-        // The socket can outlive the aborted accept task by a few milliseconds
-        // (a child process forked during assembly holds a copy until it execs),
-        // so allow a short grace period; a listener that is never released
-        // still fails.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        while tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "failed bootstrap must release the IPC listener"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
     }
 
     #[tokio::test]
@@ -5997,6 +6638,7 @@ mod tests {
         let deferred = DeferredEngineRpc {
             auth: AuthRpc::new(auth),
             engine_info: EngineInfo {
+                profile_id: None,
                 device_id: "owner-device".into(),
                 workspace_scope: WorkspaceScope::Local,
                 cursor_sdk_version: None,
@@ -6026,110 +6668,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deferred_engine_failure_remains_observable_after_early_attach() {
-        let (state_tx, mut state_rx) = tokio::sync::watch::channel(DeferredEngineState::Waiting);
-        state_tx.send_replace(DeferredEngineState::Failed("store failed".into()));
-
-        assert_eq!(
-            wait_for_deferred_engine(&mut state_rx).await,
-            Err("store failed".into())
-        );
-    }
-
-    #[tokio::test]
-    async fn remote_viewport_observes_deferred_engine_failure() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (state_tx, state_rx) = tokio::sync::watch::channel(DeferredEngineState::Waiting);
-        let server = tokio::spawn(zuse_rpc::serve_ws_listener(
-            listener,
-            Arc::new(DeferredIdentityRpc {
-                engine_info: EngineInfo {
-                    device_id: "owner-device".into(),
-                    workspace_scope: WorkspaceScope::Local,
-                    cursor_sdk_version: None,
-                    capabilities: zuse_protocol::capabilities::current(),
-                },
-                state: state_rx,
-            }),
-        ));
-
-        let dir = tempfile::tempdir().unwrap();
-        let handle = EngineHandle::bootstrap(EngineBootConfig {
-            target: None,
-            data_dir: dir.path().to_path_buf(),
-            ipc_port: port,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: None,
-            default_harness: HarnessId::Mock,
-        })
-        .await
-        .expect("second viewport attaches over IPC");
-        assert!(matches!(handle.mode(), EngineMode::Remote { .. }));
-
-        let mut deferred = handle
-            .deferred_state()
-            .expect("remote viewport tracks engine readiness");
-        state_tx.send_replace(DeferredEngineState::Failed("store failed".into()));
-        assert_eq!(
-            tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                wait_for_deferred_engine(&mut deferred),
-            )
-            .await
-            .expect("remote readiness probe completes"),
-            Err("store failed".into())
-        );
-
-        handle.shutdown().await;
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn an_embedded_engine_serves_the_ipc_port_for_other_viewports() {
-        // The whole point of embedding-and-serving: a second viewport (the
-        // terminal app) can attach to this window's engine with no setup, no
-        // separate daemon, and no launch ordering.
-        let dir = tempfile::tempdir().unwrap();
-        let port = free_port().await;
-        let handle = EngineHandle::bootstrap(EngineBootConfig {
-            target: None,
-            data_dir: dir.path().to_path_buf(),
-            ipc_port: port,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None, // offline
-            org_id: None,
-            workos_client_id: None,
-            default_harness: HarnessId::Mock,
-        })
-        .await
-        .unwrap();
-        assert_eq!(handle.mode(), EngineMode::InProcess);
-
-        // Attach the way an external viewport would, and speak the same protocol.
-        let attached = connect_ws(&format!("ws://127.0.0.1:{port}"))
-            .await
-            .expect("a second viewport must be able to attach");
-        let harnesses = attached
-            .call(methods::LIST_HARNESSES, serde_json::json!({}))
-            .await
-            .unwrap();
-        assert!(harnesses.as_array().is_some_and(|h| !h.is_empty()));
-
-        // Shutting the window down stops accepting, so the next viewport
-        // starts its own engine rather than talking to closing stores.
-        handle.shutdown().await;
-        assert!(
-            tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .is_err(),
-            "the port must be released on shutdown"
-        );
-    }
-
-    #[tokio::test]
     async fn concurrent_bootstraps_elect_one_embedded_engine() {
         // Two viewports of one app booting at once (the Local-switch restart
         // path): both used to probe a closed port, both embedded, and one lost
@@ -6154,22 +6692,27 @@ mod tests {
         let a = a.expect("first viewport boots");
         let b = b.expect("second viewport boots");
 
-        let modes = [a.mode(), b.mode()];
+        let owner = embedded_owners()
+            .lock()
+            .unwrap()
+            .get(&port)
+            .cloned()
+            .expect("one viewport owns the embedded engine");
+        let embeds = |handle: &EngineHandle| {
+            std::ptr::addr_eq(Arc::as_ptr(&handle.inner), Arc::as_ptr(&owner))
+        };
         assert_eq!(
-            modes
-                .iter()
-                .filter(|mode| **mode == EngineMode::InProcess)
-                .count(),
+            [&a, &b].into_iter().filter(|handle| embeds(handle)).count(),
             1,
-            "exactly one viewport embeds: {modes:?}"
+            "exactly one viewport embeds"
         );
+        drop(owner);
+        // The other attaches over IPC. Its engine still lives in this
+        // process, so it reports in-process and an app quit (not a remote
+        // stop) is what restarts it.
         assert_eq!(
-            modes
-                .iter()
-                .filter(|mode| matches!(mode, EngineMode::Remote { .. }))
-                .count(),
-            1,
-            "the other attaches over IPC: {modes:?}"
+            [a.mode(), b.mode()],
+            [EngineMode::InProcess, EngineMode::InProcess]
         );
 
         for handle in [&a, &b] {
@@ -6185,42 +6728,6 @@ mod tests {
 
         b.shutdown().await;
         a.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn a_stranger_on_the_ipc_port_does_not_wedge_the_window() {
-        // The port probe only proves *something* is listening. A process that
-        // accepts TCP and never speaks WebSocket used to hang the dial forever;
-        // now it times out and we embed instead, losing only the ability to
-        // serve other viewports.
-        let squatter = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .unwrap();
-        let port = squatter.local_addr().unwrap().port();
-        let dir = tempfile::tempdir().unwrap();
-        let handle = EngineHandle::bootstrap(EngineBootConfig {
-            target: None,
-            data_dir: dir.path().to_path_buf(),
-            ipc_port: port,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: None,
-            default_harness: HarnessId::Mock,
-        })
-        .await
-        .expect("a taken port must not fail the boot");
-        assert_eq!(handle.mode(), EngineMode::InProcess);
-        assert!(
-            handle
-                .client()
-                .call(methods::LIST_HARNESSES, serde_json::json!({}))
-                .await
-                .is_ok(),
-            "the window still works over its own transport"
-        );
-        handle.shutdown().await;
-        drop(squatter);
     }
 
     #[tokio::test]
@@ -6266,112 +6773,8 @@ mod tests {
             !dir.path().join("orgs/dev-org/dev-user").exists(),
             "production boot must not create dev-user data"
         );
-        assert!(dir.path().join("profiles/local").is_dir());
+        assert!(dir.path().join("workspaces/local/local").is_dir());
         handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn engine_info_is_available_while_cloud_onboarding_is_deferred() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("session.json"),
-            r#"{"refreshToken":"saved","user":{"id":"user_1","email":"u@example.com"}}"#,
-        )
-        .unwrap();
-        let handle = EngineHandle::bootstrap(EngineBootConfig {
-            target: None,
-            data_dir: dir.path().to_path_buf(),
-            ipc_port: free_port().await,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: Some("client_test".into()),
-            default_harness: HarnessId::Mock,
-        })
-        .await
-        .unwrap();
-
-        assert!(matches!(
-            handle
-                .deferred_state()
-                .expect("embedded lifecycle")
-                .borrow()
-                .clone(),
-            DeferredEngineState::Waiting
-        ));
-
-        let info: EngineInfo = handle
-            .client()
-            .call_as(methods::ENGINE_INFO, serde_json::json!({}))
-            .await
-            .expect("EngineInfo bypasses deferred cloud stores");
-        assert_eq!(info.workspace_scope, WorkspaceScope::Synced);
-        assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(100),
-                handle
-                    .client()
-                    .call(methods::LIST_HARNESSES, serde_json::json!({})),
-            )
-            .await
-            .is_err(),
-            "cloud data waits for organization onboarding"
-        );
-        assert!(!dir.path().join("orgs").exists());
-        handle.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn bootstrap_connects_when_daemon_is_listening() {
-        // Stand in for `zuse headless`: an engine served over the WS IPC port.
-        let daemon_dir = tempfile::tempdir().unwrap();
-        let core = EngineCore::assemble(
-            daemon_dir.path(),
-            Arc::new(default_registry()),
-            HarnessId::Mock,
-            None,
-        )
-        .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(zuse_rpc::serve_ws_listener(listener, core.rpc_service()));
-
-        let ui_dir = tempfile::tempdir().unwrap();
-        let handle = EngineHandle::bootstrap(EngineBootConfig {
-            target: None,
-            data_dir: ui_dir.path().to_path_buf(),
-            ipc_port: port,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: None,
-            default_harness: HarnessId::Mock,
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            handle.mode(),
-            EngineMode::Remote {
-                url: format!("ws://127.0.0.1:{port}")
-            }
-        );
-        assert_eq!(
-            handle.engine_info().workspace_scope,
-            WorkspaceScope::Development
-        );
-        let harnesses = handle
-            .client()
-            .call(methods::LIST_HARNESSES, serde_json::json!({}))
-            .await
-            .unwrap();
-        assert!(harnesses.as_array().is_some_and(|h| !h.is_empty()));
-        assert!(matches!(
-            handle
-                .client()
-                .call(methods::STOP_ENGINE, serde_json::json!({}))
-                .await,
-            Err(RpcError::UnknownMethod(method)) if method == methods::STOP_ENGINE
-        ));
     }
 
     fn chat(id: &str, created_min: i64, last_msg_min: Option<i64>) -> Chat {
@@ -6419,29 +6822,6 @@ mod tests {
         }
     }
 
-    fn session(
-        chat_id: &str,
-        status: SessionStatus,
-        updated_secs_ago: i64,
-        now: DateTime<Utc>,
-    ) -> Session {
-        Session {
-            last_completed_turn_automatic: false,
-            last_completed_turn_at: None,
-            last_urgent_at: None,
-            last_completed_turn: None,
-            running_subagents: 0,
-            awaiting_input: None,
-            background_tasks: Vec::new(),
-            notice: None,
-            chat_id: chat_id.into(),
-            device_id: "dev".into(),
-            status,
-            started_at: None,
-            updated_at: now - TimeDelta::seconds(updated_secs_ago),
-        }
-    }
-
     fn user_entry(id: &str) -> SessionMessageEntry {
         SessionMessageEntry {
             id: id.into(),
@@ -6455,133 +6835,77 @@ mod tests {
         }
     }
 
-    fn with_background(mut session: Session, running: bool) -> Session {
-        let now = session.updated_at;
-        session.background_tasks = vec![zuse_protocol::BackgroundTask {
-            id: "watch".into(),
-            kind: zuse_protocol::BackgroundTaskKind::Shell,
-            description: "Watch CI".into(),
-            command: None,
-            started_at: now - TimeDelta::seconds(84),
-            ended_at: (!running).then_some(now),
-            outcome: None,
-            stoppable: true,
-        }];
-        session
-    }
-
     #[gpui::test]
-    fn background_work_outliving_the_turn_counts_and_settles_as_done(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn pending_send_watch_receives_delivery_after_navigation(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, mut requests) = tokio::sync::mpsc::channel::<String>(16);
+        let (replies, inbound) = tokio::sync::mpsc::channel::<String>(16);
         let state = cx.new(|_| AppState::new());
-        let now = Utc::now();
+        let started = Utc::now();
         state.update(cx, |state, cx| {
-            // Both chats were seen: no finished turn to report.
-            let seen = |id| {
-                let mut chat = chat(id, 0, Some(1));
-                chat.last_seen_at = chat.last_message_at;
-                chat
-            };
-            state.chats = vec![seen("open"), seen("away")];
-            state.select_chat(Some("open".into()), cx);
-            // The turns ended; each left a shell running.
-            state.apply_sessions_at(
-                vec![
-                    with_background(session("open", SessionStatus::Idle, 0, now), true),
-                    with_background(session("away", SessionStatus::Idle, 0, now), true),
-                ],
-                now,
-            );
-            for id in ["open", "away"] {
-                assert_eq!(state.background_work_for(id, now), 1, "{id}");
-                let chat = state.chats.iter().find(|c| c.id == id).unwrap().clone();
-                assert_eq!(state.display_status_for(&chat, now), ChatIndicator::Idle);
+            state.engine = Some(EngineHandle::from_test_client(RpcClient::new(out, inbound)));
+            state.selected_chat = Some("sent-chat".into());
+            state.begin_pending_send("sent-chat", "sent-message", started);
+            state.watch_pending_send("sent-chat", cx);
+            // Navigate before the host adopts the command.
+            state.select_chat(None, cx);
+        });
+        cx.run_until_parked();
+        let mut receipt = None;
+        while let Ok(request) = requests.try_recv() {
+            let request: zuse_rpc::ClientFrame = serde_json::from_str(&request).unwrap();
+            if request.method.as_deref() == Some(methods::WATCH_DOC_MESSAGES) {
+                assert_eq!(request.params["chatId"], "sent-chat");
+                receipt = Some(request.id);
             }
-            // A running turn is Working, whatever background work it holds.
-            state.apply_sessions_at(
-                vec![
-                    with_background(session("open", SessionStatus::Working, 0, now), true),
-                    with_background(session("away", SessionStatus::Idle, 0, now), true),
-                ],
-                now,
-            );
-            let open = state.chats[0].clone();
-            assert_eq!(state.display_status_for(&open, now), ChatIndicator::Working);
-            // The work ends: out of sight it reads done, in front it does not.
-            assert!(state.apply_sessions_at(
-                vec![
-                    with_background(session("open", SessionStatus::Idle, 0, now), false),
-                    with_background(session("away", SessionStatus::Idle, 0, now), false),
-                ],
-                now,
-            ));
-            let (open, away) = (state.chats[0].clone(), state.chats[1].clone());
-            assert_eq!(state.background_work_for("away", now), 0);
-            assert_eq!(state.display_status_for(&open, now), ChatIndicator::Idle);
-            assert_eq!(
-                state.display_status_for(&away, now),
-                ChatIndicator::Completed
-            );
-            // Opening it is seeing it.
-            state.select_chat(Some("away".into()), cx);
-            assert_eq!(state.display_status_for(&away, now), ChatIndicator::Idle);
+        }
+        let id = receipt.expect("navigation must preserve the delivery watch");
+        let frame = TranscriptFrame::reset(&[user_entry("sent-message")]);
+        replies
+            .try_send(serde_json::json!({"id": id, "item": frame}).to_string())
+            .unwrap();
+        runtime.block_on(async {
+            tokio::task::yield_now().await;
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |state, _| {
+            let later = started + TimeDelta::milliseconds(UNDELIVERED_GRACE_MS + 1);
+            assert!(!state.send_undelivered("sent-chat", later));
+            assert!(!state.pending_sends.contains_key("sent-chat"));
+            assert!(state.pending_send_tasks.is_empty());
+            assert!(state.transcript.is_empty());
         });
     }
 
-    #[gpui::test]
-    fn background_work_lost_with_its_engine_is_not_done(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        let now = Utc::now();
-        state.update(cx, |state, _| {
-            let mut away = chat("away", 0, Some(1));
-            away.last_seen_at = away.last_message_at;
-            state.chats = vec![away.clone()];
-            state.apply_sessions_at(
-                vec![with_background(
-                    session("away", SessionStatus::Idle, 0, now),
-                    true,
-                )],
-                now,
-            );
-            // The engine stopped refreshing the row: its work is gone, not
-            // finished.
-            let later = now + TimeDelta::milliseconds(SESSION_STALE_MS + 1_000);
-            assert_eq!(
-                state.next_clock_transition(now),
-                Some(now + TimeDelta::milliseconds(SESSION_STALE_MS + 1)),
-                "the row going stale repaints the mark away"
-            );
-            state.apply_sessions_at(state.sessions.clone(), later);
-            assert_eq!(state.background_work_for("away", later), 0);
-            assert_eq!(state.display_status_for(&away, later), ChatIndicator::Idle);
-        });
-    }
-
-    #[gpui::test]
-    fn marking_a_future_dated_chat_seen_settles_after_one_notify(cx: &mut gpui::TestAppContext) {
-        // A last message dated ahead of this clock (another device's skew,
-        // imported history) once stayed unseen after every mark, and the
-        // shell re-marked the selected chat on every frame.
-        let state = cx.new(|_| AppState::new());
-        let ahead = (Utc::now() - chat("x", 0, Some(0)).created_at).num_minutes() + 525_600;
-        let notifies = std::rc::Rc::new(std::cell::Cell::new(0));
-        let counter = notifies.clone();
-        let _watch = cx.update(|cx| cx.observe(&state, move |_, _| counter.set(counter.get() + 1)));
-        state.update(cx, |state, cx| {
-            state.chats = vec![chat("future", 0, Some(ahead))];
-            state.mark_chat_seen("future", cx);
-        });
-        cx.run_until_parked();
-        state.update(cx, |state, cx| {
-            assert!(
-                !state.chats[0].unseen(),
-                "seen stamp covers the future-dated message"
-            );
-            state.mark_chat_seen("future", cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(notifies.get(), 1, "a settled chat is not re-marked");
+    #[test]
+    fn pending_send_receipt_requires_exact_user_message_and_preserves_newer_send() {
+        let mut state = AppState::new();
+        state.begin_pending_send("chat", "old", Utc::now());
+        state.begin_pending_send("chat", "new", Utc::now());
+        assert!(
+            !state.ack_pending_send_frame("chat", &TranscriptFrame::reset(&[user_entry("old")]),)
+        );
+        let mut assistant = user_entry("new");
+        assistant.role = zuse_doc::MessageRole::Assistant;
+        assert!(!state.ack_pending_send_frame("chat", &TranscriptFrame::reset(&[assistant]),));
+        assert!(state.pending_sends.contains_key("chat"));
+        assert!(state.ack_pending_send_frame(
+            "chat",
+            &TranscriptFrame::Delta {
+                upsert: vec![zuse_doc::TranscriptUpsert {
+                    after: None,
+                    entry: user_entry("new")
+                }],
+                append: vec![],
+                remove: vec![],
+                count: 1,
+            }
+        ));
+        assert!(!state.pending_sends.contains_key("chat"));
     }
 
     #[gpui::test]
@@ -6633,66 +6957,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn whale_transcript_revisit_is_synchronous_and_fresh_reset_wins(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        state.update(cx, |state, cx| {
-            state.select_chat(Some("whale".into()), cx);
-            let entries: Vec<_> = (0..2000)
-                .map(|i| {
-                    let mut entry = user_entry(&format!("message-{i}"));
-                    entry.parts.push(zuse_doc::MessagePart::Text {
-                        id: "text".into(),
-                        text: "x".repeat(2048),
-                    });
-                    entry
-                })
-                .collect();
-            state.apply_transcript(entries);
-            let allocation = state.transcript.as_ptr();
-            for _ in 0..10 {
-                state.select_chat(Some("other".into()), cx);
-                assert!(
-                    state.transcript.is_empty(),
-                    "never show another chat's rows"
-                );
-                state.select_chat(Some("whale".into()), cx);
-                assert_eq!(
-                    state.transcript.len(),
-                    2000,
-                    "revisit must render before any RPC frame"
-                );
-                assert_eq!(
-                    state.transcript.as_ptr(),
-                    allocation,
-                    "move whale payloads, don't copy them"
-                );
-                assert!(state.transcript_replayed);
-                assert!(
-                    state
-                        .transcript_baseline("whale")
-                        .unwrap()
-                        .covers(&state.transcript[0])
-                );
-            }
-            state
-                .apply_transcript_frame(TranscriptFrame::reset(&[user_entry(
-                    "new-authoritative-row",
-                )]))
-                .unwrap();
-            assert_eq!(state.transcript.len(), 1);
-            assert_eq!(state.transcript[0].id, "new-authoritative-row");
-            state.select_chat(None, cx);
-            state.select_chat(Some("whale".into()), cx);
-            assert_eq!(state.transcript[0].id, "new-authoritative-row");
-            // An authoritative empty reset must still be honored.
-            state
-                .apply_transcript_frame(TranscriptFrame::reset(&[]))
-                .unwrap();
-            assert!(state.transcript.is_empty());
-        });
-    }
-
-    #[gpui::test]
     fn transcript_revisit_cache_is_bounded_and_account_scoped(cx: &mut gpui::TestAppContext) {
         let state = cx.new(|_| AppState::new());
         state.update(cx, |state, cx| {
@@ -6718,593 +6982,6 @@ mod tests {
             );
             assert!(state.transcript_cache.is_empty());
         });
-    }
-
-    #[gpui::test]
-    fn transcript_cache_rejects_oversize_and_unloaded_entries(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        state.update(cx, |state, cx| {
-            state.select_chat(Some("loading".into()), cx);
-            state.select_chat(Some("oversize".into()), cx);
-            assert!(state.transcript_cache.is_empty());
-            let mut entry = user_entry("large");
-            entry.parts.push(zuse_doc::MessagePart::Text {
-                id: "text".into(),
-                text: "x".repeat(TRANSCRIPT_CACHE_BYTES + 1),
-            });
-            state.apply_transcript(vec![entry]);
-            state.select_chat(None, cx);
-            assert!(
-                state.transcript_cache.is_empty(),
-                "byte budget applies even to one whale"
-            );
-        });
-    }
-
-    #[test]
-    fn staged_context_items_replace_by_source_and_stay_per_draft() {
-        use crate::context_items::ContextItem;
-        let mut state = AppState::new();
-        state.add_context_item(
-            "c",
-            ContextItem::new("pr:checks", "PR #1 · Failing checks", "old"),
-        );
-        state.add_context_item(
-            "c",
-            ContextItem::new("pr:comments", "PR #1 · Comments", "b"),
-        );
-        state.add_context_item(
-            "c",
-            ContextItem::new("pr:checks", "PR #1 · Failing checks", "new"),
-        );
-        state.add_context_item(
-            "",
-            ContextItem::new("pr:checks", "PR #1 · Failing checks", "x"),
-        );
-        let staged = state.context_items("c");
-        assert_eq!(staged.len(), 2);
-        assert_eq!(staged[0].body, "new");
-        let comments_id = staged[1].id.clone();
-        state.remove_context_item("c", &comments_id);
-        assert_eq!(state.context_items("c").len(), 1);
-        let taken = state.take_context_items("c");
-        assert_eq!(taken.len(), 1);
-        assert!(state.context_items("c").is_empty());
-        assert_eq!(state.context_items("").len(), 1);
-    }
-
-    #[test]
-    fn transcript_revision_tracks_replay_echoes_and_subagent_content() {
-        let mut state = AppState::new();
-        state.selected_chat = Some("c".into());
-        let initial = state.transcript_revision;
-        state.apply_transfers(Vec::new());
-        state.apply_auth(AuthState::SignedOut);
-        assert_eq!(
-            state.transcript_revision, initial,
-            "unrelated notifications are inert"
-        );
-
-        state.push_echo("c", user_entry("m1"));
-        let echo = state.transcript_revision;
-        assert_ne!(echo, initial);
-        state.push_echo("c", user_entry("m1"));
-        state.remove_echo("c", "absent");
-        assert_eq!(
-            state.transcript_revision, echo,
-            "unchanged echoes do not invalidate"
-        );
-        state.apply_transcript(vec![user_entry("m1")]);
-        assert!(state.pending_echoes().is_empty());
-        assert_ne!(
-            state.transcript_revision, echo,
-            "echo-to-replay handoff invalidates"
-        );
-
-        let before_reset = state.transcript_revision;
-        state
-            .apply_transcript_frame(TranscriptFrame::Reset {
-                reset: Vec::new().into(),
-            })
-            .unwrap();
-        assert!(state.transcript_replayed);
-        assert_ne!(
-            state.transcript_revision, before_reset,
-            "empty replay is authoritative"
-        );
-
-        let before_subagent = state.transcript_revision;
-        state.set_subagent_snapshot("sub".into(), vec![user_entry("nested")]);
-        assert_ne!(state.transcript_revision, before_subagent);
-        let before_close = state.transcript_revision;
-        state.unwatch_subagent_doc("sub");
-        assert!(state.sub_transcript("sub").is_empty());
-        assert_ne!(state.transcript_revision, before_close);
-    }
-
-    fn device(id: &str, name: &str) -> Device {
-        Device {
-            id: id.into(),
-            name: name.into(),
-            platform: "macos".into(),
-            last_seen_at: None,
-            created_at: None,
-            version: None,
-            cursor_sdk_version: None,
-            capabilities: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn session_heartbeats_preserve_freshness_without_redrawing_unchanged_status() {
-        let mut state = AppState::new();
-        let now = Utc::now();
-        let mut row = Session {
-            last_completed_turn_automatic: false,
-            last_completed_turn_at: None,
-            last_urgent_at: None,
-            last_completed_turn: None,
-            running_subagents: 0,
-            awaiting_input: None,
-            background_tasks: Vec::new(),
-            notice: None,
-            chat_id: "chat".into(),
-            device_id: "host".into(),
-            status: SessionStatus::Working,
-            started_at: Some(now),
-            updated_at: now,
-        };
-        assert!(state.apply_sessions_at(vec![row.clone()], now));
-        row.updated_at = now + TimeDelta::seconds(30);
-        assert!(!state.apply_sessions_at(vec![row.clone()], now + TimeDelta::seconds(30)));
-        assert_eq!(state.sessions[0].updated_at, row.updated_at);
-        assert_eq!(
-            state.indicator_for("chat", now + TimeDelta::seconds(60)),
-            Indicator::Working
-        );
-        assert!(state.apply_sessions_at(vec![row.clone()], now + TimeDelta::seconds(76)));
-        row.updated_at = now + TimeDelta::seconds(80);
-        assert!(state.apply_sessions_at(vec![row.clone()], now + TimeDelta::seconds(80)));
-        row.status = SessionStatus::AwaitingInput;
-        assert!(state.apply_sessions_at(vec![row.clone()], now + TimeDelta::seconds(80)));
-        row.status = SessionStatus::Idle;
-        row.started_at = None;
-        assert!(state.apply_sessions_at(vec![row], now + TimeDelta::seconds(80)));
-        assert!(state.apply_sessions_at(vec![], now + TimeDelta::seconds(80)));
-    }
-
-    #[test]
-    fn unchanged_device_heartbeat_still_retires_stale_session_indicators() {
-        let mut state = AppState::new();
-        let now = Utc::now();
-        state.sessions = vec![Session {
-            last_completed_turn_automatic: false,
-            last_completed_turn_at: None,
-            last_urgent_at: None,
-            last_completed_turn: None,
-            running_subagents: 0,
-            awaiting_input: None,
-            background_tasks: Vec::new(),
-            notice: None,
-            chat_id: "chat".into(),
-            device_id: "host".into(),
-            status: SessionStatus::Working,
-            started_at: Some(now),
-            updated_at: now,
-        }];
-        let mut row = device("host", "Host");
-        row.last_seen_at = Some(now);
-        assert!(state.apply_devices_at(vec![row.clone()], now));
-        row.last_seen_at = Some(now + TimeDelta::seconds(30));
-        assert!(!state.apply_devices_at(vec![row.clone()], now + TimeDelta::seconds(30)));
-        row.last_seen_at = Some(now + TimeDelta::seconds(46));
-        assert!(state.apply_devices_at(vec![row], now + TimeDelta::seconds(46)));
-        assert_eq!(
-            state.indicator_for("chat", now + TimeDelta::seconds(46)),
-            Indicator::None
-        );
-        let mut recovered = state.sessions.clone();
-        recovered[0].updated_at = now + TimeDelta::seconds(47);
-        assert!(
-            state.apply_sessions_at(recovered, now + TimeDelta::seconds(47)),
-            "a heartbeat must immediately restore an indicator retired by a device tick"
-        );
-    }
-
-    #[test]
-    fn device_heartbeats_keep_freshness_without_repainting_unchanged_presentation() {
-        let mut state = AppState::new();
-        let now = Utc::now();
-        let mut row = device("host", "Host");
-        row.last_seen_at = Some(now);
-        assert!(state.apply_devices_at(vec![row.clone()], now));
-        row.last_seen_at = Some(now + TimeDelta::seconds(15));
-        assert!(!state.apply_devices_at(vec![row.clone()], now + TimeDelta::seconds(15)));
-        assert_eq!(state.devices[0].last_seen_at, row.last_seen_at);
-        // The settings label still advances even before the presence dot expires.
-        assert!(state.apply_devices_at(vec![row.clone()], now + TimeDelta::seconds(75)));
-        // An identical frame must redraw when presence crosses the expiry boundary.
-        assert!(state.apply_devices_at(vec![row.clone()], now + TimeDelta::seconds(86)));
-        assert!(!state.device_online("host", now + TimeDelta::seconds(86)));
-        row.last_seen_at = Some(now + TimeDelta::seconds(90));
-        assert!(state.apply_devices_at(vec![row.clone()], now + TimeDelta::seconds(90)));
-        assert!(state.device_online("host", now + TimeDelta::seconds(90)));
-        row.name = "Renamed".into();
-        assert!(state.apply_devices_at(vec![row.clone()], now + TimeDelta::seconds(90)));
-        row.version = Some("9.0.0".into());
-        assert!(state.apply_devices_at(vec![row], now + TimeDelta::seconds(90)));
-        assert!(state.apply_devices_at(vec![], now + TimeDelta::seconds(90)));
-        assert!(!state.apply_devices_at(vec![], now + TimeDelta::seconds(90)));
-    }
-
-    #[test]
-    fn local_workspace_hides_the_unknown_device_sentinel() {
-        let mut state = AppState::new();
-        state.workspace_scope = Some(WorkspaceScope::Local);
-        state.local_device_id = Some("local".into());
-
-        state.apply_devices(vec![
-            device("local", "unknown-device"),
-            device("remote", "unknown-device"),
-        ]);
-
-        assert_eq!(state.device_name("local"), Some("Local"));
-        assert_eq!(state.device_name("remote"), Some("unknown-device"));
-
-        state.apply_devices(vec![device("local", "José's MacBook Pro")]);
-        assert_eq!(state.device_name("local"), Some("José's MacBook Pro"));
-    }
-
-    #[test]
-    fn device_version_change_reenables_change_request_capability() {
-        let mut state = AppState::new();
-        state
-            .change_requests
-            .mark_unsupported("remote".into(), Some("0.2.2".into()));
-        let mut old = device("remote", "Remote");
-        old.version = Some("0.2.2".into());
-        state.apply_devices(vec![old]);
-        assert!(!state.change_requests.is_supported("remote"));
-
-        let mut upgraded = device("remote", "Remote");
-        upgraded.version = Some("0.2.3".into());
-        state.apply_devices(vec![upgraded]);
-        assert!(state.change_requests.is_supported("remote"));
-    }
-
-    #[test]
-    fn transfer_percent_tracks_snapshots_by_upload_id() {
-        let mut s = AppState::new();
-        assert_eq!(s.transfer_percent("u1"), None);
-
-        let frame = |id: &str, done, total| zuse_protocol::TransferProgress {
-            upload_id: id.into(),
-            file_name: "a.png".into(),
-            done,
-            total,
-        };
-        s.apply_transfers(vec![frame("u1", 430, 1_000), frame("u2", 0, 400)]);
-        assert_eq!(s.transfer_percent("u1"), Some(43));
-        assert_eq!(s.transfer_percent("u2"), Some(0));
-        assert_eq!(s.transfer_percent("other"), None);
-
-        // The last point belongs to the commit — never a stuck 100%; b64
-        // padding overshoot stays clamped too.
-        s.apply_transfers(vec![frame("u1", 1_000, 1_000), frame("u3", 12, 0)]);
-        assert_eq!(s.transfer_percent("u1"), Some(99));
-        // Zero-total renders indeterminate, not a division blowup.
-        assert_eq!(s.transfer_percent("u3"), None);
-        // Snapshots REPLACE: u2's transfer retired with its entry.
-        assert_eq!(s.transfer_percent("u2"), None);
-
-        s.apply_transfers(Vec::new());
-        assert_eq!(s.transfer_percent("u1"), None);
-    }
-
-    #[test]
-    fn upload_progress_percent_clamps_and_clears() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        let mut s = AppState::new();
-        assert_eq!(s.upload_progress_percent(), None);
-
-        let done = Arc::new(AtomicU64::new(0));
-        s.begin_upload_progress(1_000, done.clone());
-        assert_eq!(s.upload_progress_percent(), Some(0));
-        done.store(430, Ordering::Relaxed);
-        assert_eq!(s.upload_progress_percent(), Some(43));
-        // The last point belongs to commit+queue — never show a stuck 100%.
-        done.store(1_000, Ordering::Relaxed);
-        assert_eq!(s.upload_progress_percent(), Some(99));
-        // Overshoot (b64 padding rounding) stays clamped.
-        done.store(1_002, Ordering::Relaxed);
-        assert_eq!(s.upload_progress_percent(), Some(99));
-
-        s.end_upload_progress();
-        assert_eq!(s.upload_progress_percent(), None);
-
-        // A zero-byte total renders as plain "Sending…", not a percent.
-        s.begin_upload_progress(0, Arc::new(AtomicU64::new(0)));
-        assert_eq!(s.upload_progress_percent(), None);
-    }
-
-    #[test]
-    fn send_pending_overlays_working_until_the_grace_window() {
-        let now = Utc::now();
-        let s_chat = chat("c", 0, Some(10)); // unseen, no session row
-        let mut s = AppState::new();
-        assert_eq!(s.display_status_for(&s_chat, now), ChatIndicator::Completed);
-        assert_eq!(s.indicator_for("c", now), Indicator::None);
-        s.begin_pending_send("c", "m1", now);
-        assert_eq!(s.display_status_for(&s_chat, now), ChatIndicator::Working);
-        assert_eq!(s.indicator_for("c", now), Indicator::Working);
-        // Time-bounded: an offline host must not leave an eternal spinner —
-        // past the grace the overlay yields (and `send_undelivered` takes
-        // over with the explicit failed state).
-        let later = now + TimeDelta::milliseconds(UNDELIVERED_GRACE_MS + 1);
-        assert_eq!(
-            s.display_status_for(&s_chat, later),
-            ChatIndicator::Completed
-        );
-        assert_eq!(s.indicator_for("c", later), Indicator::None);
-        assert!(s.send_undelivered("c", later));
-    }
-
-    #[test]
-    fn send_pending_acked_when_the_host_writes_the_message_back() {
-        let now = Utc::now();
-        let mut s = AppState::new();
-        s.selected_chat = Some("c".into());
-        s.begin_pending_send("c", "m1", now);
-        // A frame without the message keeps the overlay.
-        s.apply_transcript(vec![user_entry("other")]);
-        assert!(s.send_pending("c", now));
-        // The host executed the command: our id comes back in the doc.
-        s.apply_transcript(vec![user_entry("other"), user_entry("m1")]);
-        assert!(!s.send_pending("c", now));
-    }
-
-    #[test]
-    fn send_failure_cleanup_only_ends_its_own_overlay() {
-        let now = Utc::now();
-        let mut s = AppState::new();
-        s.begin_pending_send("c", "m1", now);
-        s.begin_pending_send("c", "m2", now); // quick resend superseded m1
-        s.end_pending_send("c", "m1"); // m1's failure cleanup arrives late
-        assert!(s.send_pending("c", now), "m2's overlay must survive");
-        s.end_pending_send("c", "m2");
-        assert!(!s.send_pending("c", now));
-    }
-
-    #[test]
-    fn chats_sort_by_last_message_desc_with_created_fallback() {
-        let mut chats = vec![
-            chat("a", 0, Some(10)),
-            chat("b", 5, None), // no messages → keys on created_at (+5min)
-            chat("c", 1, Some(30)),
-            chat("d", 40, None), // created after every message
-        ];
-        sort_chats(&mut chats);
-        let order: Vec<&str> = chats.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(order, ["d", "c", "a", "b"]);
-    }
-
-    #[test]
-    fn chat_sort_ties_are_deterministic() {
-        let mut chats = vec![chat("z", 0, Some(10)), chat("a", 0, Some(10))];
-        sort_chats(&mut chats);
-        assert_eq!(chats[0].id, "a");
-    }
-
-    #[test]
-    fn working_indicator_staleness() {
-        let now = Utc::now();
-        // Fresh working session shows.
-        let fresh = session("c", SessionStatus::Working, 10, now);
-        assert_eq!(effective_indicator(Some(&fresh), now), Indicator::Working);
-        // Stale working session is suppressed — crashed backend, not eternal spinner.
-        let stale = session("c", SessionStatus::Working, 46, now);
-        assert_eq!(effective_indicator(Some(&stale), now), Indicator::None);
-        // Exactly at the boundary still shows (strictly-older-than semantics).
-        let edge = session("c", SessionStatus::Working, 45, now);
-        assert_eq!(effective_indicator(Some(&edge), now), Indicator::Working);
-        // Future timestamps (clock skew) count as fresh.
-        let skewed = session("c", SessionStatus::Working, -30, now);
-        assert_eq!(effective_indicator(Some(&skewed), now), Indicator::Working);
-    }
-
-    #[test]
-    fn indicator_kinds() {
-        let now = Utc::now();
-        assert_eq!(effective_indicator(None, now), Indicator::None);
-        let idle = session("c", SessionStatus::Idle, 0, now);
-        assert_eq!(effective_indicator(Some(&idle), now), Indicator::None);
-        // Errored is not staleness-gated: the error stays visible.
-        let errored = session("c", SessionStatus::Errored, 600, now);
-        assert_eq!(effective_indicator(Some(&errored), now), Indicator::Errored);
-        let awaiting = session("c", SessionStatus::AwaitingInput, 5, now);
-        assert_eq!(
-            effective_indicator(Some(&awaiting), now),
-            Indicator::AwaitingInput
-        );
-        let awaiting_stale = session("c", SessionStatus::AwaitingInput, 300, now);
-        assert_eq!(
-            effective_indicator(Some(&awaiting_stale), now),
-            Indicator::None
-        );
-    }
-
-    #[test]
-    fn display_status_derivation() {
-        let now = Utc::now();
-        let mut c = chat("c", 0, Some(10));
-        // Live states win regardless of seen.
-        let working = session("c", SessionStatus::Working, 5, now);
-        assert_eq!(
-            display_status(&c, Some(&working), now),
-            ChatIndicator::Working
-        );
-        let awaiting = session("c", SessionStatus::AwaitingInput, 5, now);
-        assert_eq!(
-            display_status(&c, Some(&awaiting), now),
-            ChatIndicator::AwaitingInput
-        );
-        // Finished + unseen = Completed (no session row at all).
-        assert_eq!(display_status(&c, None, now), ChatIndicator::Completed);
-        // Idle session + unseen = Completed.
-        let idle = session("c", SessionStatus::Idle, 5, now);
-        assert_eq!(
-            display_status(&c, Some(&idle), now),
-            ChatIndicator::Completed
-        );
-        // Stale working session falls back to the seen check.
-        let stale = session("c", SessionStatus::Working, 300, now);
-        assert_eq!(
-            display_status(&c, Some(&stale), now),
-            ChatIndicator::Completed
-        );
-        // Seen after the last message = Idle.
-        c.last_seen_at = c.last_message_at.map(|t| t + TimeDelta::minutes(1));
-        assert_eq!(display_status(&c, Some(&idle), now), ChatIndicator::Idle);
-        // Errored + unseen = Errored; seen clears it to Idle.
-        let errored = session("c", SessionStatus::Errored, 600, now);
-        assert_eq!(display_status(&c, Some(&errored), now), ChatIndicator::Idle);
-        c.last_seen_at = None;
-        assert_eq!(
-            display_status(&c, Some(&errored), now),
-            ChatIndicator::Errored
-        );
-        // No messages at all: nothing to see — Idle.
-        let fresh = chat("f", 0, None);
-        assert_eq!(display_status(&fresh, None, now), ChatIndicator::Idle);
-    }
-
-    #[test]
-    fn active_list_sorts_by_recency_only_status_never_moves_rows() {
-        let a = chat("a", 0, Some(10)); // Completed (older)
-        let b = chat("b", 0, Some(20)); // Completed (newer)
-        let c = chat("c", 0, Some(5)); // AwaitingInput
-        let d = chat("d", 0, Some(1)); // Working
-        let mut rows = vec![
-            (ChatIndicator::Completed, &a),
-            (ChatIndicator::Completed, &b),
-            (ChatIndicator::AwaitingInput, &c),
-            (ChatIndicator::Working, &d),
-        ];
-        sort_active(&mut rows);
-        let order: Vec<&str> = rows.iter().map(|(_, c)| c.id.as_str()).collect();
-        assert_eq!(order, ["b", "a", "c", "d"], "recency desc, status ignored");
-
-        // Opening a completed session (completed → seen → idle) must NOT
-        // change its position (user report: rows jumped under the pointer).
-        let mut seen = vec![
-            (ChatIndicator::Idle, &a),
-            (ChatIndicator::Completed, &b),
-            (ChatIndicator::AwaitingInput, &c),
-            (ChatIndicator::Working, &d),
-        ];
-        sort_active(&mut seen);
-        let order_after: Vec<&str> = seen.iter().map(|(_, c)| c.id.as_str()).collect();
-        assert_eq!(order, order_after);
-    }
-
-    #[test]
-    fn tabs_order_by_creation_not_activity() {
-        let a = chat("a", 5, Some(100)); // created later, very active
-        let b = chat("b", 1, Some(2));
-        let mut tabs = vec![&a, &b];
-        sort_tabs(&mut tabs);
-        let order: Vec<&str> = tabs.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(order, ["b", "a"]);
-    }
-
-    #[test]
-    fn apply_spaces_sorts_and_heals_selection() {
-        let mut state = AppState::new();
-        state.apply_spaces(vec![
-            space("s2", "dev", "/b", 2),
-            space("s1", "dev", "/a", 1),
-        ]);
-        let ids: Vec<&str> = state.spaces.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["s1", "s2"]);
-        // First frame auto-selects the first space.
-        assert_eq!(state.selected_space.as_deref(), Some("s1"));
-        state.selected_space = Some("s2".into());
-        // Vanished selection heals to the first space.
-        state.apply_spaces(vec![space("s1", "dev", "/a", 1)]);
-        assert_eq!(state.selected_space.as_deref(), Some("s1"));
-        // No spaces at all: selection clears.
-        state.apply_spaces(vec![]);
-        assert_eq!(state.selected_space, None);
-    }
-
-    #[test]
-    fn file_link_roots_order_chat_parent_then_projects() {
-        use crate::workspace_links::FileLinkRoot;
-        let mut state = AppState::new();
-        state.local_device_id = Some("dev".into());
-        let mut parent = chat("parent", 0, None);
-        parent.cwd = Some("/repo".into());
-        let mut fork = chat("fork", 1, None);
-        fork.cwd = Some("/fork/fork".into());
-        fork.parent_chat_id = Some("parent".into());
-        // A chat hosted on another device still contributes its checkout —
-        // reads go through it — but is flagged remote so system-level file
-        // actions stay hidden.
-        let mut remote = chat("remote", 2, None);
-        remote.device_id = "other".into();
-        remote.cwd = Some("/far/worktree".into());
-        remote.parent_chat_id = Some("fork".into());
-        state.apply_chats(vec![parent, fork, remote]);
-        state.apply_spaces(vec![
-            space("local", "dev", "/projects/zuse", 0),
-            space("remote", "other", "/remote/only", 1),
-        ]);
-        let root = |chat: Option<&str>, root: &str, local: bool| FileLinkRoot {
-            chat: chat.map(str::to_owned),
-            root: root.into(),
-            local,
-        };
-
-        let roots = state.file_link_roots("fork");
-        assert_eq!(
-            roots,
-            vec![
-                root(Some("fork"), "/fork/fork", true),
-                root(Some("parent"), "/repo", true),
-                root(None, "/projects/zuse", true),
-            ],
-            "own checkout, parent, then this device's projects"
-        );
-        assert!(state.chat_is_local("fork"));
-        assert!(!state.chat_is_local("remote"));
-        // A remote chat's paths name its own device: this device's projects
-        // and a parent hosted here never own them.
-        assert_eq!(
-            state.file_link_roots("remote"),
-            vec![
-                root(Some("remote"), "/far/worktree", false),
-                root(None, "/remote/only", false),
-            ]
-        );
-
-        // An absolute path outside every known root is still a file: it
-        // resolves as an outside link owned by the linking chat.
-        let root_refs: Vec<&str> = roots.iter().map(|root| root.root.as_str()).collect();
-        assert!(matches!(
-            crate::workspace_links::first_root_owning("/elsewhere/x.md", root_refs.clone()),
-            Some(crate::workspace_links::FileLinkResolution::Outside(link))
-                if link.path == "/elsewhere/x.md" && link.outside
-        ));
-        // A path under the parent's checkout resolves to that root.
-        assert_eq!(
-            match crate::workspace_links::first_root_owning("/repo/src/lib.rs", root_refs) {
-                Some(crate::workspace_links::FileLinkResolution::Owned { root, link }) =>
-                    Some((roots[root].chat.clone(), link.path)),
-                _ => None,
-            },
-            Some((Some("parent".into()), "src/lib.rs".into()))
-        );
     }
 
     #[test]
@@ -7346,954 +7023,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    #[test]
-    fn canvas_terminal_uses_the_selected_project_folder() {
-        let mut state = AppState::new();
-        state.local_device_id = Some("local".into());
-        state.apply_spaces(vec![
-            space("s1", "local", "/Users/me/proj", 1),
-            space("remote-space", "remote", "/remote/proj", 2),
-        ]);
-        state.selected_chat = None;
-        state.no_project = false;
-        state.selected_space = Some("s1".into());
-
-        assert_eq!(state.panel_session_key(), "space-canvas:s1");
-        assert_eq!(state.terminal_open_cwd().as_deref(), Some("/Users/me/proj"));
-        assert_eq!(
-            state.terminal_open_cwd_for("space-canvas:s1").as_deref(),
-            Some("/Users/me/proj")
-        );
-        // Project id is known, row not in the list yet — do not send `~`.
-        state.spaces.clear();
-        assert_eq!(state.terminal_open_cwd(), None);
-        state.apply_spaces(vec![
-            space("s1", "local", "/Users/me/proj", 1),
-            space("remote-space", "remote", "/remote/proj", 2),
-        ]);
-        assert_eq!(state.terminal_open_cwd().as_deref(), Some("/Users/me/proj"));
-        assert_eq!(
-            state.terminal_target_device(&state.panel_session_key()),
-            None,
-            "local project stays on this engine"
-        );
-
-        state.selected_space = Some("remote-space".into());
-        assert_eq!(
-            state
-                .terminal_target_device("space-canvas:remote-space")
-                .as_deref(),
-            Some("remote")
-        );
-
-        state.no_project = true;
-        state.selected_space = None;
-        state.selected_device = Some("remote".into());
-        assert_eq!(state.panel_session_key(), "space-canvas:");
-        assert_eq!(state.terminal_open_cwd().as_deref(), Some("~"));
-        assert_eq!(
-            state.terminal_target_device("space-canvas:").as_deref(),
-            Some("remote")
-        );
-
-        let mut row = chat("chat-1", 0, None);
-        row.device_id = "remote".into();
-        state.chats = vec![row];
-        state.selected_chat = Some("chat-1".into());
-        assert_eq!(state.panel_session_key(), "chat-1");
-        assert_eq!(state.terminal_open_cwd(), None);
-        assert_eq!(
-            state.terminal_target_device("chat-1").as_deref(),
-            Some("remote")
-        );
-    }
-
-    #[test]
-    fn projectless_preference_survives_restart_and_space_refreshes() {
-        let dir = tempfile::tempdir().unwrap();
-        let defaults = crate::settings::composer::ComposerDefaults {
-            device: Some("remote".into()),
-            // Older versions kept a stale project alongside the opt-out.
-            project: Some("old-project".into()),
-            no_project: true,
-            ..Default::default()
-        };
-        defaults.save(dir.path()).unwrap();
-        let mut state = AppState::new();
-        state.restore_composer_target(&crate::settings::composer::ComposerDefaults::load(
-            dir.path(),
-        ));
-        for spaces in [
-            vec![],
-            vec![space("s1", "remote", "/a", 1)],
-            vec![],
-            vec![space("s2", "other", "/b", 2)],
-        ] {
-            state.apply_spaces(spaces);
-            assert!(state.no_project);
-            assert!(state.selected_space.is_none());
-            assert!(state.selected_space_row().is_none());
-            assert_eq!(state.effective_device_id().as_deref(), Some("remote"));
-        }
-    }
-
-    #[gpui::test]
-    fn projectless_selection_clears_project_and_survives_device_switch(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let state = cx.new(|_| AppState::new());
-        state.update(cx, |state, cx| {
-            state.apply_spaces(vec![
-                space("s1", "dev", "/a", 1),
-                space("s2", "remote", "/b", 2),
-            ]);
-            state.select_space(Some("s1".into()), cx);
-            state.select_space(None, cx);
-            assert!(state.selected_space.is_none());
-            state.select_device("remote".into(), cx);
-            assert!(state.no_project);
-            assert!(state.selected_space.is_none());
-            assert_eq!(state.effective_device_id().as_deref(), Some("remote"));
-            state.select_space(Some("s2".into()), cx);
-            assert!(!state.no_project);
-            assert_eq!(state.selected_space_row().unwrap().id, "s2");
-            state.selected_device = Some("dev".into());
-            state.select_space(None, cx);
-            assert_eq!(state.effective_device_id().as_deref(), Some("remote"));
-            state.select_space(Some("s2".into()), cx);
-            state.select_device("empty-device".into(), cx);
-            assert!(state.selected_space.is_none());
-            assert_eq!(state.effective_device_id().as_deref(), Some("empty-device"));
-        });
-    }
-
-    #[gpui::test]
-    fn canvas_reopens_on_its_own_target_after_visiting_chats(cx: &mut gpui::TestAppContext) {
-        let state = cx.new(|_| AppState::new());
-        state.update(cx, |state, cx| {
-            state.apply_spaces(vec![
-                space("s1", "dev", "/a", 1),
-                space("s2", "remote", "/b", 2),
-            ]);
-            let mut remote = chat("remote-chat", 1, None);
-            remote.device_id = "remote".into();
-            remote.space_id = Some("s2".into());
-            let mut loose = chat("loose-chat", 2, None);
-            loose.device_id = "remote".into();
-            state.apply_chats(vec![remote, loose.clone()]);
-            state.select_space(Some("s1".into()), cx);
-
-            // Chats imply their own target while open…
-            state.select_chat(Some("remote-chat".into()), cx);
-            assert_eq!(state.selected_space.as_deref(), Some("s2"));
-            state.select_chat(Some("loose-chat".into()), cx);
-            assert!(state.no_project);
-            // …and the canvas returns to where it was left.
-            state.select_chat(None, cx);
-            assert!(!state.no_project);
-            assert_eq!(state.selected_space.as_deref(), Some("s1"));
-            assert_eq!(state.effective_device_id().as_deref(), Some("dev"));
-
-            // A projectless canvas survives a project chat, and a chat deleted
-            // elsewhere lands back on it too.
-            state.select_space(None, cx);
-            state.select_device("remote".into(), cx);
-            state.select_chat(Some("remote-chat".into()), cx);
-            state.apply_chats(vec![loose]);
-            assert!(state.selected_chat.is_none());
-            assert!(state.no_project);
-            assert!(state.selected_space.is_none());
-            assert_eq!(state.effective_device_id().as_deref(), Some("remote"));
-        });
-    }
-
-    #[test]
-    fn chats_in_space_filters_and_orders() {
-        let mut state = AppState::new();
-        state.apply_spaces(vec![space("s1", "dev", "/a", 1)]);
-        let mut in_space_new = chat("new", 5, None);
-        in_space_new.space_id = Some("s1".into());
-        let mut in_space_old = chat("old", 1, Some(50)); // active but created first
-        in_space_old.space_id = Some("s1".into());
-        let mut other = chat("other", 2, None);
-        other.space_id = Some("s2".into());
-        let mut archived = chat("gone", 0, None);
-        archived.space_id = Some("s1".into());
-        archived.archived = true;
-        let dangling = chat("dangling", 3, None); // no space id
-        state.apply_chats(vec![in_space_new, in_space_old, other, archived, dangling]);
-        let ids: Vec<&str> = state
-            .chats_in_space("s1")
-            .iter()
-            .map(|c| c.id.as_str())
-            .collect();
-        assert_eq!(ids, ["old", "new"]);
-        // The overview shows every live-space chat (idle included) PLUS
-        // project-less chats (first-class since the project selectors);
-        // chats of unknown spaces stay hidden. Completed ("old") outranks
-        // idle ("new"/"dangling").
-        let now = Utc::now();
-        let overview: Vec<&str> = state
-            .overview_chats(now)
-            .iter()
-            .map(|(_, c)| c.id.as_str())
-            .collect();
-        assert_eq!(overview, ["old", "new", "dangling"]);
-    }
-
-    #[test]
-    fn zapper_threads_never_list_under_their_project() {
-        let mut state = AppState::new();
-        state.apply_spaces(vec![space("s1", "dev", "/a", 1)]);
-        let in_space = |id: &str, parent: Option<&str>| {
-            let mut c = chat(id, 1, None);
-            c.space_id = Some("s1".into());
-            c.parent_chat_id = parent.map(str::to_owned);
-            c
-        };
-        state.apply_chats(vec![
-            in_space("plain", None),
-            in_space("zapper-worker-running", None),
-            // Released: no longer a worker of any Zapper, long past creation.
-            in_space("zapper-worker-delegate-zap11-ci-fix-1", None),
-            in_space(
-                "side-of-released",
-                Some("zapper-worker-delegate-zap11-ci-fix-1"),
-            ),
-            // An ordinary chat the Zapper adopted and then released.
-            in_space("adopted-then-released", None),
-        ]);
-        let zapper: zuse_protocol::zappers::Zapper = serde_json::from_value(serde_json::json!({
-            "id": "z", "revision": 3,
-            "config": {"name": "n", "purpose": "", "homeDeviceId": "dev", "repositories": [],
-                "coordinatorModel": {"harness": "mock", "model": null},
-                "workerDeviceId": "dev", "maxConcurrentWorkers": 1, "maxFollowups": 1},
-            "status": "active", "coordinatorChatId": "zapper-z-0", "previousCoordinatorChats": [],
-            "workers": [{"chatId": "zapper-worker-running", "deviceId": "dev", "spaceId": "s1",
-                "objective": "o", "followups": 0}],
-            "decisions": []
-        }))
-        .unwrap();
-        state.apply_zappers(vec![zapper]);
-        let ids: Vec<&str> = state
-            .chats_in_space("s1")
-            .iter()
-            .map(|c| c.id.as_str())
-            .collect();
-        assert_eq!(ids, ["adopted-then-released", "plain"]);
-        let mut sidebar: Vec<&str> = state
-            .sidebar_chats(Utc::now(), None)
-            .iter()
-            .map(|(_, c)| c.id.as_str())
-            .collect();
-        sidebar.sort();
-        assert_eq!(sidebar, ["adopted-then-released", "plain"]);
-        // Still hidden with no Zapper list at all (e.g. the Zapper deleted).
-        state.apply_zappers(vec![]);
-        let ids: Vec<&str> = state
-            .chats_in_space("s1")
-            .iter()
-            .map(|c| c.id.as_str())
-            .collect();
-        assert_eq!(ids, ["adopted-then-released", "plain"]);
-    }
-
-    #[test]
-    fn project_filter_and_projects_span_a_repository_across_devices() {
-        let mut state = AppState::new();
-        state.local_device_id = Some("laptop".into());
-        let mut remote = space("remote", "metal", "/w/anara", 1);
-        remote.repository_id = Some("commit:abc".into());
-        let mut local = space("local", "laptop", "/h/anara", 2);
-        local.repository_id = Some("commit:abc".into());
-        let other = space("other", "laptop", "/h/notes", 3);
-        state.apply_spaces(vec![remote, local, other]);
-        let in_space = |id: &str, space: &str| {
-            let mut chat = chat(id, 0, None);
-            chat.space_id = Some(space.into());
-            chat
-        };
-        state.apply_chats(vec![
-            in_space("on-remote", "remote"),
-            in_space("on-local", "local"),
-            in_space("on-other", "other"),
-        ]);
-
-        // One project per repository, its checkouts local-first.
-        let projects: Vec<Vec<&str>> = state
-            .projects()
-            .iter()
-            .map(|members| members.iter().map(|s| s.id.as_str()).collect())
-            .collect();
-        assert_eq!(projects, vec![vec!["local", "remote"], vec!["other"]]);
-
-        // Filtering on either checkout shows the whole repository's chats.
-        for filter in ["remote", "local"] {
-            let mut ids: Vec<&str> = state
-                .sidebar_chats(Utc::now(), Some(filter))
-                .iter()
-                .map(|(_, c)| c.id.as_str())
-                .collect();
-            ids.sort();
-            assert_eq!(ids, ["on-local", "on-remote"], "filter {filter}");
-        }
-        let other_only: Vec<&str> = state
-            .sidebar_chats(Utc::now(), Some("other"))
-            .iter()
-            .map(|(_, c)| c.id.as_str())
-            .collect();
-        assert_eq!(other_only, ["on-other"]);
-
-        // A two-device project tags both hosts; a one-device one keeps the
-        // plain host tag.
-        let anara = state.projects().into_iter().next().unwrap();
-        let (tag, _) = state.project_device_tag(&anara, Utc::now());
-        assert!(tag.starts_with("@ ") && tag.contains(" · "), "{tag}");
-        let notes = state.projects().into_iter().nth(1).unwrap();
-        assert_eq!(
-            state.project_device_tag(&notes, Utc::now()).0,
-            state.space_device_tag(notes[0], Utc::now()).0
-        );
-    }
-
-    #[test]
-    fn apply_chats_drops_vanished_selection() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
-        state.selected_chat = Some("a".into());
-        state.transcript = vec![];
-        state.apply_chats(vec![chat("b", 1, None)]);
-        assert_eq!(state.selected_chat, None);
-        // Still-present selection survives.
-        state.selected_chat = Some("b".into());
-        state.apply_chats(vec![chat("b", 1, None), chat("c", 2, None)]);
-        assert_eq!(state.selected_chat.as_deref(), Some("b"));
-    }
-
-    #[test]
-    fn a_registered_cloud_conversation_stays_selected_until_its_computer_lists_it() {
-        let mut state = AppState::new();
-        state.pending_cloud_conversation = Some(chat("added", 2, None));
-        state.selected_chat = Some("added".into());
-        state.apply_chats(vec![chat("first", 0, None)]);
-        assert_eq!(state.selected_chat.as_deref(), Some("added"));
-        assert!(state.chats.iter().any(|chat| chat.id == "added"));
-        // The computer installs it on its first message and lists it.
-        state.apply_chats(vec![chat("first", 0, None), chat("added", 3, None)]);
-        assert!(state.pending_cloud_conversation.is_none());
-        assert_eq!(
-            state.chats.iter().filter(|chat| chat.id == "added").count(),
-            1
-        );
-        assert_eq!(state.selected_chat.as_deref(), Some("added"));
-    }
-
-    /// A local chat's row reads its own session, not the open chat: it
-    /// keeps spinning while another chat is selected and reads done when
-    /// its turn ends out of sight.
-    #[gpui::test]
-    fn a_background_chat_keeps_its_live_status_while_another_is_selected(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use gpui::AppContext as _;
-        let status = |state: &AppState, id: &str| {
-            state
-                .sidebar_chats(Utc::now(), None)
-                .into_iter()
-                .find(|(_, chat)| chat.id == id)
-                .map(|(status, _)| status)
-        };
-        let seen = |id: &str| {
-            let mut chat = chat(id, 0, Some(1));
-            chat.last_seen_at = chat.last_message_at;
-            chat
-        };
-        let state = cx.new(|_| {
-            let mut state = AppState::new();
-            state.apply_chats(vec![seen("a"), seen("b")]);
-            state.apply_sessions(vec![session("a", SessionStatus::Working, 0, Utc::now())]);
-            state
-        });
-        state.update(cx, |state, cx| {
-            state.select_chat(Some("a".into()), cx);
-            state.select_chat(Some("b".into()), cx);
-        });
-        state.read_with(cx, |state, _| {
-            assert_eq!(status(state, "a"), Some(ChatIndicator::Working));
-            assert_eq!(status(state, "b"), Some(ChatIndicator::Idle));
-        });
-        // A's turn ends while B is open: its reply is unseen.
-        state.update(cx, |state, _| {
-            let mut a = seen("a");
-            a.last_message_at = Some(Utc::now());
-            state.apply_chats(vec![a, seen("b")]);
-            state.apply_sessions(vec![session("a", SessionStatus::Idle, 0, Utc::now())]);
-        });
-        state.read_with(cx, |state, _| {
-            assert_eq!(status(state, "a"), Some(ChatIndicator::Completed));
-            assert_eq!(status(state, "b"), Some(ChatIndicator::Idle));
-        });
-    }
-
-    fn clock_epoch() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-07-19T12:00:00Z")
-            .unwrap()
-            .to_utc()
-    }
-
-    /// Builds a clock-watching state at the pinned `now` and counts its
-    /// notifications.
-    fn clock_state(
-        cx: &mut gpui::TestAppContext,
-        setup: impl FnOnce(&mut AppState),
-    ) -> (
-        Entity<AppState>,
-        std::rc::Rc<std::cell::Cell<usize>>,
-        gpui::Subscription,
-    ) {
-        let state = cx.new(|cx| {
-            let mut state = AppState::new();
-            setup(&mut state);
-            state.watch_clock_transitions(cx);
-            state
-        });
-        let notifies = std::rc::Rc::new(std::cell::Cell::new(0));
-        let counter = notifies.clone();
-        let subscription =
-            cx.update(|cx| cx.observe(&state, move |_, _| counter.set(counter.get() + 1)));
-        (state, notifies, subscription)
-    }
-
-    /// Steps the simulated executor and the pinned wall clock together.
-    fn advance_to(
-        cx: &mut gpui::TestAppContext,
-        clock: &TestClock,
-        from: DateTime<Utc>,
-        to: DateTime<Utc>,
-    ) {
-        clock.set(to);
-        cx.executor().advance_clock((to - from).to_std().unwrap());
-    }
-
-    /// Proves the state notifies exactly once, exactly at `deadline`.
-    fn assert_state_notifies_at(
-        cx: &mut gpui::TestAppContext,
-        now: DateTime<Utc>,
-        deadline: DateTime<Utc>,
-        setup: impl FnOnce(&mut AppState),
-    ) {
-        let clock = TestClock::start(now);
-        let (_state, notifies, _subscription) = clock_state(cx, setup);
-        let before = deadline - TimeDelta::milliseconds(1);
-        advance_to(cx, &clock, now, before);
-        assert_eq!(notifies.get(), 0, "no notify before the deadline");
-        advance_to(cx, &clock, before, deadline);
-        assert_eq!(notifies.get(), 1, "one notify at the deadline");
-        // Nothing else is due: the next minute passes silently.
-        advance_to(cx, &clock, deadline, deadline + TimeDelta::minutes(1));
-        assert_eq!(notifies.get(), 1);
-    }
-
-    #[gpui::test]
-    fn stale_session_notifies_state_at_its_cutoff(cx: &mut gpui::TestAppContext) {
-        let now = clock_epoch();
-        let row = session("row", SessionStatus::Working, 10, now);
-        let cutoff = row.updated_at + TimeDelta::milliseconds(SESSION_STALE_MS + 1);
-        let mut probe = AppState::new();
-        probe.sessions = vec![row.clone()];
-        assert_eq!(
-            probe.indicator_for("row", cutoff - TimeDelta::milliseconds(1)),
-            Indicator::Working
-        );
-        assert_eq!(probe.indicator_for("row", cutoff), Indicator::None);
-        assert_state_notifies_at(cx, now, cutoff, |state| state.sessions = vec![row]);
-    }
-
-    #[gpui::test]
-    fn remote_device_notifies_state_when_it_goes_offline(cx: &mut gpui::TestAppContext) {
-        let now = clock_epoch();
-        let seen = now - TimeDelta::seconds(40);
-        let mut remote = device("remote", "Remote");
-        remote.last_seen_at = Some(seen);
-        // The local device is always online; its stale heartbeat is no deadline.
-        let mut local = device("local", "Local");
-        local.last_seen_at = Some(now - TimeDelta::seconds(65));
-        let offline =
-            seen + TimeDelta::seconds(crate::settings::devices::DEVICE_ONLINE_WINDOW_SECS + 1);
-        let mut probe = AppState::new();
-        probe.devices = vec![remote.clone()];
-        assert!(probe.device_online("remote", offline - TimeDelta::milliseconds(1)));
-        assert!(!probe.device_online("remote", offline));
-        assert_state_notifies_at(cx, now, offline, |state| {
-            state.local_device_id = Some("local".into());
-            state.devices = vec![local, remote];
-        });
-    }
-
-    #[gpui::test]
-    fn pending_send_notifies_state_when_its_grace_expires(cx: &mut gpui::TestAppContext) {
-        let now = clock_epoch();
-        let started = now - TimeDelta::seconds(100);
-        let expiry = started + TimeDelta::milliseconds(UNDELIVERED_GRACE_MS + 1);
-        let mut probe = AppState::new();
-        probe.begin_pending_send("chat", "message", started);
-        assert!(!probe.send_undelivered("chat", expiry - TimeDelta::milliseconds(1)));
-        assert!(probe.send_undelivered("chat", expiry));
-        assert_state_notifies_at(cx, now, expiry, |state| {
-            state.begin_pending_send("chat", "message", started)
-        });
-    }
-
-    #[gpui::test]
-    fn settled_state_arms_no_clock(cx: &mut gpui::TestAppContext) {
-        let now = clock_epoch();
-        let clock = TestClock::start(now);
-        let (state, notifies, _subscription) = clock_state(cx, |state| {
-            state.sessions = vec![
-                session("failed", SessionStatus::Errored, 0, now),
-                session("idle", SessionStatus::Idle, 0, now),
-            ];
-        });
-        assert!(state.read_with(cx, |state, _| state.clock.task.is_none()));
-        advance_to(cx, &clock, now, now + TimeDelta::hours(1));
-        assert_eq!(notifies.get(), 0);
-    }
-
-    #[gpui::test]
-    fn silent_heartbeat_defers_the_stale_notify(cx: &mut gpui::TestAppContext) {
-        let now = clock_epoch();
-        let clock = TestClock::start(now);
-        let row = session("row", SessionStatus::Working, 10, now);
-        let first_cutoff = row.updated_at + TimeDelta::milliseconds(SESSION_STALE_MS + 1);
-        let (state, notifies, _subscription) = clock_state(cx, |state| {
-            state.apply_sessions_at(vec![row], now);
-        });
-        // A heartbeat only refreshes the lease: the reducer stores it without
-        // notifying, so the armed timer is now early.
-        let heartbeat = now + TimeDelta::seconds(20);
-        advance_to(cx, &clock, now, heartbeat);
-        state.update(cx, |state, _| {
-            let changed = state.apply_sessions_at(
-                vec![session("row", SessionStatus::Working, 0, heartbeat)],
-                heartbeat,
-            );
-            assert!(!changed);
-        });
-        advance_to(cx, &clock, heartbeat, first_cutoff);
-        assert_eq!(notifies.get(), 0, "an obsolete deadline re-arms silently");
-        let cutoff = heartbeat + TimeDelta::milliseconds(SESSION_STALE_MS + 1);
-        advance_to(
-            cx,
-            &clock,
-            first_cutoff,
-            cutoff - TimeDelta::milliseconds(1),
-        );
-        assert_eq!(notifies.get(), 0);
-        advance_to(cx, &clock, cutoff - TimeDelta::milliseconds(1), cutoff);
-        assert_eq!(notifies.get(), 1);
-    }
-
-    #[gpui::test]
-    fn revival_after_a_clock_transition_notifies_and_rearms(cx: &mut gpui::TestAppContext) {
-        let now = clock_epoch();
-        let clock = TestClock::start(now);
-        let row = session("row", SessionStatus::Working, 0, now);
-        let stale_at = now + TimeDelta::milliseconds(SESSION_STALE_MS + 1);
-        let (state, notifies, _subscription) = clock_state(cx, |state| {
-            state.apply_sessions_at(vec![row], now);
-        });
-        advance_to(cx, &clock, now, stale_at);
-        assert_eq!(notifies.get(), 1, "went stale by clock alone");
-        // A heartbeat revives it: that is a visible change again, and the
-        // revived lease arms its own cutoff.
-        let revived = stale_at + TimeDelta::seconds(1);
-        advance_to(cx, &clock, stale_at, revived);
-        state.update(cx, |state, cx| {
-            let changed = state.apply_sessions_at(
-                vec![session("row", SessionStatus::Working, 0, revived)],
-                revived,
-            );
-            assert!(changed, "revival is a change");
-            cx.notify();
-        });
-        assert_eq!(notifies.get(), 2);
-        let next_cutoff = revived + TimeDelta::milliseconds(SESSION_STALE_MS + 1);
-        advance_to(cx, &clock, revived, next_cutoff);
-        assert_eq!(notifies.get(), 3, "the revived lease's cutoff fires");
-    }
-
-    #[test]
-    fn identical_chats_frames_report_no_change() {
-        let mut state = AppState::new();
-        // The first frame flips `chats_synced` even when empty.
-        assert!(state.apply_chats(vec![]));
-        assert!(!state.apply_chats(vec![]));
-        assert!(state.apply_chats(vec![chat("b", 1, None), chat("a", 0, None)]));
-        let revision = state.link_roots_revision;
-        // Same rows in a different wire order sort to the same list.
-        assert!(!state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]));
-        assert_eq!(state.link_roots_revision, revision);
-        let mut renamed = chat("a", 0, None);
-        renamed.title = Some("Renamed".into());
-        assert!(state.apply_chats(vec![renamed.clone(), chat("b", 1, None)]));
-        assert_ne!(state.link_roots_revision, revision);
-        // A selection pointing at no row still heals on an unchanged frame.
-        state.selected_chat = Some("gone".into());
-        assert!(state.apply_chats(vec![renamed, chat("b", 1, None)]));
-        assert_eq!(state.selected_chat, None);
-    }
-
-    #[test]
-    fn identical_spaces_frames_report_no_change() {
-        let mut state = AppState::new();
-        assert!(state.apply_spaces(vec![]));
-        assert!(!state.apply_spaces(vec![]));
-        let frame = vec![space("s2", "dev", "/b", 2), space("s1", "dev", "/a", 1)];
-        assert!(state.apply_spaces(frame.clone()));
-        assert_eq!(state.selected_space.as_deref(), Some("s1"));
-        assert!(!state.apply_spaces(frame.clone()));
-        // A vanished selection still heals (and reports it) on an unchanged list.
-        state.selected_space = Some("gone".into());
-        assert!(state.apply_spaces(frame));
-        assert_eq!(state.selected_space.as_deref(), Some("s1"));
-    }
-
-    #[test]
-    fn identical_connectivity_frames_report_no_change() {
-        use zuse_protocol::{Connectivity, ConnectivityState};
-        let mut state = AppState::new();
-        // The first frame ends the bootstrap gap even when it equals the default.
-        assert!(state.apply_connectivity(Connectivity::default()));
-        assert!(state.connectivity_observed);
-        assert!(!state.apply_connectivity(Connectivity::default()));
-        let reconnecting = Connectivity {
-            state: ConnectivityState::Reconnecting,
-            retry_at_ms: 5_000,
-            ..Default::default()
-        };
-        assert!(state.apply_connectivity(reconnecting.clone()));
-        assert!(!state.apply_connectivity(reconnecting.clone()));
-        assert!(state.apply_connectivity(Connectivity {
-            retry_at_ms: 9_000,
-            ..reconnecting
-        }));
-        // Re-attach reopens the gap: the next frame counts again.
-        state.connectivity_observed = false;
-        assert!(state.apply_connectivity(state.connectivity.clone()));
-    }
-
-    #[test]
-    fn identical_transfer_auth_and_harness_frames_report_no_change() {
-        use zuse_protocol::{HarnessUpdatePhase, HarnessUpdateStatus, TransferProgress};
-        let mut state = AppState::new();
-        assert!(!state.apply_transfers(vec![]));
-        let progress = |done| TransferProgress {
-            upload_id: "u1".into(),
-            file_name: "a.png".into(),
-            done,
-            total: 100,
-        };
-        assert!(state.apply_transfers(vec![progress(10)]));
-        assert!(!state.apply_transfers(vec![progress(10)]));
-        assert!(state.apply_transfers(vec![progress(20)]));
-        assert_eq!(state.transfer_percent("u1"), Some(20));
-        assert!(state.apply_transfers(vec![]));
-
-        assert!(state.apply_auth(AuthState::SignedOut));
-        assert!(!state.apply_auth_value(serde_json::json!({ "state": "signedOut" })));
-        let user = UserProfile {
-            id: "u".into(),
-            email: "w@example.com".into(),
-            name: None,
-        };
-        assert!(state.apply_auth(AuthState::NeedsOrganization { user: user.clone() }));
-        assert!(!state.apply_auth(AuthState::NeedsOrganization { user }));
-        assert!(!state.apply_auth_value(serde_json::json!({ "bogus": true })));
-
-        let status = |phase| HarnessUpdateStatus {
-            harness: HarnessId::Codex,
-            installed_version: Some("1.0".into()),
-            latest_version: Some("2.0".into()),
-            channel: None,
-            source: Default::default(),
-            policy: Default::default(),
-            phase,
-            progress: None,
-            checked_at: None,
-            error: None,
-            can_apply: true,
-            manual_command: None,
-        };
-        assert!(!state.apply_harness_updates(vec![]));
-        assert!(state.apply_harness_updates(vec![status(HarnessUpdatePhase::Available)]));
-        assert!(!state.apply_harness_updates(vec![status(HarnessUpdatePhase::Available)]));
-        assert!(state.apply_harness_updates(vec![status(HarnessUpdatePhase::Current)]));
-    }
-
-    #[test]
-    fn archive_is_immediate_and_stale_frames_cannot_restore_the_row() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
-        state.selected_chat = Some("a".into());
-        let request = state.begin_chat_archive("a", true).unwrap();
-        assert_eq!(
-            state
-                .visible_chats()
-                .map(|c| c.id.as_str())
-                .collect::<Vec<_>>(),
-            ["b"]
-        );
-        assert!(state.selected_chat_row().unwrap().archived);
-        assert_eq!(state.archivable_selected_chat(), None);
-        state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
-        assert!(state.selected_chat_row().unwrap().archived);
-        assert_eq!(state.finish_chat_archive("a", request, true, true), None);
-        // RPC success alone does not retire the overlay.
-        state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
-        assert!(state.selected_chat_row().unwrap().archived);
-        let mut confirmed = chat("a", 0, None);
-        confirmed.archived = true;
-        state.apply_chats(vec![confirmed, chat("b", 1, None)]);
-        assert!(state.pending_chat_archives.is_empty());
-        // Once confirmed, edits from another device remain authoritative.
-        state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
-        assert!(!state.selected_chat_row().unwrap().archived);
-    }
-
-    #[test]
-    fn archive_confirmation_can_arrive_before_the_rpc_reply() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let request = state.begin_chat_archive("a", true).unwrap();
-        let mut confirmed = chat("a", 0, None);
-        confirmed.archived = true;
-        state.apply_chats(vec![confirmed]);
-        assert_eq!(state.pending_chat_archives.len(), 1);
-        assert_eq!(state.finish_chat_archive("a", request, true, true), None);
-        assert!(state.pending_chat_archives.is_empty());
-    }
-
-    #[test]
-    fn archive_failure_restores_only_the_archive_flag() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None), chat("b", 1, None)]);
-        let request = state.begin_chat_archive("a", true).unwrap();
-        assert!(state.begin_chat_archive("b", true).is_some());
-        let mut renamed = chat("a", 0, None);
-        renamed.title = Some("Updated title".into());
-        state.apply_chats(vec![renamed, chat("b", 1, None)]);
-        assert_eq!(state.finish_chat_archive("a", request, true, false), None);
-        let restored = state.chats.iter().find(|c| c.id == "a").unwrap();
-        assert!(!restored.archived);
-        assert_eq!(restored.title.as_deref(), Some("Updated title"));
-        assert!(state.chats.iter().find(|c| c.id == "b").unwrap().archived);
-        assert_eq!(state.pending_chat_archives.len(), 1);
-    }
-
-    #[test]
-    fn archive_rapid_toggles_share_one_worker_and_send_latest_intent() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let request = state.begin_chat_archive("a", true).unwrap();
-        assert!(state.begin_chat_archive("a", false).is_none());
-        assert!(!state.chats[0].archived);
-        assert_eq!(
-            state.finish_chat_archive("a", request, true, true),
-            Some(false)
-        );
-        assert_eq!(state.finish_chat_archive("a", request, false, true), None);
-        state.apply_chats(vec![chat("a", 0, None)]);
-        assert!(state.pending_chat_archives.is_empty());
-    }
-
-    #[test]
-    fn archive_new_write_waits_for_its_own_watch_confirmation() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let archive = state.begin_chat_archive("a", true).unwrap();
-        assert_eq!(state.finish_chat_archive("a", archive, true, true), None);
-        let restore = state.begin_chat_archive("a", false).unwrap();
-        assert_ne!(archive, restore);
-        assert_eq!(state.finish_chat_archive("a", restore, false, true), None);
-        assert!(!state.pending_chat_archives.is_empty());
-        let mut stale = chat("a", 0, None);
-        stale.archived = true;
-        state.apply_chats(vec![stale]);
-        assert!(!state.chats[0].archived);
-        state.apply_chats(vec![chat("a", 0, None)]);
-        assert!(state.pending_chat_archives.is_empty());
-    }
-
-    #[test]
-    fn archive_followup_failure_rolls_back_to_the_successful_write() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let request = state.begin_chat_archive("a", true).unwrap();
-        assert!(state.begin_chat_archive("a", false).is_none());
-        assert_eq!(
-            state.finish_chat_archive("a", request, true, true),
-            Some(false)
-        );
-        assert_eq!(state.finish_chat_archive("a", request, false, false), None);
-        assert!(state.chats[0].archived);
-    }
-
-    #[test]
-    fn archive_superseded_reply_cannot_roll_back_a_newer_write() {
-        let mut state = AppState::new();
-        state.apply_chats(vec![chat("a", 0, None)]);
-        let old_request = state.begin_chat_archive("a", true).unwrap();
-        state.clear_chat_archive_intent("a");
-        assert!(!state.chats[0].archived);
-        let new_request = state.begin_chat_archive("a", true).unwrap();
-        assert_eq!(
-            state.finish_chat_archive("a", old_request, true, false),
-            None
-        );
-        assert!(state.chats[0].archived);
-        assert_eq!(
-            state.finish_chat_archive("a", new_request, true, false),
-            None
-        );
-        assert!(!state.chats[0].archived);
-    }
-
-    #[test]
-    fn sidebar_row_shows_a_sibling_conversation_working() {
-        let now = Utc::now();
-        let mut state = AppState::new();
-        let mut sibling = chat("sibling", 1, None);
-        sibling.thread_id = Some("root".into());
-        state.apply_chats(vec![chat("root", 0, None), sibling]);
-        let status = |state: &AppState| state.sidebar_chats(now, None)[0].0;
-        assert_eq!(status(&state), ChatIndicator::Idle);
-        state.begin_pending_send("sibling", "m1", now);
-        let rows = state.sidebar_chats(now, None);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].1.id, "root");
-        assert_eq!(status(&state), ChatIndicator::Working);
-    }
-
-    #[test]
-    fn a_sibling_conversations_unseen_finish_does_not_badge_the_thread_row() {
-        // Opening the thread marks only the tab in front seen, so a check
-        // rolled up from another tab would stay on the row being read.
-        let now = Utc::now();
-        let mut state = AppState::new();
-        let mut sibling = chat("sibling", 1, Some(2));
-        sibling.thread_id = Some("root".into());
-        state.apply_chats(vec![chat("root", 0, None), sibling]);
-        assert!(state.chats.iter().any(|c| c.id == "sibling" && c.unseen()));
-        assert_eq!(state.sidebar_chats(now, None)[0].0, ChatIndicator::Idle);
-    }
-
-    #[test]
-    fn visible_chats_hide_spawned_children() {
-        let now = Utc::now();
-        let mut state = AppState::new();
-        let mut child = chat("child", 0, Some(1));
-        child.parent_chat_id = Some("parent".into());
-        state.apply_chats(vec![child, chat("parent", 1, Some(2))]);
-        let visible: Vec<&str> = state.visible_chats().map(|c| c.id.as_str()).collect();
-        assert_eq!(visible, ["parent"]);
-        // The sidebar list and jump slots follow the same rule.
-        let rows: Vec<&str> = state
-            .sidebar_chats(now, None)
-            .into_iter()
-            .map(|(_, c)| c.id.as_str())
-            .collect();
-        assert_eq!(rows, ["parent"]);
-        // The child row itself is still addressable (deep links, tabs).
-        assert!(state.chats.iter().any(|c| c.id == "child"));
-    }
-
-    #[test]
-    fn side_chats_remain_addressable_but_do_not_appear_in_sidebar() {
-        let mut state = AppState::new();
-        let main = chat("main", 0, None);
-        let mut side = chat("side", 1, Some(2));
-        side.parent_chat_id = Some(main.id.clone());
-        state.apply_chats(vec![main, side]);
-        assert_eq!(
-            state
-                .visible_chats()
-                .map(|c| c.id.as_str())
-                .collect::<Vec<_>>(),
-            ["main"]
-        );
-        state.selected_chat = Some("side".into());
-        assert_eq!(
-            state.selected_chat_row().unwrap().parent_chat_id.as_deref(),
-            Some("main")
-        );
-    }
-
-    #[test]
-    fn remote_fork_waits_for_registry_then_observes_deletion() {
-        let mut state = AppState::new();
-        let mut side = chat("side", 1, None);
-        side.parent_chat_id = Some("main".into());
-        state.selected_chat = Some(side.id.clone());
-        state.pending_side_chat = Some(side.clone());
-        state.apply_chats(vec![]);
-        assert_eq!(state.selected_chat.as_deref(), Some("side"));
-        state.apply_chats(vec![side]);
-        assert!(state.pending_side_chat.is_none());
-        state.apply_chats(vec![]);
-        assert_eq!(state.selected_chat, None);
-    }
-
-    #[test]
-    fn jump_slots_count_the_rows_the_sidebar_draws() {
-        let now = Utc::now();
-        let mut state = AppState::new();
-        let mut in_space = chat("a", 0, Some(3));
-        in_space.space_id = Some("s1".into());
-        let mut other_space = chat("b", 1, Some(2));
-        other_space.space_id = Some("s2".into());
-        let mut archived = chat("gone", 2, Some(1));
-        archived.space_id = Some("s1".into());
-        archived.archived = true;
-        state.apply_spaces(vec![
-            space("s1", "d1", "/tmp/s1", 0),
-            space("s2", "d1", "/tmp/s2", 1),
-        ]);
-        state.apply_chats(vec![in_space, other_space, archived]);
-
-        // The archived row is not in the active list, so no slot reaches it.
-        let order: Vec<&str> = state
-            .sidebar_chats(now, None)
-            .iter()
-            .map(|(_, c)| c.id.as_str())
-            .collect();
-        assert_eq!(order.len(), 2);
-        assert!(!order.contains(&"gone"));
-
-        // A project filter renumbers: the visible rows only.
-        let filtered: Vec<&str> = state
-            .sidebar_chats(now, Some("s2"))
-            .iter()
-            .map(|(_, c)| c.id.as_str())
-            .collect();
-        assert_eq!(filtered, ["b"]);
-    }
-
-    #[test]
-    fn archive_shortcut_only_targets_an_open_active_chat() {
-        let mut state = AppState::new();
-        let mut archived = chat("a", 0, None);
-        archived.archived = true;
-        state.apply_chats(vec![archived, chat("b", 1, None)]);
-        // No chat open: nothing to archive.
-        assert_eq!(state.archivable_selected_chat(), None);
-        // The open active chat is the target.
-        state.selected_chat = Some("b".into());
-        assert_eq!(state.archivable_selected_chat(), Some("b"));
-        // An already archived chat stays put — the shortcut never unarchives.
-        state.selected_chat = Some("a".into());
-        assert_eq!(state.archivable_selected_chat(), None);
     }
 
     #[test]
@@ -8357,82 +7086,6 @@ mod tests {
 
     fn queue_ids(state: &AppState) -> Vec<&str> {
         state.queue.iter().map(|row| row.id.as_str()).collect()
-    }
-
-    /// A queued cloud message shows the moment it is sent and is replaced by
-    /// the server's row in place: no frame in between drops it, and it is
-    /// never listed twice.
-    #[test]
-    fn a_queued_cloud_message_shows_at_once_and_the_servers_row_replaces_it() {
-        let mut state = AppState::new();
-        state.selected_chat = Some("session".into());
-        state.apply_queue(vec![queued_row("earlier", "earlier")]);
-        state.push_optimistic_queued("session", optimistic("q1", "and also"));
-        assert_eq!(queue_ids(&state), vec!["earlier", "q1"]);
-        // A frame read before the server saved it keeps it.
-        state.apply_queue(vec![queued_row("earlier", "earlier")]);
-        assert_eq!(queue_ids(&state), vec!["earlier", "q1"]);
-        // Saved, still not listed: still shown.
-        state.set_optimistic_queued(
-            "session",
-            "q1",
-            OptimisticState::Saved(Utc::now().timestamp_millis()),
-        );
-        state.apply_queue(vec![queued_row("earlier", "earlier")]);
-        assert_eq!(queue_ids(&state), vec!["earlier", "q1"]);
-        // The server lists it: one row, the server's.
-        state.apply_queue(vec![
-            queued_row("earlier", "earlier"),
-            queued_row("q1", "and also"),
-        ]);
-        assert_eq!(queue_ids(&state), vec!["earlier", "q1"]);
-        assert!(state.optimistic_queued("q1").is_none());
-        // Sent when the turn ends: it leaves the queue for good.
-        state.apply_queue(vec![queued_row("earlier", "earlier")]);
-        assert_eq!(queue_ids(&state), vec!["earlier"]);
-    }
-
-    /// Sent at once by the server (the chat was idle), a saved message
-    /// never listed leaves the queue when it reaches the transcript.
-    #[test]
-    fn a_saved_queued_message_leaves_the_queue_when_it_reaches_the_chat() {
-        let mut state = AppState::new();
-        state.selected_chat = Some("session".into());
-        state.push_optimistic_queued("session", optimistic("q1", "go"));
-        state.set_optimistic_queued(
-            "session",
-            "q1",
-            OptimisticState::Saved(Utc::now().timestamp_millis()),
-        );
-        state.apply_transcript(vec![]);
-        assert_eq!(queue_ids(&state), vec!["q1"]);
-        state.apply_transcript(vec![SessionMessageEntry {
-            id: "message-q1".into(),
-            role: zuse_doc::MessageRole::User,
-            parts: vec![],
-            created_at: 0,
-            device_id: "cloud".into(),
-            status: None,
-            continuation_of: None,
-            duration_ms: None,
-        }]);
-        assert!(state.queue.is_empty());
-        // A saved row stays however long no queue read follows its save
-        // (the owner's report: messages vanished on a timer while the server
-        // still held them)...
-        state.push_optimistic_queued("session", optimistic("q2", "late"));
-        state.set_optimistic_queued(
-            "session",
-            "q2",
-            OptimisticState::Saved(Utc::now().timestamp_millis() - 10 * 60_000),
-        );
-        assert_eq!(queue_ids(&state), vec!["q2"]);
-        // A read whose send time is unknown never drops it...
-        state.apply_queue(vec![]);
-        assert_eq!(queue_ids(&state), vec!["q2"]);
-        // ...one sent after the save that no longer lists it does (claimed).
-        state.apply_queue_read(vec![], Some(Utc::now().timestamp_millis()));
-        assert!(state.queue.is_empty());
     }
 
     /// A message the server refused stays in the queue, marked not sent,
@@ -8529,60 +7182,6 @@ mod tests {
             .collect()
     }
 
-    fn with_files(mut row: zuse_doc::QueuedMessage) -> zuse_doc::QueuedMessage {
-        row.attachments = vec!["/home/zuse/.zuse-data/uploads/u1/loader.png".into()];
-        row
-    }
-
-    /// The owner's report: two messages queued behind a running turn. The
-    /// turn ends and the first one runs; its message is in the chat while
-    /// the last queue read (the server's queue is re-read on an interval)
-    /// still lists it. It leaves the queue at once, the second stays, and
-    /// no read sent before it ran (the interval read, the first read after
-    /// a reconnect) shows it again.
-    #[test]
-    fn a_sent_queued_message_leaves_the_queue_once_its_message_is_in_the_chat() {
-        let mut state = AppState::new();
-        state.selected_chat = Some("session".into());
-        let before = Utc::now().timestamp_millis() - 1_000;
-        let second = with_files(queued_row("second", "there should be timer"));
-        state.apply_cloud_queue_read(
-            vec![queued_row("first", "and also show image"), second.clone()],
-            message_ids(&["first", "second"]),
-            Some(before),
-        );
-        assert_eq!(queue_ids(&state), vec!["first", "second"]);
-        // The first runs: its message is in the chat before any queue read.
-        state.apply_transcript(vec![user_entry("earlier"), user_entry("message-first")]);
-        assert_eq!(queue_ids(&state), vec!["second"]);
-        assert_eq!(state.queue[0], second, "the waiting row keeps its files");
-        // A read sent before it ran, delivered late, still lists it.
-        state.apply_cloud_queue_read(
-            vec![queued_row("first", "and also show image"), second.clone()],
-            message_ids(&["first", "second"]),
-            Some(before),
-        );
-        assert_eq!(queue_ids(&state), vec!["second"]);
-        // A read with no send time (a saved snapshot) doesn't either.
-        state.apply_queue(vec![
-            queued_row("first", "and also show image"),
-            second.clone(),
-        ]);
-        assert_eq!(queue_ids(&state), vec!["second"]);
-        // The server agrees: one row, in order, and the sent one is forgotten.
-        let now = Utc::now().timestamp_millis() + 1;
-        state.apply_cloud_queue_read(vec![second.clone()], message_ids(&["second"]), Some(now));
-        assert_eq!(queue_ids(&state), vec!["second"]);
-        assert!(state.dispatched_queued.is_empty());
-        // The second runs next, the same way.
-        state.apply_transcript(vec![
-            user_entry("earlier"),
-            user_entry("message-first"),
-            user_entry("message-second"),
-        ]);
-        assert!(state.queue.is_empty());
-    }
-
     /// The server's queue read can land before or after the message reaches
     /// the chat; either way the row leaves once and the rest keep order.
     #[test]
@@ -8616,44 +7215,6 @@ mod tests {
         assert_eq!(queue_ids(&state), vec!["b", "c"]);
     }
 
-    /// Queued from this app and sent by the server before this app heard it
-    /// was saved, or before any read listed it: it leaves when its message
-    /// is in the chat, and a read sent before that doesn't bring it back.
-    #[test]
-    fn a_queued_message_sent_before_its_save_was_confirmed_leaves_once() {
-        let mut state = AppState::new();
-        state.selected_chat = Some("session".into());
-        state.apply_cloud_queue_read(
-            vec![queued_row("first", "first")],
-            message_ids(&["first"]),
-            Some(0),
-        );
-        let mut mine = optimistic("mine", "with a file");
-        mine.item = with_files(mine.item);
-        state.push_optimistic_queued("session", mine);
-        assert_eq!(queue_ids(&state), vec!["first", "mine"]);
-        state.apply_transcript(vec![
-            user_entry("message-first"),
-            user_entry("message-mine"),
-        ]);
-        assert!(state.queue.is_empty(), "both ran: {:?}", queue_ids(&state));
-        // The save is confirmed afterwards, and a late read lists it.
-        state.set_optimistic_queued(
-            "session",
-            "mine",
-            OptimisticState::Saved(Utc::now().timestamp_millis()),
-        );
-        state.apply_cloud_queue_read(
-            vec![
-                queued_row("first", "first"),
-                with_files(queued_row("mine", "with a file")),
-            ],
-            message_ids(&["first", "mine"]),
-            Some(1),
-        );
-        assert!(state.queue.is_empty(), "late read: {:?}", queue_ids(&state));
-    }
-
     /// Each conversation on a computer has its own queue: a message sent in
     /// one doesn't take a row out of another.
     #[test]
@@ -8681,21 +7242,6 @@ mod tests {
         assert_eq!(queue_ids(&state), vec!["two-a", "two-b"]);
         state.apply_transcript(vec![user_entry("message-two-a")]);
         assert_eq!(queue_ids(&state), vec!["two-b"]);
-    }
-
-    /// The pause Stop puts on a queue is shown for its own chat only.
-    #[test]
-    fn a_paused_queue_is_reported_for_its_chat() {
-        let mut state = AppState::new();
-        state.selected_chat = Some("session".into());
-        assert!(!state.selected_queue_paused());
-        state.set_queue_paused("session", true);
-        assert!(state.selected_queue_paused());
-        state.selected_chat = Some("other".into());
-        assert!(!state.selected_queue_paused());
-        state.selected_chat = Some("session".into());
-        state.set_queue_paused("session", false);
-        assert!(!state.selected_queue_paused());
     }
 
     #[test]
@@ -8783,59 +7329,6 @@ mod tests {
     }
 
     #[test]
-    fn gate_phases() {
-        let user = UserProfile {
-            id: "u".into(),
-            email: "w@example.com".into(),
-            name: None,
-        };
-        assert_eq!(
-            gate_phase(&ConnectionStatus::Connecting, None, None),
-            GatePhase::Loading
-        );
-        assert_eq!(
-            gate_phase(&ConnectionStatus::Failed("boom".into()), None, None),
-            GatePhase::Failed("boom".into())
-        );
-        assert_eq!(
-            gate_phase(
-                &ConnectionStatus::Ready,
-                Some(WorkspaceScope::Local),
-                Some(&AuthState::SignedOut),
-            ),
-            GatePhase::Ready
-        );
-        assert_eq!(
-            gate_phase(
-                &ConnectionStatus::Ready,
-                Some(WorkspaceScope::Synced),
-                Some(&AuthState::SignedOut),
-            ),
-            GatePhase::SignIn
-        );
-        assert_eq!(
-            gate_phase(
-                &ConnectionStatus::Ready,
-                Some(WorkspaceScope::Synced),
-                Some(&AuthState::SignedIn {
-                    user: user.clone(),
-                    org_id: None
-                })
-            ),
-            GatePhase::Ready
-        );
-        // No org yet → org gate.
-        assert_eq!(
-            gate_phase(
-                &ConnectionStatus::Ready,
-                Some(WorkspaceScope::Synced),
-                Some(&AuthState::NeedsOrganization { user })
-            ),
-            GatePhase::OrgGate
-        );
-    }
-
-    #[test]
     fn auth_changes_do_not_change_a_local_runtime_scope_or_watches() {
         let mut state = AppState::new();
         state.workspace_scope = Some(WorkspaceScope::Local);
@@ -8895,193 +7388,6 @@ mod tests {
         assert_eq!(parse_auth_state(&serde_json::json!(42)), None);
     }
 
-    fn chat_with_cwd(id: &str, created_min: i64, cwd: Option<&str>) -> Chat {
-        let mut c = chat(id, created_min, None);
-        c.cwd = cwd.map(str::to_string);
-        c
-    }
-
-    #[test]
-    fn project_labels_from_cwd() {
-        assert_eq!(project_label(Some("/home/w/dev/zuse")), "zuse");
-        assert_eq!(project_label(Some("/home/w/dev/zuse/")), "zuse");
-        assert_eq!(project_label(None), "No project");
-        assert_eq!(project_label(Some("~")), "No project");
-        assert_eq!(project_label(Some("~/")), "No project");
-        assert_eq!(
-            project_label(Some("~/.zuse/scratch/2026-10-11-3e4f5a6b")),
-            "No project"
-        );
-        assert_eq!(project_label(Some("   ")), "No project");
-        assert_eq!(project_label(Some("/")), "/");
-    }
-
-    #[test]
-    fn grouped_sidebar_preserves_recency_order() {
-        // Input is sidebar-sorted (most recent first).
-        let chats = [
-            chat_with_cwd("a", 9, Some("/dev/zuse")),
-            chat_with_cwd("b", 8, Some("/dev/zed")),
-            chat_with_cwd("c", 7, Some("/dev/zuse")),
-            chat_with_cwd("d", 6, None),
-        ];
-        let groups = group_chats(chats.iter());
-        let labels: Vec<&str> = groups.iter().map(|g| g.label.as_str()).collect();
-        // Groups ordered by their most recent chat; rows keep order.
-        assert_eq!(labels, ["zuse", "zed", "No project"]);
-        let zuse_ids: Vec<&str> = groups[0].chats.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(zuse_ids, ["a", "c"]);
-        assert!(group_chats(std::iter::empty()).is_empty());
-    }
-
-    #[test]
-    fn relative_times_match_zuse_format() {
-        let now = Utc::now();
-        let ago = |secs: i64| now - chrono::Duration::seconds(secs);
-        assert_eq!(format_time_ago(ago(0), now), "now");
-        assert_eq!(format_time_ago(ago(59), now), "now");
-        assert_eq!(format_time_ago(ago(60), now), "1m");
-        assert_eq!(format_time_ago(ago(59 * 60), now), "59m");
-        assert_eq!(format_time_ago(ago(60 * 60), now), "1h");
-        assert_eq!(format_time_ago(ago(23 * 3600 + 3599), now), "23h");
-        assert_eq!(format_time_ago(ago(24 * 3600), now), "1d");
-        assert_eq!(format_time_ago(ago(6 * 86400), now), "6d");
-        assert_eq!(format_time_ago(ago(7 * 86400), now), "1w");
-        assert_eq!(format_time_ago(ago(30 * 86400), now), "4w");
-        assert_eq!(format_time_ago(ago(35 * 86400), now), "1mo");
-        assert_eq!(format_time_ago(ago(400 * 86400), now), "1y");
-        // Clock skew (future timestamps) clamps to "now".
-        assert_eq!(
-            format_time_ago(now + chrono::Duration::hours(2), now),
-            "now"
-        );
-    }
-
-    #[test]
-    fn chat_location_joins_project_and_branch() {
-        let mut c = chat_with_cwd("x", 1, Some("/home/w/dev/soccertcg"));
-        c.branch = Some("zuse/rebalance".into());
-        assert_eq!(
-            chat_location(&c).as_deref(),
-            Some("soccertcg · zuse/rebalance")
-        );
-        c.branch = None;
-        assert_eq!(chat_location(&c).as_deref(), Some("soccertcg"));
-        c.cwd = None;
-        c.branch = Some("main".into());
-        assert_eq!(chat_location(&c).as_deref(), Some("main"));
-        c.branch = Some("   ".into());
-        assert_eq!(chat_location(&c), None);
-        c.branch = None;
-        assert_eq!(chat_location(&c), None);
-        // Projectless: no project name, no folder.
-        for cwd in ["~", "~/.zuse/scratch/2026-10-11-3e4f5a6b"] {
-            c.cwd = Some(cwd.into());
-            assert_eq!(chat_location(&c), None);
-        }
-    }
-
-    #[test]
-    fn org_gate_reducers() {
-        assert!(org_name_valid("Acme"));
-        assert!(org_name_valid("  padded  "));
-        assert!(!org_name_valid(""));
-        assert!(!org_name_valid("   "));
-        assert!(!org_name_valid(&"x".repeat(65)));
-
-        let rows = parse_orgs(&serde_json::json!({ "orgs": [
-            { "id": "m2", "organizationId": "o2", "name": "beta" },
-            { "id": "m1", "organizationId": "o1", "name": "Alpha" },
-            { "id": "m3", "organizationId": "o1", "name": "Alpha" },
-        ]}));
-        assert_eq!(rows.len(), 3);
-        let sorted = sort_memberships(rows);
-        let names: Vec<&str> = sorted.iter().map(|o| o.name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["Alpha", "beta"],
-            "case-insensitive sort + dedupe by org id"
-        );
-        // Bare-array replies parse too; garbage yields empty.
-        assert_eq!(
-            parse_orgs(&serde_json::json!([{ "id": "m", "organizationId": "o", "name": "n" }]))
-                .len(),
-            1
-        );
-        assert!(parse_orgs(&serde_json::json!("nope")).is_empty());
-    }
-
-    #[test]
-    fn review_comment_body_updates_are_scoped_and_keep_current_metadata() {
-        let mut state = AppState::new();
-        let original = ReviewComment::file("a.rs", 2, "Original");
-        state.add_review_comment("chat-1", original.clone());
-        state.add_review_comment("chat-2", original.clone());
-        state.begin_review_comment_flush("chat-1", 1);
-        state.update_review_comment_line("chat-1", &original.id, 9);
-        state.rename_review_comment_path("chat-1", "a.rs", "renamed.rs");
-        state.update_review_comment_body("chat-1", &original.id, "Revised".into());
-        let mut expected = original.clone();
-        expected.path = "renamed.rs".into();
-        expected.line = 9;
-        expected.body = "Revised".into();
-        assert_eq!(state.review_comments("chat-1"), &[expected]);
-        assert_eq!(state.review_comments("chat-2"), &[original.clone()]);
-        assert!(state.review_comment_flush_pending("chat-1"));
-        state.remove_review_comment("chat-1", &original.id);
-        state.update_review_comment_body("chat-1", &original.id, "Stale".into());
-        state.update_review_comment_body("missing-chat", &original.id, "Stale".into());
-        assert!(state.review_comments("chat-1").is_empty());
-        assert!(state.review_comments("missing-chat").is_empty());
-    }
-
-    #[test]
-    fn review_comment_flush_waits_for_every_file_surface() {
-        let mut state = AppState::new();
-
-        state.begin_review_comment_flush("chat-1", 1);
-        state.begin_review_comment_flush("chat-1", 2);
-        assert!(state.review_comment_flush_pending("chat-1"));
-
-        state.finish_review_comment_flush("chat-1", 1);
-        assert!(state.review_comment_flush_pending("chat-1"));
-
-        state.finish_review_comment_flush("chat-1", 2);
-        assert!(!state.review_comment_flush_pending("chat-1"));
-    }
-
-    #[test]
-    fn version_triple_parses_and_gates_device_features() {
-        assert_eq!(version_triple("0.2.12"), Some((0, 2, 12)));
-        assert_eq!(version_triple("0.2.12-beta.1"), Some((0, 2, 12)));
-        assert_eq!(version_triple("1.0.0+build7"), Some((1, 0, 0)));
-        assert_eq!(version_triple("0.2"), None);
-        assert_eq!(version_triple("garbage"), None);
-
-        let mut s = AppState::default();
-        assert!(
-            !s.device_version_at_least("d1", (0, 2, 12)),
-            "unknown device conservatively fails the gate"
-        );
-        s.devices = vec![Device {
-            id: "d1".into(),
-            name: "laptop".into(),
-            platform: "macos".into(),
-            last_seen_at: None,
-            created_at: None,
-            version: Some("0.2.12".into()),
-            cursor_sdk_version: None,
-            capabilities: Vec::new(),
-        }];
-        assert!(s.device_version_at_least("d1", (0, 2, 12)));
-        assert!(!s.device_version_at_least("d1", (0, 2, 13)));
-        s.devices[0].version = None;
-        assert!(
-            !s.device_version_at_least("d1", (0, 2, 12)),
-            "unstamped version conservatively fails the gate"
-        );
-    }
-
     #[test]
     fn explicit_capabilities_distinguish_same_version_builds() {
         let mut state = AppState::default();
@@ -9112,125 +7418,75 @@ mod tests {
         assert!(!state.device_supports("upstream", zuse_protocol::capabilities::MESSAGE_QUEUE_V1));
     }
 
+    /// Losing a computer's connection (reconnecting, refused) is never a
+    /// reason to drop what it showed: its projects, chats, selection and
+    /// transcript stay, read as cached as of the drop, and its health says
+    /// offline. Its return makes them live again without a reload.
     #[test]
-    fn delivery_degradation_and_queued_sends_tell_the_truth() {
-        use zuse_protocol::{ChatConnectivity, ConnectivityState};
-        let now = Utc::now();
-        let mut s = AppState::default();
-        s.local_device_id = Some("local".into());
-        let mut remote = chat("c-remote", 0, None);
-        remote.device_id = "remote".into();
-        let mut local = chat("c-local", 0, None);
-        local.device_id = "local".into();
-        s.chats = vec![remote, local];
-        s.devices = vec![Device {
-            id: "remote".into(),
-            name: "vps".into(),
-            platform: "linux".into(),
-            last_seen_at: Some(now),
-            created_at: None,
-            version: None,
-            cursor_sdk_version: None,
-            capabilities: Vec::new(),
-        }];
-        s.connectivity.state = ConnectivityState::Connected;
-        s.connectivity.chats = vec![ChatConnectivity {
-            sync_state: zuse_protocol::ChatSyncState::Unknown,
-            chat_id: "c-remote".into(),
-            connected: true,
-            delivery_live: false,
-            pending_pushes: 0,
-        }];
+    fn losing_a_computer_keeps_what_it_showed_as_cached() {
+        use crate::computers::{Freshness, Health};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let (send, _requests) = tokio::sync::mpsc::channel(1);
+        let (_reply, receive) = tokio::sync::mpsc::channel(1);
+        let engine = EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, receive));
+        let mut state = AppState::new();
+        state.engine = Some(engine.clone());
+        state.connection = ConnectionStatus::Ready;
+        state.workspace_scope = Some(WorkspaceScope::Local);
+        state.spaces = vec![space("project", "server", "/server/project", 0)];
+        state.chats = vec![chat("chat", 0, Some(1))];
+        state.selected_chat = Some("chat".into());
+        state.transcript = vec![user_entry("message")];
+        assert_eq!(Health::of(&state), Health::Connected);
+        assert_eq!(Freshness::of(&state), Freshness::Live);
+        assert!(Freshness::of(&state).note(Utc::now()).is_none());
 
-        // Healthy: nothing degraded.
-        assert!(!s.chat_delivery_degraded("c-remote"));
-        assert!(!s.chat_delivery_degraded("c-local"));
+        let dropped = Utc::now();
+        for status in [
+            remote_connection::Status::Reconnecting,
+            remote_connection::Status::Blocked("Access ended".into()),
+        ] {
+            assert!(state.apply_remote_status(&engine, &status));
+            assert_eq!(state.spaces.len(), 1, "{status:?}");
+            assert_eq!(state.chats.len(), 1, "{status:?}");
+            assert_eq!(state.selected_chat.as_deref(), Some("chat"));
+            assert_eq!(state.transcript.len(), 1, "{status:?}");
+            assert_ne!(Health::of(&state), Health::Connected, "{status:?}");
+            let Freshness::Cached { as_of: Some(as_of) } = Freshness::of(&state) else {
+                panic!("cached data must say it is cached: {status:?}");
+            };
+            assert!(as_of >= dropped, "as of the drop, not before");
+            assert!(Freshness::of(&state).note(Utc::now()).is_some());
+        }
+        assert_eq!(
+            Health::of(&state),
+            Health::Offline,
+            "a refusal on a live connection reads as offline while it retries"
+        );
 
-        // Idle chats can remain without a socket for longer than the engine's
-        // grace. A stale down sample during focus must not flash a warning.
-        s.connectivity.chats[0].sync_state = zuse_protocol::ChatSyncState::Local;
-        s.connectivity.chats[0].connected = false;
-        assert!(!s.chat_delivery_degraded("c-remote"));
+        assert!(state.apply_remote_status(&engine, &remote_connection::Status::Ready));
+        assert_eq!(Health::of(&state), Health::Connected);
+        assert_eq!(Freshness::of(&state), Freshness::Live);
+        assert_eq!(state.chats.len(), 1);
+    }
 
-        // A requested reconnect stays quiet inside its fresh grace window.
-        s.connectivity.chats[0].sync_state = zuse_protocol::ChatSyncState::Waiting;
-        s.connectivity.chats[0].connected = true;
-        assert!(!s.chat_delivery_degraded("c-remote"));
-        s.connectivity.chats[0].sync_state = zuse_protocol::ChatSyncState::Connecting;
-        assert!(!s.chat_delivery_degraded("c-remote"));
-
-        // A requested or active room down past grace degrades even while
-        // globally Connected.
-        s.connectivity.chats[0].sync_state = zuse_protocol::ChatSyncState::Waiting;
-        s.connectivity.chats[0].connected = false;
-        assert!(s.chat_delivery_degraded("c-remote"));
-        s.connectivity.chats[0].sync_state = zuse_protocol::ChatSyncState::Connecting;
-        assert!(s.chat_delivery_degraded("c-remote"));
-        s.connectivity.chats[0].connected = true;
-
-        // Global registry failure and host presence loss still warn for a
-        // dormant chat.
-        s.connectivity.chats[0].sync_state = zuse_protocol::ChatSyncState::Local;
-        s.connectivity.state = ConnectivityState::Reconnecting;
-        assert!(s.chat_delivery_degraded("c-remote"));
-        s.connectivity.chats[0].sync_state = zuse_protocol::ChatSyncState::Waiting;
-        assert!(s.chat_delivery_degraded("c-remote"));
-
-        // A live chat room can deliver while the registry reconnects. The
-        // graced `connected` bit alone is not proof, but delivery_live is.
-        s.connectivity.chats[0].sync_state = zuse_protocol::ChatSyncState::Synced;
-        assert!(s.chat_delivery_degraded("c-remote"));
-        s.connectivity.chats[0].delivery_live = true;
-        assert!(!s.chat_delivery_degraded("c-remote"));
-        s.begin_pending_send("c-remote", "m-live", now);
-        assert!(!s.send_queued("c-remote", now));
-        s.connectivity.chats[0].sync_state = zuse_protocol::ChatSyncState::Connecting;
-        s.connectivity.chats[0].connected = false; // HTTP delivery can outlive the socket.
-        assert!(!s.chat_delivery_degraded("c-remote"));
-        s.connectivity.chats[0].delivery_live = false;
-        assert!(s.chat_delivery_degraded("c-remote"));
-        assert!(s.send_queued("c-remote", now));
-        s.connectivity.chats[0].connected = true;
-        s.connectivity.state = ConnectivityState::Connected;
-
-        // Host gone presence-dark → degraded (a send would queue at best).
-        s.connectivity.chats[0].delivery_live = true;
-        s.devices[0].last_seen_at = Some(now - TimeDelta::minutes(10));
-        assert!(s.chat_delivery_degraded("c-remote"));
-        s.devices[0].last_seen_at = Some(now);
-
-        // OS offline: remote degrades; a locally-hosted chat NEVER does (the
-        // queued command executes on this device even fully offline).
-        s.connectivity.state = ConnectivityState::Offline;
-        assert!(s.chat_delivery_degraded("c-remote"));
-        assert!(!s.chat_delivery_degraded("c-local"));
-        s.connectivity.chats[0].delivery_live = false;
-
-        // Local profile (Disabled): nothing degrades.
-        s.connectivity.state = ConnectivityState::Disabled;
-        assert!(!s.chat_delivery_degraded("c-remote"));
-
-        // Queued = pending send + degraded path — and degradation HOLDS the
-        // overlay past the grace window instead of silently expiring (the
-        // no-trace hole).
-        s.connectivity.state = ConnectivityState::Offline;
-        s.begin_pending_send("c-remote", "m1", now - TimeDelta::seconds(200));
-        assert!(s.send_pending("c-remote", now));
-        assert!(s.send_queued("c-remote", now));
-        // Past the grace: the explicit failed state surfaces alongside.
-        assert!(s.send_undelivered("c-remote", now));
-        // Retry restarts the clock: back to Queued, no longer failed.
-        s.retry_pending_send("c-remote", now);
-        assert!(!s.send_undelivered("c-remote", now));
-        assert!(s.send_queued("c-remote", now));
-        // Path healed with a stale unacked send: the overlay expires after
-        // the grace rather than holding forever.
-        s.retry_pending_send("c-remote", now - TimeDelta::seconds(200));
-        s.connectivity.state = ConnectivityState::Connected;
-        assert!(!s.send_pending("c-remote", now));
-        assert!(!s.send_queued("c-remote", now));
-        // …but the explicit undelivered flag still tells the truth.
-        assert!(s.send_undelivered("c-remote", now));
+    #[test]
+    fn a_signed_out_computer_is_blocked_not_offline() {
+        use crate::computers::Health;
+        let mut state = AppState::new();
+        state.connection = ConnectionStatus::Ready;
+        state.workspace_scope = Some(WorkspaceScope::Synced);
+        state.auth = Some(AuthState::SignedOut);
+        assert!(matches!(Health::of(&state), Health::Blocked(_)));
+        // A local profile needs no account.
+        state.workspace_scope = Some(WorkspaceScope::Local);
+        assert_eq!(Health::of(&state), Health::Connected);
+        state.connection = ConnectionStatus::Connecting;
+        assert_eq!(Health::of(&state), Health::Connecting);
     }
 }
 
@@ -9242,9 +7498,10 @@ impl AppState {
         client: RpcClient,
         context: &serde_json::Value,
         list: &serde_json::Value,
+        cx: &mut Context<Self>,
     ) -> bool {
         self.engine = Some(EngineHandle::from_test_client(client));
-        self.apply_cloud_sidebar_catalog(context, list)
+        self.apply_cloud_sidebar_catalog(context, list, cx)
     }
     pub fn fixture_attachment_engine(&mut self, engine: EngineHandle) {
         self.engine = Some(engine);
@@ -9286,44 +7543,34 @@ impl AppState {
         self.engine = Some(engine);
     }
 }
-
 #[cfg(test)]
-mod sidebar_diff_stat_tests {
+mod workspace_content_authority_tests {
     use super::*;
-    use crate::pull_request_test_support::{self as fixture, ScriptedRpc};
-    use futures::StreamExt;
-
-    #[gpui::test]
-    fn sidebar_sizes_arrive_without_any_changes_view_open(cx: &mut gpui::TestAppContext) {
-        let runtime = fixture::runtime();
-        let _runtime = runtime.enter();
-        fixture::init(cx);
-        let rpc = ScriptedRpc::new(|method, params| async move {
-            assert_eq!(method, methods::WATCH_CHECKOUT_DIFFS);
-            assert_eq!(
-                params["summaryOnly"], true,
-                "the sidebar never asks for patches"
-            );
-            let frame = serde_json::json!([{
-                "checkoutId": "checkout", "deviceId": "local", "cwd": "/repo", "patch": "",
-                "files": [], "additions": 12, "deletions": 3, "truncated": false,
-                "checksum": "sum", "updatedAt": "2026-11-08T00:00:00Z",
-            }]);
-            Ok(zuse_rpc::RpcReply::Stream(
-                futures::stream::once(async move { frame })
-                    .chain(futures::stream::pending())
-                    .boxed(),
-            ))
-        });
-        let state = cx.update(|cx| fixture::state(cx, Some(rpc.client())));
-        state.update(cx, |state, cx| state.reconcile_diff_stat_watches(cx));
-        rpc.settle(cx, &runtime, |cx| {
-            state.read_with(cx, |state, _| {
-                state
-                    .checkout_diff_stats
-                    .iter()
-                    .any(|stat| stat.checkout_id == "checkout" && stat.additions == 12)
-            })
-        });
+    #[test]
+    fn confirmed_billing_demotion_retires_content_but_unknown_preserves_offline_cache_and_identity()
+    {
+        let mut state = AppState::new();
+        state.cloud_account = Some(serde_json::json!({"user":{"id":"actor"},"orgId":"org"}));
+        state.workspace_scope = Some(WorkspaceScope::Local);
+        let chat:Chat=serde_json::from_value(serde_json::json!({"id":"private","deviceId":"device","archived":false,"cwd":"/workspace","createdAt":"2026-01-01T00:00:00Z"})).unwrap();
+        state.chats = vec![chat.clone()];
+        state.selected_chat = Some(chat.id.clone());
+        assert!(!state.apply_workspace_content_access(serde_json::json!({"state":"unknown"})));
+        assert_eq!(state.chats.len(), 1);
+        assert!(!state.workspace_content_revoked);
+        assert!(state.apply_workspace_content_access(serde_json::json!({"state":"revoked"})));
+        assert!(state.chats.is_empty());
+        assert!(state.selected_chat.is_none());
+        assert!(state.workspace_content_revoked);
+        assert_eq!(state.cloud_user_id(), Some("actor"));
+        assert_eq!(state.cloud_organization_id(), Some("org"));
+        assert_eq!(state.workspace_scope, Some(WorkspaceScope::Local));
+        assert!(!state.apply_chats(vec![chat.clone()]));
+        assert!(state.chats.is_empty());
+        assert!(!state.apply_workspace_content_access(serde_json::json!({"state":"unknown"})));
+        assert!(state.workspace_content_revoked);
+        assert!(state.apply_workspace_content_access(serde_json::json!({"state":"available"})));
+        assert!(!state.workspace_content_revoked);
+        assert!(state.apply_chats(vec![chat]));
     }
 }

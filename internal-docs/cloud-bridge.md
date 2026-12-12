@@ -56,7 +56,19 @@ Revoking an "always" grant returns requests it approved that haven't started to 
 
 Plan-mode chats can discover and read results. Command execution requires leaving plan mode.
 
-The runtime derives the account and workspace from its enrolled credential and validates the active chat. Approval and enrollment APIs remain owner-authenticated (personal accounts only). Requests are bound to the owner, chat and enrollment; another owner's enrollment is never reachable.
+The runtime derives the account and workspace from its enrolled credential and validates the active chat. Approval and enrollment APIs are authenticated as the signed-in person, in personal or workspace scope (see [Team workspaces](#team-workspaces)). Requests are bound to the person, chat and enrollment; another person's enrollment is never reachable.
+
+## Team workspaces
+
+Workspace chats (owned by `organization:<id>`) use the same bridge. The rules:
+
+- **Computers belong to a person.** Every bridge row's `owner_id` is the person whose computer it is, in every scope. Enrolling, listing, renaming, revoking and removing work from personal or workspace scope and always act on the signed-in person. Only the owner can list or use their computers.
+- **The sender's computers.** The server uses the author of the latest run or steer in the workspace chat. A queued message counts once it is sent. Stops, answers and other controls leave the sender unchanged. Personal chats use the owner's computers.
+- **Primary per person per chat.** Primaries, attachments, "this chat" grants and requests are keyed by person and chat. `POST /v1/cloud/bridge/primary` records the computer as its person's primary, and only for a message that person sent. Two teammates in one chat each have their own primary and grants; Alice's "this chat" never covers Bruno's computers.
+- **Who approves.** Only the person whose computer it is sees, approves, denies or stops its requests: the approval and results APIs return only the caller's own. Having commands run, approving and claiming a primary need Edit access to the chat (`workspace_permission`), checked on every call, so losing Edit (a sharing change) blocks them at once. View-only members can read their own requests; billing members get nothing.
+- **"Allow always"** covers later commands on that computer when the owner sent the message in the same account scope (`api_bridge_always_grants.account_id`). Settings shows and revokes the grants of the current scope.
+- **Leaving a workspace.** Removing a member or changing their role to Billing removes their bridge requests, primaries, attachments and grants for that workspace. A running command stops at its next check. The member keeps their computers and personal grants.
+- **Agent and apps.** In a workspace chat `list_attached_computers` returns the sender's computers, each with `owner` (their display name, never an email), so the agent says "Bruno's MacBook"; `no_primary_computer` names the person to ask. A request stores its owner's display name (`api_bridge_requests.owner_name`); teammates' transcripts name the computer a command ran on from `GET .../chats/{chat}/computer-owners` (computer and owner only, never output). The `computer-request` hint goes to the workspace's feed with the computer owner's `actorId`, so only their apps react. Settings → Your computers notes that your computers are personal and only run commands from messages you send.
 
 ## Execution and recovery
 
@@ -81,6 +93,8 @@ A cloud chat's files can be put into the user's own checkout of the same reposit
 - **Commands start there.** When the computer proves a message came from it (`POST /v1/cloud/bridge/primary`) it also sends `syncedCwd`, the folder the chat is synced into there (also sent, without moving the default computer, when sync turns on or off). The server keeps it per chat and computer (`api_bridge_attachments.synced_cwd`, migration 0056). A command on that computer without an explicit `cwd` starts there, so the approval shows that exact folder. `list_attached_computers` returns it as `syncedCheckout` (and as `cwd`), and `run_on_computer` returns the `cwd` it will use.
 
 ## Deployment
+
+Migration 0079 adds the account scope to the standing grant key. It fills `api_bridge_always_grants.account_id` from `owner_id` for existing grants and legacy inserts. It also adds the nullable `api_bridge_requests.owner_name`. Current runtimes pass `computer_sender_cannot_run` to the agent. Older runtimes report a fenced call.
 
 Sync into your checkout adds migration 0056 (additive: one nullable column, `api_bridge_attachments.synced_cwd`, and its column grant). It uses the existing snapshot RPC, so cloud runtimes need no update.
 

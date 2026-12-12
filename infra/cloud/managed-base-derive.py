@@ -223,7 +223,7 @@ def verify_parent(input_root,expected,*,bundle_sha256=None,filesystem=Path('/'),
  user=owner if filesystem!=Path('/') else 10001
  for path in entries:
   m=path.lstat();require(m.st_uid==user and not m.st_mode&0o077 and ((path.name=='control.sock' and stat.S_ISSOCK(m.st_mode)) or (path.name in ('supervisor.lock','supervisor.json') and stat.S_ISREG(m.st_mode))),'parent_contains_runtime_ipc_state')
- for name in ('.codex/auth.json','.claude/.credentials.json','.grok/auth.json','.config/grok/auth.json','.config/gh','.zuse-github-cli','.git-credentials','.netrc','.zuse/cloud-auth','.zuse-image/provider-secrets.json'):
+ for name in ('.codex/auth.json','.claude/.credentials.json','.grok/auth.json','.config/grok/auth.json','.gemini/antigravity-cli','.config/gh','.zuse-github-cli','.git-credentials','.netrc','.zuse/cloud-auth','.zuse-image/provider-secrets.json'):
   require(not os.path.lexists(home/name),'parent_contains_account_credentials')
  ssh=home/'.ssh'
  if os.path.lexists(ssh):require(ssh.is_dir() and not ssh.is_symlink() and not any(ssh.iterdir()),'parent_contains_account_credentials')

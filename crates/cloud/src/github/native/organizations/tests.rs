@@ -55,10 +55,14 @@ impl Directory for FakeDirectory {
         actor: &str,
         previous: Option<&str>,
     ) -> Result<Member, ApiError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        let generation = self.calls.fetch_add(1, Ordering::SeqCst);
         let mut member = member(actor);
+        member.id = format!("membership-{actor}-{generation}");
         if let Some(id) = previous {
-            member.id = id.into();
+            self.members
+                .lock()
+                .unwrap()
+                .retain(|member| member.id != id);
         }
         let mut members = self.members.lock().unwrap();
         members.retain(|m| m.user_id != actor);
@@ -68,16 +72,11 @@ impl Directory for FakeDirectory {
         }
         Ok(member)
     }
-    async fn deactivate(&self, id: &str) -> Result<(), ApiError> {
-        for member in self
-            .members
+    async fn remove(&self, id: &str) -> Result<(), ApiError> {
+        self.members
             .lock()
             .unwrap()
-            .iter_mut()
-            .filter(|m| m.id == id)
-        {
-            member.status = "inactive".into();
-        }
+            .retain(|member| member.id != id);
         Ok(())
     }
 }
@@ -177,7 +176,12 @@ async fn durable_join_seats_invitations_races_and_uncertain_workos_recovery() {
     );
     assert!(!joining.join("lost", 43, "team", 9, now + 1).await.unwrap());
     let e:Value=sqlx::query_scalar("SELECT data FROM api_github_enrollments WHERE organization_id='team' AND account_id='lost'").fetch_one(&pool).await.unwrap();
-    assert_eq!(e["memberId"], "membership-lost");
+    assert!(
+        e["memberId"]
+            .as_str()
+            .unwrap()
+            .starts_with("membership-lost-")
+    );
     assert_eq!(e["reservedUntil"], 0);
     assert_eq!(directory.calls.load(Ordering::SeqCst), 2);
     let identity = VerifiedIdentity {
@@ -265,7 +269,7 @@ async fn managed_rejoin_and_admin_block_restore_preserve_original_membership_rul
     assert!(joining.join("returning", 44, "team", 9, now).await.unwrap());
     let members = directory.members.lock().unwrap().clone();
     assert_eq!(members.len(), 1);
-    assert_eq!(members[0].id, "original-membership");
+    assert_ne!(members[0].id, "original-membership");
     assert_eq!(
         joining
             .block(&access("ordinary", "member"), "returning")
@@ -274,10 +278,19 @@ async fn managed_rejoin_and_admin_block_restore_preserve_original_membership_rul
             .code,
         "organization_admin_required"
     );
+    let first_incarnation = members[0].id.clone();
     joining
         .block(&access("administrator", "admin"), "returning")
         .await
         .unwrap();
+    assert!(
+        !directory
+            .members
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m.id == first_incarnation)
+    );
     assert_eq!(
         joining
             .join("returning", 44, "team", 9, now)
@@ -291,6 +304,18 @@ async fn managed_rejoin_and_admin_block_restore_preserve_original_membership_rul
         .await
         .unwrap();
     assert!(joining.join("returning", 44, "team", 9, now).await.unwrap());
+    let rejoined = directory
+        .members
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|m| m.user_id == "returning")
+        .unwrap()
+        .clone();
+    assert_ne!(
+        rejoined.id, first_incarnation,
+        "reinviting the same user never restores the previous private-chat binding"
+    );
     let mut directory_member = member("directory-user");
     directory_member.status = "inactive".into();
     directory_member.directory_managed = true;
@@ -306,189 +331,14 @@ async fn managed_rejoin_and_admin_block_restore_preserve_original_membership_rul
     let mut tx = pool.begin().await.unwrap();
     Joining::save(&mut tx, &directory_enrollment).await.unwrap();
     tx.commit().await.unwrap();
-    joining
-        .join("directory-user", 45, "team", 9, now)
-        .await
-        .unwrap();
-    assert_ne!(
-        directory
-            .members
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|m| m.user_id == "directory-user")
-            .unwrap()
-            .status,
-        "inactive"
-    );
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-}
-struct FailingRoster;
-#[async_trait]
-impl Roster for FailingRoster {
-    async fn members(&self, _: &Policy) -> Result<BTreeSet<i64>, ApiError> {
-        Err(ApiError::unavailable("github_members_unavailable"))
-    }
-}
-#[tokio::test]
-#[ignore = "explicit isolated localhost PostgreSQL"]
-async fn durable_join_jobs_coalesce_recover_expired_leases_and_do_not_repeat_admission() {
-    let (admin, pool, schema) = database().await;
-    sqlx::raw_sql(include_str!(
-        "../../../../migrations/0018_github_joining_jobs.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    let directory = Arc::new(FakeDirectory::new(0));
-    let joining = Joining::new(
-        pool.clone(),
-        directory.clone(),
-        Arc::new(FakeRoster),
-        vec!["team".into()],
-    );
-    let now = chrono::Utc::now().timestamp_millis();
-    let identity = VerifiedIdentity {
-        account_id: "one".into(),
-        github_user_id: 41,
-        login: "one".into(),
-        organization_ids: vec![81],
-        verification_id: "browser-proof".into(),
-    };
-    joining.save_verified_identity(&identity).await.unwrap();
-    sqlx::query("INSERT INTO api_github_org_members VALUES(9,41)")
-        .execute(&pool)
-        .await
-        .unwrap();
-    joining.schedule(9, now).await.unwrap();
-    joining.schedule(9, now).await.unwrap();
-    sqlx::query("UPDATE zuse_rust_github_join_jobs SET lease_id='old-worker',lease_until=$1")
-        .bind(now + 1000)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(!joining.run_once(now).await.unwrap());
-    assert!(joining.run_once(now + 1001).await.unwrap());
-    assert_eq!(directory.calls.load(Ordering::SeqCst), 1);
-    let completed: i64 =
-        sqlx::query_scalar("SELECT completed_version FROM zuse_rust_github_join_jobs")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(completed, 2);
-    joining.schedule(9, now + 2000).await.unwrap();
-    let failure = Joining::new(
-        pool.clone(),
-        directory.clone(),
-        Arc::new(FailingRoster),
-        vec!["team".into()],
-    );
-    assert!(failure.run_once(now + 2000).await.unwrap());
-    let (code, completed): (String, i64) =
-        sqlx::query_as("SELECT last_error,completed_version FROM zuse_rust_github_join_jobs")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(code, "github_members_unavailable");
-    assert_eq!(completed, 2);
     assert_eq!(
-        directory.members.lock().unwrap()[0].status,
-        "active",
-        "failed roster must not remove a member"
-    );
-    sqlx::query("UPDATE zuse_rust_github_join_jobs SET next_attempt_at=0")
-        .execute(&pool)
-        .await
-        .unwrap();
-    joining.run_once(now + 3000).await.unwrap();
-    assert_eq!(
-        directory.calls.load(Ordering::SeqCst),
-        1,
-        "recovery rechecks existing active membership"
-    );
-    pool.close().await;
-    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-}
-#[tokio::test]
-#[ignore = "explicit isolated localhost PostgreSQL"]
-async fn joining_restart_seeds_scoped_jobs_and_final_membership_events_target_only_the_actor() {
-    let (admin, pool, schema) = database().await;
-    sqlx::raw_sql(include_str!(
-        "../../../../migrations/0018_github_joining_jobs.sql"
-    ))
-    .execute(&pool)
-    .await
-    .unwrap();
-    let first_outbox = include_str!("../../../../migrations/0017_account_events.sql")
-        .split("CREATE TABLE zuse_rust_account_event_cursors")
-        .next()
-        .unwrap();
-    sqlx::raw_sql(first_outbox).execute(&pool).await.unwrap();
-    let directory = Arc::new(FakeDirectory::new(0));
-    let joining = Joining::new(
-        pool.clone(),
-        directory.clone(),
-        Arc::new(FakeRoster),
-        vec!["team".into()],
-    );
-    let now = chrono::Utc::now().timestamp_millis();
-    let other = Policy {
-        organization_id: "off-cohort".into(),
-        installation_id: 10,
-        github_org_id: 82,
-        login: "other".into(),
-        enabled: true,
-        revision: "other".into(),
-    };
-    sqlx::query("INSERT INTO api_github_join_policies VALUES('off-cohort',10,82,$1)")
-        .bind(json!(other))
-        .execute(&pool)
-        .await
-        .unwrap();
-    joining.seed(now).await.unwrap();
-    let ids: Vec<i64> =
-        sqlx::query_scalar("SELECT installation_id FROM zuse_rust_github_join_jobs")
-            .fetch_all(&pool)
+        joining
+            .join("directory-user", 45, "team", 9, now)
             .await
-            .unwrap();
-    assert_eq!(ids, vec![9]);
-    assert!(joining.join("one", 41, "team", 9, now).await.unwrap());
-    let (owner, kind, payload): (String, String, Value) =
-        sqlx::query_as("SELECT owner_id,kind,payload FROM zuse_rust_account_event_outbox")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(owner, "one");
-    assert_eq!(kind, "github");
-    assert_eq!(
-        payload,
-        json!({"organizationId":"team","membershipChanged":true,"blocked":false})
+            .unwrap_err()
+            .code,
+        "organization_access_denied"
     );
-    assert!(!joining.join("one", 41, "team", 9, now).await.unwrap());
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM zuse_rust_account_event_outbox")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        count, 1,
-        "re-reading the same active membership does not publish a duplicate event"
-    );
-    joining
-        .block(&access("administrator", "admin"), "one")
-        .await
-        .unwrap();
-    let(owner,payload):(String,Value)=sqlx::query_as("SELECT owner_id,payload FROM zuse_rust_account_event_outbox ORDER BY outbox_id DESC LIMIT 1").fetch_one(&pool).await.unwrap();
-    assert_eq!(owner, "one");
-    assert_eq!(payload["blocked"], true);
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)

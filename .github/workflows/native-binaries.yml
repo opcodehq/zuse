@@ -15,8 +15,15 @@ on:
     secrets:
       HUGEICONS_LICENSE_KEY:
         required: false
+      MAC_RUNNER_TOKEN:
+        required: false
 
 jobs:
+  mac-runner:
+    uses: ./.github/workflows/mac-runner.yml
+    secrets:
+      MAC_RUNNER_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN }}
+
   web:
     uses: ./.github/workflows/release-web.yml
     with:
@@ -26,6 +33,7 @@ jobs:
       HUGEICONS_LICENSE_KEY: ${{ secrets.HUGEICONS_LICENSE_KEY }}
 
   build:
+    needs: mac-runner
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +61,7 @@ jobs:
     uses: ./.github/workflows/native-compile.yml
     with:
       ref: ${{ inputs.ref }}
-      os: ${{ matrix.os }}
+      os: ${{ matrix.platform == 'macos' && needs.mac-runner.outputs.os || matrix.os }}
       platform: ${{ matrix.platform }}
       arch: ${{ matrix.arch }}
       target: ${{ matrix.target }}

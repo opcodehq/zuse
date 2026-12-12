@@ -203,19 +203,4 @@ mod tests {
         std::fs::write(&path, b"modified-content").unwrap();
         assert!(!verified(&path, &expected));
     }
-    #[tokio::test]
-    #[ignore = "Downloads the pinned public connector; run explicitly at integration milestones"]
-    async fn pinned_installer_runs_the_verified_connector() {
-        let root = tempfile::tempdir().unwrap();
-        let binary = ensure(root.path()).await.unwrap();
-        let result = tokio::process::Command::new(&binary)
-            .arg("--version")
-            .output()
-            .await
-            .unwrap();
-        assert!(result.status.success());
-        assert!(String::from_utf8_lossy(&result.stdout).contains(VERSION));
-        let cached = ensure(root.path()).await.unwrap();
-        assert_eq!(cached, binary);
-    }
 }

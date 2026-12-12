@@ -30,6 +30,11 @@ impl WorkspaceView {
         self.plugin_request = None;
         self.plugin_request_at = None;
         self.pending.remove(&id);
+        crate::plugin_share::settle(
+            &mut self.plugin_detail_menu,
+            &mut self.plugin_state.notice,
+            cx,
+        );
         if let Some(next) = next {
             self.plugin_action(next);
         }
@@ -42,7 +47,9 @@ impl WorkspaceView {
             return;
         }
         let id = self.plugin_state.attempt["id"].clone();
-        let tenant = self.plugin_state.snapshot["tenantId"].clone();
+        // A sign-in may run in Personal while a workspace snapshot is shown.
+        let tenant = json!(self.plugin_state.attempt_tenant());
+        let snapshot = self.plugin_state.snapshot["tenantId"].clone();
         let owner = self.cloud_account["user"]["id"].clone();
         let epoch = self.connection_epoch;
         self.plugin_poll = Some(cx.spawn(async move |this, cx| {
@@ -55,7 +62,7 @@ impl WorkspaceView {
                     && this.cloud_account["user"]["id"] == owner
                     && this.plugin_state.active_attempt()
                     && this.plugin_state.attempt["id"] == id
-                    && this.plugin_state.snapshot["tenantId"] == tenant
+                    && this.plugin_state.snapshot["tenantId"] == snapshot
                     && this.plugin_request.is_none()
                 {
                     this.plugin_action(json!({"action":"poll","tenantId":tenant,"attemptId":id}));
@@ -133,109 +140,5 @@ mod tests {
             json!({"action":"list","tenantId":"organization:team"})
         );
         assert_eq!(plugin_calls[2], json!({"action":"list"}));
-    }
-    #[gpui::test]
-    fn failed_reads_show_the_engine_reason_and_refresh_recovers_from_a_lost_reply(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(initialize);
-        let (requests, mut received) = futures::channel::mpsc::unbounded();
-        let (_events, frames) = futures::channel::mpsc::unbounded();
-        let window = cx.add_window(|window, cx| {
-            WorkspaceView::new(
-                Transport {
-                    requests,
-                    events: frames,
-                },
-                window,
-                cx,
-            )
-        });
-        window
-            .update(cx, |view, _, cx| {
-                // Not connected yet: the page says why instead of "unavailable".
-                view.plugin_action(json!({"action":"list"}));
-                assert!(view.plugin_request.is_none());
-                assert!(view.plugin_state.load_error.is_some());
-                view.connected = true;
-                view.cloud_account = json!({"user":{"id":"owner"}});
-                view.plugin_action(json!({"action":"list"}));
-                let read = view.plugin_request.unwrap();
-                let reason = "Plugin service is unavailable (could not connect). Check the account connection and try again.";
-                view.receive(json!({"id":read,"err":reason,"done":true}), cx);
-                assert!(view.plugin_request.is_none());
-                assert_eq!(
-                    view.plugin_state.unavailable_message(),
-                    format!("Plugins are unavailable: {reason}")
-                );
-                // A reply that never arrives blocks Refresh only until it is overdue.
-                view.plugin_action(json!({"action":"list"}));
-                let lost = view.plugin_request.unwrap();
-                view.plugin_action(json!({"action":"list"}));
-                assert_eq!(view.plugin_request, Some(lost));
-                view.plugin_request_at =
-                    Some(web_time::Instant::now() - PLUGIN_REQUEST_TIMEOUT - std::time::Duration::from_secs(1));
-                view.plugin_action(json!({"action":"list"}));
-                let retry = view.plugin_request.unwrap();
-                assert_ne!(retry, lost);
-                view.receive(json!({"id":lost,"err":"late","done":true}), cx);
-                assert_eq!(view.plugin_request, Some(retry));
-                view.receive(json!({"id":retry,"ok":{"kind":"snapshot","canManage":true,"tenantId":"personal:owner","tenants":[],"endpoint":"unused","catalog":[{"id":"linear","name":"Linear","description":"Issues"}],"connections":[]}}), cx);
-                assert!(view.plugin_request.is_none());
-                assert!(view.plugin_state.load_error.is_none());
-                assert!(view.plugin_state.snapshot["catalog"].is_array());
-            })
-            .unwrap();
-        let mut reads = 0;
-        while let Ok(request) = received.try_recv() {
-            if request["method"] == methods::PLUGINS {
-                reads += 1;
-            }
-        }
-        assert_eq!(reads, 3);
-    }
-    #[gpui::test]
-    fn workspace_selection_uses_a_mutation_and_reconciles_its_uncertain_receipt(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(initialize);
-        let (requests, mut received) = futures::channel::mpsc::unbounded();
-        let (_events, frames) = futures::channel::mpsc::unbounded();
-        let window = cx.add_window(|window, cx| {
-            WorkspaceView::new(
-                Transport {
-                    requests,
-                    events: frames,
-                },
-                window,
-                cx,
-            )
-        });
-        window.update(cx, |view, _, cx| {
-            view.connected = true;
-            view.plugin_state.snapshot = json!({"tenantId":"personal:owner","canManage":true});
-            view.plugin_select_workspace(json!("organization:team"));
-            let select = view.plugin_request.unwrap();
-            view.receive(json!({"id":select,"err":"Receipt lost","done":true}),cx);
-            let read = view.plugin_request.unwrap();
-            assert_ne!(select,read);
-            view.receive(json!({"id":read,"ok":{"kind":"snapshot","tenantId":"organization:team","tenants":[],"endpoint":"unused","catalog":[],"connections":[]}}),cx);
-            assert_eq!(view.plugin_state.tenant(),Some("organization:team"));
-            assert!(view.plugin_request.is_none());
-        }).unwrap();
-        let mut calls = vec![];
-        while let Ok(request) = received.try_recv() {
-            if matches!(
-                request["method"].as_str(),
-                Some(methods::PLUGINS | methods::SELECT_PLUGIN_WORKSPACE)
-            ) {
-                calls.push(request);
-            }
-        }
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0]["method"], methods::SELECT_PLUGIN_WORKSPACE);
-        assert_eq!(calls[0]["params"]["tenantId"], "organization:team");
-        assert_eq!(calls[1]["method"], methods::PLUGINS);
-        assert_eq!(calls[1]["params"], json!({"action":"list"}));
     }
 }

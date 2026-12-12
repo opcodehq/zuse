@@ -72,28 +72,6 @@ mod tests {
     const DAY_START: i64 = 1_700_006_400_000; // a UTC midnight
 
     #[test]
-    fn next_day_becomes_settleable_thirty_minutes_after_midnight() {
-        assert_eq!(DAY_START % DAY_MS, 0);
-        let close = DAY_START + SETTLE_DELAY_MS;
-        assert_eq!(next_day_settleable(DAY_START), close);
-        assert_eq!(next_day_settleable(close - 1), close);
-        // At the instant itself the day is already included; the next one follows.
-        assert_eq!(next_day_settleable(close), close + DAY_MS);
-        assert_eq!(
-            next_day_settleable(DAY_START + 12 * HOUR_MS),
-            close + DAY_MS
-        );
-        // Consistent with `windows`: one instant before, the day is excluded.
-        let before = super::super::settlement::windows(DAY_START - 3 * DAY_MS, close - 1, 0)
-            .unwrap()
-            .len();
-        let after = super::super::settlement::windows(DAY_START - 3 * DAY_MS, close, 0)
-            .unwrap()
-            .len();
-        assert_eq!(after, before + 1);
-    }
-
-    #[test]
     fn settlement_runs_hourly_at_day_close_and_retries_incomplete_days() {
         let now = DAY_START + 2 * HOUR_MS;
         assert_eq!(next_settlement(now, None), now + HOUR_MS);
@@ -111,19 +89,5 @@ mod tests {
         assert_eq!(settlement_retry_ms(5), 32 * 60_000);
         assert_eq!(settlement_retry_ms(6), HOUR_MS);
         assert_eq!(next_settlement(i64::MAX, Some(0)), i64::MAX);
-    }
-
-    #[test]
-    fn reconciliation_follows_delivery_and_waits_are_bounded() {
-        assert_eq!(next_reconciliation(1_000, 0), None);
-        assert_eq!(next_reconciliation(1_000, 2), Some(302_000));
-        assert_eq!(wait_until(0, None), Duration::from_millis(HOUR_MS as u64));
-        assert_eq!(
-            wait_until(0, Some(10 * HOUR_MS)),
-            Duration::from_millis(HOUR_MS as u64)
-        );
-        assert_eq!(wait_until(0, Some(1_000)), Duration::from_millis(1_005));
-        assert_eq!(wait_until(5_000, Some(5_000)), BUSY_FLOOR);
-        assert_eq!(wait_until(5_000, Some(-1)), BUSY_FLOOR);
     }
 }

@@ -1,0 +1,13 @@
+---
+import Landing from "@/components/landing/Landing.astro";
+import { websiteLocales } from "@/i18n/registry";
+
+/** /fr, /de, /zh-Hans, /zh-Hant, /ja, /ko. English is `/`; `/en` is src/pages/en.ts. */
+export function getStaticPaths() {
+	return websiteLocales.filter((locale) => locale !== "en").map((locale) => ({ params: { locale }, props: { locale } }));
+}
+
+const { locale } = Astro.props;
+---
+
+<Landing locale={locale} />

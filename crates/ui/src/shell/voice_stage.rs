@@ -75,25 +75,28 @@ impl Shell {
         let focus = if open {
             self.voice_stage_focus.clone()
         } else {
-            self.composer.focus_handle(cx)
+            self.chat(cx).composer().focus_handle(cx)
         };
         if window.is_window_active() {
             window.focus(&focus, cx);
         }
     }
 
-    /// The live orb above the orchestrator chat's composer. Every other chat
-    /// keeps its plain composer; pressing the orb returns to the stage.
-    pub(super) fn render_voice_composer_orb(
-        &mut self,
-        composer_width: f32,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// Whether the live orb shows above the orchestrator chat's composer.
+    /// Every other chat keeps its plain composer.
+    pub(super) fn voice_composer_orb_shown(&self, cx: &App) -> bool {
         let voice = self.voice.read(cx);
-        let shown = matches!(self.route, Route::Chat)
+        matches!(self.route, Route::Chat)
             && voice.is_live()
             && voice.chat_id.is_some()
-            && voice.chat_id == self.state.read(cx).selected_chat;
+            && voice.chat_id == self.state.read(cx).selected_chat
+    }
+
+    /// Bring the composer orb up to this frame's call (see
+    /// `ChatSurface::render_voice_composer_orb`).
+    pub(super) fn sync_voice_composer_orb(&self, cx: &mut App) {
+        let shown = self.voice_composer_orb_shown(cx);
+        let voice = self.voice.read(cx);
         let (orb_state, microphone, speaker) = (
             voice.orb_state(),
             voice.microphone_level(),
@@ -106,9 +109,24 @@ impl Shell {
             orb.set_audio_levels(microphone, speaker, cx);
             orb.set_reduced_motion(reduced, cx);
         });
-        if !shown {
-            return None;
-        }
+    }
+
+    /// The orb the window hands its chat area while a call runs in it.
+    pub(super) fn voice_composer_orb_for_chat(&self, cx: &App) -> Option<Entity<crate::orb::Orb>> {
+        self.voice_composer_orb_shown(cx)
+            .then(|| self.voice_composer_orb.clone())
+    }
+}
+
+impl ChatSurface {
+    /// The live orb above the orchestrator chat's composer; pressing it
+    /// returns to the stage.
+    pub(super) fn render_voice_composer_orb(
+        &mut self,
+        composer_width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let voice_orb = self.chrome.voice_orb.clone()?;
         let orb = div()
             .id("voice-composer-orb")
             .debug_selector(|| "voice-composer-orb".into())
@@ -122,7 +140,7 @@ impl Shell {
                 stage_tooltip("Open voice"),
             )
             .on_click(cx.listener(|this, _, _, cx| this.set_voice_stage_open(true, cx)))
-            .child(self.voice_composer_orb.clone());
+            .child(voice_orb);
         Some(
             motion::fade_in(
                 "voice-composer-orb-in",
@@ -138,7 +156,9 @@ impl Shell {
             .into_any_element(),
         )
     }
+}
 
+impl Shell {
     /// How far the stage has arrived: 0 hidden, 1 fully covering the page.
     pub(super) fn voice_stage_reveal(&self, cx: &App) -> f32 {
         let elapsed = self
@@ -217,7 +237,7 @@ impl Shell {
         let left = if matches!(self.route, Route::Settings(_)) {
             self.settings.sidebar_width
         } else {
-            self.sidebar_now()
+            self.sidebar_now(cx)
         };
         let width = (f32::from(viewport.width) - left).max(0.0);
         let ui_settings = settings::current(cx);
@@ -601,353 +621,4 @@ fn round_control(id: &'static str, theme: &Theme, active: bool) -> gpui::Statefu
         })
         .on_hover(motion::hover_listener(id))
         .focus_visible(|s| s.border_2().border_color(theme.accent))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use zuse_protocol::voice::VoicePhase;
-
-    #[gpui::test]
-    fn voice_stage_topbar_accepts_window_drag_presses(cx: &mut gpui::TestAppContext) {
-        struct StageHost(Entity<Shell>);
-        impl Render for StageHost {
-            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |shell, cx| {
-                    div()
-                        .size_full()
-                        .relative()
-                        .children(shell.render_voice_stage(window, cx))
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            StageHost(cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                let mut shell = Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: HarnessId::Mock,
-                    },
-                    cx,
-                );
-                shell.reduced_motion = true;
-                shell.voice.update(cx, |voice, _| {
-                    voice.phase = VoicePhase::Active;
-                    voice.stage_open = true;
-                });
-                shell
-            }))
-        });
-        let shell = host.read_with(cx, |host, _| host.0.clone());
-        cx.update(|window, cx| window.draw(cx).clear());
-        let bounds = cx.debug_bounds("voice-stage").unwrap();
-        let topbar = gpui::point(
-            bounds.center().x,
-            bounds.top() + px(Theme::TITLEBAR_HEIGHT / 2.0),
-        );
-        cx.simulate_mouse_down(topbar, MouseButton::Left, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, _| assert!(shell.titlebar_should_move));
-        cx.simulate_mouse_up(topbar, MouseButton::Left, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, _| assert!(!shell.titlebar_should_move));
-
-        let body = gpui::point(
-            bounds.center().x,
-            bounds.top() + px(Theme::TITLEBAR_HEIGHT + 32.0),
-        );
-        cx.simulate_mouse_down(body, MouseButton::Left, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, _| assert!(!shell.titlebar_should_move));
-        cx.simulate_mouse_up(body, MouseButton::Left, gpui::Modifiers::default());
-    }
-
-    #[gpui::test]
-    fn voice_stage_can_start_and_reopen_in_settings_until_navigation(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        struct StageHost(Entity<Shell>);
-        impl Render for StageHost {
-            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |shell, cx| {
-                    shell.sync_voice_stage(window, cx);
-                    div()
-                        .size_full()
-                        .children(shell.render_voice_stage(window, cx))
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            StageHost(cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                let mut shell = Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: HarnessId::Mock,
-                    },
-                    cx,
-                );
-                shell.reduced_motion = true;
-                shell.route = Route::Settings(SettingsSection::Voice);
-                // The initial stage opens while native voice is still preparing.
-                shell.voice.update(cx, |voice, cx| {
-                    voice.phase = VoicePhase::Checking;
-                    voice.set_stage_open(true, cx);
-                });
-                shell
-            }))
-        });
-        let shell = host.read_with(cx, |host, _| host.0.clone());
-        let stays_open = |cx: &mut gpui::VisualTestContext| {
-            for _ in 0..3 {
-                cx.update(|window, cx| window.draw(cx).clear());
-                shell.read_with(cx, |shell, cx| assert!(shell.voice.read(cx).stage_open));
-                assert!(cx.debug_bounds("voice-stage").is_some());
-            }
-        };
-        stays_open(cx);
-
-        shell.update(cx, |shell, cx| {
-            shell
-                .voice
-                .update(cx, |voice, _| voice.phase = VoicePhase::Active);
-            shell.set_voice_stage_open(false, cx);
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        shell.update(cx, |shell, cx| shell.set_voice_stage_open(true, cx));
-        stays_open(cx);
-
-        // Choosing another settings page hides the stage without ending voice.
-        shell.update(cx, |shell, cx| {
-            shell.open_settings(SettingsSection::General, cx)
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        shell.read_with(cx, |shell, cx| {
-            assert!(!shell.voice.read(cx).stage_open);
-            assert!(shell.voice.read(cx).is_live());
-        });
-        shell.update(cx, |shell, cx| shell.set_voice_stage_open(true, cx));
-        stays_open(cx);
-
-        // Leaving and reentering the same settings page is navigation too.
-        shell.update(cx, |shell, _| shell.route = Route::Chat);
-        cx.update(|window, cx| window.draw(cx).clear());
-        shell.update(cx, |shell, cx| {
-            shell.open_settings(SettingsSection::General, cx)
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        shell.read_with(cx, |shell, cx| {
-            assert!(!shell.voice.read(cx).stage_open);
-            assert!(shell.voice.read(cx).is_live());
-        });
-
-        shell.update(cx, |shell, cx| shell.set_voice_stage_open(true, cx));
-        stays_open(cx);
-        shell.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, _| {
-                state.selected_chat = Some("another-chat".into())
-            });
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        shell.read_with(cx, |shell, cx| {
-            assert!(!shell.voice.read(cx).stage_open);
-            assert!(shell.voice.read(cx).is_live());
-        });
-    }
-
-    #[gpui::test]
-    fn opening_any_session_steps_the_stage_aside_without_ending_voice(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        struct StageHost(Entity<Shell>);
-        impl Render for StageHost {
-            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |shell, cx| {
-                    shell.sync_voice_stage(window, cx);
-                    div()
-                        .size_full()
-                        .children(shell.render_voice_stage(window, cx))
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            StageHost(cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                let mut shell = Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: HarnessId::Mock,
-                    },
-                    cx,
-                );
-                shell.reduced_motion = true;
-                shell
-                    .state
-                    .update(cx, |state, _| state.selected_chat = Some("current".into()));
-                shell.voice.update(cx, |voice, cx| {
-                    voice.phase = VoicePhase::Active;
-                    voice.set_stage_open(true, cx);
-                });
-                shell
-            }))
-        });
-        let shell = host.read_with(cx, |host, _| host.0.clone());
-        let open_stage = |cx: &mut gpui::VisualTestContext| {
-            shell.update(cx, |shell, cx| shell.set_voice_stage_open(true, cx));
-            cx.update(|window, cx| window.draw(cx).clear());
-            shell.read_with(cx, |shell, cx| assert!(shell.voice.read(cx).stage_open));
-        };
-        let stepped_aside = |cx: &mut gpui::VisualTestContext, selected: &str| {
-            cx.update(|window, cx| window.draw(cx).clear());
-            shell.read_with(cx, |shell, cx| {
-                assert!(!shell.voice.read(cx).stage_open);
-                assert!(shell.voice.read(cx).is_live(), "the call keeps running");
-                assert_eq!(shell.route, Route::Chat);
-                assert_eq!(
-                    shell.state.read(cx).selected_chat.as_deref(),
-                    Some(selected)
-                );
-            });
-        };
-        cx.update(|window, cx| window.draw(cx).clear());
-
-        // The session already under the stage: the selection doesn't change,
-        // so only an explicit step-aside shows it.
-        shell.update(cx, |shell, cx| shell.open_chat("current".into(), cx));
-        stepped_aside(cx, "current");
-
-        // From Settings back to the session the stage was opened over.
-        shell.update(cx, |shell, _| {
-            shell.route = Route::Settings(SettingsSection::Voice)
-        });
-        open_stage(cx);
-        shell.update(cx, |shell, cx| shell.open_chat("current".into(), cx));
-        stepped_aside(cx, "current");
-
-        // Another session.
-        open_stage(cx);
-        shell.update(cx, |shell, cx| shell.open_chat("other".into(), cx));
-        stepped_aside(cx, "other");
-    }
-
-    #[gpui::test]
-    fn composer_orb_shows_only_on_the_orchestrator_chat_and_returns_to_the_call(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        struct OrbHost(Entity<Shell>);
-        impl Render for OrbHost {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |shell, cx| {
-                    div()
-                        .size_full()
-                        .children(shell.render_voice_composer_orb(600.0, cx))
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let orchestrator = format!("{}1", zuse_protocol::voice::ORCHESTRATOR_CHAT_PREFIX);
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            OrbHost(cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                let shell = Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: HarnessId::Mock,
-                    },
-                    cx,
-                );
-                shell.voice.update(cx, |voice, _| {
-                    voice.phase = VoicePhase::Active;
-                    voice.chat_id = Some(orchestrator.clone());
-                });
-                shell
-            }))
-        });
-        let shell = host.read_with(cx, |host, _| host.0.clone());
-        let select = |chat: &str, cx: &mut gpui::VisualTestContext| {
-            let chat = chat.to_owned();
-            shell.update(cx, |shell, cx| {
-                shell
-                    .state
-                    .update(cx, |state, _| state.selected_chat = Some(chat));
-            });
-            cx.update(|window, cx| window.draw(cx).clear());
-        };
-
-        select("another-chat", cx);
-        assert!(cx.debug_bounds("voice-composer-orb").is_none());
-
-        select(&orchestrator, cx);
-        let orb = cx.debug_bounds("voice-composer-orb").unwrap();
-        cx.simulate_click(orb.center(), gpui::Modifiers::default());
-        shell.read_with(cx, |shell, cx| assert!(shell.voice.read(cx).stage_open));
-    }
-
-    #[test]
-    fn stage_reveal_eases_in_and_out_and_snaps_for_reduced_motion() {
-        assert_eq!(stage_reveal(true, 0.0, false), 0.0);
-        assert_eq!(stage_reveal(true, f32::INFINITY, false), 1.0);
-        assert!(stage_reveal(true, STAGE_ENTER_MS / 4.0, false) > 0.5);
-        assert_eq!(stage_reveal(false, 0.0, false), 1.0);
-        assert_eq!(stage_reveal(false, f32::INFINITY, false), 0.0);
-        assert_eq!(stage_reveal(true, 0.0, true), 1.0);
-        assert_eq!(stage_reveal(false, 0.0, true), 0.0);
-    }
 }

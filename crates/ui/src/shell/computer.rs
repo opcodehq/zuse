@@ -111,7 +111,7 @@ fn player_rect(
 
 impl Shell {
     fn computer_action(&mut self, key: &str, action: PlayerAction, cx: &mut Context<Self>) {
-        if let Some(player) = self.computers.get_mut(key) {
+        if let Some(player) = self.desktop_players.get_mut(key) {
             match action {
                 PlayerAction::Minimize => {
                     player.minimized = true;
@@ -179,11 +179,11 @@ impl Shell {
         viewport: gpui::Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !matches!(self.route, Route::Chat) || self.active_chat.is_empty() {
+        if !matches!(self.route, Route::Chat) || self.chat(cx).active_chat.is_empty() {
             return None;
         }
         let key = self.panel_key(cx);
-        let player = self.computers.get(&key)?;
+        let player = self.desktop_players.get(&key)?;
         let theme = Theme::of(cx).clone();
         if !player.visible {
             let reopen = key.clone();
@@ -226,7 +226,8 @@ impl Shell {
             );
         }
         let composer_top = self
-            .composer
+            .chat(cx)
+            .composer()
             .read(cx)
             .surface_bounds()
             .get()
@@ -307,7 +308,7 @@ impl Shell {
                     "down" => (0., 16.),
                     _ => return,
                 };
-                if let Some(player) = this.computers.get_mut(&keyboard_key) {
+                if let Some(player) = this.desktop_players.get_mut(&keyboard_key) {
                     player.position = Some(gpui::point(px(rect.x + delta.0), px(rect.y + delta.1)));
                 }
                 cx.notify();
@@ -444,7 +445,7 @@ impl Shell {
         };
         let dx = f32::from(event.event.position.x - drag.pointer.x);
         let dy = f32::from(event.event.position.y - drag.pointer.y);
-        if let Some(player) = self.computers.get_mut(&drag.key) {
+        if let Some(player) = self.desktop_players.get_mut(&drag.key) {
             if drag.resize {
                 let delta = if dx.abs() > dy.abs() * 1.6 {
                     dx
@@ -461,7 +462,7 @@ impl Shell {
     }
     pub(super) fn add_computer_surface(&mut self, cx: &mut Context<Self>) {
         let key = self.panel_key(cx);
-        if let Some(player) = self.computers.get_mut(&key) {
+        if let Some(player) = self.desktop_players.get_mut(&key) {
             player.visible = true;
             player.minimized = false;
             self.computer_dismissed.remove(&key);
@@ -484,7 +485,7 @@ impl Shell {
             .unwrap_or_else(|| "Execution computer".into());
         let pane = cx.new(|_| crate::computer::ComputerPane::new(engine, chat, host, host_name));
         self.computer_dismissed.remove(&key);
-        self.computers.insert(
+        self.desktop_players.insert(
             key,
             Player {
                 pane,
@@ -538,12 +539,12 @@ impl Shell {
                             return;
                         }
                         let panel = this.panel_key(cx);
-                        if !this.computers.contains_key(&panel)
+                        if !this.desktop_players.contains_key(&panel)
                             && !this.computer_dismissed.contains(&panel)
                         {
                             this.add_computer_surface(cx);
                         }
-                        if let Some(player) = this.computers.get_mut(&panel) {
+                        if let Some(player) = this.desktop_players.get_mut(&panel) {
                             player.title = activity
                                 .title
                                 .clone()

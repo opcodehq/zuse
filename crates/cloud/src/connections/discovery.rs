@@ -166,36 +166,61 @@ impl ConnectionControl {
     }
 }
 
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    #[test]
-    fn codex_discovery_creates_empty_private_profile_before_native_startup() {
-        let home = private_home().unwrap();
-        let child=std::process::Command::new("/bin/sh")
-            .args(["-c", "test -d \"$CODEX_HOME\" && test -d \"$XDG_CONFIG_HOME\" && test ! -e \"$CODEX_HOME/auth.json\""])
-            .env_clear().env("HOME",home.path()).env("CODEX_HOME",home.path().join(".codex"))
-            .env("XDG_CONFIG_HOME",home.path().join(".config")).status().unwrap();
-        assert!(
-            child.success(),
-            "native startup requires an existing isolated profile"
-        );
-        for path in [
-            home.path().to_path_buf(),
-            home.path().join(".codex"),
-            home.path().join(".config"),
-        ] {
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
-                0
-            );
+impl ConnectionControl {
+    pub(crate) async fn live_models(
+        self: &Arc<Self>,
+        owner: &str,
+        connection: &str,
+        agent: &str,
+    ) -> Result<Vec<zuse_protocol::Model>, ApiError> {
+        // Claude's maintained full IDs are also accepted by older CLI versions.
+        if agent == "claude" {
+            return Ok(zuse_providers::claude::catalog::static_models());
         }
-        assert_eq!(
-            std::fs::read_dir(home.path().join(".codex"))
-                .unwrap()
-                .count(),
-            0
+        let driver = Arc::new(
+            CommandDriver::new(
+                &std::env::var_os("ZUSE_CLOUD_AUTH_DRIVER")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| "/usr/local/lib/zuse/auth-driver.py".into()),
+            )
+            .map_err(|_| failed())?,
         );
+        let access = self
+            .credential(owner, connection, agent, false, driver.as_ref())
+            .await?;
+        let epoch = access.authority_epoch;
+        let models = if matches!(agent, "codex" | "grok") {
+            let access = zuse_engine::harness_models::ModelAccess::cli(
+                agent,
+                access.secret.to_string(),
+                access.method == "api-key",
+                None,
+                access.account_id.as_deref(),
+            )
+            .map_err(|_| failed())?;
+            let http = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(3))
+                .build()
+                .map_err(|_| failed())?;
+            zuse_engine::harness_models::discover(&http, &access, "")
+                .await
+                .map_err(|_| failed())?
+                .into_iter()
+                .map(|m| zuse_protocol::Model {
+                    id: m.id.split_once('/').unwrap().1.into(),
+                    label: m.label,
+                    description: m.description,
+                    reasoning_levels: m.reasoning_levels.unwrap_or_default(),
+                    options: vec![],
+                })
+                .collect()
+        } else {
+            return Err(failed());
+        };
+        if self.delivery_binding(owner, connection, agent).await?.1 != epoch {
+            return Err(failed());
+        }
+        Ok(models)
     }
 }

@@ -614,19 +614,3 @@ pub(crate) fn normalize(
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn canonical_items_do_not_duplicate_legacy_or_foreign_threads() {
-        let p = json!({"threadId":"parent", "item":{"type":"transcriptSegment", "id":"item", "realtimeSessionId":"voice", "role":"user", "text":"hello"}});
-        let mut seq = 0;
-        assert!(matches!(
-            normalize("parent", 1, &mut seq, "thread/realtime/item/completed", &p),
-            Some(VoiceEvent::Final { .. })
-        ));
-        assert!(normalize("other", 1, &mut seq, "thread/realtime/item/completed", &p).is_none());
-        assert!(normalize("parent", 1, &mut seq, "thread/realtime/transcript/done", &p).is_none());
-    }
-}

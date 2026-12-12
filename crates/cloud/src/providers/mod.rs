@@ -13,6 +13,8 @@ pub(crate) mod boxd_wire;
 pub mod contract;
 pub mod daytona;
 pub mod e2b;
+pub mod manifest;
+pub mod plugin;
 pub mod prized;
 pub mod registry;
 mod transport;
@@ -64,6 +66,9 @@ pub struct ListedMachine {
 pub struct MachineUsage {
     pub machine_id: String,
     pub running_seconds: u64,
+    /// Seconds kept in provider standby (memory resident and billed). Zero
+    /// for adapters without a standby state or that do not report it.
+    pub standby_seconds: u64,
     pub cost_micros: i64,
 }
 

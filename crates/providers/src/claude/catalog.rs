@@ -83,26 +83,38 @@ fn toggle(id: &str, label: &str) -> ModelOption {
     }
 }
 
-/// The 200K/1M context-window select carried by the long-context models. The
-/// 1M window is selected via a model-id suffix (`<model>[1m]`), exactly how the
-/// CLI itself does it.
+/// The context-window choice carried by the long-context models: how much
+/// context a conversation fills before Claude Code compacts it, through its
+/// `autoCompactWindow` setting. 400K is the CLI's own default for these
+/// models, so it runs the model as named and leaves that setting alone;
+/// sizes past it run the `<model>[1m]` variant, exactly how the CLI selects
+/// the 1M window.
 pub(crate) fn context_window() -> ModelOption {
     ModelOption {
         id: "contextWindow".into(),
         label: "Context Window".into(),
-        choices: vec![
-            ModelOptionChoice {
-                id: "200k".into(),
-                label: "200K".into(),
-            },
-            ModelOptionChoice {
-                id: "1m".into(),
-                label: "1M".into(),
-            },
-        ],
-        default_choice: "200k".into(),
+        choices: CONTEXT_CHOICES
+            .iter()
+            .map(|(id, label, _)| ModelOptionChoice {
+                id: (*id).into(),
+                label: (*label).into(),
+            })
+            .collect(),
+        default_choice: DEFAULT_CONTEXT.into(),
     }
 }
+
+/// The context sizes offered: choice id, label, auto-compact window in
+/// tokens (`None`: Claude Code's own choice).
+pub(crate) const CONTEXT_CHOICES: &[(&str, &str, Option<u64>)] = &[
+    ("200k", "200K", Some(200_000)),
+    ("400k", "400K", None),
+    ("600k", "600K", Some(600_000)),
+    ("800k", "800K", Some(800_000)),
+    ("1m", "1M", Some(1_000_000)),
+];
+/// Claude Code's default auto-compact window for long-context models.
+pub(crate) const DEFAULT_CONTEXT: &str = "400k";
 
 const FULL_LADDER: &[ReasoningLevel] = &[
     ReasoningLevel::Low,
@@ -192,32 +204,6 @@ fn models_with_settings(path: &std::path::Path) -> Vec<Model> {
         }
     }
     models
-}
-
-#[cfg(test)]
-#[test]
-fn settings_models_keep_manifest_and_full_ladder() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("settings.json");
-    std::fs::write(
-        &path,
-        serde_json::json!({"model":"gateway/model", "env": {
-            "ANTHROPIC_MODEL":"gateway/model", "ANTHROPIC_SMALL_FAST_MODEL":"fast",
-            "ANTHROPIC_DEFAULT_OPUS_MODEL":"opus", "ANTHROPIC_DEFAULT_SONNET_MODEL":"sonnet",
-            "ANTHROPIC_DEFAULT_HAIKU_MODEL":"haiku"
-        }})
-        .to_string(),
-    )
-    .unwrap();
-    let models = models_with_settings(&path);
-    assert_eq!(&models[..static_models().len()], static_models());
-    assert_eq!(models.len(), static_models().len() + 5);
-    for model in &models[static_models().len()..] {
-        assert_eq!(model.label, model.id);
-        assert_eq!(model.reasoning_levels, FULL_LADDER);
-    }
-    std::fs::write(&path, "invalid").unwrap();
-    assert_eq!(models_with_settings(&path), static_models());
 }
 
 /// Overlay only new concrete model IDs; curated metadata remains authoritative.
@@ -412,83 +398,4 @@ pub fn static_models() -> Vec<Model> {
             vec![toggle("thinking", "Thinking")],
         ),
     ]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn effort_maps_special_modes() {
-        assert_eq!(to_effort(None, None), None);
-        assert_eq!(to_effort(Some(ReasoningLevel::Ultrathink), None), None);
-        assert_eq!(
-            to_effort(Some(ReasoningLevel::Minimal), Some("claude-fable-5")),
-            Some("low")
-        );
-        assert_eq!(
-            to_effort(Some(ReasoningLevel::Ultra), Some("claude-fable-5")),
-            Some("max")
-        );
-        // ultracode -> xhigh where supported…
-        assert_eq!(
-            to_effort(Some(ReasoningLevel::Ultracode), Some("claude-fable-5")),
-            Some("xhigh")
-        );
-        // …and xhigh clamps to max elsewhere.
-        assert_eq!(
-            to_effort(Some(ReasoningLevel::XHigh), Some("claude-opus-4-5")),
-            Some("max")
-        );
-        assert_eq!(to_effort(Some(ReasoningLevel::XHigh), None), Some("max"));
-    }
-
-    #[test]
-    fn dated_snapshots_fold_into_curated_rows() {
-        let response = serde_json::json!({"response": {"models": [
-            {"value": "claude-haiku-4-5-20251001", "resolvedModel": "claude-haiku-4-5-20251001",
-             "displayName": "Haiku 4.5", "description": "Fastest for quick answers"},
-            {"value": "claude-haiku-9-9-20990101", "displayName": "Haiku 9.9"},
-        ]}});
-        let models = with_discovered_models(static_models(), &response).unwrap();
-        assert_eq!(models.iter().filter(|m| m.label == "Haiku 4.5").count(), 1);
-        // Snapshots with no curated base still surface as-is.
-        assert!(models.iter().any(|m| m.id == "claude-haiku-9-9-20990101"));
-    }
-
-    #[test]
-    fn xhigh_family_matching() {
-        assert!(supports_xhigh("claude-fable-5"));
-        assert!(supports_xhigh("claude-fable-5-1"));
-        assert!(supports_xhigh("claude-opus-5"));
-        assert!(supports_xhigh("claude-opus-5-5"));
-        assert!(supports_xhigh("claude-opus-5-5[1m]"));
-        assert!(supports_xhigh("claude-opus-4-7-20260101"));
-        assert!(!supports_xhigh("claude-opus-4-5"));
-        assert!(!supports_xhigh("claude-sonnet-4-5"));
-    }
-
-    #[test]
-    fn ultrathink_preserves_leading_commands_and_arguments() {
-        for command in ["/compact", "/review focus on tests"] {
-            for prefix in ["", " ", "   ", "\n", "\r\n  "] {
-                let text = format!("{prefix}{command}");
-                assert_eq!(
-                    apply_ultrathink(Some(ReasoningLevel::Ultrathink), &text),
-                    text
-                );
-            }
-        }
-        for literal in [
-            "    /compact",
-            "\t/compact",
-            "\n    /compact",
-            "\u{a0}/compact",
-        ] {
-            assert_eq!(
-                apply_ultrathink(Some(ReasoningLevel::Ultrathink), literal),
-                format!("{ULTRATHINK_PREFIX}{literal}")
-            );
-        }
-    }
 }

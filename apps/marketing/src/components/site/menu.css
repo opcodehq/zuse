@@ -1,0 +1,219 @@
+/* Header menus (Header.astro, MenuPanel.astro). One full-width panel under
+   the header per menu, on the page background. The page underneath dims, so
+   the panel needs no outline or shadow to stand apart. */
+
+@media (max-width: 1023px) {
+[data-header][data-menu-open] {
+	border-color: transparent;
+	background: var(--bg);
+	backdrop-filter: none;
+}
+}
+
+.menu-trigger {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 34px;
+	padding: 0 12px;
+	border-radius: 9px;
+	color: var(--ink-2);
+	font-size: 15px;
+	transition:
+		background 0.15s ease,
+		color 0.15s ease;
+}
+.menu-trigger:hover,
+.menu-trigger[aria-expanded="true"] {
+	color: var(--ink);
+}
+.menu-trigger[aria-expanded="true"] {
+	background: var(--tile-fill);
+}
+.menu-trigger svg {
+	color: var(--muted);
+	transition: transform 0.2s ease;
+}
+.menu-trigger[aria-expanded="true"] svg {
+	transform: rotate(180deg);
+}
+
+/* The dropdown: a compact floating panel under its button. */
+.menu-panel {
+	position: absolute;
+	top: calc(100% - 6px);
+	left: 0;
+}
+.menu-panel[data-enter] {
+	animation: menu-in 0.16s ease both;
+}
+@keyframes menu-in {
+	from {
+		opacity: 0;
+		transform: translateY(-4px) scale(0.985);
+	}
+}
+.menu-pop {
+	display: grid;
+	grid-template-columns: repeat(var(--cols, 2), 296px);
+	gap: 0 4px;
+	padding: 10px;
+	border-radius: 18px;
+	background: var(--tile-raised);
+	box-shadow:
+		0 18px 40px -16px rgb(13 13 14 / 0.22),
+		0 2px 6px -2px rgb(13 13 14 / 0.08);
+	transform-origin: top left;
+}
+.dark .menu-pop {
+	box-shadow:
+		0 18px 40px -12px rgb(0 0 0 / 0.6),
+		0 0 0 1px rgb(255 255 255 / 0.06);
+}
+.menu-col ul {
+	display: grid;
+	gap: 2px;
+}
+.menu-label {
+	padding: 6px 10px 6px;
+	color: var(--muted);
+	font-size: 12px;
+}
+.menu-item {
+	display: flex;
+	gap: 12px;
+	padding: 7px 10px;
+	border-radius: 10px;
+	transition: background 0.15s ease;
+}
+.menu-item:hover,
+.menu-item:focus-visible {
+	background: var(--tile-fill);
+}
+.menu-icon {
+	display: grid;
+	flex: none;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 9px;
+	background: var(--tile);
+	color: var(--ink);
+	transition: background 0.15s ease;
+}
+.menu-item:hover .menu-icon {
+	background: var(--tile-raised);
+}
+.menu-item {
+	align-items: center;
+}
+.menu-title {
+	display: flex;
+	align-items: center;
+	color: var(--ink);
+	font-size: 14px;
+	font-weight: 500;
+	line-height: 1.35;
+	letter-spacing: -0.01em;
+}
+.menu-title .soon-chip {
+	height: 18px;
+	padding: 0 6px;
+	font-size: 11px;
+}
+.menu-blurb {
+	display: block;
+	margin-top: 1px;
+	color: var(--muted);
+	font-size: 12.5px;
+	line-height: 1.4;
+}
+
+/* ---------- Phones ---------- */
+.menu-burger {
+	display: none;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	margin-left: 2px;
+	border-radius: 9px;
+	color: var(--ink);
+}
+@media (max-width: 1023px) {
+	.menu-burger {
+		display: grid;
+	}
+}
+.menu-burger path {
+	transition: transform 0.2s ease;
+	transform-origin: center;
+}
+.menu-burger[aria-expanded="true"] .menu-burger-top {
+	transform: translateY(3px) rotate(45deg);
+}
+.menu-burger[aria-expanded="true"] .menu-burger-bottom {
+	transform: translateY(-3px) rotate(-45deg);
+}
+.mobile-menu {
+	position: fixed;
+	top: 64px;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	overflow-y: auto;
+	padding: 8px 0 40px;
+	background: var(--bg);
+}
+.mobile-group summary,
+.mobile-link {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 56px;
+	color: var(--ink);
+	font-size: 18px;
+	cursor: pointer;
+	list-style: none;
+}
+.mobile-group summary::-webkit-details-marker {
+	display: none;
+}
+.mobile-group summary svg {
+	color: var(--muted);
+	transition: transform 0.2s ease;
+}
+.mobile-group[open] summary svg {
+	transform: rotate(180deg);
+}
+.mobile-group ul {
+	display: grid;
+	gap: 2px;
+	margin: 0 -12px;
+	padding-bottom: 12px;
+}
+@media (min-width: 640px) {
+	.mobile-group ul {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+	.mobile-download {
+		display: none;
+	}
+}
+.mobile-group a {
+	display: flex;
+	align-items: center;
+	height: 42px;
+	padding: 0 12px;
+	border-radius: 10px;
+	color: var(--ink-2);
+	font-size: 16px;
+}
+.mobile-group a:active {
+	background: var(--tile-fill);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.menu-panel[data-enter] {
+		animation: none;
+	}
+}

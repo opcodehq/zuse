@@ -1,5 +1,6 @@
 //! Host-authorized control plane access. No access token crosses the viewport RPC boundary.
 mod allocation_retry;
+mod cache_scope;
 #[cfg(unix)]
 pub mod checkout_sync;
 pub mod environment;
@@ -13,6 +14,7 @@ pub mod launch;
 pub mod local_terminal;
 #[cfg(unix)]
 pub mod mirror;
+mod publications;
 mod recreation;
 mod repair;
 mod runtime_update;
@@ -26,24 +28,40 @@ mod unknown_outcome;
 mod workspace_missing_tests;
 // The cloud modules share this account authority, independently of workspace login.
 use anyhow::{Result, ensure};
+use cache_scope::CacheScope;
 use identity::CloudIdentity as Auth;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     sync::{Arc, OnceLock},
     time::Duration,
 };
 use zuse_model::cloud::{Head, Workspace};
 
+/// A catalog row adds activity relative to the signed-in workspace member.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogWorkspace {
+    #[serde(flatten)]
+    workspace: Workspace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_teammate_message_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_connection_id: Option<String>,
+}
+
 /// Keep HTTP status private until an authoritative route can give it domain meaning.
-/// A conflict keeps the server's error code: "busy" is only right when the
-/// server gave no reason.
+/// A refusal from the cloud service: its HTTP status and the `error` code from its JSON
+/// body, when it gave one. A conflict keeps the server's error code: "busy" is only right
+/// when the server gave no reason. Callers that explain refusals themselves read it with
+/// `downcast_ref` (see [`CloudApi::request_unmapped`]).
 #[derive(Debug)]
-struct CloudHttpFailure(reqwest::StatusCode, Option<String>);
+pub(crate) struct CloudHttpFailure(reqwest::StatusCode, Option<String>);
 /// The cloud service could not be reached at all (no connection, a dropped
 /// or timed-out request): the request may never have arrived. Its text is the
 /// one every caller already shows.
 #[derive(Debug)]
-struct CloudUnreachable(&'static str);
+pub(crate) struct CloudUnreachable(&'static str);
 impl std::fmt::Display for CloudUnreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
@@ -69,19 +87,42 @@ fn task_command_unreachable(error: anyhow::Error) -> anyhow::Error {
         error
     }
 }
-/// Whether a refusal means the account lost this workspace. A billing hold,
-/// an ended plan or an agent-account mismatch also answer 403, but the chat
-/// is still the user's: its saved history must stay.
+/// Only a structured refusal from the account API confirms loss of access.
+fn scope_refused(status: u16, code: Option<&str>) -> bool {
+    matches!(
+        (status, code),
+        (
+            403,
+            Some(
+                "workspace_access_denied"
+                    | "cloud_workspace_access_denied"
+                    | "organization_access_denied"
+                    | "organization_workspaces_disabled"
+                    // Older cloud APIs return the enrollment-specific codes.
+                    | "github_installation_unavailable"
+                    | "github_enrollment_identity_mismatch"
+                    | "github_organization_membership_required"
+                    | "account_event_scope_changed"
+                    | "workspace_closing"
+            )
+        )
+    )
+}
 fn withdraws_access(failure: &CloudHttpFailure) -> bool {
-    failure.0.as_u16() == 403
-        && failure
-            .1
-            .as_deref()
-            .is_none_or(|code| forbidden_message(code) == Some(NO_WORKSPACE_ACCESS))
+    scope_refused(failure.status(), failure.code())
+}
+fn is_catalog_list(path: &[&str]) -> bool {
+    matches!(path, ["v1", "cloud", "projects" | "workspaces"])
 }
 /// Prefix of a conflict the app can't explain; the server's code follows.
 pub(crate) const CLOUD_CONFLICT_PREFIX: &str = "Cloud couldn't do this right now";
 impl CloudHttpFailure {
+    pub(crate) fn status(&self) -> u16 {
+        self.0.as_u16()
+    }
+    pub(crate) fn code(&self) -> Option<&str> {
+        self.1.as_deref()
+    }
     fn from_body(status: reqwest::StatusCode, body: &[u8]) -> Self {
         let code = serde_json::from_slice::<Value>(body)
             .ok()
@@ -113,6 +154,19 @@ fn conflict_message(code: &str) -> Option<&'static str> {
         }
         "cloud_lifecycle_runtime_update_required" | "cloud_delete_runtime_update_required" => {
             "This computer needs an update before it can do that."
+        }
+        "cloud_computer_setup_incomplete" => {
+            "This computer never finished setting up. Archive or delete this chat, or start a new one."
+        }
+        "cloud_archive_without_computer" => {
+            "This chat was archived before its computer finished setting up, so there's no computer to bring back. Start a new chat to continue."
+        }
+        "cloud_lifecycle_provider_unsupported" => {
+            "This computer's provider can't pause, archive or wake it."
+        }
+        "cloud_workspace_deleted" => "This computer was deleted.",
+        "cloud_archive_state_changed" => {
+            "This computer changed while it was being archived. Try again."
         }
         "computer_recreation_in_progress" => {
             "This computer is being recreated. Try again when it finishes."
@@ -220,8 +274,17 @@ fn task_rejection(code: &str) -> Option<&'static str> {
         "cloud_task_model_not_installed" | "cloud_task_model_catalog_missing" => {
             "This computer doesn't have that model. Pick another model and send again."
         }
+        "managed_inference_subscription_required" => {
+            "Zuse credit models require a paid Cloud or Cloud Max subscription for this workspace."
+        }
         "cloud_task_model_required" | "cloud_task_agent_required" => {
             "Choose an agent and model for this task, then send again."
+        }
+        "workspace_model_connection_required_for_shared_edit" => {
+            "Connect an account for this agent in Workspace settings, or ask an owner or admin to connect one."
+        }
+        "workspace_model_personal_history_requires_new_chat" => {
+            "Start a new cloud chat with a workspace connection before sharing Edit access."
         }
         "cloud_task_model_reasoning_invalid" => {
             "That reasoning level isn't available for this model. Pick another and send again."
@@ -328,6 +391,12 @@ pub fn configured_api_origin() -> String {
     canonical_origin(&crate::api_origins::from_env().cloud)
 }
 
+pub(crate) fn shared_api_origin() -> Option<String> {
+    CloudApi::shared()
+        .ok()
+        .map(|api| api.origin.as_str().to_owned())
+}
+
 fn canonical_origin(origin: &str) -> String {
     reqwest::Url::parse(origin)
         .map(|url| url.as_str().to_owned())
@@ -349,20 +418,6 @@ fn beta_enabled_for(flag: Option<&str>) -> bool {
         flag.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
         Some("0" | "false" | "off" | "no")
     )
-}
-
-/// Methods the beta switch covers: cloud computers, their projects, sync and
-/// history. The Zuse account and billing stay available everywhere.
-pub fn beta_gated(method: &str) -> bool {
-    method.starts_with("Cloud")
-        && !matches!(
-            method,
-            zuse_protocol::methods::CLOUD_ACCOUNT_STATUS
-                | zuse_protocol::methods::CLOUD_ACCOUNT_SIGN_IN
-                | zuse_protocol::methods::CLOUD_ACCOUNT_SIGN_OUT
-        )
-        && !method.starts_with("CloudBilling")
-        && !method.starts_with("CloudPrepaid")
 }
 
 const CREATE_LIMIT_REJECTED: &str =
@@ -401,7 +456,9 @@ pub(crate) fn native_history_cache_root() -> Option<std::path::PathBuf> {
             var("HOME").map(|home| std::path::PathBuf::from(home).join(".zuse/cache/cloud-history"))
         })
 }
-/// Sign-out, and confirmed loss of access to the whole account feed.
+const MAX_ETAG_CACHE_ENTRIES: usize = 64;
+
+/// Explicit native sign-out clears the profile cache.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn clear_native_history_cache() -> Result<()> {
     sidebar_cache::clear_all();
@@ -410,92 +467,43 @@ pub fn clear_native_history_cache() -> Result<()> {
     }
     Ok(())
 }
-/// Confirmed deletion of, or loss of access to, one workspace: forget only
-/// its saved history and keep every other chat's.
+fn invalidate_catalog(scope: CacheScope<'_>, clear_history: impl FnOnce()) {
+    scope.invalidate(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !scope.hosted {
+            sidebar_cache::clear_scope(scope);
+        }
+        clear_history();
+    });
+}
+/// Invalidate saved history only for this API, actor and organization.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn forget_native_workspace_history(workspace: &str) {
-    if let Some(root) = native_history_cache_root() {
-        let _ = zuse_cloud_projection::reader::Reader::forget_native_workspace(&root, workspace);
+fn invalidate_native_history(scope: CacheScope<'_>, workspaces: Option<&[&str]>) {
+    if !scope.hosted
+        && let Some(root) = native_history_cache_root()
+    {
+        let organization = scope.organization.map(|org| format!("organization:{org}"));
+        let _ = zuse_cloud_projection::reader::Reader::invalidate_native_scope(
+            &root,
+            scope.origin,
+            organization.as_deref(),
+            scope.account,
+            workspaces,
+        );
     }
 }
 pub const CLEANUP_MIRROR: &str = zuse_protocol::methods::CLOUD_CLEANUP_MIRROR;
 pub const DELETE: &str = zuse_protocol::methods::CLOUD_DELETE;
 pub const UNARCHIVE: &str = zuse_protocol::methods::CLOUD_UNARCHIVE;
 pub const ARCHIVE: &str = zuse_protocol::methods::CLOUD_ARCHIVE;
-pub fn handles(method: &str) -> bool {
-    matches!(
-        method,
-        LIST | READ
-            | "CloudComputerControl"
-            | zuse_protocol::methods::SLACK_CONNECTIONS
-            | zuse_protocol::methods::SLACK_CONNECT
-            | zuse_protocol::methods::SLACK_DISCONNECT
-            | zuse_protocol::methods::SLACK_CONFIRM
-            | zuse_protocol::methods::CLOUD_LOCAL_TERMINAL
-            | zuse_protocol::methods::CLOUD_SYNC_STATUS
-            | zuse_protocol::methods::CLOUD_SYNC_CONFIGURE
-            | zuse_protocol::methods::CLOUD_SYNC_RETRY
-            | zuse_protocol::methods::CLOUD_COMPUTER_RECREATION
-            | zuse_protocol::methods::CLOUD_RUNTIME_UPDATE_STATUS
-            | zuse_protocol::methods::CLOUD_ALLOCATION_RETRY
-            | zuse_protocol::methods::CLOUD_RUNTIME_REPAIR
-            | zuse_protocol::methods::CLOUD_PAUSE
-            | zuse_protocol::methods::CLOUD_WORKSPACE
-            | zuse_protocol::methods::CLOUD_IMAGE
-            | zuse_protocol::methods::CLOUD_IMAGE_DELETE
-            | zuse_protocol::methods::CLOUD_IMAGE_BUILD
-            | zuse_protocol::methods::CLOUD_PROJECTS
-            | zuse_protocol::methods::CLOUD_PROJECT_CONNECT
-            | zuse_protocol::methods::CLOUD_PROJECT_REMOVE
-            | zuse_protocol::methods::CLOUD_GITHUB
-            | zuse_protocol::methods::CLOUD_GITHUB_INSTALL
-            | zuse_protocol::methods::CLOUD_CAPABILITIES
-            | zuse_protocol::methods::CLOUD_AGENT_CONNECTIONS
-            | zuse_protocol::methods::CLOUD_AGENT_CONFIGURE
-            | zuse_protocol::methods::CLOUD_AGENT_LOGIN
-            | zuse_protocol::methods::CLOUD_AGENT_LOGIN_STATUS
-            | zuse_protocol::methods::CLOUD_AGENT_LOGIN_CANCEL
-            | zuse_protocol::methods::CLOUD_AGENT_DISCONNECT
-            | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT
-            | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT_SAVE
-            | zuse_protocol::methods::CLOUD_MACHINE
-            | zuse_protocol::methods::CLOUD_MACHINE_SAVE
-            | zuse_protocol::methods::CLOUD_MACHINE_REBUILD
-            | zuse_protocol::methods::CLOUD_MACHINE_SETUP_PROPOSAL
-            | zuse_protocol::methods::CLOUD_MACHINE_SETUP_APPLY
-            | zuse_protocol::methods::CLOUD_MACHINE_SETUP_DISCARD
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRETS
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRET_SAVE
-            | zuse_protocol::methods::CLOUD_PROJECT_SECRET_REVOKE
-            | zuse_protocol::methods::CLOUD_CONTEXT
-            | zuse_protocol::methods::CLOUD_EVENTS
-            | zuse_protocol::methods::CLOUD_CREATE
-            | zuse_protocol::methods::CLOUD_TASK_COMMAND
-            | zuse_protocol::methods::CLOUD_TASK_ASSET
-            | zuse_protocol::methods::CLOUD_BILLING_SUMMARY
-            | zuse_protocol::methods::CLOUD_BILLING_USAGE
-            | zuse_protocol::methods::CLOUD_AGENT_USAGE
-            | zuse_protocol::methods::CLOUD_BILLING_CAP
-            | zuse_protocol::methods::CLOUD_PREPAID_BALANCE
-            | zuse_protocol::methods::CLOUD_PREPAID_CHECKOUT
-            | zuse_protocol::methods::CLOUD_BILLING_ENTITLEMENTS
-            | zuse_protocol::methods::CLOUD_BILLING_CHECKOUT
-            | zuse_protocol::methods::CLOUD_BILLING_PORTAL
-            | UNARCHIVE
-            | zuse_protocol::methods::CLOUD_WORKSPACE_RENAME
-            | ARCHIVE
-            | DELETE
-            | CLEANUP_MIRROR
-            | zuse_protocol::methods::CLOUD_ENVIRONMENT
-            | zuse_protocol::methods::CLOUD_RPC
-    )
-}
 pub struct CloudApi {
     account_events: events::Manager,
     task_commands: task_commands::Manager,
     origin: reqwest::Url,
     http: reqwest::Client,
     history: zuse_cloud_projection::reader::Reader,
+    etag_cache:
+        std::sync::Mutex<HashMap<(String, Option<String>, &'static str), (u64, String, Value)>>,
     loopback: bool,
     hosted: bool,
     environments: environment::Manager,
@@ -526,6 +534,7 @@ impl CloudApi {
                 .timeout(Duration::from_secs(20))
                 .build()?,
             history,
+            etag_cache: std::sync::Mutex::new(HashMap::new()),
             loopback,
             hosted: false,
             environments: environment::Manager::default(),
@@ -554,7 +563,7 @@ impl CloudApi {
         api.task_commands = task_commands::Manager::hosted();
         Ok(api)
     }
-    fn shared() -> Result<Arc<Self>> {
+    pub(crate) fn shared() -> Result<Arc<Self>> {
         static API: OnceLock<Result<Arc<CloudApi>, String>> = OnceLock::new();
         API.get_or_init(|| {
             Self::new(&crate::api_origins::from_env().cloud)
@@ -601,7 +610,14 @@ impl CloudApi {
         self.request_scoped_verb(token, path, body, organization, query, verb)
             .await
     }
-    async fn request_scoped_verb(
+    /// Whether `auth` can call this cloud service: a signed-in account, or any local profile
+    /// on a loopback development service.
+    pub(crate) fn signed_in(&self, auth: &Auth) -> bool {
+        (auth.workos_enabled() || self.loopback) && auth.user_id().is_some()
+    }
+    /// Sends one request and reads its whole body, whatever the status. Not reaching the
+    /// service at all is a `CloudUnreachable`.
+    async fn exchange(
         &self,
         token: &str,
         path: &[&str],
@@ -609,9 +625,22 @@ impl CloudApi {
         organization: Option<&str>,
         query: &[(String, String)],
         verb: reqwest::Method,
-    ) -> Result<Value> {
-        let creating_workspace =
-            verb == reqwest::Method::POST && path.len() == 3 && path[2] == "workspaces";
+    ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
+        let (status, _, bytes) = self
+            .exchange_conditional(token, path, body, organization, query, verb, None)
+            .await?;
+        Ok((status, bytes))
+    }
+    async fn exchange_conditional(
+        &self,
+        token: &str,
+        path: &[&str],
+        body: Option<Value>,
+        organization: Option<&str>,
+        query: &[(String, String)],
+        verb: reqwest::Method,
+        if_none_match: Option<&str>,
+    ) -> Result<(reqwest::StatusCode, Option<String>, Vec<u8>)> {
         let mut url = self.origin.clone();
         url.path_segments_mut()
             .map_err(|_| anyhow::anyhow!("Cloud service configuration is invalid."))?
@@ -624,8 +653,11 @@ impl CloudApi {
             request
         };
         let request = request.query(query);
-        let request = if let Some(org) = organization {
-            request.header("x-zuse-workspace", format!("organization:{org}"))
+        // Every request names its workspace (docs/adr/0001); no organization
+        // means the account's legacy personal space.
+        let request = request.header("x-zuse-workspace", workspace_header(organization));
+        let request = if let Some(etag) = if_none_match {
+            request.header(reqwest::header::IF_NONE_MATCH, etag)
         } else {
             request
         };
@@ -635,6 +667,14 @@ impl CloudApi {
             .await
             .map_err(|_| CloudUnreachable("Cloud service is unavailable. Try again."))?;
         let status = response.status();
+        let etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok((status, etag, Vec::new()));
+        }
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -647,33 +687,203 @@ impl CloudApi {
             );
             bytes.extend_from_slice(&chunk);
         }
-        if !status.is_success() {
-            #[cfg(not(target_arch = "wasm32"))]
-            if !self.hosted
-                && matches!(status.as_u16(), 401 | 403)
-                && (path == ["v1", "cloud", "projects"] || path == ["v1", "cloud", "workspaces"])
-            {
-                // A 401 is an expired bearer that the next refresh replaces;
-                // only a 403 that means lost access withdraws the account's
-                // catalog (an ended plan refusing a new chat does not).
-                let failure = CloudHttpFailure::from_body(status, &bytes);
-                if withdraws_access(&failure) {
-                    sidebar_cache::clear_all();
+        Ok((status, etag, bytes))
+    }
+    fn cache_scope<'a>(
+        &'a self,
+        account: &'a str,
+        organization: Option<&'a str>,
+    ) -> CacheScope<'a> {
+        CacheScope {
+            origin: self.origin.as_str(),
+            account,
+            organization,
+            hosted: self.hosted,
+        }
+    }
+    fn etag_cached(
+        &self,
+        scope: CacheScope<'_>,
+        revision: u64,
+        route_key: &'static str,
+    ) -> Option<(String, Value)> {
+        self.etag_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&(
+                scope.account.to_owned(),
+                scope.organization.map(str::to_owned),
+                route_key,
+            ))
+            .filter(|(entry_revision, _, _)| *entry_revision == revision)
+            .map(|(_, etag, value)| (etag.clone(), value.clone()))
+    }
+    fn etag_store(
+        &self,
+        scope: CacheScope<'_>,
+        revision: u64,
+        route_key: &'static str,
+        etag: String,
+        value: Value,
+    ) {
+        scope.if_current(revision, || {
+            let mut cache = self
+                .etag_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let key = (
+                scope.account.to_owned(),
+                scope.organization.map(str::to_owned),
+                route_key,
+            );
+            if !cache.contains_key(&key) && cache.len() >= MAX_ETAG_CACHE_ENTRIES {
+                if let Some(evict) = cache.keys().next().cloned() {
+                    cache.remove(&evict);
                 }
-                // Keep authority failures distinct from repository editing
-                // errors; the refusal's code still names its reason.
-                return Err(failure.into());
             }
-            // Same here: a 403 withdraws this one workspace, so forget its
-            // saved history and keep every other chat's.
-            #[cfg(not(target_arch = "wasm32"))]
-            if !self.hosted
-                && status.as_u16() == 403
-                && path.starts_with(&["v1", "cloud", "workspaces"])
-                && path.len() >= 4
-                && withdraws_access(&CloudHttpFailure::from_body(status, &bytes))
-            {
-                forget_native_workspace_history(path[3]);
+            cache.insert(key, (revision, etag, value));
+        });
+    }
+    async fn request_conditional_json(
+        &self,
+        token: &str,
+        account: &str,
+        organization: Option<&str>,
+        route_key: &'static str,
+        path: &[&str],
+    ) -> Result<Value> {
+        let scope = self.cache_scope(account, organization);
+        let revision = scope.revision();
+        let cached = self.etag_cached(scope, revision, route_key);
+        let (mut status, mut etag, mut bytes) = self
+            .exchange_conditional(
+                token,
+                path,
+                None,
+                organization,
+                &[],
+                reqwest::Method::GET,
+                cached.as_ref().map(|(tag, _)| tag.as_str()),
+            )
+            .await?;
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            if let Some((_, cached_value)) = cached {
+                return scope
+                    .if_current(revision, || cached_value)
+                    .ok_or_else(|| anyhow::anyhow!("Cloud access changed. Refresh the catalog."));
+            }
+            (status, etag, bytes) = self
+                .exchange_conditional(
+                    token,
+                    path,
+                    None,
+                    organization,
+                    &[],
+                    reqwest::Method::GET,
+                    None,
+                )
+                .await?;
+        }
+        if !status.is_success() {
+            let failure = CloudHttpFailure::from_body(status, &bytes);
+            let refusal = if withdraws_access(&failure) {
+                Some(zuse_protocol::cloud::CATALOG_SCOPE_REFUSED)
+            } else if matches!(
+                (failure.status(), failure.code()),
+                (
+                    401,
+                    Some("missing_bearer" | "invalid_workos_token" | "account_deleted")
+                )
+            ) {
+                Some(zuse_protocol::cloud::CATALOG_SESSION_REFUSED)
+            } else {
+                None
+            };
+            if let Some(code) = refusal {
+                invalidate_catalog(scope, || {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    invalidate_native_history(scope, None);
+                });
+                if is_catalog_list(path) {
+                    return Err(zuse_rpc::RpcError::Capability(code.into()).into());
+                }
+            }
+            return Err(failure.into());
+        }
+        let value: Value = serde_json::from_slice(&bytes)?;
+        ensure!(
+            scope.revision() == revision,
+            "Cloud access changed. Refresh the catalog."
+        );
+        if let Some(etag) = etag {
+            self.etag_store(scope, revision, route_key, etag, value.clone());
+        }
+        Ok(value)
+    }
+    /// A request whose refusal the caller explains itself: any non-success answer is a
+    /// [`CloudHttpFailure`] carrying the status and the body's error code, never one of the
+    /// path-specific sentences [`Self::request_scoped_verb`] picks.
+    pub(crate) async fn request_unmapped(
+        &self,
+        token: &str,
+        path: &[&str],
+        body: Option<Value>,
+        organization: Option<&str>,
+        verb: reqwest::Method,
+    ) -> Result<Value> {
+        let (status, bytes) = self
+            .exchange(token, path, body, organization, &[], verb)
+            .await?;
+        if !status.is_success() {
+            return Err(CloudHttpFailure::from_body(status, &bytes).into());
+        }
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    async fn request_scoped_verb(
+        &self,
+        token: &str,
+        path: &[&str],
+        body: Option<Value>,
+        organization: Option<&str>,
+        query: &[(String, String)],
+        verb: reqwest::Method,
+    ) -> Result<Value> {
+        let creating_workspace =
+            verb == reqwest::Method::POST && path.len() == 3 && path[2] == "workspaces";
+        let (status, bytes) = self
+            .exchange(token, path, body, organization, query, verb)
+            .await?;
+        if !status.is_success() {
+            // Sharing outcomes are stable codes the client acts on (refresh on a
+            // stale revision, hide controls when not the creator).
+            if path.len() == 5 && path[2] == "workspaces" && path[4] == "sharing" {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(code) = error["error"]
+                    .as_str()
+                    .filter(|code| code.starts_with("chat_sharing_"))
+                {
+                    return Err(zuse_rpc::RpcError::Capability(code.to_owned()).into());
+                }
+            }
+            // Cloud phone settings name their outcome (key rejected, plan
+            // required) so the settings card can say what to do next.
+            if path.starts_with(&["v1", "cloud", "phones"]) {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                if let Some(code) = error["error"]
+                    .as_str()
+                    .filter(|code| code.starts_with("cloud_phone"))
+                {
+                    return Err(zuse_rpc::RpcError::Capability(code.to_owned()).into());
+                }
+                // No phone routes at all: this cloud service doesn't offer them.
+                if status.as_u16() == 404 {
+                    return Err(
+                        zuse_rpc::RpcError::Capability("cloud_phones_missing".into()).into(),
+                    );
+                }
             }
             if path.last() == Some(&"tool-output") {
                 let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -700,6 +910,56 @@ impl CloudApi {
                             "Agent connections are unavailable. Refresh to check the latest status.",
                     }
                 );
+            }
+            if path
+                .get(1)
+                .is_some_and(|segment| matches!(*segment, "workspace" | "workspaces"))
+            {
+                let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                let message = match error["error"].as_str() {
+                    Some("workspace_last_owner") => "Keep at least one owner in this workspace.",
+                    Some("workspace_owner_required") => {
+                        "Only a workspace owner can change ownership."
+                    }
+                    Some("organization_workspaces_disabled" | "organizations_not_configured") => {
+                        zuse_protocol::workspace_account::WORKSPACES_UNAVAILABLE
+                    }
+                    Some("workspace_agreement_expired") => {
+                        "This workspace agreement has expired. Contact the workspace owner."
+                    }
+                    Some("workspace_capability_unavailable") => {
+                        "Your workspace agreement does not include this capability."
+                    }
+                    Some("billing_seat_adapter_qualification_required") => {
+                        "Seat billing is not available for this agreement yet. Contact support before changing membership."
+                    }
+                    Some("workspace_membership_preview_changed") => {
+                        "The billing preview changed. Review a new preview before confirming."
+                    }
+                    Some("workspace_seat_payment_pending")
+                        if path.get(2) == Some(&"invitations") =>
+                    {
+                        "Your workspace seat is awaiting payment. Try again once payment completes."
+                    }
+                    Some("workspace_seat_payment_pending") => {
+                        "Seat payment is pending. Membership remains unchanged until payment completes."
+                    }
+                    Some("workspace_invitation_not_found" | "organization_resource_not_found")
+                        if path.get(2) == Some(&"invitations") =>
+                    {
+                        "This invitation is no longer available. Refresh invitations."
+                    }
+                    Some("workspace_member_not_found") => {
+                        "This member is no longer active. Refresh workspace settings."
+                    }
+                    Some("workspace_access_denied" | "organization_access_denied") => {
+                        "Your workspace permissions changed. Refresh before continuing."
+                    }
+                    _ => {
+                        "Workspace request could not be completed. Refresh to check its current status before retrying."
+                    }
+                };
+                anyhow::bail!(message);
             }
             if path.get(2) == Some(&"image") {
                 let error: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -764,6 +1024,10 @@ impl CloudApi {
                     Some("staging_candidate_computer_limit") if creating => {
                         Some(CREATE_LIMIT_REJECTED)
                     }
+                    // Only this member's computers pause; teammates keep running.
+                    Some("cloud_member_limit_reached") => Some(
+                        "You've used your monthly machine minutes in this workspace. Your cloud computers stay paused until an owner, admin or billing member raises your limit, or the plan renews.",
+                    ),
                     Some(
                         "github_repository_access_denied"
                         | "github_installation_required"
@@ -777,6 +1041,14 @@ impl CloudApi {
                     ) if creating => Some(CREATE_GITHUB_REJECTED),
                     Some("cloud_project_not_ready" | "managed_base_unavailable") => Some(
                         "This service has no compatible computer environment for the repository yet. Your draft is preserved.",
+                    ),
+                    Some("managed_inference_subscription_required") => Some(
+                        "Zuse credit models require a paid Cloud or Cloud Max subscription for this workspace.",
+                    ),
+                    Some(
+                        "managed_inference_launch_unavailable" | "managed_inference_not_enabled",
+                    ) => Some(
+                        "This Zuse credit model is unavailable for this computer. Refresh the model picker and choose an available model.",
                     ),
                     Some("agent_connection_required") => {
                         Some("Choose a connected coding-agent account before starting this task.")
@@ -833,6 +1105,9 @@ impl CloudApi {
                     Some("cloud_billing_subscription_required") => {
                         "An active cloud billing period is required."
                     }
+                    Some("billing_cap_unavailable") => {
+                        "This plan has no pay as you go, so there is no cap to change."
+                    }
                     Some("billing_cap_below_incurred") => {
                         "The cap cannot be lower than overage already incurred."
                     }
@@ -885,14 +1160,20 @@ impl CloudApi {
                     Some("model_cost_reconciliation_required") => {
                         "This model request needs billing reconciliation. Its recorded payment will not be charged again."
                     }
-                    Some("shared_credit_exhausted") => {
-                        "Shared credits are exhausted. Add credits in workspace billing to continue compute and models."
+                    Some("cloud_member_limit_reached") => {
+                        "You reached your monthly machine-minute limit in this workspace. Ask an owner, admin or billing member to raise it."
                     }
-                    Some(
-                        "billing_shared_allowance_required"
-                        | "billing_shared_cutover_reconciliation_required",
-                    ) => {
-                        "Shared billing needs configuration or balance reconciliation. Contact support."
+                    Some("invalid_member_limits") => {
+                        "Enter member limits as whole machine minutes."
+                    }
+                    Some("member_limits_changed") => {
+                        "Member limits changed elsewhere. Refresh and try again."
+                    }
+                    Some("prepaid_credit_exhausted") => {
+                        "Prepaid credits for Zuse-billed models are used up. Add credits in billing to continue."
+                    }
+                    Some("billing_cutover_reconciliation_required") => {
+                        "Billing needs balance reconciliation before this change. Contact support."
                     }
                     Some("invalid_billing_cap") => "Enter a valid nonnegative monthly cap.",
                     _ => "Cloud billing is unavailable. Refresh and try again.",
@@ -1032,6 +1313,9 @@ impl CloudApi {
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"provisional":true,"cacheMiss":true}),
             );
         }
+        let cache_scope = self.cache_scope(&account, organization.as_deref());
+        let catalog_revision = matches!(method, zuse_protocol::methods::CLOUD_PROJECTS | LIST)
+            .then(|| cache_scope.revision());
         // This branch only decrypts a platform-protected local snapshot. It does
         // not refresh authorization or create an execution connection. The UI
         // always sends a distinct fresh read to validate access and current data.
@@ -1089,10 +1373,17 @@ impl CloudApi {
             self.syncs.hydrate(self, auth, &account)?;
         }
         let mut result = match method {
-            "CloudComputerControl" => {
+            _ if publications::route(method).is_some() => {
+                let data =
+                    publications::request(self, &token, organization.as_deref(), method, &params)
+                        .await?;
+                json!({"accountId":account,"data":data})
+            }
+            zuse_protocol::methods::CLOUD_COMPUTER_CONTROL => {
+                // Computers are the signed-in person's in every scope; a
+                // workspace's chats are reached with its scope.
                 ensure!(
-                    organization.is_none()
-                        && params["expectedAccountId"].as_str() == Some(account.as_str()),
+                    params["expectedAccountId"].as_str() == Some(account.as_str()),
                     "Reopen Computers after signing in"
                 );
                 let action = params["action"].as_str().unwrap_or("list");
@@ -1165,6 +1456,20 @@ impl CloudApi {
                             "chats",
                             text("chatId")?,
                             "computer-results",
+                        ],
+                        None,
+                        reqwest::Method::GET,
+                    ),
+                    // Whose computer teammates' commands in a shared chat ran on.
+                    "owners" => (
+                        vec![
+                            "v1",
+                            "cloud",
+                            "workspaces",
+                            text("workspaceId")?,
+                            "chats",
+                            text("chatId")?,
+                            "computer-owners",
                         ],
                         None,
                         reqwest::Method::GET,
@@ -1247,7 +1552,7 @@ impl CloudApi {
                     ),
                     _ => anyhow::bail!("Unknown computer action"),
                 };
-                self.request_scoped_verb(&token, &path, body, None, &[], verb)
+                self.request_scoped_verb(&token, &path, body, organization.as_deref(), &[], verb)
                     .await?
             }
 
@@ -1414,9 +1719,291 @@ impl CloudApi {
                     .await?;
                 json!({"accountId":account,"organizationId":org,"data":value})
             }
+            zuse_protocol::methods::CLOUD_WORKSPACE_TEAM
+            | zuse_protocol::methods::CLOUD_MODEL_POLICY
+            | zuse_protocol::methods::CLOUD_MODEL_POLICY_UPDATE
+            | zuse_protocol::methods::CLOUD_MODEL_PREFERENCES
+            | zuse_protocol::methods::CLOUD_MODEL_PREFERENCES_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_NAME_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULTS_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DELETION
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DELETION_REQUEST
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATIONS
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_SAVE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_TRIGGER
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_RUNS
+            | zuse_protocol::methods::CLOUD_WORKSPACE_MEMBER_UPDATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_RESEND
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_REVOKE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_CLEANUP
+            | zuse_protocol::methods::CLOUD_WORKSPACE_LIST
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
+            | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_DECLINE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_CREATE
+            | zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULT
+            | zuse_protocol::methods::CLOUD_WORKSPACE_AGREEMENT
+            | zuse_protocol::methods::CLOUD_CHAT_SHARING
+            | zuse_protocol::methods::CLOUD_CHAT_SHARING_UPDATE => {
+                let mut params = params;
+                if let Some(object) = params.as_object_mut() {
+                    object.remove("expectedAccountId");
+                    object.remove("expectedOrganizationId");
+                }
+                let mut body = None;
+                let mut query = vec![];
+                let mut verb = reqwest::Method::GET;
+                let mut path = vec!["v1".to_owned(), "workspace".to_owned()];
+                match method {
+                    zuse_protocol::methods::CLOUD_WORKSPACE_TEAM => path.push("team".into()),
+                    zuse_protocol::methods::CLOUD_MODEL_POLICY => {
+                        path.push("model-policy".into());
+                        for key in ["scope", "projectId", "path", "versionId", "before", "limit"] {
+                            if let Some(value) = params.get(key).filter(|value| {
+                                value.is_string() || value.is_i64() || value.is_u64()
+                            }) {
+                                query.push((
+                                    key.to_owned(),
+                                    value
+                                        .as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| value.to_string()),
+                                ));
+                            }
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_MODEL_POLICY_UPDATE => {
+                        path.push("model-policy".into());
+                        body = Some(params);
+                        verb = reqwest::Method::PUT;
+                    }
+                    zuse_protocol::methods::CLOUD_MODEL_PREFERENCES => {
+                        path.push("model-preferences".into());
+                        for key in ["scope", "projectId", "path", "versionId", "before", "limit"] {
+                            if let Some(value) = params.get(key).filter(|value| {
+                                value.is_string() || value.is_i64() || value.is_u64()
+                            }) {
+                                query.push((
+                                    key.to_owned(),
+                                    value
+                                        .as_str()
+                                        .map(str::to_owned)
+                                        .unwrap_or_else(|| value.to_string()),
+                                ));
+                            }
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_MODEL_PREFERENCES_UPDATE => {
+                        path.push("model-preferences".into());
+                        let id = params["connectionId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose a model connection."))?
+                            .to_owned();
+                        params.as_object_mut().unwrap().remove("connectionId");
+                        path.push(id);
+                        body = Some(params);
+                        verb = reqwest::Method::PUT;
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_NAME_UPDATE => {
+                        path.extend(["rename".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULTS_UPDATE => {
+                        path.extend(["defaults".into()]);
+                        body = Some(params);
+                        verb = reqwest::Method::PUT;
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DELETION => {
+                        path.extend(["deletion".into()]);
+                        for key in ["before", "limit"] {
+                            if let Some(value) = params
+                                .get(key)
+                                .filter(|value| value.is_i64() || value.is_u64())
+                            {
+                                query.push((key.to_owned(), value.to_string()));
+                            }
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DELETION_REQUEST => {
+                        path.extend(["deletion".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATIONS => {
+                        path.extend(["automations".into()]);
+                        for key in ["before", "limit"] {
+                            if let Some(value) = params
+                                .get(key)
+                                .filter(|value| value.is_i64() || value.is_u64())
+                            {
+                                query.push((key.to_owned(), value.to_string()));
+                            }
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_SAVE => {
+                        path.extend(["automations".into()]);
+                        let id = params["automationId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose an automation."))?
+                            .to_owned();
+                        if let Some(object) = params.as_object_mut() {
+                            object.remove("automationId");
+                        }
+                        path.push(id);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_TRIGGER => {
+                        path.extend(["automations".into()]);
+                        let id = params["automationId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose an automation."))?
+                            .to_owned();
+                        if let Some(object) = params.as_object_mut() {
+                            object.remove("automationId");
+                        }
+                        path.push(id);
+                        path.push("events".into());
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AUTOMATION_RUNS => {
+                        path.extend(["automations".into()]);
+                        let id = params["automationId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose an automation."))?
+                            .to_owned();
+                        if let Some(object) = params.as_object_mut() {
+                            object.remove("automationId");
+                        }
+                        path.push(id);
+                        path.push("runs".into());
+                        for key in ["before", "limit"] {
+                            if let Some(value) = params
+                                .get(key)
+                                .filter(|value| value.is_i64() || value.is_u64())
+                            {
+                                query.push((key.to_owned(), value.to_string()));
+                            }
+                        }
+                    }
+
+                    zuse_protocol::methods::CLOUD_WORKSPACE_AGREEMENT => {
+                        path.push("agreement".into())
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_MEMBER_UPDATE => {
+                        path.extend(["members".into(), "update".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITE => {
+                        path.push("invitations".into());
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_RESEND => {
+                        path.extend(["invitations".into(), "resend".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITE_REVOKE => {
+                        path.extend(["invitations".into(), "revoke".into()]);
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_CLEANUP => {
+                        let id = params["resourceId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                            .ok_or_else(|| anyhow::anyhow!("Choose a resource to manage."))?
+                            .to_owned();
+                        path.extend(["resources".into(), id, "cleanup".into()]);
+                        body = Some(
+                            json!({"action":params["action"],"idempotencyKey":params["idempotencyKey"]}),
+                        );
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_LIST => {
+                        path[1] = "workspaces".into();
+                        if params["includePersonal"] == true {
+                            query.push(("includePersonal".to_owned(), "true".to_owned()));
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_INVITATIONS_RECEIVED
+                    | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_ACCEPT
+                    | zuse_protocol::methods::CLOUD_WORKSPACE_INVITATION_DECLINE => {
+                        use zuse_protocol::methods::*;
+                        path[1] = "workspaces".into();
+                        path.push("invitations".into());
+                        if method != CLOUD_WORKSPACE_INVITATIONS_RECEIVED {
+                            path.push(if method == CLOUD_WORKSPACE_INVITATION_ACCEPT {
+                                "accept".into()
+                            } else {
+                                "decline".into()
+                            });
+                            body = Some(params);
+                        }
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_CREATE => {
+                        path[1] = "workspaces".into();
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_WORKSPACE_DEFAULT => {
+                        path[1] = "workspaces".into();
+                        path.push("default".into());
+                        body = Some(params);
+                    }
+                    zuse_protocol::methods::CLOUD_CHAT_SHARING
+                    | zuse_protocol::methods::CLOUD_CHAT_SHARING_UPDATE => {
+                        // A chat is shared inside the scope it was created in.
+                        ensure!(
+                            organization.is_some(),
+                            "Only workspace cloud chats can be shared."
+                        );
+                        let id = params["workspaceId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty() && id.len() <= 512)
+                            .ok_or_else(|| anyhow::anyhow!("Select a cloud chat."))?
+                            .to_owned();
+                        path = vec![
+                            "v1".into(),
+                            "cloud".into(),
+                            "workspaces".into(),
+                            id,
+                            "sharing".into(),
+                        ];
+                        if method == zuse_protocol::methods::CLOUD_CHAT_SHARING_UPDATE {
+                            if let Some(object) = params.as_object_mut() {
+                                object.remove("workspaceId");
+                            }
+                            body = Some(params);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                if body.is_some() && verb == reqwest::Method::GET {
+                    verb = reqwest::Method::POST;
+                }
+                let parts: Vec<&str> = path.iter().map(String::as_str).collect();
+                let value = self
+                    .request_scoped_verb(
+                        &token,
+                        &parts,
+                        body,
+                        organization.as_deref(),
+                        &query,
+                        verb,
+                    )
+                    .await?;
+                json!({"accountId":account,"organizationId":organization,"data":value})
+            }
             zuse_protocol::methods::CLOUD_BILLING_ENTITLEMENTS
             | zuse_protocol::methods::CLOUD_BILLING_CHECKOUT => {
                 let org = organization.clone();
+                let query = if method == zuse_protocol::methods::CLOUD_BILLING_ENTITLEMENTS
+                    && params["subscriptionStatusOnly"] == true
+                {
+                    vec![("subscription_status_only".into(), "true".into())]
+                } else {
+                    Vec::new()
+                };
                 let (operation, body) = if method == zuse_protocol::methods::CLOUD_BILLING_CHECKOUT
                 {
                     let request: zuse_protocol::cloud_billing::BillingCheckoutRequest =
@@ -1431,8 +2018,43 @@ impl CloudApi {
                         &["v1", "billing", operation],
                         body,
                         org.as_deref(),
-                        &[],
+                        &query,
                     )
+                    .await?;
+                json!({"accountId":account,"organizationId":org,"data":value})
+            }
+            zuse_protocol::methods::CLOUD_PHONE_SETTINGS
+            | zuse_protocol::methods::CLOUD_PHONE_SETTINGS_UPDATE
+            | zuse_protocol::methods::CLOUD_PHONE_KEY_CONNECT
+            | zuse_protocol::methods::CLOUD_PHONE_KEY_DISCONNECT => {
+                use zuse_protocol::cloud_phones::{ConnectRevylKey, UpdatePhoneSettings};
+                let settings = ["v1", "cloud", "phones", "settings"];
+                let key = ["v1", "cloud", "phones", "settings", "revyl-key"];
+                let (path, body, verb): (&[&str], _, _) = match method {
+                    zuse_protocol::methods::CLOUD_PHONE_SETTINGS => {
+                        (&settings, None, reqwest::Method::GET)
+                    }
+                    zuse_protocol::methods::CLOUD_PHONE_SETTINGS_UPDATE => {
+                        let request: UpdatePhoneSettings = serde_json::from_value(params)?;
+                        (
+                            &settings,
+                            Some(serde_json::to_value(request)?),
+                            reqwest::Method::POST,
+                        )
+                    }
+                    zuse_protocol::methods::CLOUD_PHONE_KEY_CONNECT => {
+                        let request: ConnectRevylKey = serde_json::from_value(params)?;
+                        (
+                            &key,
+                            Some(serde_json::to_value(request)?),
+                            reqwest::Method::POST,
+                        )
+                    }
+                    _ => (&key, None, reqwest::Method::DELETE),
+                };
+                let org = organization.clone();
+                let value = self
+                    .request_scoped_verb(&token, path, body, org.as_deref(), &[], verb)
                     .await?;
                 json!({"accountId":account,"organizationId":org,"data":value})
             }
@@ -1474,7 +2096,14 @@ impl CloudApi {
             }
             zuse_protocol::methods::CLOUD_BILLING_SUMMARY
             | zuse_protocol::methods::CLOUD_BILLING_USAGE
-            | zuse_protocol::methods::CLOUD_BILLING_CAP => {
+            | zuse_protocol::methods::CLOUD_BILLING_CAP
+            | zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS
+            | zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS_UPDATE => {
+                let mut params = params;
+                if let Some(fields) = params.as_object_mut() {
+                    fields.remove("expectedAccountId");
+                    fields.remove("expectedOrganizationId");
+                }
                 let mut query = Vec::new();
                 let mut body = None;
                 let operation = match method {
@@ -1495,6 +2124,13 @@ impl CloudApi {
                             serde_json::from_value(params)?;
                         body = Some(serde_json::to_value(request)?);
                         "cap"
+                    }
+                    zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS => "member-limits",
+                    zuse_protocol::methods::CLOUD_BILLING_MEMBER_LIMITS_UPDATE => {
+                        let request: zuse_protocol::cloud_billing::MemberLimitsUpdate =
+                            serde_json::from_value(params)?;
+                        body = Some(serde_json::to_value(request)?);
+                        "member-limits"
                     }
                     _ => "summary",
                 };
@@ -1524,6 +2160,7 @@ impl CloudApi {
             | zuse_protocol::methods::CLOUD_AGENT_LOGIN
             | zuse_protocol::methods::CLOUD_AGENT_LOGIN_STATUS
             | zuse_protocol::methods::CLOUD_AGENT_LOGIN_CANCEL
+            | zuse_protocol::methods::CLOUD_AGENT_LOGIN_CODE
             | zuse_protocol::methods::CLOUD_AGENT_DISCONNECT
             | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT
             | zuse_protocol::methods::CLOUD_PROJECT_ENVIRONMENT_SAVE
@@ -1550,22 +2187,22 @@ impl CloudApi {
                 }
                 let value = match method {
                     zuse_protocol::methods::CLOUD_CAPABILITIES => {
-                        self.request_scoped(
+                        self.request_conditional_json(
                             &token,
-                            &["v1", "cloud", "capabilities"],
-                            None,
+                            &account,
                             org.as_deref(),
-                            &[],
+                            "capabilities",
+                            &["v1", "cloud", "capabilities"],
                         )
                         .await?
                     }
                     zuse_protocol::methods::CLOUD_AGENT_CONNECTIONS => {
-                        self.request_scoped(
+                        self.request_conditional_json(
                             &token,
-                            &["v1", "cloud", "agents"],
-                            None,
+                            &account,
                             org.as_deref(),
-                            &[],
+                            "agents",
+                            &["v1", "cloud", "agents"],
                         )
                         .await?
                     }
@@ -1610,6 +2247,29 @@ impl CloudApi {
                             } else {
                                 reqwest::Method::GET
                             },
+                        )
+                        .await?
+                    }
+                    zuse_protocol::methods::CLOUD_AGENT_LOGIN_CODE => {
+                        let id = input["operationId"]
+                            .as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= 200)
+                            .ok_or_else(|| anyhow::anyhow!("Choose a pending agent login."))?
+                            .to_owned();
+                        // Only the pasted code travels on; never logged.
+                        let request: zuse_protocol::cloud_connections::SubmitLoginCode =
+                            serde_json::from_value(json!({"code":input["code"]}))
+                                .map_err(|_| anyhow::anyhow!("Paste the code Google showed."))?;
+                        ensure!(
+                            request.normalized().is_some(),
+                            "Paste the code Google showed."
+                        );
+                        self.request_scoped(
+                            &token,
+                            &["v1", "cloud", "agents", "operations", &id, "code"],
+                            Some(serde_json::to_value(request)?),
+                            org.as_deref(),
+                            &[],
                         )
                         .await?
                     }
@@ -1916,22 +2576,22 @@ impl CloudApi {
                         .await?
                     }
                     zuse_protocol::methods::CLOUD_GITHUB => {
-                        self.request_scoped(
+                        self.request_conditional_json(
                             &token,
-                            &["v1", "cloud", "github"],
-                            None,
+                            &account,
                             org.as_deref(),
-                            &[],
+                            "github",
+                            &["v1", "cloud", "github"],
                         )
                         .await?
                     }
                     _ => {
-                        self.request_scoped(
+                        self.request_conditional_json(
                             &token,
-                            &["v1", "cloud", "projects"],
-                            None,
+                            &account,
                             org.as_deref(),
-                            &[],
+                            "projects",
+                            &["v1", "cloud", "projects"],
                         )
                         .await?
                     }
@@ -1940,15 +2600,43 @@ impl CloudApi {
             }
             zuse_protocol::methods::CLOUD_CONTEXT => {
                 let value = self
-                    .request_scoped(
+                    .request_conditional_json(
                         &token,
-                        &["v1", "cloud", "context"],
-                        None,
+                        &account,
                         organization.as_deref(),
-                        &[],
+                        "context",
+                        &["v1", "cloud", "context"],
                     )
                     .await?;
-                json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]})
+                let mut context = json!({"accountId":account,"organizationId":organization,"ownerId":value["ownerId"],"apiOrigin":self.origin.as_str(),"projects":value["projects"],"agentCatalog":value["agentCatalog"],"providerAgentCatalogs":value["providerAgentCatalogs"],"computerCapabilities":value["computerCapabilities"],"commandAdmissionVersion":value["commandAdmissionVersion"],"launchAttachmentHoldVersion":value["launchAttachmentHoldVersion"],"launchAttachmentLimit":value["launchAttachmentLimit"],"agentConnections":value["agentConnections"]});
+                if let Some(workspace) = params["workspaceId"].as_str() {
+                    let task = match self
+                        .request_unmapped(
+                            &token,
+                            &["v1", "cloud", "workspaces", workspace, "model-catalog"],
+                            None,
+                            organization.as_deref(),
+                            reqwest::Method::GET,
+                        )
+                        .await
+                    {
+                        Ok(task) => task,
+                        Err(error)
+                            if error.downcast_ref::<CloudHttpFailure>().is_some_and(|e| {
+                                e.status() == 404
+                                    && e.code() == Some("cloud_task_command_not_found")
+                            }) =>
+                        {
+                            json!({"catalog":value["agentCatalog"],"legacy":true})
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    context["taskLegacyCatalog"] = task["legacy"].clone();
+                    context["taskWorkspaceId"] = json!(workspace);
+                    context["taskAgentCatalog"] = task["catalog"].clone();
+                    context["taskModelCatalogRevision"] = task["policyRevision"].clone();
+                }
+                context
             }
             zuse_protocol::methods::CLOUD_CREATE => {
                 let mut params = params;
@@ -1979,16 +2667,16 @@ impl CloudApi {
             }
             LIST => {
                 let value = self
-                    .request_scoped(
+                    .request_conditional_json(
                         &token,
-                        &["v1", "cloud", "workspaces"],
-                        None,
+                        &account,
                         organization.as_deref(),
-                        &[],
+                        "workspaces",
+                        &["v1", "cloud", "workspaces"],
                     )
                     .await?;
                 // One row this build can't read never hides the others.
-                let mut rows: Vec<Workspace> = value["workspaces"]
+                let mut rows: Vec<CatalogWorkspace> = value["workspaces"]
                     .as_array()
                     .ok_or_else(|| anyhow::anyhow!("Invalid cloud workspace list."))?
                     .iter()
@@ -2002,10 +2690,10 @@ impl CloudApi {
                     .collect();
                 for row in &mut rows {
                     if organization.is_none() {
-                        self.local_cleanup(&account, row, false);
+                        self.local_cleanup(&account, &mut row.workspace, false);
                     }
                 }
-                rows.retain(|row| row.rpc_protocol.as_deref() == Some("zuse-rpc-v1"));
+                rows.retain(|row| row.workspace.rpc_protocol.as_deref() == Some("zuse-rpc-v1"));
                 json!({"accountId":account,"organizationId":organization,"apiOrigin":self.origin.as_str(),"workspaces":rows})
             }
             zuse_protocol::methods::CLOUD_COMPUTER_RECREATION => {
@@ -2034,7 +2722,9 @@ impl CloudApi {
                         && params["expectedOrganizationId"].as_str() == organization.as_deref(),
                     "The account changed. Select the workspace again."
                 );
-                let value = self
+                #[cfg(not(target_arch = "wasm32"))]
+                let catalog_revision = (!self.hosted).then(|| cache_scope.revision());
+                let value = match self
                     .request_scoped(
                         &token,
                         &["v1", "cloud", "workspaces", id],
@@ -2042,7 +2732,24 @@ impl CloudApi {
                         organization.as_deref(),
                         &[],
                     )
-                    .await?;
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(error) => {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        if let Some(revision) = catalog_revision
+                            && let Some(failure) = error.downcast_ref::<CloudHttpFailure>()
+                            && (failure.0 == reqwest::StatusCode::NOT_FOUND
+                                || withdraws_access(failure))
+                        {
+                            sidebar_cache::remove_workspace(cache_scope, revision, id);
+                            cache_scope.if_current(revision, || {
+                                invalidate_native_history(cache_scope, Some(&[id]))
+                            });
+                        }
+                        return Err(error);
+                    }
+                };
                 let logs = if params["includePreparationLogs"] == true {
                     self.request_scoped(
                         &token,
@@ -2055,43 +2762,145 @@ impl CloudApi {
                 } else {
                     Value::Null
                 };
-                json!({"accountId":account,"organizationId":organization,"workspace":value.get("workspace").unwrap_or(&value),"preparationLogs":logs})
+                let workspace_row = value.get("workspace").unwrap_or(&value);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(revision) = catalog_revision {
+                    sidebar_cache::upsert_workspace(cache_scope, revision, workspace_row);
+                }
+                json!({"accountId":account,"organizationId":organization,"workspace":workspace_row,"preparationLogs":logs})
             }
             READ => 'history: {
                 let id = params["workspaceId"]
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("Select a workspace."))?;
-                let value = self
-                    .request_scoped(
-                        &token,
-                        &["v1", "cloud", "workspaces", id],
-                        None,
-                        organization.as_deref(),
-                        &[],
-                    )
-                    .await
-                    .map_err(|error| {
-                        if error
-                            .downcast_ref::<CloudHttpFailure>()
-                            .is_some_and(|failure| failure.0 == reqwest::StatusCode::NOT_FOUND)
-                        {
-                            // Only the workspace metadata lookup proves deletion. Missing
-                            // projections, older pages and unpublished tools do not revoke it.
-                            // Deletion forgets this workspace's history, not every chat's.
-                            #[cfg(not(target_arch = "wasm32"))]
-                            if !self.hosted {
-                                forget_native_workspace_history(id);
+                let before = params["beforeSequence"].as_i64();
+                ensure!(
+                    before.is_none_or(|n| n > 0 && n < 9_007_199_254_740_991),
+                    "Invalid history cursor."
+                );
+                let requested_session = params["sessionId"].as_str().filter(|s| !s.is_empty());
+
+                let history = self.scoped_history_reader(&account, organization.as_deref())?;
+                let (workspace_value, saved_override, viewport_has_head) = if params["toolBlobRef"]
+                    .as_str()
+                    .is_some()
+                    || requested_session.is_none()
+                {
+                    let value = self
+                        .fetch_workspace_for_read(&token, id, cache_scope)
+                        .await?;
+                    (value, None, false)
+                } else {
+                    let session_param = requested_session.expect("checked Some");
+                    let viewport_known = if before.is_none() {
+                        let cursor = &params["knownCursor"];
+                        match (
+                            cursor["runtimeGeneration"].as_i64(),
+                            cursor["epoch"].as_str().filter(|s| !s.is_empty()),
+                            cursor["version"].as_i64(),
+                        ) {
+                            (Some(generation), Some(epoch), Some(version)) => {
+                                Some((generation, epoch.to_owned(), version))
                             }
-                            anyhow::Error::new(zuse_rpc::RpcError::Capability(
-                                "workspace_not_found".into(),
-                            ))
-                        } else {
-                            error
+                            _ => None,
                         }
-                    })?;
-                let command_metadata = value.get("workspace").unwrap_or(&value).clone();
-                let workspace: Workspace = serde_json::from_value(value["workspace"].clone())
-                    .or_else(|_| serde_json::from_value(value.clone()))?;
+                    } else {
+                        None
+                    };
+                    let (known_cursor, viewport_has_head) = if let Some(known) = viewport_known {
+                        (Some(known), true)
+                    } else {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        // Only incremental callers accept a head-only reply, so a
+                        // full-history read must not send the engine's own validator.
+                        let cached = if before.is_none()
+                            && !self.hosted
+                            && params["incremental"] == true
+                        {
+                            history
+                                .cached_head(&token, id, session_param)
+                                .ok()
+                                .flatten()
+                                .or_else(|| {
+                                    history
+                                        .provisional_head(id, Some(session_param))
+                                        .ok()
+                                        .flatten()
+                                })
+                                .map(|h| (h.runtime_generation, h.cursor.epoch, h.cursor.version))
+                        } else {
+                            None
+                        };
+                        #[cfg(target_arch = "wasm32")]
+                        let cached = None;
+                        (cached, false)
+                    };
+                    let mut query = task_history_query(before, !cfg!(target_arch = "wasm32"));
+                    query.push(("includeWorkspace".into(), "true".into()));
+                    if before.is_none() {
+                        if let Some((generation, epoch, version)) = &known_cursor {
+                            query.push(("knownGeneration".into(), generation.to_string()));
+                            query.push(("knownEpoch".into(), epoch.clone()));
+                            query.push(("knownVersion".into(), version.to_string()));
+                        }
+                    }
+                    match self
+                        .request_scoped(
+                            &token,
+                            &[
+                                "v1",
+                                "cloud",
+                                "workspaces",
+                                id,
+                                "sessions",
+                                session_param,
+                                "task-history",
+                            ],
+                            None,
+                            organization.as_deref(),
+                            &query,
+                        )
+                        .await
+                    {
+                        Ok(saved) => {
+                            if saved["workspace"].is_object() {
+                                (
+                                    saved["workspace"].clone(),
+                                    Some(Ok(saved)),
+                                    viewport_has_head,
+                                )
+                            } else {
+                                let value = self
+                                    .fetch_workspace_for_read(&token, id, cache_scope)
+                                    .await?;
+                                (value, Some(Ok(saved)), viewport_has_head)
+                            }
+                        }
+                        Err(error) => {
+                            if error.downcast_ref::<CloudHttpFailure>().is_some_and(|f| {
+                                f.0 == reqwest::StatusCode::NOT_FOUND
+                                    && f.1.as_deref() == Some("cloud_workspace_not_found")
+                            }) {
+                                #[cfg(not(target_arch = "wasm32"))]
+                                invalidate_native_history(cache_scope, Some(&[id]));
+                                return Err(anyhow::Error::new(zuse_rpc::RpcError::Capability(
+                                    "workspace_not_found".into(),
+                                )));
+                            }
+                            let value = self
+                                .fetch_workspace_for_read(&token, id, cache_scope)
+                                .await?;
+                            (value, Some(Err(error)), viewport_has_head)
+                        }
+                    }
+                };
+                let mut command_metadata = workspace_value
+                    .get("workspace")
+                    .unwrap_or(&workspace_value)
+                    .clone();
+                let mut workspace: Workspace =
+                    serde_json::from_value(workspace_value["workspace"].clone())
+                        .or_else(|_| serde_json::from_value(workspace_value.clone()))?;
                 if let Some(reference) = params["toolBlobRef"].as_str() {
                     let offset = params["offset"]
                         .as_u64()
@@ -2111,64 +2920,141 @@ impl CloudApi {
                             &query,
                         )
                         .await?;
-                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"toolOutput":output});
+                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    reply["toolOutput"] = output;
+                    break 'history reply;
                 }
                 ensure!(
                     workspace.rpc_protocol.as_deref()
                         == Some(zuse_protocol::cloud_gateway::RUST_RPC),
                     "This workspace requires a runtime update."
                 );
-                let session = params["sessionId"]
-                    .as_str()
-                    .unwrap_or(&workspace.initial_session_id);
-                let before = params["beforeSequence"].as_i64();
-                ensure!(
-                    before.is_none_or(|n| n > 0 && n < 9_007_199_254_740_991),
-                    "Invalid history cursor."
-                );
-                let history = self.history.clone().with_scope(
-                    &organization
-                        .as_ref()
-                        .map(|org| format!("organization:{org}"))
-                        .unwrap_or_else(|| "personal".into()),
-                )?;
-                #[cfg(not(target_arch = "wasm32"))]
-                let history = {
-                    if self.hosted {
-                        history
-                    } else {
-                        native_history_cache_root()
-                            .and_then(|root| history.with_page_cache(&root, &account).ok())
-                            .unwrap_or(history)
-                    }
-                };
-                let mut query = before
-                    .map(|n| vec![("beforeSequence".into(), (n + 1).to_string())])
-                    .unwrap_or_default();
-                #[cfg(not(target_arch = "wasm32"))]
-                query.push(("cacheProjection".into(), "true".into()));
+                let session = requested_session
+                    .unwrap_or(&workspace.initial_session_id)
+                    .to_owned();
+                let session = session.as_str();
                 // This read has no provider dependency. An admitted command is
                 // explicitly different from a guest transcript/cursor.
-                if let Ok(saved) = self
-                    .request_scoped(
-                        &token,
-                        &[
-                            "v1",
-                            "cloud",
-                            "workspaces",
-                            id,
-                            "sessions",
-                            session,
-                            "task-history",
-                        ],
-                        None,
-                        organization.as_deref(),
-                        &query,
-                    )
-                    .await
-                {
+                let query = task_history_query(before, !cfg!(target_arch = "wasm32"));
+                let saved_result = match saved_override {
+                    Some(res) => res,
+                    None => {
+                        self.request_scoped(
+                            &token,
+                            &[
+                                "v1",
+                                "cloud",
+                                "workspaces",
+                                id,
+                                "sessions",
+                                session,
+                                "task-history",
+                            ],
+                            None,
+                            organization.as_deref(),
+                            &query,
+                        )
+                        .await
+                    }
+                };
+                let mut saved_result = saved_result;
+                if let Ok(saved) = &saved_result {
+                    if saved["source"] == "not-modified" {
+                        let parsed = (
+                            saved["runtimeGeneration"].as_i64(),
+                            serde_json::from_value::<zuse_cloud_projection::Cursor>(
+                                saved["cursor"].clone(),
+                            )
+                            .ok(),
+                        );
+                        let mut reauthorized = None;
+                        if let (Some(generation), Some(cursor)) = &parsed {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if !self.hosted {
+                                reauthorized = history
+                                    .reauthorize_saved_head(
+                                        &token,
+                                        id,
+                                        session,
+                                        *generation,
+                                        cursor,
+                                    )
+                                    .ok()
+                                    .flatten();
+                            }
+                        }
+                        if viewport_has_head {
+                            let mut reply =
+                                history_base_reply(&account, &workspace, &command_metadata);
+                            reply["source"] = json!("postgres");
+                            reply["notModified"] = json!(true);
+                            reply["savedConfig"] = saved["savedConfig"].clone();
+                            reply["runtimeGeneration"] = saved["runtimeGeneration"].clone();
+                            reply["cursor"] = saved["cursor"].clone();
+                            reply["sessionId"] = json!(session);
+                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                            reply["registeredConversations"] =
+                                saved["registeredConversations"].clone();
+                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            break 'history reply;
+                        } else if let Some(mut head) = reauthorized.filter(|head| {
+                            params["incremental"] == true || head.older_message_sequence.is_none()
+                        }) {
+                            if !saved["savedConfig"].is_null() {
+                                zuse_model::cloud::overlay_saved_config(
+                                    &mut head,
+                                    session,
+                                    &saved["savedConfig"],
+                                );
+                            }
+                            let mut reply =
+                                history_base_reply(&account, &workspace, &command_metadata);
+                            reply["head"] = serde_json::to_value(head)?;
+                            reply["source"] = json!("postgres");
+                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                            reply["registeredConversations"] =
+                                saved["registeredConversations"].clone();
+                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            reply["historyPage"] = json!(false);
+                            reply["requestedBefore"] = Value::Null;
+                            break 'history reply;
+                        } else {
+                            // Local cache entry was absent/evicted and the viewport lacks a head:
+                            // fetch once without known-cursor validators. Ask for the
+                            // workspace again so the reply reflects current permissions.
+                            let mut retry_query = query.clone();
+                            retry_query.push(("includeWorkspace".into(), "true".into()));
+                            saved_result = self
+                                .request_scoped(
+                                    &token,
+                                    &[
+                                        "v1",
+                                        "cloud",
+                                        "workspaces",
+                                        id,
+                                        "sessions",
+                                        session,
+                                        "task-history",
+                                    ],
+                                    None,
+                                    organization.as_deref(),
+                                    &retry_query,
+                                )
+                                .await;
+                            if let Ok(retry) = &saved_result {
+                                if let Ok(fresh) =
+                                    serde_json::from_value::<Workspace>(retry["workspace"].clone())
+                                {
+                                    workspace = fresh;
+                                    command_metadata = retry["workspace"].clone();
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Ok(saved) = saved_result {
                     #[cfg(not(target_arch = "wasm32"))]
-                    if saved["cacheProjection"].is_object() {
+                    if saved["cacheProjection"].is_object() && saved["source"] != "runtime" {
                         let _ = history.cache_projection(&token, &saved["cacheProjection"]);
                     }
                     if saved["source"] == "admission" {
@@ -2188,19 +3074,39 @@ impl CloudApi {
                                 saved["queuePaused"].as_bool().unwrap_or(false),
                             )?
                         };
-                        break 'history json!({"head":head,"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"source":"admission","admission":saved["admission"],"session":saved["session"],"commandAdmissions":saved["commandAdmissions"],"registeredConversations":saved["registeredConversations"],"queuePaused":saved["queuePaused"],"acceptedAt":saved["acceptedAt"]});
+                        let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                        reply["head"] = serde_json::to_value(head)?;
+                        reply["source"] = json!("admission");
+                        reply["admission"] = saved["admission"].clone();
+                        reply["session"] = saved["session"].clone();
+                        reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                        reply["registeredConversations"] = saved["registeredConversations"].clone();
+                        reply["queuePaused"] = saved["queuePaused"].clone();
+                        reply["acceptedAt"] = saved["acceptedAt"].clone();
+                        break 'history reply;
                     }
-                    if saved["source"] == "runtime"
-                        && (params["incremental"] == true
+                    if saved["source"] == "runtime" {
+                        let head = decode_runtime_head(&history, &token, before, &saved)?;
+                        if params["incremental"] == true
                             || before.is_some()
-                            || saved["head"]["olderMessageSequence"].is_null())
-                    {
-                        let head: Head = serde_json::from_value(saved["head"].clone())?;
-                        ensure!(
-                            before.is_none() || params["cursor"] == json!(head.cursor),
-                            "Saved history changed. Reopen the conversation to refresh it."
-                        );
-                        break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head,"source":"postgres","commandAdmissions":saved["commandAdmissions"],"registeredConversations":saved["registeredConversations"],"queuePaused":saved["queuePaused"],"historyPage":before.is_some(),"requestedBefore":before});
+                            || head.older_message_sequence.is_none()
+                        {
+                            ensure!(
+                                before.is_none() || params["cursor"] == json!(head.cursor),
+                                "Saved history changed. Reopen the conversation to refresh it."
+                            );
+                            let mut reply =
+                                history_base_reply(&account, &workspace, &command_metadata);
+                            reply["head"] = serde_json::to_value(head)?;
+                            reply["source"] = json!("postgres");
+                            reply["commandAdmissions"] = saved["commandAdmissions"].clone();
+                            reply["registeredConversations"] =
+                                saved["registeredConversations"].clone();
+                            reply["queuePaused"] = saved["queuePaused"].clone();
+                            reply["historyPage"] = json!(before.is_some());
+                            reply["requestedBefore"] = json!(before);
+                            break 'history reply;
+                        }
                     }
                 }
                 let mut head: Head = history
@@ -2222,10 +3128,16 @@ impl CloudApi {
                         reset: page.entries.into(),
                     };
                     head.older_message_sequence = page.older_message_sequence;
-                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head,"historyPage":true,"requestedBefore":before});
+                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    reply["head"] = serde_json::to_value(head)?;
+                    reply["historyPage"] = json!(true);
+                    reply["requestedBefore"] = json!(before);
+                    break 'history reply;
                 }
                 if params["incremental"] == true {
-                    break 'history json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head});
+                    let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                    reply["head"] = serde_json::to_value(head)?;
+                    break 'history reply;
                 }
                 // Fully materialize saved pages for the existing transcript renderer, without opening an execution channel.
                 let mut entries = match &head.transcript.frame {
@@ -2254,7 +3166,9 @@ impl CloudApi {
                     reset: entries.into(),
                 };
                 head.older_message_sequence = None;
-                json!({"accountId":account,"workspace":workspace,"commandDeliveryMode":command_metadata["commandDeliveryMode"],"commandAdmissionVersion":command_metadata["commandAdmissionVersion"],"queueRunSelectionVersion":command_metadata["queueRunSelectionVersion"],"messageAttachmentLimit":command_metadata["messageAttachmentLimit"],"taskCommandCanEdit":command_metadata["taskCommandCanEdit"],"head":head})
+                let mut reply = history_base_reply(&account, &workspace, &command_metadata);
+                reply["head"] = serde_json::to_value(head)?;
+                reply
             }
             CLEANUP_MIRROR => {
                 ensure!(
@@ -2276,6 +3190,22 @@ impl CloudApi {
                 self.local_cleanup(&account, &mut row, true);
                 value["localMirrorCleanup"] = serde_json::to_value(row.local_mirror_cleanup)?;
                 json!({"accountId": account, "workspace": value})
+            }
+            zuse_protocol::methods::CLOUD_ZAPPERS => {
+                let id = params["workspaceId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("Select a workspace."))?;
+                let zappers = self
+                    .request_scoped(
+                        &token,
+                        &["v1", "cloud", "workspaces", id, "zappers"],
+                        None,
+                        organization.as_deref(),
+                        &[],
+                    )
+                    .await?;
+                json!({"accountId":account,"zappers":zappers})
             }
             zuse_protocol::methods::CLOUD_WORKSPACE_RENAME => {
                 let id = params["workspaceId"]
@@ -2307,6 +3237,8 @@ impl CloudApi {
                     ARCHIVE => "archive",
                     _ => "unarchive",
                 };
+                #[cfg(not(target_arch = "wasm32"))]
+                let revision = cache_scope.revision();
                 let value = self
                     .request_scoped(
                         &token,
@@ -2321,14 +3253,9 @@ impl CloudApi {
                 #[cfg(not(target_arch = "wasm32"))]
                 if !self.hosted {
                     if method == UNARCHIVE {
-                        sidebar_cache::unarchived(id);
+                        sidebar_cache::unarchived(cache_scope, revision, id);
                     } else {
-                        sidebar_cache::archived(
-                            self.origin.as_str(),
-                            &account,
-                            organization.as_deref(),
-                            id,
-                        );
+                        sidebar_cache::archived(cache_scope, revision, id);
                     }
                 }
                 let mut value = value;
@@ -2350,15 +3277,15 @@ impl CloudApi {
             result.insert("organizationId".into(), json!(organization));
             result.insert("apiOrigin".into(), json!(self.origin.as_str()));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if !self.hosted && sidebar_cache::supports(method) {
-            sidebar_cache::store(
-                self.origin.as_str(),
-                &account,
-                organization.as_deref(),
-                method,
-                &result,
+        if let Some(revision) = catalog_revision {
+            ensure!(
+                cache_scope.revision() == revision,
+                "Cloud access changed. Refresh the catalog."
             );
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.hosted {
+                sidebar_cache::store(cache_scope, revision, method, &result);
+            }
         }
         Ok(result)
     }
@@ -2373,10 +3300,7 @@ pub(crate) async fn slack_link_request(
     query: &[(String, String)],
 ) -> Result<Value> {
     let api = CloudApi::shared()?;
-    ensure!(
-        (auth.workos_enabled() || api.loopback) && auth.user_id().is_some(),
-        "Sign in to Zuse Cloud to use Slack."
-    );
+    ensure!(api.signed_in(auth), "Sign in to Zuse Cloud to use Slack.");
     let token = auth.access_token().await.map_err(session_error)?;
     api.request_scoped_verb(&token, path, body, None, query, verb)
         .await
@@ -2409,6 +3333,104 @@ fn pull_request_link_error(code: Option<&str>, status: u16) -> &'static str {
     }
 }
 
+impl CloudApi {
+    fn scoped_history_reader(
+        &self,
+        account: &str,
+        organization: Option<&str>,
+    ) -> Result<zuse_cloud_projection::reader::Reader> {
+        let history = self.history.clone().with_scope(
+            &organization
+                .map(|org| format!("organization:{org}"))
+                .unwrap_or_else(|| "personal".into()),
+        )?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let history = if self.hosted {
+            history
+        } else {
+            native_history_cache_root()
+                .and_then(|root| history.with_page_cache(&root, account).ok())
+                .unwrap_or(history)
+        };
+        Ok(history)
+    }
+
+    async fn fetch_workspace_for_read(
+        &self,
+        token: &str,
+        id: &str,
+        scope: CacheScope<'_>,
+    ) -> Result<Value> {
+        self.request_scoped(
+            token,
+            &["v1", "cloud", "workspaces", id],
+            None,
+            scope.organization,
+            &[],
+        )
+        .await
+        .map_err(|error| {
+            if let Some(failure) = error.downcast_ref::<CloudHttpFailure>() {
+                let missing = failure.0 == reqwest::StatusCode::NOT_FOUND;
+                #[cfg(not(target_arch = "wasm32"))]
+                if missing || withdraws_access(failure) {
+                    invalidate_native_history(scope, Some(&[id]));
+                }
+                if missing {
+                    return zuse_rpc::RpcError::Capability("workspace_not_found".into()).into();
+                }
+            }
+            error
+        })
+    }
+}
+
+fn task_history_query(before: Option<i64>, include_projection: bool) -> Vec<(String, String)> {
+    let mut query = before
+        .map(|n| vec![("beforeSequence".into(), (n + 1).to_string())])
+        .unwrap_or_default();
+    if include_projection {
+        query.push(("cacheProjection".into(), "true".into()));
+        if before.is_none() {
+            query.push(("projectionOnly".into(), "true".into()));
+        }
+    }
+    query
+}
+
+fn history_base_reply(account: &str, workspace: &Workspace, command_metadata: &Value) -> Value {
+    let mut reply = json!({
+        "accountId": account,
+        "workspace": workspace,
+        "commandDeliveryMode": command_metadata["commandDeliveryMode"],
+        "commandAdmissionVersion": command_metadata["commandAdmissionVersion"],
+        "queueRunSelectionVersion": command_metadata["queueRunSelectionVersion"],
+        "messageAttachmentLimit": command_metadata["messageAttachmentLimit"],
+        "taskCommandCanEdit": command_metadata["taskCommandCanEdit"],
+    });
+    if let Some(models) = command_metadata.get("managedInferenceModelIds") {
+        reply["managedInferenceModelIds"] = models.clone();
+    }
+    reply
+}
+
+fn decode_runtime_head(
+    history: &zuse_cloud_projection::reader::Reader,
+    token: &str,
+    before: Option<i64>,
+    saved: &Value,
+) -> Result<Head> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if before.is_none() && saved["head"].is_null() && saved["cacheProjection"].is_object() {
+        return history.cache_and_open_head(token, &saved["cacheProjection"]);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if saved["cacheProjection"].is_object() {
+        let _ = history.cache_projection(token, &saved["cacheProjection"]);
+    }
+    Ok(serde_json::from_value(saved["head"].clone())?)
+}
+
 /// Pull request ownership requests, scoped like the account feed so its
 /// `pull-request` hints and these reads concern the same account.
 pub(crate) async fn pull_request_link_request(
@@ -2419,7 +3441,7 @@ pub(crate) async fn pull_request_link_request(
 ) -> Result<Value> {
     let api = CloudApi::shared()?;
     ensure!(
-        (auth.workos_enabled() || api.loopback) && auth.user_id().is_some(),
+        api.signed_in(auth),
         "Sign in to Zuse Cloud to link pull requests."
     );
     let token = auth.access_token().await.map_err(|_| {
@@ -2464,178 +3486,28 @@ pub async fn handle(auth: &Auth, method: &str, params: Value) -> Result<Value> {
     api.handle(auth, method, params).await
 }
 
-#[cfg(test)]
-mod beta_tests {
-    use super::*;
-    #[test]
-    fn a_token_miss_reads_as_transient_and_only_a_lost_sign_in_asks_to_sign_in() {
-        use crate::account::AccountError;
-        use zuse_protocol::cloud::{SESSION_RENEWAL_UNAVAILABLE, SESSION_SIGNED_OUT};
-        let text = |error: anyhow::Error| session_error(error).to_string();
-        for transient in [
-            anyhow::Error::new(AccountError::Unavailable),
-            anyhow::Error::new(AccountError::InvalidResponse),
-            anyhow::Error::new(zuse_rpc::TokenError::TemporarilyUnavailable("dns".into())),
-        ] {
-            assert_eq!(text(transient), SESSION_RENEWAL_UNAVAILABLE);
-        }
-        assert_eq!(
-            text(anyhow::Error::new(AccountError::SignedOut)),
-            SESSION_SIGNED_OUT
-        );
-        assert_eq!(
-            text(anyhow::Error::new(zuse_rpc::TokenError::SignedOut)),
-            SESSION_SIGNED_OUT
-        );
-        assert_eq!(
-            text(anyhow::Error::new(AccountError::Changed)),
-            "Your account changed. Reopen this view."
-        );
-        assert_eq!(text(anyhow::anyhow!("Kept as is")), "Kept as is");
-        // Neither points at a Settings path that can't fix a network miss.
-        assert!(!SESSION_RENEWAL_UNAVAILABLE.contains("Settings"));
-    }
-    #[test]
-    fn rejected_messages_say_why_instead_of_busy() {
-        assert!(
-            super::task_rejection("cloud_task_model_not_installed")
-                .unwrap()
-                .contains("model")
-        );
-        assert!(super::task_rejection("something_new").is_none());
-    }
-    #[test]
-    fn a_lifecycle_refusal_never_shows_its_raw_code() {
-        for code in [
-            "cloud_lifecycle_transition_unavailable",
-            "cloud_lifecycle_quiescence_required",
-            "cloud_lifecycle_in_progress",
-        ] {
-            let text =
-                CloudHttpFailure(reqwest::StatusCode::CONFLICT, Some(code.into())).to_string();
-            assert!(!text.contains(code), "{text}");
-            assert!(!text.starts_with(CLOUD_CONFLICT_PREFIX), "{text}");
-        }
-    }
-    #[test]
-    fn an_outdated_computer_runtime_is_a_definitive_rejection_naming_the_fix() {
-        let message =
-            super::task_rejection(zuse_protocol::cloud_task_commands::RUNTIME_OUTDATED).unwrap();
-        assert!(message.contains("older version"));
-        assert!(
-            !message.contains("recreate"),
-            "recreation keeps the same runtime"
-        );
-        let rpc = TaskRejection(message).rpc();
-        assert!(matches!(
-            rpc,
-            zuse_rpc::RpcError::Capability(code)
-                if code == format!(
-                    "{}{message}",
-                    zuse_protocol::cloud_task_commands::TASK_REJECTED_PREFIX
-                )
-        ));
-    }
-    #[test]
-    fn cloud_computers_are_on_in_production_unless_switched_off() {
-        // Production is launched: the subscription, checked by the cloud,
-        // decides who gets a computer. Only the explicit kill switch turns
-        // the methods off here.
-        for flag in [None, Some(""), Some("1"), Some("yes")] {
-            assert!(beta_enabled_for(flag), "{flag:?}");
-        }
-        for flag in ["0", " Off ", "false", "no"] {
-            assert!(!beta_enabled_for(Some(flag)), "{flag}");
-        }
-    }
-    #[test]
-    fn the_account_and_billing_stay_outside_the_beta() {
-        use zuse_protocol::methods;
-        for method in [
-            methods::CLOUD_CREATE,
-            methods::CLOUD_WORKSPACES,
-            methods::CLOUD_CONTEXT,
-            methods::CLOUD_RPC,
-            methods::CLOUD_SYNC_STATUS,
-            methods::CLOUD_HISTORY,
-        ] {
-            assert!(beta_gated(method), "{method}");
-        }
-        for method in [
-            methods::CLOUD_ACCOUNT_STATUS,
-            methods::CLOUD_ACCOUNT_SIGN_IN,
-            methods::CLOUD_BILLING_SUMMARY,
-            methods::CLOUD_PREPAID_BALANCE,
-            methods::ENGINE_INFO,
-        ] {
-            assert!(!beta_gated(method), "{method}");
-        }
-    }
+/// The `x-zuse-workspace` value for a request in `organization`, or in the
+/// account's legacy personal space when there is none.
+pub(crate) fn workspace_header(organization: Option<&str>) -> String {
+    organization
+        .map(|org| zuse_protocol::workspace_account::WorkspaceId::Organization(org.to_owned()))
+        .unwrap_or(zuse_protocol::workspace_account::WorkspaceId::LegacyPersonal)
+        .header_value()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn an_unreachable_cloud_reaches_the_app_as_a_transport_failure() {
-        // Nothing listens on this port: the request never arrives.
-        let api = CloudApi::new("http://127.0.0.1:9").unwrap();
-        let error = api
-            .request_scoped(
-                "token",
-                &["v1", "cloud", "workspaces", "w", "task-commands"],
-                Some(json!({})),
-                None,
-                &[],
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "Cloud service is unavailable. Try again."
-        );
-        assert!(matches!(
-            rpc_error(task_command_unreachable(error)),
-            zuse_rpc::RpcError::Capability(code)
-                if code == zuse_protocol::cloud_task_commands::TASK_UNREACHABLE
-        ));
-        // A proxy's 502/503/504 never reached the service either; the
-        // service's own 503 (with its code) is an answer.
-        let gateway = CloudHttpFailure(reqwest::StatusCode::BAD_GATEWAY, None);
-        assert!(matches!(
-            rpc_error(task_command_unreachable(gateway.into())),
-            zuse_rpc::RpcError::Capability(code)
-                if code == zuse_protocol::cloud_task_commands::TASK_UNREACHABLE
-        ));
-        let answered = CloudHttpFailure(
-            reqwest::StatusCode::SERVICE_UNAVAILABLE,
-            Some("cloud_workspace_effects_storage_failed".into()),
-        );
-        assert!(!matches!(
-            rpc_error(task_command_unreachable(answered.into())),
-            zuse_rpc::RpcError::Capability(_)
-        ));
-        // Any other failure keeps its meaning.
-        assert!(matches!(
-            rpc_error(task_command_unreachable(anyhow::anyhow!("refused"))),
-            zuse_rpc::RpcError::Failed(message) if message == "refused"
-        ));
-    }
+
     #[test]
-    fn cloud_defaults_to_the_rust_cloud_origin() {
-        assert_eq!(DEFAULT_API_URL, "https://api-rust.zuse.sh");
-        // The configured origin is spelled exactly as replies' `apiOrigin`.
+    fn every_request_names_its_workspace() {
+        assert_eq!(workspace_header(None), "personal");
         assert_eq!(
-            canonical_origin(DEFAULT_API_URL),
-            CloudApi::new(DEFAULT_API_URL).unwrap().origin.as_str()
+            workspace_header(Some("org_01ABC")),
+            "organization:org_01ABC"
         );
-        assert_eq!(
-            canonical_origin("https://api-rust-stag.zuse.sh"),
-            "https://api-rust-stag.zuse.sh/"
-        );
-        let api = CloudApi::new(DEFAULT_API_URL).unwrap();
-        assert_eq!(api.origin.as_str(), "https://api-rust.zuse.sh/");
     }
+
     #[test]
     fn credentials_require_a_valid_secure_cloud_origin() {
         for origin in [
@@ -2650,11 +3522,7 @@ mod tests {
         assert!(CloudApi::new("http://127.0.0.1:27655").is_ok());
     }
     #[tokio::test]
-    async fn general_account_authorizes_cloud_and_retires_after_sign_out() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
+    async fn legacy_context_keeps_picker_and_retires_after_sign_out() {
         let dir = tempfile::tempdir().unwrap();
         let account = crate::account::Account::fixture_signed_in(
             dir.path(),
@@ -2666,39 +3534,47 @@ mod tests {
             dir.path(),
         ))
         .with_account(Some(account.clone()));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = CloudApi::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.windows(4).any(|v| v == b"\r\n\r\n") {
-                let mut buf = [0; 1024];
-                let n = socket.read(&mut buf).await.unwrap();
-                assert!(n > 0);
-                bytes.extend_from_slice(&buf[..n]);
-            }
-            let headers = String::from_utf8(bytes).unwrap();
-            assert!(headers.starts_with("GET /v1/cloud/projects "));
+        let app = axum::Router::new().fallback(|request: axum::extract::Request| async move {
+            use axum::response::IntoResponse;
             assert!(
-                headers
-                    .to_ascii_lowercase()
-                    .contains("authorization: bearer fixture.")
+                request.headers()["authorization"]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("Bearer fixture.")
             );
-            assert!(!headers.contains("dev-user"));
-            let body = r#"{"projects":[]}"#;
-            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.unwrap();
+            match request.uri().path() {
+                "/v1/cloud/context" => {
+                    axum::Json(json!({"projects":[],"agentCatalog":{"providers":[{"id":"codex","models":[{"id":"legacy-model"}]}]}}))
+                        .into_response()
+                }
+                "/v1/cloud/workspaces/legacy/model-catalog" => (
+                    axum::http::StatusCode::NOT_FOUND,
+                    axum::Json(json!({"error":"cloud_task_command_not_found"})),
+                )
+                    .into_response(),
+                _ => panic!("unexpected request"),
+            }
         });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let value = api
             .handle(
                 &identity,
-                zuse_protocol::methods::CLOUD_PROJECTS,
-                json!({"expectedAccountId":"general-account"}),
+                zuse_protocol::methods::CLOUD_CONTEXT,
+                json!({"expectedAccountId":"general-account","workspaceId":"legacy"}),
             )
             .await
             .unwrap();
+        assert_eq!(value["taskAgentCatalog"], value["agentCatalog"]);
+        assert_eq!(
+            value["taskAgentCatalog"]["providers"][0]["models"][0]["id"],
+            "legacy-model"
+        );
+        assert_eq!(value["taskWorkspaceId"], "legacy");
         assert_eq!(value["accountId"], "general-account");
         assert!(value["organizationId"].is_null());
-        server.await.unwrap();
+        server.abort();
         let mut status = identity.status_stream();
         use futures::StreamExt;
         assert_eq!(
@@ -2725,83 +3601,6 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("Sign in")
-        );
-    }
-    #[tokio::test]
-    async fn github_confirmation_code_is_posted_to_the_confirm_endpoint() {
-        use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
-            net::TcpListener,
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let account = crate::account::Account::fixture_signed_in(
-            dir.path(),
-            crate::account::API_URL.into(),
-            "general-account",
-        );
-        let identity = Auth::new(crate::auth::AuthConfig::new(
-            "http://127.0.0.1:1",
-            dir.path(),
-        ))
-        .with_account(Some(account));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let api = CloudApi::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-        let operation = uuid::Uuid::new_v4().to_string();
-        let expected = operation.clone();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            loop {
-                let mut buf = [0; 1024];
-                let n = socket.read(&mut buf).await.unwrap();
-                assert!(n > 0);
-                bytes.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&bytes);
-                if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                    let length = head
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length: ")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    if body.len() >= length {
-                        break;
-                    }
-                }
-            }
-            let text = String::from_utf8(bytes).unwrap();
-            assert!(text.starts_with("POST /v1/cloud/github/confirm "));
-            let body: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
-            assert_eq!(
-                body,
-                json!({"operationId":expected,"confirmationCode":"ABCD-EFGH"})
-            );
-            socket
-                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
-        });
-        api.handle(
-            &identity,
-            zuse_protocol::methods::CLOUD_GITHUB_INSTALL,
-            json!({"expectedAccountId":"general-account","action":"confirm","operationId":operation,"confirmationCode":" ABCD-EFGH "}),
-        )
-        .await
-        .unwrap();
-        server.await.unwrap();
-        // An empty code never reaches the server.
-        assert!(
-            api.handle(
-                &identity,
-                zuse_protocol::methods::CLOUD_GITHUB_INSTALL,
-                json!({"expectedAccountId":"general-account","action":"confirm","operationId":uuid::Uuid::new_v4().to_string(),"confirmationCode":"  "}),
-            )
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("code shown in your browser")
         );
     }
     #[tokio::test]
@@ -2896,7 +3695,8 @@ pub fn start_mirror_reconciliation(auth: Auth) -> MirrorReconciler {
         use futures::StreamExt;
         let mut changes = auth.watch_state();
         loop {
-            if !auth.state().is_signed_in() {
+            // A workspace switched away from reads nothing until it is back.
+            if !auth.state().is_signed_in() || !auth.in_foreground() {
                 if changes.changed().await.is_err() {
                     break;
                 }
@@ -2924,7 +3724,13 @@ pub fn start_mirror_reconciliation(auth: Auth) -> MirrorReconciler {
             recovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 let refresh = tokio::select! {
-                    result=changes.changed()=>{if result.is_err(){return;}break;},
+                    // A token refresh also reports a change; only a different
+                    // account, workspace or foreground restarts the read.
+                    result=changes.changed()=>{
+                        if result.is_err(){return;}
+                        if auth.user_id()==account && auth.state().org_id()==organization.as_deref() && auth.in_foreground(){continue;}
+                        break;
+                    },
                     _=recovery.tick(),if legacy=>true,
                     value=stream.next()=>{
                         let Some(value)=value else{break};
@@ -2982,212 +3788,12 @@ mod definitive_create_rejection_tests {
 #[cfg(test)]
 mod context_failure_tests {
     use super::*;
-    #[tokio::test]
-    async fn expired_compute_context_is_not_reported_as_busy_workspace() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let router = axum::Router::new()
-            .route(
-                "/v1/cloud/context",
-                axum::routing::get(|| async {
-                    (
-                        axum::http::StatusCode::CONFLICT,
-                        axum::Json(json!({"error":"staging_managed_base_candidate_expired"})),
-                    )
-                }),
-            )
-            .route(
-                "/v1/cloud/projects",
-                axum::routing::get(|| async {
-                    (
-                        axum::http::StatusCode::FORBIDDEN,
-                        axum::Json(json!({"error":"workspace_access_denied"})),
-                    )
-                }),
-            );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let api = CloudApi::new(&format!("http://{address}")).unwrap();
-        let error = api
-            .request_scoped(
-                "fixture-token",
-                &["v1", "cloud", "context"],
-                None,
-                None,
-                &[],
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("setup expired"), "{error}");
-        assert!(!error.contains("workspace is busy"), "{error}");
-        let error = api
-            .request_scoped(
-                "fixture-token",
-                &["v1", "cloud", "projects"],
-                None,
-                None,
-                &[],
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert_eq!(error, "You do not have access to this workspace.");
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn a_refused_new_chat_names_its_reason() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let router = axum::Router::new().route(
-            "/v1/cloud/workspaces",
-            axum::routing::post(|| async {
-                (
-                    axum::http::StatusCode::FORBIDDEN,
-                    axum::Json(json!({"error":"cloud_entitlement_required"})),
-                )
-            }),
-        );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let api = CloudApi::new(&format!("http://{address}")).unwrap();
-        let error = api
-            .request_scoped(
-                "fixture-token",
-                &["v1", "cloud", "workspaces"],
-                Some(json!({})),
-                None,
-                &[],
-            )
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("plan has ended"), "{error}");
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn conflicts_name_the_server_reason_instead_of_busy() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let conflict = |code: &'static str| {
-            axum::routing::post(move || async move {
-                (
-                    axum::http::StatusCode::CONFLICT,
-                    axum::Json(json!({ "error": code })),
-                )
-            })
-        };
-        let router = axum::Router::new()
-            .route(
-                "/v1/cloud/workspaces/legacy/task-commands",
-                conflict("server_command_admission_update_required"),
-            )
-            .route(
-                "/v1/cloud/workspaces/paused/pause",
-                conflict("cloud_lifecycle_in_progress"),
-            )
-            .route(
-                "/v1/cloud/workspaces/other/pause",
-                conflict("cloud_some_new_conflict"),
-            )
-            .route(
-                "/v1/cloud/workspaces/silent/pause",
-                axum::routing::post(|| async { axum::http::StatusCode::CONFLICT }),
-            );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let api = CloudApi::new(&format!("http://{address}")).unwrap();
-        let error = |path: [&'static str; 5]| {
-            let api = &api;
-            async move {
-                api.request_scoped("fixture-token", &path, Some(json!({})), None, &[])
-                    .await
-                    .unwrap_err()
-                    .to_string()
-            }
-        };
-        let legacy = error(["v1", "cloud", "workspaces", "legacy", "task-commands"]).await;
-        assert!(legacy.contains("Start a new chat"), "{legacy}");
-        let lifecycle = error(["v1", "cloud", "workspaces", "paused", "pause"]).await;
-        assert!(
-            lifecycle.contains("pausing, archiving or waking"),
-            "{lifecycle}"
-        );
-        let unknown = error(["v1", "cloud", "workspaces", "other", "pause"]).await;
-        assert_eq!(
-            unknown,
-            "Cloud couldn't do this right now (cloud_some_new_conflict). Try again."
-        );
-        for message in [&legacy, &lifecycle, &unknown] {
-            assert!(!message.contains("busy"), "{message}");
-        }
-        // Only a conflict without any reason still reads as busy.
-        let silent = error(["v1", "cloud", "workspaces", "silent", "pause"]).await;
-        assert!(silent.contains("busy"), "{silent}");
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn refusals_name_the_server_reason_instead_of_no_access() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let forbidden = |code: &'static str| {
-            axum::routing::post(move || async move {
-                (
-                    axum::http::StatusCode::FORBIDDEN,
-                    axum::Json(json!({ "error": code })),
-                )
-            })
-        };
-        let router = axum::Router::new()
-            .route(
-                "/v1/cloud/workspaces/held/task-commands",
-                forbidden("cloud_usage_hold"),
-            )
-            .route(
-                "/v1/cloud/workspaces/agent/task-commands",
-                forbidden("agent_connection_owner_mismatch"),
-            )
-            .route(
-                "/v1/cloud/workspaces/ended/lifecycle",
-                forbidden("cloud_entitlement_required"),
-            )
-            .route(
-                "/v1/cloud/workspaces/other/lifecycle",
-                forbidden("cloud_some_new_refusal"),
-            );
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        // Hosted: these fixtures must not touch this machine's history cache.
-        let mut api = CloudApi::new(&format!("http://{address}")).unwrap();
-        api.hosted = true;
-        let error = |path: [&'static str; 5]| {
-            let api = &api;
-            async move {
-                api.request_scoped("fixture-token", &path, Some(json!({})), None, &[])
-                    .await
-                    .unwrap_err()
-                    .to_string()
-            }
-        };
-        let held = error(["v1", "cloud", "workspaces", "held", "task-commands"]).await;
-        assert!(held.contains("machine minutes"), "{held}");
-        let agent = error(["v1", "cloud", "workspaces", "agent", "task-commands"]).await;
-        assert!(agent.contains("agent account"), "{agent}");
-        let ended = error(["v1", "cloud", "workspaces", "ended", "lifecycle"]).await;
-        assert!(ended.contains("plan has ended"), "{ended}");
-        let unknown = error(["v1", "cloud", "workspaces", "other", "lifecycle"]).await;
-        assert_eq!(unknown, "Cloud didn't allow this (cloud_some_new_refusal).");
-        for message in [&held, &agent, &ended] {
-            assert!(!message.contains("do not have access"), "{message}");
-        }
-        server.abort();
-    }
-
     #[test]
     fn only_lost_access_forgets_a_chats_saved_history() {
         let refusal = |code: Option<&str>| {
             CloudHttpFailure(reqwest::StatusCode::FORBIDDEN, code.map(str::to_owned))
         };
-        assert!(withdraws_access(&refusal(None)));
+        assert!(!withdraws_access(&refusal(None)));
         assert!(withdraws_access(&refusal(Some("workspace_access_denied"))));
         for code in [
             "cloud_usage_hold",
@@ -3200,6 +3806,1074 @@ mod context_failure_tests {
         }
         let conflict = CloudHttpFailure(reqwest::StatusCode::CONFLICT, None);
         assert!(!withdraws_access(&conflict));
+    }
+    #[test]
+    fn lifecycle_refusals_name_their_real_reason() {
+        for code in [
+            "cloud_computer_setup_incomplete",
+            "cloud_archive_without_computer",
+            "cloud_archive_state_changed",
+            "cloud_lifecycle_provider_unsupported",
+            "cloud_workspace_deleted",
+        ] {
+            let shown =
+                CloudHttpFailure(reqwest::StatusCode::CONFLICT, Some(code.into())).to_string();
+            assert!(!shown.contains(code), "{code}: {shown}");
+            assert!(!shown.contains("update"), "{code}: {shown}");
+        }
+        let update = CloudHttpFailure(
+            reqwest::StatusCode::CONFLICT,
+            Some("cloud_lifecycle_runtime_update_required".into()),
+        );
+        assert!(update.to_string().contains("needs an update"));
+    }
+}
+
+#[cfg(test)]
+mod history_1rtt_tests {
+    use super::*;
+    use zuse_protocol::methods;
+
+    #[test]
+    fn opens_in_1rtt_deduplicates_projection_and_revalidates_known_cursor() {
+        const CHILD: &str = "ZUSE_TEST_HISTORY_1RTT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let keys = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("ZUSE_SECURE_CACHE_DIR", keys.path())
+                .env("ZUSE_CLOUD_HISTORY_CACHE_ROOT", root.path())
+                .env(CHILD, "1")
+                .args([
+                    "--exact",
+                    "cloud::history_1rtt_tests::opens_in_1rtt_deduplicates_projection_and_revalidates_known_cursor",
+                    "--nocapture",
+                ])
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            println!("{stdout}");
+            assert!(
+                output.status.success(),
+                "stdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            return;
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run_matrix());
+    }
+
+    async fn run_matrix() {
+        use axum::{
+            Router,
+            extract::{OriginalUri, State},
+            response::IntoResponse,
+        };
+        use base64::Engine as _;
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        };
+        use zuse_cloud_projection::{TranscriptKey, reader::Reader};
+
+        #[derive(Clone)]
+        struct Server {
+            requests: Arc<Mutex<Vec<(String, String)>>>,
+            wire_bytes: Arc<Mutex<usize>>,
+            omit_workspace: Arc<AtomicBool>,
+            omit_head_when_projection_only: Arc<AtomicBool>,
+            saved_config: Arc<Mutex<Option<Value>>>,
+            workspace: Value,
+            head_value: Value,
+            projection: Value,
+        }
+
+        async fn handler(
+            State(server): State<Server>,
+            OriginalUri(uri): OriginalUri,
+        ) -> impl IntoResponse {
+            let path = uri.path().to_owned();
+            let query = uri.query().unwrap_or("").to_owned();
+            server
+                .requests
+                .lock()
+                .unwrap()
+                .push((path.clone(), query.clone()));
+            let body = if path == "/v1/cloud/workspaces/ws-1" {
+                json!({"workspace": server.workspace})
+            } else if path == "/v1/cloud/workspaces/ws-1/sessions/sess-1/task-history" {
+                let params: std::collections::HashMap<String, String> =
+                    reqwest::Url::parse(&format!("http://localhost/?{query}"))
+                        .unwrap()
+                        .query_pairs()
+                        .into_owned()
+                        .collect();
+                let include_ws = params.get("includeWorkspace").is_some_and(|v| v == "true")
+                    && !server.omit_workspace.load(Ordering::SeqCst);
+                let known_match = params
+                    .get("knownGeneration")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    == server.head_value["runtimeGeneration"].as_i64()
+                    && params.get("knownEpoch").map(String::as_str)
+                        == server.head_value["cursor"]["epoch"].as_str()
+                    && params
+                        .get("knownVersion")
+                        .and_then(|v| v.parse::<i64>().ok())
+                        == server.head_value["cursor"]["version"].as_i64();
+                let mut payload = if known_match {
+                    json!({
+                        "source": "not-modified",
+                        "sessionId": "sess-1",
+                        "runtimeGeneration": server.head_value["runtimeGeneration"],
+                        "cursor": server.head_value["cursor"],
+                        "beforeSequence": 2,
+                        "savedConfig": *server.saved_config.lock().unwrap(),
+                        "commandDeliveryMode": "server-admitted-v2",
+                        "commandAdmissionVersion": 2,
+                        "queueRunSelectionVersion": 1,
+                        "messageAttachmentLimit": 10,
+                        "taskCommandCanEdit": true,
+                        "registeredConversations": [],
+                        "queuePaused": false,
+                    })
+                } else {
+                    let projection_only = params.get("projectionOnly").is_some_and(|v| v == "true")
+                        && server.omit_head_when_projection_only.load(Ordering::SeqCst);
+                    if projection_only {
+                        json!({
+                            "source": "runtime",
+                            "beforeSequence": 2,
+                            "olderMessageSequence": null,
+                            "cacheProjection": server.projection,
+                            "commandDeliveryMode": "server-admitted-v2",
+                            "commandAdmissionVersion": 2,
+                            "queueRunSelectionVersion": 1,
+                            "messageAttachmentLimit": 10,
+                            "taskCommandCanEdit": true,
+                            "registeredConversations": [],
+                            "queuePaused": false,
+                        })
+                    } else {
+                        json!({
+                            "source": "runtime",
+                            "head": server.head_value,
+                            "beforeSequence": 2,
+                            "olderMessageSequence": null,
+                            "cacheProjection": server.projection,
+                            "commandDeliveryMode": "server-admitted-v2",
+                            "commandAdmissionVersion": 2,
+                            "queueRunSelectionVersion": 1,
+                            "messageAttachmentLimit": 10,
+                            "taskCommandCanEdit": true,
+                            "registeredConversations": [],
+                            "queuePaused": false,
+                        })
+                    }
+                };
+                if include_ws {
+                    payload["workspace"] = server.workspace.clone();
+                }
+                payload
+            } else {
+                return (
+                    axum::http::StatusCode::NOT_FOUND,
+                    axum::Json(json!({"error":"not_found"})),
+                );
+            };
+            let serialized = serde_json::to_vec(&body).unwrap();
+            *server.wire_bytes.lock().unwrap() = serialized.len();
+            (axum::http::StatusCode::OK, axum::Json(body))
+        }
+
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7u8; 32]);
+        let key = TranscriptKey::parse(&encoded).unwrap();
+        let workspace = json!({
+            "workspaceId": "ws-1",
+            "chatId": "sess-1",
+            "initialSessionId": "sess-1",
+            "branch": "feature/nbr",
+            "state": "paused",
+            "desiredState": "paused",
+            "statusCode": "paused",
+            "revision": 1,
+            "rpcProtocol": zuse_protocol::cloud_gateway::RUST_RPC,
+            "commandDeliveryMode": "server-admitted-v2",
+            "commandAdmissionVersion": 2,
+            "queueRunSelectionVersion": 1,
+            "messageAttachmentLimit": 10,
+            "taskCommandCanEdit": true
+        });
+        let long_text = "Detailed transcript summary ".repeat(40);
+        let transcript = zuse_model::TranscriptUpdate {
+            frame: zuse_model::TranscriptFrame::Reset {
+                reset: vec![zuse_model::SessionMessageEntry {
+                    id: "msg-1".into(),
+                    role: zuse_model::MessageRole::Assistant,
+                    parts: vec![zuse_model::MessagePart::Text {
+                        id: "p-1".into(),
+                        text: long_text,
+                    }],
+                    created_at: 1,
+                    device_id: "runtime".into(),
+                    status: None,
+                    continuation_of: None,
+                    duration_ms: None,
+                }]
+                .into(),
+            },
+            context_usage: None,
+            replay_baseline: None,
+        };
+        let head_value = json!({
+            "schemaVersion": 1,
+            "payloadFormat": zuse_cloud_projection::FORMAT,
+            "workspaceId": "ws-1",
+            "sessionId": "sess-1",
+            "runtimeGeneration": 3,
+            "cursor": {"epoch": "ep-1", "version": 5},
+            "chat": {
+                "id": "sess-1",
+                "deviceId": "runtime",
+                "title": "NBR chat",
+                "archived": false,
+                "cwd": "/repo",
+                "branch": "feature/nbr",
+                "checkoutId": null,
+                "config": zuse_protocol::ChatConfig {
+                    harness: zuse_protocol::HarnessId::Codex,
+                    model: Some("gpt-initial".into()),
+                    reasoning: Some(zuse_protocol::ReasoningLevel::Medium),
+                    model_options: Default::default(),
+                    sandbox: zuse_protocol::SandboxLevel::WorkspaceWrite,
+                    plan: false,
+                },
+                "lastMessagePreview": null,
+                "lastMessageAt": null,
+                "createdAt": "2026-10-23T00:00:00Z"
+            },
+            "conversations": [],
+            "transcript": transcript,
+            "queue": [],
+            "queuePaused": false,
+            "olderMessageSequence": null
+        });
+        let head: Head = serde_json::from_value(head_value.clone()).unwrap();
+        let upload = key
+            .seal("ws-1", "sess-1", &head.cursor, None, &head)
+            .unwrap();
+        let projection = json!({
+            "workspaceId": "ws-1",
+            "sessionId": "sess-1",
+            "cursor": head.cursor,
+            "beforeSequence": null,
+            "ciphertext": upload.ciphertext,
+            "transcriptKey": encoded
+        });
+
+        let server = Server {
+            requests: Arc::default(),
+            wire_bytes: Arc::default(),
+            omit_workspace: Arc::new(AtomicBool::new(false)),
+            omit_head_when_projection_only: Arc::new(AtomicBool::new(false)),
+            saved_config: Arc::new(Mutex::new(None)),
+            workspace,
+            head_value,
+            projection,
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().fallback(handler).with_state(server.clone());
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let api = CloudApi::new(&origin).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            directory.path(),
+            crate::account::API_URL.into(),
+            "acct-1",
+        );
+        let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+            .with_account(Some(account));
+
+        // Baseline: duplicate head + projection (omit_head_when_projection_only = false).
+        let baseline = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1","incremental":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(baseline["source"], "postgres");
+        let baseline_reqs = server.requests.lock().unwrap().len();
+        assert_eq!(baseline_reqs, 1, "expected 1 HTTP RTT on initial open");
+        let duplicate_bytes = *server.wire_bytes.lock().unwrap();
+
+        // Clear PageCache so the next read tests `projectionOnly=true` fresh decoding.
+        let root =
+            std::path::PathBuf::from(std::env::var_os("ZUSE_CLOUD_HISTORY_CACHE_ROOT").unwrap());
+        Reader::clear_native_cache(&root).unwrap();
+        server.requests.lock().unwrap().clear();
+        server
+            .omit_head_when_projection_only
+            .store(true, Ordering::SeqCst);
+
+        let dedup = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1","incremental":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dedup["source"], "postgres");
+        assert_eq!(dedup["head"]["cursor"], head_value_cursor(&head));
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+        let dedup_bytes = *server.wire_bytes.lock().unwrap();
+        assert!(
+            dedup_bytes < duplicate_bytes,
+            "dedup_bytes={dedup_bytes} duplicate_bytes={duplicate_bytes}"
+        );
+
+        // Next read (engine-cached knownCursor without viewport knownCursor) gets 304/not-modified
+        // and applies `savedConfig` onto the reauthorized local head.
+        *server.saved_config.lock().unwrap() = Some(json!({
+            "harness": "codex",
+            "model": "gpt-updated",
+            "reasoning": "high",
+            "sandbox": "workspace-write"
+        }));
+        server.requests.lock().unwrap().clear();
+        let reauthorized = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1","incremental":true}),
+            )
+            .await
+            .unwrap();
+        assert!(reauthorized["notModified"].is_null());
+        assert_eq!(
+            reauthorized["head"]["chat"]["config"]["model"],
+            "gpt-updated"
+        );
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+        let engine_not_modified_bytes = *server.wire_bytes.lock().unwrap();
+        assert!(engine_not_modified_bytes < dedup_bytes);
+
+        // A full-history read needs every page, so the engine's cached cursor
+        // must not turn it into a head-only `not-modified` reply.
+        server.requests.lock().unwrap().clear();
+        let full = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1"}),
+            )
+            .await
+            .unwrap();
+        assert!(full["notModified"].is_null());
+        assert!(
+            server
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, query)| !query.contains("knownGeneration")),
+            "full-history reads must not send the engine's cached validator"
+        );
+
+        // Next read with explicit viewport `knownCursor` returns `notModified: true`.
+        server.requests.lock().unwrap().clear();
+        let viewport_not_modified = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({
+                    "workspaceId": "ws-1",
+                    "sessionId": "sess-1",
+                    "incremental": true,
+                    "knownCursor": {"runtimeGeneration": 3, "epoch": "ep-1", "version": 5}
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(viewport_not_modified["notModified"], true);
+        assert_eq!(viewport_not_modified["savedConfig"]["model"], "gpt-updated");
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+        let not_modified_wire_bytes = *server.wire_bytes.lock().unwrap();
+
+        // If native cache was cleared and viewport did NOT pass knownCursor, no stale loop occurs:
+        // even if server didn't match (not-modified won't trigger because engine has no cached cursor).
+        // Simulate race where cache disappears after query: clear before reply isn't needed if we
+        // test fallback on older server omitting `workspace` in task-history.
+        server.omit_workspace.store(true, Ordering::SeqCst);
+        server.requests.lock().unwrap().clear();
+        let fallback = api
+            .handle(
+                &auth,
+                methods::CLOUD_HISTORY,
+                json!({"workspaceId":"ws-1","sessionId":"sess-1","incremental":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fallback["head"]["cursor"], head_value_cursor(&head));
+        assert_eq!(
+            server.requests.lock().unwrap().len(),
+            2,
+            "legacy server without workspace should fall back to workspace GET"
+        );
+
+        println!(
+            "MEASURED_PR4 duplicate_bytes={duplicate_bytes} dedup_bytes={dedup_bytes} not_modified_bytes={not_modified_wire_bytes} rtt_open=1"
+        );
+        task.abort();
+    }
+
+    fn head_value_cursor(head: &Head) -> Value {
+        json!(head.cursor)
+    }
+}
+
+#[cfg(test)]
+mod etag_cache_tests {
+    use super::*;
+    use axum::{
+        Router,
+        http::{HeaderMap, HeaderValue, StatusCode, header},
+        response::IntoResponse,
+        routing::get,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Controller(Arc<CloudApi>, Auth);
+
+    #[async_trait::async_trait]
+    impl zuse_rpc::RpcService for Controller {
+        async fn handle(
+            &self,
+            method: &str,
+            params: Value,
+        ) -> std::result::Result<zuse_rpc::RpcReply, zuse_rpc::RpcError> {
+            if method == zuse_protocol::methods::CLOUD_EVENTS {
+                return events::handle_with_api(&self.1, params, self.0.clone()).await;
+            }
+            let result = self
+                .0
+                .handle(&self.1, method, params)
+                .await
+                .map_err(rpc_error)?;
+            zuse_rpc::RpcReply::value(&result)
+        }
+    }
+
+    fn with_isolated_catalog(name: &str, test: impl std::future::Future<Output = ()>) {
+        const CHILD: &str = "ZUSE_TEST_CATALOG_CHILD";
+        if std::env::var(CHILD).as_deref() != Ok(name) {
+            let keys = tempfile::tempdir().unwrap();
+            let history = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(CHILD, name)
+                .env("ZUSE_SECURE_CACHE_DIR", keys.path())
+                .env("ZUSE_CLOUD_HISTORY_CACHE_ROOT", history.path())
+                .args(["--exact", name, "--nocapture"])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(test);
+    }
+
+    #[test]
+    fn catalog_lists_distinguish_scope_refusals_from_proxy_errors() {
+        with_isolated_catalog(
+            "cloud::etag_cache_tests::catalog_lists_distinguish_scope_refusals_from_proxy_errors",
+            catalog_response_matrix(),
+        );
+    }
+
+    async fn catalog_response_matrix() {
+        use axum::extract::State;
+        use zuse_protocol::{
+            cloud::{CATALOG_SCOPE_REFUSED, CATALOG_SESSION_REFUSED},
+            methods::CLOUD_PROJECTS,
+        };
+
+        const REFUSALS: &[(StatusCode, Option<&str>, Option<&str>)] = &[
+            (StatusCode::FORBIDDEN, None, None),
+            (
+                StatusCode::FORBIDDEN,
+                Some("organization_workspaces_disabled"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                Some("organization_access_denied"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                Some("github_installation_unavailable"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                Some("github_enrollment_identity_mismatch"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::FORBIDDEN,
+                Some("github_organization_membership_required"),
+                Some(CATALOG_SCOPE_REFUSED),
+            ),
+            (
+                StatusCode::UNAUTHORIZED,
+                Some("invalid_workos_token"),
+                Some(CATALOG_SESSION_REFUSED),
+            ),
+        ];
+
+        async fn list(
+            State(response): State<Arc<AtomicUsize>>,
+            headers: HeaderMap,
+        ) -> axum::response::Response {
+            assert_eq!(headers["x-zuse-workspace"], "organization:team");
+            let case = response.load(Ordering::SeqCst);
+            match case.checked_sub(1).and_then(|i| REFUSALS.get(i)) {
+                Some((status, Some(code), _)) => {
+                    (*status, axum::Json(json!({"error":code}))).into_response()
+                }
+                Some((status, None, _)) => {
+                    (*status, axum::response::Html("<h1>Forbidden</h1>")).into_response()
+                }
+                None => axum::Json(json!({"workspaces":[],"projects":[]})).into_response(),
+            }
+        }
+
+        let response = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route("/v1/cloud/workspaces", get(list))
+            .route("/v1/cloud/projects", get(list))
+            .route("/v1/cloud/events/ticket", axum::routing::post(list))
+            .with_state(response.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = CloudApi::new(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let origin = api.origin.as_str().to_owned();
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let directory = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            directory.path(),
+            crate::account::API_URL.into(),
+            "owner",
+        )
+        .for_workspace("team".into(), "member".into());
+        let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+            .with_account(Some(account));
+        let client = zuse_rpc::memory_client(Arc::new(Controller(Arc::new(api), auth)));
+        let params = json!({"expectedAccountId":"owner","expectedOrganizationId":"team"});
+        let saved =
+            json!({"expectedAccountId":"owner","expectedOrganizationId":"team","cacheOnly":true});
+
+        let cache_scope = CacheScope {
+            origin: &origin,
+            account: "owner",
+            organization: Some("team"),
+            hosted: false,
+        };
+        let neighbors = [
+            CacheScope {
+                organization: None,
+                ..cache_scope
+            },
+            CacheScope {
+                organization: Some("other-team"),
+                ..cache_scope
+            },
+            CacheScope {
+                account: "someone-else",
+                ..cache_scope
+            },
+            CacheScope {
+                origin: "https://other.test/",
+                ..cache_scope
+            },
+        ];
+        let revisions = neighbors.map(CacheScope::revision);
+        for scope in neighbors {
+            for method in [CLOUD_PROJECTS, LIST] {
+                let rows = json!({"data":{"projects":[{"projectId":"saved"}]},"workspaces":[{"workspaceId":"saved"}]});
+                sidebar_cache::store(scope, scope.revision(), method, &rows);
+            }
+        }
+
+        let check_neighbors = || {
+            for (scope, revision) in neighbors.into_iter().zip(revisions) {
+                assert_eq!(scope.revision(), revision);
+                let projects = sidebar_cache::read(
+                    scope.origin,
+                    scope.account,
+                    scope.organization,
+                    CLOUD_PROJECTS,
+                );
+                let workspaces =
+                    sidebar_cache::read(scope.origin, scope.account, scope.organization, LIST);
+                assert_eq!(projects["data"]["projects"][0]["projectId"], "saved");
+                assert_eq!(workspaces["workspaces"][0]["workspaceId"], "saved");
+            }
+        };
+
+        for method in [CLOUD_PROJECTS, LIST] {
+            for (case, &(_, _, refusal)) in REFUSALS.iter().enumerate() {
+                response.store(0, Ordering::SeqCst);
+                for part in [CLOUD_PROJECTS, LIST] {
+                    client.call(part, params.clone()).await.unwrap();
+                    let cached = client.call(part, saved.clone()).await.unwrap();
+                    assert_ne!(cached["cacheMiss"], true, "{part} should be saved");
+                }
+                let revision = cache_scope.revision();
+                response.store(case + 1, Ordering::SeqCst);
+                let error = client.call(method, params.clone()).await.unwrap_err();
+                match refusal {
+                    Some(expected) => assert!(matches!(
+                        error,
+                        zuse_rpc::RpcError::Capability(code) if code == expected
+                    )),
+                    None => assert!(matches!(error, zuse_rpc::RpcError::Failed(_))),
+                }
+
+                // An older success reaching the store after invalidation cannot
+                // repopulate the saved catalog.
+                if refusal.is_some() {
+                    sidebar_cache::store(cache_scope, revision, LIST, &json!({"workspaces":[]}));
+                }
+                for part in [CLOUD_PROJECTS, LIST] {
+                    let cached = client.call(part, saved.clone()).await.unwrap();
+                    assert_eq!(cached["cacheMiss"] == true, refusal.is_some(), "{part}");
+                }
+            }
+        }
+        check_neighbors();
+        // A denial on the event ticket must have the same scope as a list denial.
+        response.store(0, Ordering::SeqCst);
+        for part in [CLOUD_PROJECTS, LIST] {
+            client.call(part, params.clone()).await.unwrap();
+        }
+        let stale = cache_scope.revision();
+        response.store(2, Ordering::SeqCst);
+        let mut feed = client
+            .subscribe_scoped(zuse_protocol::methods::CLOUD_EVENTS, params)
+            .await
+            .unwrap();
+        let denial = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let frame = feed.recv().await.unwrap();
+                if frame["data"]["type"] == "error" {
+                    break frame;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(denial["data"]["code"], "cloud_event_access_denied");
+        sidebar_cache::store(
+            cache_scope,
+            stale,
+            LIST,
+            &json!({"workspaces":[{"workspaceId":"stale"}]}),
+        );
+        for part in [CLOUD_PROJECTS, LIST] {
+            assert_eq!(
+                client.call(part, saved.clone()).await.unwrap()["cacheMiss"],
+                true
+            );
+        }
+        check_neighbors();
+        for (scope, revision) in neighbors.into_iter().zip(revisions) {
+            sidebar_cache::store(
+                scope,
+                revision,
+                LIST,
+                &json!({"workspaces":[{"workspaceId":"updated"}]}),
+            );
+            let updated =
+                sidebar_cache::read(scope.origin, scope.account, scope.organization, LIST);
+            assert_eq!(updated["workspaces"][0]["workspaceId"], "updated");
+        }
+        task.abort();
+    }
+
+    #[test]
+    fn stale_workspace_detail_cannot_restore_a_revoked_catalog_row() {
+        with_isolated_catalog(
+            "cloud::etag_cache_tests::stale_workspace_detail_cannot_restore_a_revoked_catalog_row",
+            delayed_workspace_detail(),
+        );
+    }
+
+    async fn delayed_workspace_detail() {
+        use axum::{Json, extract::State};
+        use std::sync::atomic::AtomicBool;
+        use tokio::sync::Notify;
+
+        #[derive(Default)]
+        struct Server {
+            revoked: AtomicBool,
+            detail_started: Notify,
+            finish_detail: Notify,
+        }
+
+        fn workspace(id: &str) -> Value {
+            json!({
+                "workspaceId": id, "chatId": "session", "initialSessionId": "session",
+                "branch": "feature", "state": "paused", "desiredState": "paused",
+                "statusCode": "paused", "revision": 1, "rpcProtocol": "zuse-rpc-v1"
+            })
+        }
+
+        let server = Arc::new(Server::default());
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces",
+                get(|State(server): State<Arc<Server>>| async move {
+                    let mut rows = vec![workspace("kept")];
+                    if !server.revoked.load(Ordering::SeqCst) {
+                        rows.push(workspace("revoked"));
+                    }
+                    Json(json!({"workspaces": rows}))
+                }),
+            )
+            .route(
+                "/v1/cloud/workspaces/revoked",
+                get(|State(server): State<Arc<Server>>| async move {
+                    // The old request has passed authorization before the event.
+                    assert!(!server.revoked.load(Ordering::SeqCst));
+                    server.detail_started.notify_one();
+                    server.finish_detail.notified().await;
+                    Json(json!({"workspace": workspace("revoked")}))
+                }),
+            )
+            .route(
+                "/v1/cloud/workspaces/kept",
+                get(|| async {
+                    let mut row = workspace("kept");
+                    row["title"] = json!("Refreshed detail");
+                    Json(json!({"workspace": row}))
+                }),
+            )
+            .with_state(server.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let directory = tempfile::tempdir().unwrap();
+        let account = crate::account::Account::fixture_signed_in(
+            directory.path(),
+            crate::account::API_URL.into(),
+            "owner",
+        )
+        .for_workspace("team".into(), "member".into());
+        let auth = Auth::new(crate::auth::AuthConfig::new(&origin, directory.path()))
+            .with_account(Some(account));
+        let api = CloudApi::new(&origin).unwrap();
+        let origin = api.origin.as_str().to_owned();
+        let client = zuse_rpc::memory_client(Arc::new(Controller(Arc::new(api), auth)));
+        let scope = json!({"expectedAccountId":"owner","expectedOrganizationId":"team"});
+        let mut saved = scope.clone();
+        saved["cacheOnly"] = json!(true);
+        let detail = |id: &str| {
+            let mut params = scope.clone();
+            params["workspaceId"] = json!(id);
+            params
+        };
+        client.call(LIST, scope.clone()).await.unwrap();
+        let before = client.call(LIST, saved.clone()).await.unwrap();
+        assert_eq!(before["workspaces"][1]["workspaceId"], "revoked");
+
+        let (stale, ()) = tokio::join!(
+            client.call(zuse_protocol::methods::CLOUD_WORKSPACE, detail("revoked")),
+            async {
+                tokio::time::timeout(Duration::from_secs(5), server.detail_started.notified())
+                    .await
+                    .unwrap();
+                server.revoked.store(true, Ordering::SeqCst);
+                // Same disk invalidation as an account-event workspace revocation.
+                let cache_scope = CacheScope {
+                    origin: &origin,
+                    account: "owner",
+                    organization: Some("team"),
+                    hosted: false,
+                };
+                invalidate_catalog(cache_scope, || {});
+                client.call(LIST, scope.clone()).await.unwrap();
+                let clean = client.call(LIST, saved.clone()).await.unwrap();
+                assert_eq!(clean["workspaces"].as_array().unwrap().len(), 1);
+                assert_eq!(clean["workspaces"][0]["workspaceId"], "kept");
+                server.finish_detail.notify_one();
+            },
+        );
+        assert_eq!(stale.unwrap()["workspace"]["workspaceId"], "revoked");
+        let after = client.call(LIST, saved.clone()).await.unwrap();
+        assert_eq!(after["workspaces"].as_array().unwrap().len(), 1);
+        assert_eq!(after["workspaces"][0]["workspaceId"], "kept");
+
+        client
+            .call(zuse_protocol::methods::CLOUD_WORKSPACE, detail("kept"))
+            .await
+            .unwrap();
+        let after = client.call(LIST, saved).await.unwrap();
+        assert_eq!(after["workspaces"][0]["title"], "Refreshed detail");
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_late_not_modified_reply_cannot_reuse_an_invalidated_catalog() {
+        use axum::extract::State;
+        use tokio::sync::Notify;
+
+        let requested = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = CloudApi::hosted(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let app = Router::new()
+            .route(
+                "/v1/cloud/workspaces",
+                get(
+                    |State((requested, release)): State<(Arc<Notify>, Arc<Notify>)>,
+                     headers: HeaderMap| async move {
+                        if headers.contains_key(header::IF_NONE_MATCH) {
+                            requested.notify_one();
+                            release.notified().await;
+                            return StatusCode::NOT_MODIFIED.into_response();
+                        }
+                        (
+                            [(header::ETAG, "\"saved\"")],
+                            axum::Json(json!({"workspaces":[]})),
+                        )
+                            .into_response()
+                    },
+                ),
+            )
+            .with_state((requested.clone(), release.clone()));
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let query = || {
+            api.request_conditional_json(
+                "token",
+                "owner",
+                Some("team"),
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+        };
+        query().await.unwrap();
+        let (late, ()) = tokio::join!(query(), async {
+            tokio::time::timeout(Duration::from_secs(5), requested.notified())
+                .await
+                .unwrap();
+            let scope = api.cache_scope("owner", Some("team"));
+            invalidate_catalog(scope, || {});
+            release.notify_one();
+        });
+        assert!(late.is_err());
+        query().await.unwrap();
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn cloud_api_reuses_304_etag_cache_isolates_scopes_and_clears_on_403() {
+        let version = Arc::new(AtomicUsize::new(1));
+        let force_denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let server_hits_200 = Arc::new(AtomicUsize::new(0));
+        let server_hits_304 = Arc::new(AtomicUsize::new(0));
+
+        let v = version.clone();
+        let denied = force_denied.clone();
+        let hits_200 = server_hits_200.clone();
+        let hits_304 = server_hits_304.clone();
+
+        let app = Router::new().route(
+            "/v1/cloud/workspaces",
+            get(move |headers: HeaderMap| {
+                let v = v.clone();
+                let denied = denied.clone();
+                let hits_200 = hits_200.clone();
+                let hits_304 = hits_304.clone();
+                async move {
+                    if denied.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            axum::Json(json!({"error": "workspace_access_denied"})),
+                        )
+                            .into_response();
+                    }
+                    let org = headers
+                        .get("x-zuse-workspace")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("personal");
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    let ver = v.load(Ordering::SeqCst);
+                    let etag = format!("W/\"{auth}-{org}-{ver}\"");
+                    if headers
+                        .get(header::IF_NONE_MATCH)
+                        .and_then(|v| v.to_str().ok())
+                        == Some(etag.as_str())
+                    {
+                        hits_304.fetch_add(1, Ordering::SeqCst);
+                        return (
+                            StatusCode::NOT_MODIFIED,
+                            [(header::ETAG, HeaderValue::from_str(&etag).unwrap())],
+                        )
+                            .into_response();
+                    }
+                    hits_200.fetch_add(1, Ordering::SeqCst);
+                    let body = serde_json::to_vec(&json!({
+                        "workspaces": [{
+                            "workspaceId": format!("ws-{org}-{ver}"),
+                            "rpcProtocol": "zuse-rpc-v1",
+                            "state": "paused",
+                        }]
+                    }))
+                    .unwrap();
+                    (
+                        StatusCode::OK,
+                        [
+                            (
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("application/json"),
+                            ),
+                            (header::ETAG, HeaderValue::from_str(&etag).unwrap()),
+                        ],
+                        body,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let api = CloudApi::hosted(&format!("http://{addr}")).unwrap();
+        let p1 = api
+            .request_conditional_json(
+                "tok-a",
+                "acc-a",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(p1["workspaces"][0]["workspaceId"], "ws-personal-1");
+        assert_eq!(server_hits_200.load(Ordering::SeqCst), 1);
+
+        // Repeat in same account+scope gets 304 Not Modified and cached payload.
+        let p2 = api
+            .request_conditional_json(
+                "tok-a",
+                "acc-a",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(p2, p1);
+        assert_eq!(server_hits_304.load(Ordering::SeqCst), 1);
+
+        // Org scope must NOT reuse personal scope cache.
+        let org1 = api
+            .request_conditional_json(
+                "tok-a",
+                "acc-a",
+                Some("org-1"),
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            org1["workspaces"][0]["workspaceId"],
+            "ws-organization:org-1-1"
+        );
+        assert_eq!(server_hits_200.load(Ordering::SeqCst), 2);
+
+        // Another account must NOT reuse acc-a cache.
+        let b1 = api
+            .request_conditional_json(
+                "tok-b",
+                "acc-b",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(b1["workspaces"][0]["workspaceId"], "ws-personal-1");
+        assert_eq!(server_hits_200.load(Ordering::SeqCst), 3);
+
+        // Server state update invalidates ETag and fetches 200 OK cleanly.
+        version.store(2, Ordering::SeqCst);
+        let p3 = api
+            .request_conditional_json(
+                "tok-a",
+                "acc-a",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(p3["workspaces"][0]["workspaceId"], "ws-personal-2");
+        assert_eq!(server_hits_200.load(Ordering::SeqCst), 4);
+
+        // Access withdrawal clears the ETag cache so a later call sends no If-None-Match.
+        force_denied.store(true, Ordering::SeqCst);
+        assert!(
+            api.request_conditional_json(
+                "tok-a",
+                "acc-a",
+                None,
+                "workspaces",
+                &["v1", "cloud", "workspaces"]
+            )
+            .await
+            .is_err()
+        );
+        let refused = api.cache_scope("acc-a", None);
+        assert!(
+            api.etag_cached(refused, refused.revision(), "workspaces")
+                .is_none()
+        );
+        for (account, organization) in [("acc-a", Some("org-1")), ("acc-b", None)] {
+            let other = api.cache_scope(account, organization);
+            assert!(
+                api.etag_cached(other, other.revision(), "workspaces")
+                    .is_some()
+            );
+        }
+
+        task.abort();
     }
 }
 

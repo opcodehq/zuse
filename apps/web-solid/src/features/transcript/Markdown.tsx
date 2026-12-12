@@ -6,6 +6,8 @@ import type { Tokens } from "marked";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, untrack, type Accessor } from "solid-js";
 import { copyText } from "./clipboard";
 import { HtmlPreview } from "./HtmlPreview";
+import { VisualizationReference } from "./VisualizationReference";
+import { visualizationReference } from "./visualization-reference";
 import { hasClosedFence, isHtmlPreviewLanguage } from "./html-preview";
 import { highlight, paintWindowed, renderTokens, SPAN_LINES } from "./highlight";
 import { blockHtml, IncrementalMarkdown, listItemHtml, tableCellHtml } from "./incremental-markdown";
@@ -57,7 +59,7 @@ function paced(source: Accessor<string>, live: Accessor<boolean>): Accessor<stri
 }
 
 /** `breaks` turns a single line break into a line break, for text that a person typed. It is read once. */
-export function Markdown(props: { text: string; live: boolean; class?: string; htmlPreview?: boolean; breaks?: boolean; decorate?: (html: string) => string; onClick?: (event: MouseEvent) => void }) {
+export function Markdown(props: { text: string; live: boolean; class?: string; htmlPreview?: boolean; chatId?: string; breaks?: boolean; decorate?: (html: string) => string; onClick?: (event: MouseEvent) => void }) {
   // eslint-disable-next-line solid/reactivity -- the line break mode does not change while the text is shown
   const doc = new IncrementalMarkdown(props.breaks);
   // eslint-disable-next-line solid/reactivity -- paced reads both accessors inside an effect
@@ -77,6 +79,9 @@ export function Markdown(props: { text: string; live: boolean; class?: string; h
           return (
             // eslint-disable-next-line solid/no-innerhtml -- blockHtml output is DOMPurify-sanitized
             <Switch fallback={<div class="md-block" innerHTML={html()} />}>
+              <Match when={props.htmlPreview && !!props.chatId && block().token.type === "paragraph" && visualizationReference(block().raw)}>
+                {(reference) => <VisualizationReference chatId={props.chatId!} reference={reference()} />}
+              </Match>
               <Match when={block().token.type === "code" && (block().token as Tokens.Code)}>
                 {(code) => <CodeBlock code={code().text} lang={code().lang} settled={settled()} closed={hasClosedFence(code().raw)} preview={props.htmlPreview} />}
               </Match>

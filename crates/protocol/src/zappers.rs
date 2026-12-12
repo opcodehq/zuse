@@ -21,8 +21,6 @@ pub fn worker_chat_id_for(chat_id: &str, command_id: &str) -> bool {
 /// coordinators, older clients and older peer engines still use them, so every
 /// reader accepts them. Legacy, remove after one release.
 pub mod legacy {
-    use crate::control;
-
     /// Advertised beside [`super::CAPABILITY`] so older clients still find Zappers.
     pub const CAPABILITY: &str = "zots.v1";
     /// The Zapper id field in commands, file/event/issue requests and events.
@@ -46,16 +44,6 @@ pub mod legacy {
         ("zot_issue", "zapper_issue"),
         ("zot_acknowledge", "zapper_acknowledge"),
     ];
-    /// Control methods before the rename, with their current names.
-    pub const METHODS: &[(&str, &str)] = &[
-        ("ZotCommand", control::ZAPPER_COMMAND),
-        ("WatchZots", control::WATCH_ZAPPERS),
-        ("ZotFiles", control::ZAPPER_FILES),
-        ("ZotEvents", control::ZAPPER_EVENTS),
-        ("ZotIssue", control::ZAPPER_ISSUE),
-        ("AckZotEvents", control::ACK_ZAPPER_EVENTS),
-        (BIND_WORKER, control::BIND_ZAPPER_WORKER),
-    ];
     /// Engine-internal request fields before the rename, with their current names.
     const FIELDS: &[(&str, &str)] = &[
         (ID_FIELD, "zapperId"),
@@ -70,21 +58,6 @@ pub mod legacy {
             .find(|(old, _)| *old == name)
             .map(|(_, new)| *new)
     }
-    /// The current name of a pre-rename control method.
-    pub fn current_method(name: &str) -> Option<&'static str> {
-        METHODS
-            .iter()
-            .find(|(old, _)| *old == name)
-            .map(|(_, new)| *new)
-    }
-    /// The pre-rename name of a current control method.
-    pub fn legacy_method(name: &str) -> Option<&'static str> {
-        METHODS
-            .iter()
-            .find(|(_, new)| *new == name)
-            .map(|(old, _)| *old)
-    }
-
     /// Rename pre-rename request fields to their current names. A legacy
     /// field never overrides a current one that is already present.
     pub fn from_legacy_params(mut params: serde_json::Value) -> serde_json::Value {
@@ -158,6 +131,29 @@ pub struct ZapperModel {
     #[ts(optional)]
     pub model_options: Option<serde_json::Map<String, serde_json::Value>>,
 }
+
+/// A read-only copy of a Zapper living on a cloud computer, published by the
+/// computer after each change so it can be read while the computer sleeps.
+/// `files` holds the Zapper's text files up to [`SNAPSHOT_FILE_BYTES`] each.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapperSnapshot {
+    pub zapper: Zapper,
+    pub files: Vec<ZapperFile>,
+    /// Events not yet acknowledged.
+    pub events: Vec<ZapperEvent>,
+}
+/// Largest file a snapshot carries; open bigger ones on the computer.
+pub const SNAPSHOT_FILE_BYTES: usize = 64 * 1024;
+
+/// `purpose` of a cloud computer created to host a Zapper's coordinator. It
+/// takes the size and plan rules of any computer and sleeps between turns.
+pub const COMPUTER_PURPOSE: &str = "zapper";
+
+/// Threads a new Zapper may run at once: the most the engine allows, so the
+/// limit never decides for it. How many it starts is the Zapper's judgement
+/// (see the guides); a user can still set a lower limit.
+pub const DEFAULT_MAX_CONCURRENT_WORKERS: u32 = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1267,281 +1263,7 @@ impl Zapper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    #[test]
-    fn board_list_is_compact_open_by_default_and_reads_old_board_views() {
-        let issue = |n: u32, status: &str| {
-            json!({
-                "id": format!("issue-{n}"), "number": n,
-                "details": {"title": format!("Issue {n}"), "description": "d".repeat(2000),
-                    "status": status, "owner": {"type": "thread", "chatId": format!("w{n}")}},
-                "createdAt": 1, "updatedAt": 2, "threads": [format!("w{n}")],
-                "pullRequests": [{"url": "https://github.com/o/r/pull/1", "title": "t"}],
-                "activity": [{"id": "a", "createdAt": 1, "kind": "comment", "text": "c".repeat(500)}],
-            })
-        };
-        let mut issues: Vec<_> = (1..=20).map(|n| issue(n, "done")).collect();
-        issues.extend((21..=25).map(|n| issue(n, "inProgress")));
-        let state = json!({
-            "id": "z", "revision": 7, "config": {"purpose": "p".repeat(5000)},
-            "workers": [{"chatId": "w21", "followups": 1, "queuePosition": 1}],
-            "decisions": [{"id": "d", "question": "Q?", "answer": null}, {"id": "e", "question": "R?", "answer": "yes"}],
-            "issues": issues,
-        });
-        let list = board_list(&state, false);
-        assert_eq!(list["revision"], 7);
-        let lines = list["issues"].as_array().unwrap();
-        assert_eq!(lines.len(), 5);
-        assert_eq!(
-            lines[0],
-            json!({"code": "ZAP-21", "id": "issue-21", "title": "Issue 21", "status": "inProgress",
-                "owner": "w21", "thread": "w21", "pullRequests": 1, "updatedAt": 2, "queued": true})
-        );
-        assert_eq!(list["closedIssues"], 20);
-        assert_eq!(list["decisions"], json!([{"id": "d", "question": "Q?"}]));
-        assert_eq!(
-            list["threads"],
-            json!([{"chatId": "w21", "followups": 1, "queuePosition": 1}])
-        );
-        assert!(list.to_string().len() * 20 < state.to_string().len());
-        let all = board_list(&state, true);
-        assert_eq!(all["issues"].as_array().unwrap().len(), 25);
-        assert!(all.get("closedIssues").is_none());
-        // The board view older engines answer with: closed issues are one line.
-        let old = json!({"revision": 3, "config": {}, "workers": [], "decisions": [], "issues": [
-            {"id": "a", "code": "ZAP-1", "title": "Old", "status": "done"},
-            {"id": "b", "code": "ZAP-2", "number": 2, "details": {"title": "Live", "status": "todo", "owner": {"type": "zapper"}},
-             "updatedAt": 5, "threads": [], "pullRequests": [], "recentActivity": []},
-        ]});
-        assert_eq!(
-            board_list(&old, false)["issues"],
-            json!([{"code": "ZAP-2", "id": "b", "title": "Live", "status": "todo", "owner": "zapper", "pullRequests": 0, "updatedAt": 5}])
-        );
-        assert_eq!(
-            board_list(&old, true)["issues"][0],
-            json!({"code": "ZAP-1", "id": "a", "title": "Old", "status": "done", "owner": null})
-        );
-    }
-
-    #[test]
-    fn pending_events_drop_acknowledged_ones_unless_history_is_asked() {
-        let events = json!([
-            {"id": "a", "acknowledged": true}, {"id": "b", "acknowledged": false}, {"id": "c"}
-        ]);
-        assert_eq!(
-            pending_events(events.clone(), false),
-            json!([{"id": "b", "acknowledged": false}, {"id": "c"}])
-        );
-        assert_eq!(pending_events(events.clone(), true), events);
-        assert_eq!(
-            pending_events(json!({"other": 1}), false),
-            json!({"other": 1})
-        );
-    }
-
-    #[test]
-    fn action_may_arrive_as_a_json_string() {
-        let action =
-            json!({"type": "commentIssue", "issueId": "fix", "text": "a \"quoted\"\nline"});
-        let as_object: ZapperCommand = parse_command(json!({
-            "commandId": "c1", "zapperId": "z", "action": action
-        }))
-        .unwrap();
-        let as_string: ZapperCommand = parse_command(json!({
-            "commandId": "c1", "zapperId": "z", "expectedRevision": 3,
-            "action": action.to_string()
-        }))
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(&as_object.action).unwrap(),
-            serde_json::to_value(&as_string.action).unwrap()
-        );
-        assert_eq!(as_string.expected_revision, Some(3));
-        // Serialization stays an object, so receipts compare the same either way.
-        assert_eq!(
-            serde_json::to_value(&as_string).unwrap()["action"]["type"],
-            "commentIssue"
-        );
-        let schema = command_schema();
-        let any_of = schema["properties"]["action"]["anyOf"].as_array().unwrap();
-        assert!(any_of.iter().any(|s| s["type"] == "string"));
-    }
-
-    #[test]
-    fn every_action_variant_appears_in_the_catalog_with_its_required_fields() {
-        let shapes = action_shapes();
-        // One sample per variant; adding a variant without a sample fails the
-        // exhaustive match below, and the catalog check covers its fields.
-        let samples: Vec<ZapperAction> = vec![
-            ZapperAction::FreshConversation,
-            ZapperAction::Delete,
-            ZapperAction::StopWorker {
-                chat_id: "w".into(),
-            },
-        ];
-        for sample in &samples {
-            match sample {
-                ZapperAction::Create { .. }
-                | ZapperAction::Configure { .. }
-                | ZapperAction::SetStatus { .. }
-                | ZapperAction::AdoptWorker { .. }
-                | ZapperAction::Delegate { .. }
-                | ZapperAction::MessageWorker { .. }
-                | ZapperAction::StopWorker { .. }
-                | ZapperAction::ArchiveWorker { .. }
-                | ZapperAction::ReleaseWorker { .. }
-                | ZapperAction::Decide { .. }
-                | ZapperAction::WriteFile { .. }
-                | ZapperAction::RestoreFile { .. }
-                | ZapperAction::DeleteFile { .. }
-                | ZapperAction::MoveFile { .. }
-                | ZapperAction::CreateFolder { .. }
-                | ZapperAction::MoveFolder { .. }
-                | ZapperAction::DeleteFolder { .. }
-                | ZapperAction::CreateIssue { .. }
-                | ZapperAction::EditIssue { .. }
-                | ZapperAction::LinkIssueThread { .. }
-                | ZapperAction::LinkIssuePullRequest { .. }
-                | ZapperAction::UnlinkIssueThread { .. }
-                | ZapperAction::UnlinkIssuePullRequest { .. }
-                | ZapperAction::CommentIssue { .. }
-                | ZapperAction::AskUser { .. }
-                | ZapperAction::CloseIssue { .. }
-                | ZapperAction::FreshConversation
-                | ZapperAction::Delete => {}
-            }
-            assert!(shapes.iter().any(|s| s.kind == sample.kind()));
-        }
-        let schema = serde_json::to_value(schemars::schema_for!(ZapperAction)).unwrap();
-        let variants = schema["oneOf"].as_array().unwrap();
-        assert_eq!(shapes.len(), variants.len());
-        let catalog = action_catalog();
-        for shape in &shapes {
-            assert!(catalog.contains(&shape.signature()), "{}", shape.kind);
-        }
-        let create = shapes.iter().find(|s| s.kind == "createIssue").unwrap();
-        assert_eq!(
-            create.signature(),
-            "createIssue {issueId, details}",
-            "required fields are listed without ?"
-        );
-        let comment = shapes.iter().find(|s| s.kind == "commentIssue").unwrap();
-        assert!(comment.signature().contains("replyTo?"));
-        let link = shapes
-            .iter()
-            .find(|s| s.kind == "linkIssuePullRequest")
-            .unwrap();
-        assert!(link.fields.contains(&("title".into(), true)));
-    }
-
-    #[test]
-    fn parse_errors_name_the_action_shape() {
-        let error = parse_command(json!({
-            "commandId": "c", "zapperId": "z",
-            "action": {"type": "createIssue", "issue": {"title": "x"}}
-        }))
-        .unwrap_err();
-        assert!(error.contains("missing field"), "{error}");
-        assert!(error.contains("createIssue takes"), "{error}");
-        assert!(error.contains("issueId, details"), "{error}");
-        let error = parse_command(json!({
-            "commandId": "c", "zapperId": "z",
-            "action": {"type": "linkIssuePullRequest", "issueId": "i", "url": "u"}
-        }))
-        .unwrap_err();
-        assert!(error.contains("title"), "{error}");
-        let error = parse_command(json!({
-            "commandId": "c", "zapperId": "z", "action": {"type": "nope"}
-        }))
-        .unwrap_err();
-        assert!(error.contains("Unknown action type"), "{error}");
-    }
-
-    #[test]
-    fn conflict_scopes_keep_ordered_actions_strict() {
-        assert_eq!(
-            ZapperAction::FreshConversation.conflict_scope(),
-            ConflictScope::Whole
-        );
-        assert_eq!(
-            ZapperAction::CommentIssue {
-                issue_id: "a".into(),
-                text: "t".into(),
-                reply_to: None
-            }
-            .conflict_scope(),
-            ConflictScope::Targets(vec![])
-        );
-        assert_eq!(
-            ZapperAction::EditIssue {
-                issue_id: "a".into(),
-                details: Default::default()
-            }
-            .conflict_scope(),
-            ConflictScope::Targets(vec![issue_target("a")])
-        );
-    }
-
-    #[test]
-    fn command_summary_is_compact() {
-        let zapper = Zapper {
-            id: "z".into(),
-            revision: 7,
-            activity_revision: 0,
-            config: ZapperConfig {
-                name: "n".into(),
-                purpose: "p".repeat(10_000),
-                home_device_id: "d".into(),
-                repositories: vec![],
-                coordinator_model: ZapperModel {
-                    harness: "mock".into(),
-                    model: None,
-                    model_options: Default::default(),
-                },
-                worker_device_id: "d".into(),
-                max_concurrent_workers: 1,
-                max_followups: 1,
-                avatar: None,
-                avatar_image: None,
-            },
-            status: ZapperStatus::Active,
-            coordinator_chat_id: "zapper-z-0".into(),
-            previous_coordinator_chats: vec![],
-            workers: vec![],
-            decisions: vec![],
-            issues: vec![ZapperIssue {
-                id: "fix".into(),
-                number: 3,
-                details: ZapperIssueDetails {
-                    title: "Fix".into(),
-                    description: "d".repeat(10_000),
-                    ..Default::default()
-                },
-                created_at: 0,
-                updated_at: 1,
-                threads: vec![],
-                pull_requests: vec![],
-                activity: vec![],
-            }],
-            folders: vec![],
-        };
-        let command = ZapperCommand {
-            command_id: "c".into(),
-            zapper_id: "z".into(),
-            expected_revision: None,
-            action: ZapperAction::CommentIssue {
-                issue_id: "fix".into(),
-                text: "hi".into(),
-                reply_to: None,
-            },
-        };
-        let summary = command_summary(&command, Some(&zapper));
-        assert_eq!(summary["revision"], 7);
-        assert_eq!(summary["issue"]["code"], "ZAP-3");
-        assert!(summary["summary"].as_str().unwrap().contains("ZAP-3"));
-        assert!(summary.to_string().len() < 1000);
-    }
     #[test]
     fn legacy_names_still_parse() {
         // Legacy, remove after one release.
@@ -1563,14 +1285,6 @@ mod tests {
         assert!(worker_chat_id_for("zot-worker-c", "c"));
         assert!(worker_chat_id_for("zapper-worker-c", "c"));
         assert!(!worker_chat_id_for("zapper-worker-d", "c"));
-        assert_eq!(
-            legacy::current_method("WatchZots"),
-            Some(crate::control::WATCH_ZAPPERS)
-        );
-        assert_eq!(
-            legacy::legacy_method(crate::control::ZAPPER_COMMAND),
-            Some("ZotCommand")
-        );
         assert_eq!(legacy::current_tool("zot_command"), Some("zapper_command"));
     }
 

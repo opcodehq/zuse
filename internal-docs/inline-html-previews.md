@@ -34,7 +34,7 @@ Only assistant text opts into previews. User messages, reasoning, issue descript
 
 ## Validation
 
-Run `bun run typecheck`, targeted ESLint, and `node e2e/html-preview.mjs` from `apps/web-solid`. Set `ZUSE_CHROME` to a Chromium executable if it differs from the harness default. The browser fixture covers streamed completion, script execution, parent/storage denial, CSP, sanitization, message-source validation, source switching, modal state preservation, theme changes, restart, responsive layout, and ordinary markdown behavior. Set `HTML_PREVIEW_PRODUCTION=1` to exercise the minified production fixture. Run `node e2e/html-preview/dither.mjs` for the interactive Settings-style chart example. Screenshots are written to `/tmp/zuse-html-preview`; reviewed captures live in `internal-docs/images/inline-html-previews`.
+Run `bun run typecheck` and targeted ESLint from `apps/web-solid`. Reviewed captures live in `internal-docs/images/inline-html-previews`.
 
 ## Dither chart style
 

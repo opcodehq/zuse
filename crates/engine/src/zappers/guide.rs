@@ -42,7 +42,7 @@ pub(super) fn guides() -> Vec<Guide> {
         Guide {
             path: "guide/issues.md",
             skill: "zapper-issues",
-            when: "writing issues, splitting requests and briefing threads",
+            when: "writing issues, grouping work into threads and briefing them",
             body: ISSUES.to_owned(),
         },
         Guide {
@@ -104,7 +104,7 @@ Actions (? = optional): {catalog}.
 ## Fields
 - details (createIssue, editIssue) = {{title, description, doneCriteria, outOfScope, status: "todo" or "backlog", priority, owner: {{"type": "zapper"}}, assigned: true, parent: issue id or null, dueDate: null or "YYYY-MM-DD", labels: [], relations: [issue ids]}}.
 - editIssue: details replaces the whole record, so send every field. If the board marks the issue descriptionClipped, read it with zapper_issue first. Owners: {{"type": "zapper"}} or {{"type": "thread", "chatId": ...}}; hand an issue to the user only with askUser.
-- delegate {{issueId, worker: {{chatId: "zapper-worker-<commandId>", deviceId, spaceId, objective, followups: 0}}, model: {{harness, model}}, base: a ref such as "origin/main"}}. Pick deviceId, spaceId and model with list_projects, list_harnesses and list_models. Use a cheaper model for mechanical work. Run issues in parallel only when they touch separate parts of the code; otherwise base the next one on the previous branch. Beyond maxConcurrentWorkers running threads, a delegated thread is queued: its worker shows queuePosition (1 starts next) and its issue queued, and it starts by itself when a running thread finishes. Don't re-delegate it.
+- delegate {{issueId, worker: {{chatId: "zapper-worker-<commandId>", deviceId, spaceId, objective, followups: 0}}, model: {{harness, model}}, base: a ref such as "origin/main"}}. Pick deviceId, spaceId and model with list_projects, list_harnesses and list_models. Use a cheaper model for mechanical work. objective is the brief (guide/issues.md). Before delegating, check whether a thread already works in that area; if so, use linkIssueThread and messageWorker instead. Beyond maxConcurrentWorkers running threads, a delegated thread is queued: its worker shows queuePosition (1 starts next) and its issue queued, and it starts by itself when a running thread finishes. Don't re-delegate it.
 - linkIssuePullRequest url: "https://github.com/owner/repo/pull/N".
 - messageWorker {{chatId, text, automatic: true}}. Each thread gets maxFollowups automatic messages per request. A message for a new request on one of its issues doesn't count and starts a fresh budget: the issue was reopened, or the owner commented on it in a comment that didn't go to that thread, after the thread's last report there. Chasing the thread about the same request counts. At the limit, askUser, or delegate a new thread on the same issue.
 - writeFile expectedVersion: the file's current version from zapper_files. Seeded files start at version 1; a new file is 0. Writing INSTRUCTIONS.md also sets the purpose the app shows, from its first paragraph. Paths under guide/ are read-only.
@@ -125,7 +125,7 @@ For issueChanged events, inspect the issue, do what it needs, then acknowledge. 
 
 const LIFECYCLE: &str = r#"# Issue lifecycle
 
-- Every open issue has exactly one owner: you (zapper), a thread, or the user. Create the issue and start its thread in the same turn: createIssue with owner zapper, then delegate with its issueId, which makes the thread the owner and moves the issue to inProgress. Start as soon as the next step is clear; don't wait for perfect detail. Hold an issue only when a missing decision would change the architecture or the doneCriteria.
+- Every open issue has exactly one owner: you (zapper), a thread, or the user. Create the issue and hand it to a thread in the same turn: createIssue with owner zapper, then delegate with its issueId, or hand it to a thread that already works in that area with linkIssueThread and then messageWorker it. Either makes the thread the owner and moves the issue to inProgress. Start as soon as the next step is clear; don't wait for perfect detail. Hold an issue only when a missing decision changes the agreed outcome or contradicts an explicit constraint; choose routine implementation details yourself.
 - Lifecycle, enforced by the engine: todo → inProgress (a thread owns it) → inReview (a pull request is linked; ready means checks green, no blocking review findings, mergeable, and behaviour matches the request) → closeIssue merged (after the merge) or closeIssue dropped (with the reason). Blocked means you own it and are unblocking it.
 - When only the user can unblock an issue, askUser on it: one question, with your recommendation. That makes them the owner and the issue Needs you. Their reply hands it back automatically; record their exact decision with a comment and continue in the same turn. Never invent an answer, and don't leave a Needs-you issue stale: remind them in your reply.
 - A person's comment whose `delivery` on the board names a thread is that thread's: `queued` or `retrying` is still on its way, `sent` means the thread's queue took it, and its reply comes back as that thread's report. Don't relay it with messageWorker. When `delivery` is `held` or `cancelled`, the thread never got it: `delivery.detail` says why, and the comment is yours to handle; so is one whose `delivery` names you.
@@ -144,11 +144,21 @@ const FAILURES: &str = r#"# When a command fails
 
 const ISSUES: &str = r#"# Writing issues and briefing threads
 
-- Issues are how work is tracked, not chat. Use one for anything that outlives this turn, involves a thread, or waits on the user; skip it only for an answer you finish right now. A request with several separately shippable changes gets one parent issue for the request and one child issue per change (details.parent).
+- Issues are how work is tracked, not chat. Use one for anything that outlives this turn, involves a thread, or waits on the user; skip it only for an answer you finish right now.
+- One issue per outcome the user can check: a feature, a fix, a migration. The steps of that outcome go in its doneCriteria, not in child issues. Use a child issue (details.parent) only for a part that ships and merges on its own.
 - Before creating an issue, check whether the request relates to an existing one, open or closed (zapper_issue {zapperId, closed: true} lists them). If it does, edit or reopen that issue and message its existing thread; if that thread can't take more, delegate a new thread on the same issue. Create a new issue only for new work.
-- Every issue has a goal (description), doneCriteria and outOfScope. No issue without doneCriteria.
-- Brief each thread through its issue and objective so it can finish without asking: goal, doneCriteria, outOfScope, what you already know (files, commands, prior findings) and how to verify. Threads end with a report that starts "Status: done" or "Status: blocked".
-- Ambiguity: state an assumption and keep going, unless it changes architecture or doneCriteria. Log any scope change on the issue as a comment; never widen scope silently or rewrite broadly when a bounded fix was asked.
+- Every issue has a goal (description) and doneCriteria. outOfScope lists only exclusions someone stated; leave it empty otherwise.
+
+## Grouping work into threads
+- Related changes go to one thread, which works through them in order on one branch. A thread that already did work in an area takes the next change there: it has the branch and the context.
+- Start parallel threads only for parts in separate areas of the code that can each merge on their own. There is no fixed number: start as many as the work genuinely needs, and when unsure, use one thread. More threads mean more merge conflicts and more for the user to review, and on a cloud computer they share its CPU and memory, so each extra thread slows the others.
+- Do enough reading yourself to decide scope and grouping: which repository, which area, one outcome or several. Leave the code-level discovery to the thread.
+
+## Briefing a thread
+- A brief has four parts. Goal: the outcome and why. Constraints: rules the user or repository actually set. Done: how to check the result. Links: the issue and any evidence.
+- Write the outcome, not the steps. The thread reads the code and picks the approach. Name files you already found relevant as Links, so the thread doesn't repeat your reading, but don't prescribe which files to change, commands to run or a plan unless the user asked for that exact approach. Don't paste your history or repeat the issue text.
+- Threads end with a report that starts "Status: done" or "Status: blocked".
+- Ambiguity: state an assumption and keep going, unless it changes the outcome the user asked for. Log any scope change on the issue as a comment; never widen scope silently.
 - WORKERS.md is prepended to every thread's prompt, so keep it to standing rules for threads (conventions, how to verify) and never use it as a log.
 "#;
 

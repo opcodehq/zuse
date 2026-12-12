@@ -24,7 +24,7 @@ if native_deps.is_dir():
     previous_include = os.environ.get("C_INCLUDE_PATH", "")
     os.environ["PKG_CONFIG_PATH"] = str(native_deps / "lib/x86_64-linux-gnu/pkgconfig") + (":" + previous_pkg if previous_pkg else "")
     os.environ["C_INCLUDE_PATH"] = str(native_deps / "include") + ":" + str(native_deps / "include/x86_64-linux-gnu") + (":" + previous_include if previous_include else "")
-app_id = "sh.zuse.android.staging"
+app_id = "com.zuse.sh.staging"
 sdk = Path(os.environ["ANDROID_HOME"])
 adb = str(sdk / "platform-tools/adb")
 devices = subprocess.check_output([adb, "devices"], text=True).splitlines()[1:]

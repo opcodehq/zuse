@@ -1,7 +1,7 @@
 // Opt-in round-trip against real engine, CLI and MCP processes; no paid models.
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { once } from 'node:events';
@@ -13,7 +13,15 @@ const serverBinary = process.env.ZUSE_SERVER_BINARY || join(repository, 'target/
 const serveCommand = basename(serverBinary).startsWith('zuse-server') ? [] : ['serve'];
 const controlBinary = process.env.ZUSE_CONTROL_BINARY || join(repository, 'target/debug/zuse-control');
 const root = await mkdtemp(join(tmpdir(), 'zuse-control-smoke-'));
-const discoveryFile = join(root, 'profiles/local/zappers/control.json');
+// The engine keeps a profile per organization and user
+// (orgs/<org>/<user>/zappers); older engines used profiles/local.
+let discoveryFile = join(root, 'profiles/local/zappers/control.json');
+async function findDiscovery() {
+  const found = (await readdir(root, { recursive: true }).catch(() => []))
+    .find(path => path.endsWith(join('zappers', 'control.json')));
+  if (found) discoveryFile = join(root, found);
+  return found ? readFile(discoveryFile, 'utf8') : null;
+}
 let server;
 let api;
 let endpoint;
@@ -25,8 +33,10 @@ async function start() {
   for (let attempt = 0; attempt < 200; attempt++) {
     if (server.exitCode !== null) throw new Error(`Test engine exited with code ${server.exitCode}`);
     const port = output.match(/Open http:\/\/127\.0\.0\.1:(\d+)/)?.[1];
-    if (port) {
-      const discovery = JSON.parse(await readFile(discoveryFile, 'utf8'));
+    // Discovery can land just after the port is printed.
+    const discoveryText = port ? await findDiscovery() : null;
+    if (discoveryText) {
+      const discovery = JSON.parse(discoveryText);
       endpoint = `ws://127.0.0.1:${port}/api/control`;
       api = createZuseClient({ endpoint, token: discovery.token });
       await api.info({ signal: AbortSignal.timeout(10000) });

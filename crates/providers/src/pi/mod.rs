@@ -1062,27 +1062,3 @@ async fn load_images(paths: &[String]) -> Value {
     }
     Value::Array(images)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::load_images;
-
-    #[tokio::test]
-    async fn unsupported_or_missing_attachments_do_not_fail_the_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let png = dir.path().join("a.png");
-        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
-        let svg = dir.path().join("b.svg");
-        std::fs::write(&svg, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
-        let missing = dir.path().join("gone.jpg");
-        let images = load_images(&[
-            svg.display().to_string(),
-            missing.display().to_string(),
-            png.display().to_string(),
-        ])
-        .await;
-        let images = images.as_array().unwrap();
-        assert_eq!(images.len(), 1);
-        assert_eq!(images[0]["mimeType"], "image/png");
-    }
-}

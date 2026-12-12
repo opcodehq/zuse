@@ -1,27 +1,32 @@
 //! Hand off: move this cloud chat to this computer or another connected
-//! device. A row in the computer menu opens the device picker; the chosen
+//! device. A row in the computer menu opens the devices in a side submenu
+//! (see `open_menu`); the chosen
 //! engine runs the move (`MoveCloudChat`) and reports its steps here. When
 //! it is done the local chat opens and this chat reads "Moved to <device>".
-use super::computer::Tone;
+use super::computer::{Tone, UPDATING_TIP};
+use super::open_menu::Kind;
 use super::*;
 use chrono::{DateTime, Utc};
 use zuse_protocol::handoff::{self as wire, MoveProgress, MoveStage};
 
 /// A device the chat can move to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Destination {
+pub(in crate::shell) struct Destination {
     /// `None`: this computer.
     pub device_id: Option<String>,
+    /// The device's own name: the one it registered with, else (for this
+    /// computer) its hostname, else its OS.
     pub name: String,
+    /// What this computer is called at the end of its row ("This Mac").
+    pub here: Option<&'static str>,
     pub online: bool,
     /// Its engine can receive a chat.
     pub supported: bool,
 }
 
-/// The picker, the running move and the chat's latest handoff.
+/// The running move and the chat's latest handoff.
 #[derive(Default)]
 pub(super) struct Handoff {
-    picker: bool,
     run: Option<Task<()>>,
     progress: Option<MoveProgress>,
     /// Where the running (or last) move goes.
@@ -33,18 +38,46 @@ pub(super) struct Handoff {
     read_for: Option<String>,
 }
 
-/// This computer first, then the user's other macOS and Linux devices.
-pub(super) fn destinations(
+/// What a device without a usable name is called: its OS.
+fn platform_name(platform: &str) -> &'static str {
+    match platform {
+        "macos" | "darwin" => "Mac",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        _ => "Computer",
+    }
+}
+
+/// A device's registered name, unless it is blank or a placeholder
+/// (the engine's old "unknown-device", or the "Local" a local-only
+/// workspace shows for it).
+fn registered_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty() && name != "unknown-device" && name != "Local").then(|| name.to_owned())
+}
+
+/// This computer first, then the user's other macOS and Linux devices,
+/// online before offline. Every row carries the device's own name;
+/// `hostname` names this computer when its row is missing or unnamed.
+pub(in crate::shell) fn destinations(
     devices: &[zuse_protocol::Device],
     local: Option<&str>,
+    hostname: Option<&str>,
     now: DateTime<Utc>,
 ) -> Vec<Destination> {
     let local_name = local
         .and_then(|id| devices.iter().find(|d| d.id == id))
-        .map(|d| d.name.clone());
+        .and_then(|d| registered_name(&d.name))
+        .or_else(|| hostname.and_then(registered_name))
+        .unwrap_or_else(|| platform_name(std::env::consts::OS).to_owned());
     let mut out = vec![Destination {
         device_id: None,
-        name: local_name.unwrap_or_else(|| "This computer".into()),
+        name: local_name,
+        here: Some(if cfg!(target_os = "macos") {
+            "This Mac"
+        } else {
+            "This device"
+        }),
         online: true,
         supported: cfg!(unix),
     }];
@@ -54,7 +87,8 @@ pub(super) fn destinations(
         .filter(|d| matches!(d.platform.as_str(), "macos" | "darwin" | "linux"))
         .map(|d| Destination {
             device_id: Some(d.id.clone()),
-            name: d.name.clone(),
+            name: registered_name(&d.name).unwrap_or_else(|| platform_name(&d.platform).to_owned()),
+            here: None,
             online: crate::settings::devices::device_online(d.last_seen_at, now),
             supported: d.supports(zuse_protocol::capabilities::CLOUD_HANDOFF_DESTINATION_V1),
         })
@@ -65,7 +99,7 @@ pub(super) fn destinations(
 }
 
 /// What a step of the move reads as.
-pub(super) fn stage_label(stage: MoveStage) -> &'static str {
+pub(in crate::shell) fn stage_label(stage: MoveStage) -> &'static str {
     match stage {
         MoveStage::Preparing => "Preparing…",
         MoveStage::Uploading => "Uploading…",
@@ -92,8 +126,22 @@ pub(super) fn moved_to(latest: &Value) -> Option<String> {
 const UPDATE_REQUIRED: &str = "Update computer to hand off.";
 
 impl CloudConversation {
+    fn handoff_restricted(&self) -> bool {
+        self.config["sharing"]["canManage"] == false
+    }
+
     fn handoff_scope(&self, cx: &App) -> Option<Value> {
-        let session = self.state.read(cx).selected_chat.clone()?;
+        // This view already knows the server conversation before its guest
+        // connects. Handoff itself can wake and connect to the guest.
+        let session = self
+            .state
+            .read(cx)
+            .selected_chat
+            .as_deref()
+            .unwrap_or(&self.target.initial_session);
+        if session.is_empty() {
+            return None;
+        }
         Some(json!({
             "workspaceId": self.target.workspace,
             "sessionId": session,
@@ -114,7 +162,7 @@ impl CloudConversation {
         };
         let key = scope["sessionId"].as_str().map(str::to_owned);
         let handoff = &mut self.computer.handoff;
-        if !self.authorized || handoff.read.is_some() || handoff.read_for == key {
+        if !self.availability.owner() || handoff.read.is_some() || handoff.read_for == key {
             return;
         }
         handoff.read_for = key;
@@ -136,9 +184,37 @@ impl CloudConversation {
         }));
     }
 
-    fn start_handoff(&mut self, destination: Destination, cx: &mut Context<Self>) {
+    /// Where this chat can move: this computer and the account's other
+    /// devices, from the app's account state (this view's own state is the
+    /// cloud computer's and lists no devices).
+    pub(super) fn handoff_destinations(&self, cx: &App) -> Vec<Destination> {
+        let hostname = gethostname::gethostname().into_string().ok();
+        let account = self
+            .computer
+            .account
+            .as_ref()
+            .and_then(|state| state.upgrade());
+        let state = account.as_ref().unwrap_or(&self.state).read(cx);
+        destinations(
+            &state.devices,
+            state.local_device_id.as_deref(),
+            hostname.as_deref(),
+            Utc::now(),
+        )
+    }
+
+    /// Whether a move is underway.
+    pub(super) fn handoff_running(&self) -> bool {
+        self.computer.handoff.run.is_some()
+    }
+
+    pub(super) fn start_handoff(&mut self, destination: Destination, cx: &mut Context<Self>) {
         let handoff = &self.computer.handoff;
-        if handoff.run.is_some() || !destination.online || !destination.supported {
+        if self.handoff_restricted()
+            || handoff.run.is_some()
+            || !destination.online
+            || !destination.supported
+        {
             return;
         }
         let Some(mut params) = self.handoff_scope(cx) else {
@@ -151,7 +227,6 @@ impl CloudConversation {
         }
         let target = self.target.clone();
         let handoff = &mut self.computer.handoff;
-        handoff.picker = false;
         handoff.error = None;
         handoff.destination = Some(destination.name.clone());
         handoff.progress = Some(MoveProgress::at(MoveStage::Preparing));
@@ -222,12 +297,33 @@ impl CloudConversation {
         cx.notify();
     }
 
-    /// The Hand off row, its device picker and its progress.
+    /// The Hand off row (its devices open beside the menu) and its progress.
     pub(super) fn render_handoff_rows(
         &mut self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        if self.handoff_restricted() {
+            return vec![
+                div()
+                    .id("handoff-restricted")
+                    .px(px(8.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(crate::typography::text_xs())
+                    .text_color(theme.text_muted)
+                    .child(
+                        icon(icons::LAPTOP)
+                            .size(px(14.))
+                            .text_color(theme.text_muted),
+                    )
+                    .child("Hand off")
+                    .tip("Only the chat creator can hand it off.")
+                    .into_any_element(),
+            ];
+        }
         self.read_handoff(cx);
         let mut out = Vec::new();
         if let Some(moved) = self.moved_away() {
@@ -250,184 +346,133 @@ impl CloudConversation {
             );
             return out;
         }
+        // A running turn is stopped first; other chats on the computer go on.
+        let state = self.state.read(cx);
+        let turn_running = state.selected_chat.as_deref().is_some_and(|chat| {
+            state.sessions.iter().any(|session| {
+                session.chat_id == chat
+                    && matches!(
+                        session.status,
+                        zuse_protocol::SessionStatus::Working
+                            | zuse_protocol::SessionStatus::AwaitingInput
+                    )
+            })
+        });
         let handoff = &self.computer.handoff;
         let running = handoff.run.is_some();
         let label: SharedString = match (&handoff.progress, &handoff.destination) {
+            (Some(progress), Some(_))
+                if running && progress.stage == MoveStage::Preparing && turn_running =>
+            {
+                "Stopping this turn…".into()
+            }
             (Some(progress), Some(name)) if running => {
                 format!("{} {name}", stage_label(progress.stage)).into()
             }
             _ => "Hand off".into(),
         };
         let error = handoff.error.clone();
-        let picker = handoff.picker;
-        let mut row = popover::menu_row(theme, picker, "handoff")
-            .id("handoff")
+        let level = super::open_menu::level();
+        // An update replaces the machine: nothing moves until it's done.
+        let updating = self.computer_updating(cx);
+        if running {
+            // The move's progress, in place of the row.
+            let row = popover::menu_row(theme, false, "handoff")
+                .id("handoff")
+                .text_size(crate::typography::text_xs())
+                .child(
+                    icon(icons::LAPTOP)
+                        .size(px(14.))
+                        .text_color(theme.text_muted),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(crate::loaders::mini_mono_spinner(
+                    "handoff-spinner",
+                    2.,
+                    theme.text_muted,
+                    cx.entity_id(),
+                    cx,
+                ));
+            out.push(
+                level
+                    .item(Kind::Handoff.index(), row, cx)
+                    .into_any_element(),
+            );
+            return out;
+        }
+        // The devices open beside the menu.
+        let body = div()
+            .id("handoff-label")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(10.))
             .role(gpui::Role::Button)
-            .text_size(crate::typography::text_xs())
+            .aria_label("Hand off")
             .child(
                 icon(icons::LAPTOP)
                     .size(px(14.))
                     .text_color(theme.text_muted),
             )
-            .child(div().flex_1().min_w_0().truncate().child(label));
-        if running {
-            row = row.child(crate::loaders::mini_mono_spinner(
-                "handoff-spinner",
-                2.,
-                theme.text_muted,
-                cx.entity_id(),
-                cx,
-            ));
-        } else if let Some(error) = &error {
-            row = row
-                .child(
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .when_some(error.clone(), |body, error| {
+                body.child(
                     div()
                         .flex_none()
                         .size(px(6.))
                         .rounded_full()
                         .bg(Tone::Failed.color(theme)),
                 )
-                .tip(error.clone());
-        } else {
-            row = row.tip("Move this chat and its changes to a device");
-        }
-        out.push(
-            row.on_click(cx.listener(move |this, _, _, cx| {
-                if !running {
-                    this.computer.handoff.picker = !picker;
-                    cx.notify();
-                }
-            }))
-            .into_any_element(),
-        );
-        if error.as_deref() == Some(UPDATE_REQUIRED)
-            && let Some(action) = self.update_computer_action()
-        {
-            out.push(
-                popover::menu_row(theme, false, "handoff-update")
-                    .id("handoff-update")
-                    .text_size(crate::typography::text_xs())
-                    .child(
-                        icon(icons::REFRESH)
-                            .size(px(14.))
-                            .text_color(theme.text_muted),
-                    )
-                    .child("Update computer")
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.confirm_computer_action(action, cx)),
-                    )
-                    .into_any_element(),
-            );
-        }
-        if !picker || running {
-            return out;
-        }
-        let list = {
-            let state = self.state.read(cx);
-            destinations(&state.devices, state.local_device_id.as_deref(), Utc::now())
-        };
-        for (index, destination) in list.into_iter().enumerate() {
-            let available = destination.online && destination.supported;
-            let tip = if !destination.supported {
-                Some(if destination.device_id.is_none() {
-                    "Hand off to macOS or Linux"
+                .tip(error)
+            })
+            .when(error.is_none() && !updating, |body| {
+                body.tip(if turn_running {
+                    "Stop this turn and move this chat and its changes to a device"
                 } else {
-                    "Update Zuse on this device to hand off"
+                    "Move this chat and its changes to a device"
                 })
-            } else if !destination.online {
-                Some("Offline")
-            } else {
-                None
-            };
-            let id = SharedString::from(format!("handoff-device-{index}"));
-            let local = destination.device_id.is_none();
+            })
+            .when(updating, |body| body.tip(UPDATING_TIP));
+        out.push(self.submenu_row(
+            Kind::Handoff,
+            "handoff",
+            body.into_any_element(),
+            !updating,
+            theme,
+            cx,
+        ));
+        if error.as_deref() == Some(UPDATE_REQUIRED)
+            && (updating || self.update_computer_action().is_some())
+        {
+            // Onto the newest base: recreating on the same one wouldn't
+            // bring the runtime hand off needs. Off while one runs.
+            let row = popover::menu_row(theme, false, "handoff-update")
+                .id("handoff-update")
+                .text_size(crate::typography::text_xs())
+                .opacity(if updating { 0.45 } else { 1. })
+                .child(
+                    icon(icons::REFRESH)
+                        .size(px(14.))
+                        .text_color(theme.text_muted),
+                )
+                .tip(if updating {
+                    UPDATING_TIP
+                } else {
+                    "Moves the computer to the latest version. Your files and chats are kept."
+                })
+                .child("Update computer")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !updating {
+                        this.update_computer(cx)
+                    }
+                }));
             out.push(
-                popover::menu_row(theme, false, id.clone())
-                    .id(id)
-                    .role(gpui::Role::Button)
-                    .pl(px(30.))
-                    .text_size(crate::typography::text_xs())
-                    .opacity(if available { 1. } else { 0.45 })
-                    .when_some(tip, |row, tip| row.tip(tip))
-                    .child(div().flex_none().size(px(6.)).rounded_full().bg(
-                        if destination.online {
-                            Tone::Running.color(theme)
-                        } else {
-                            Tone::Idle.color(theme)
-                        },
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(destination.name.clone()),
-                    )
-                    .when(local, |row| {
-                        row.child(div().text_color(theme.text_muted).child("This computer"))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.start_handoff(destination.clone(), cx)
-                    }))
+                level
+                    .item(super::open_menu::PLAIN_ROWS - 1, row, cx)
                     .into_any_element(),
             );
         }
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn device(
-        id: &str,
-        name: &str,
-        platform: &str,
-        seen: Option<DateTime<Utc>>,
-        caps: &[&str],
-    ) -> zuse_protocol::Device {
-        serde_json::from_value(json!({
-            "id": id, "name": name, "platform": platform,
-            "lastSeenAt": seen, "capabilities": caps,
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn this_computer_comes_first_then_online_macos_and_linux_devices() {
-        let now = Utc::now();
-        let cap = zuse_protocol::capabilities::CLOUD_HANDOFF_DESTINATION_V1;
-        let devices = vec![
-            device("me", "Studio", "macos", Some(now), &[cap]),
-            device(
-                "old",
-                "Attic",
-                "linux",
-                Some(now - chrono::Duration::days(3)),
-                &[cap],
-            ),
-            device("box", "Build box", "linux", Some(now), &[cap]),
-            device("pc", "Gaming PC", "windows", Some(now), &[cap]),
-            device("stale", "Laptop", "macos", Some(now), &[]),
-        ];
-        let list = destinations(&devices, Some("me"), now);
-        let names: Vec<_> = list.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["Studio", "Build box", "Laptop", "Attic"]);
-        assert_eq!(list[0].device_id, None);
-        assert!(list[1].online && list[1].supported);
-        assert!(!list[2].supported, "an engine without the capability");
-        assert!(!list[3].online);
-    }
-
-    #[test]
-    fn steps_and_a_finished_move_read_as_short_labels() {
-        assert_eq!(stage_label(MoveStage::Uploading), "Uploading…");
-        assert_eq!(
-            moved_to(&json!({"state":"completed","destinationName":"Build box"})).as_deref(),
-            Some("Moved to Build box")
-        );
-        assert!(moved_to(&json!({"state":"failed"})).is_none());
-        assert!(moved_to(&Value::Null).is_none());
     }
 }

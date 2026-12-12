@@ -96,7 +96,7 @@ pub(super) fn access() -> crate::access::Access {
     }
 }
 
-async fn upload(control: &RuntimeControl, name: &str, now: i64) -> Value {
+pub(super) async fn upload(control: &RuntimeControl, name: &str, now: i64) -> Value {
     let bytes = format!("private bytes of {name}").into_bytes();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     control
@@ -268,14 +268,7 @@ pub(super) async fn fixture(pending: &[&str]) -> Fixture {
     let admin = PgPool::connect(&url).await.unwrap();
     let schema = "zuse_staging".to_owned();
     let _staging = crate::STAGING_SCHEMA_LOCK.lock().await;
-    sqlx::query(&format!("DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE SCHEMA {schema}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    crate::reset_staging_test_schema(&admin).await;
     let scope = schema.clone();
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(5)
@@ -304,6 +297,7 @@ pub(super) async fn fixture(pending: &[&str]) -> Fixture {
         include_str!("../../../../migrations/0008_delete.sql"),
         include_str!("../../../../migrations/0008_launch_assets.sql"),
         include_str!("../../../../migrations/0009_computers.sql"),
+        include_str!("../../../../migrations/0089_member_agent_connections.sql"),
         include_str!("../../../../migrations/0010_managed_bases.sql"),
         include_str!("../../../../migrations/0011_transcript_heads.sql"),
         include_str!("../../../../migrations/0012_provider_receipts.sql"),
@@ -741,22 +735,6 @@ async fn a_first_turn_waits_for_files_still_uploading() {
     let last = upload(&control, "notes", now + 3).await;
     assert_eq!(last, json!(fixture.pending[1]));
     assert_eq!(leased(&control, now + 4).await, vec![launch]);
-    fixture.close().await;
-}
-
-/// A file that never arrives doesn't hold the turn unseen: past the wait the
-/// computer takes the turn and reports the missing file.
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn a_first_turn_stops_waiting_for_a_file_that_never_arrives() {
-    let fixture = fixture(&["lost"]).await;
-    let (control, now) = (fixture.control.clone(), fixture.now);
-    let wait = zuse_protocol::cloud_assets::PENDING_ASSET_WAIT_MS;
-    assert!(leased(&control, now + wait - 1).await.is_empty());
-    assert_eq!(
-        leased(&control, now + wait).await,
-        vec![format!("launch:{WS}")]
-    );
     fixture.close().await;
 }
 

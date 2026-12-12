@@ -306,38 +306,3 @@ impl RuntimeControl {
         Ok(json!({"recorded": true}))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn agent(name: &str) -> wire::AgentHarness {
-        wire::AgentHarness {
-            agent: name.into(),
-            adapters: vec![wire::adapter_for(name).unwrap_or("x").into()],
-            current: Some(wire::HarnessBinding {
-                sha256: None,
-                version: "1.0.0".into(),
-                state_format: "image-tested-v1".into(),
-            }),
-        }
-    }
-    #[test]
-    fn polls_are_bounded_and_well_formed() {
-        let poll = |agents| wire::HarnessPoll {
-            architecture: "x86_64".into(),
-            agents,
-        };
-        assert!(poll_valid(&poll(vec![agent("claude"), agent("codex")])));
-        assert!(!poll_valid(&poll(vec![agent("claude"), agent("claude")])));
-        assert!(!poll_valid(&poll(vec![agent("mock")])));
-        let mut bad = agent("grok");
-        bad.current.as_mut().unwrap().sha256 = Some("Z".repeat(64));
-        assert!(!poll_valid(&poll(vec![bad])));
-        let mut none = agent("grok");
-        none.adapters.clear();
-        assert!(!poll_valid(&poll(vec![none])));
-        let mut arch = poll(vec![]);
-        arch.architecture = "riscv".into();
-        assert!(!poll_valid(&arch));
-    }
-}

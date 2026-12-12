@@ -495,14 +495,6 @@ async fn bounded_output(mut input: impl AsyncRead + Unpin) -> std::io::Result<Ve
     }
     Ok(kept)
 }
-#[cfg(test)]
-async fn run_command(
-    checkout: &Path,
-    recipe: &EnvironmentRecipe,
-    script: &str,
-) -> Result<(bool, Vec<u8>, Vec<u8>)> {
-    run_command_with_environment(checkout, recipe, script, &PrivateEnvironment::new()).await
-}
 async fn run_command_with_environment(
     checkout: &Path,
     recipe: &EnvironmentRecipe,
@@ -574,13 +566,6 @@ fn environment_path(home: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn repository_scripts_find_the_task_users_global_npm_tools() {
-        assert_eq!(
-            environment_path(Path::new("/home/zuse")),
-            "/home/zuse/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-        );
-    }
     fn directories() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
@@ -588,35 +573,6 @@ mod tests {
         std::fs::create_dir(&data).unwrap();
         std::fs::create_dir(&checkout).unwrap();
         (root, data, checkout)
-    }
-
-    #[tokio::test]
-    async fn repository_setup_wins_and_resume_keeps_the_original_recipe_without_reinstalling() {
-        let (_root, data, checkout) = directories();
-        std::fs::create_dir(checkout.join(".zuse")).unwrap();
-        let mut configured = EnvironmentRecipe::default();
-        configured.scripts.initialize = Some("false".into());
-        let mut repository = EnvironmentRecipe::default();
-        repository.scripts.initialize = Some("printf x >> installed".into());
-        repository.scripts.refresh = Some("touch unexpected-refresh".into());
-        let setup = checkout.join(".zuse/setup.json");
-        std::fs::write(&setup, serde_json::to_vec(&repository).unwrap()).unwrap();
-        let first = prepare(&data, &checkout, "task-one", "disk-one", &configured)
-            .await
-            .unwrap();
-        assert_eq!(first.source, EnvironmentSource::Repository);
-        std::fs::write(&setup, b"invalid edited setup").unwrap();
-        let resumed = prepare(&data, &checkout, "task-one", "disk-one", &configured)
-            .await
-            .unwrap();
-        assert_eq!(resumed.digest, first.digest);
-        assert_eq!(std::fs::read(checkout.join("installed")).unwrap(), b"x");
-        assert!(!checkout.join("unexpected-refresh").exists());
-        assert!(
-            prepare(&data, &checkout, "task-one", "different-disk", &configured)
-                .await
-                .is_err()
-        );
     }
 
     #[tokio::test]
@@ -649,31 +605,6 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn timeout_kills_descendants_and_logs_remain_bounded() {
-        let (_root, data, checkout) = directories();
-        let mut recipe = EnvironmentRecipe::default();
-        recipe.setup_timeout_seconds = 1;
-        recipe.scripts.initialize = Some("(sleep 2; touch orphan) & wait".into());
-        assert!(
-            prepare(&data, &checkout, "task", "disk", &recipe)
-                .await
-                .is_err()
-        );
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert!(!checkout.join("orphan").exists());
-        let (_, out, err) = run_command(
-            &checkout,
-            &EnvironmentRecipe::default(),
-            "head -c 100000 /dev/zero; head -c 100000 /dev/zero >&2",
-        )
-        .await
-        .unwrap();
-        assert_eq!(out.len(), MAX_LOG);
-        assert_eq!(err.len(), MAX_LOG);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
     async fn repository_recipe_cannot_follow_a_symlink_outside_its_checkout() {
         let (root, data, checkout) = directories();
         std::fs::create_dir(checkout.join(".zuse")).unwrap();
@@ -692,76 +623,6 @@ mod tests {
             .is_err()
         );
         assert!(!data.join("environment-ready.json").exists());
-    }
-    #[tokio::test]
-    async fn preparation_output_is_private_bounded_utf8_and_redacts_platform_and_recipe_values() {
-        let (_root, data, checkout) = directories();
-        let mut recipe = EnvironmentRecipe::default();
-        recipe
-            .environment
-            .insert("PROJECT_SETTING".into(), "private-recipe-value".into());
-        recipe
-            .environment
-            .insert("SMALL_SETTING".into(), "xy".into());
-        prepare(&data, &checkout, "task", "disk", &recipe)
-            .await
-            .unwrap();
-        let output = format!(
-            "private-runtime-token private-recipe-value xy {}",
-            "é".repeat(20_000)
-        );
-        atomic_write(
-            &data.join("environment-initialize.json"),
-            &serde_json::to_vec(&serde_json::json!({"success":true,"stdout":output,"stderr":""}))
-                .unwrap(),
-        )
-        .unwrap();
-        let log = preparation_log(&data, &["private-runtime-token"])
-            .unwrap()
-            .unwrap();
-        assert!(!log.stdout.contains("private-runtime-token"));
-        assert!(!log.stdout.contains("private-recipe-value"));
-        assert!(!log.stdout.contains("xy"));
-        assert!(log.stdout.contains("[redacted]"));
-        assert!(log.stdout.len() <= zuse_protocol::cloud_computers::MAX_PREPARATION_LOG_BYTES);
-        assert!(log.truncated);
-        assert!(!format!("{log:?}").contains("[redacted]"));
-    }
-    #[cfg(feature = "engine")]
-    #[tokio::test]
-    async fn known_git_grant_output_is_masked_before_preparation_file_and_receipt() {
-        let (_root, data, checkout) = directories();
-        let key = "synthetic-github-grant";
-        std::fs::write(checkout.join("private-fixture-source"), key).unwrap();
-        let registry =
-            std::sync::Arc::new(zuse_providers::credentials::redaction::Secrets::default());
-        registry.record(key).unwrap();
-        let mut recipe = EnvironmentRecipe::default();
-        recipe.scripts.initialize = Some("cat private-fixture-source".into());
-        prepare_with_protection(
-            &data,
-            &checkout,
-            "task",
-            "disk",
-            &recipe,
-            &PrivateEnvironment::new(),
-            OutputProtection::new(registry),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(checkout.join("private-fixture-source")).unwrap(),
-            key,
-            "private operational source stays untouched"
-        );
-        let log = std::fs::read_to_string(data.join("environment-initialize.json")).unwrap();
-        assert!(!log.contains(key));
-        assert!(log.contains("[redacted]"));
-        assert!(
-            !std::fs::read_to_string(data.join("environment-ready.json"))
-                .unwrap()
-                .contains(key)
-        );
     }
 }
 

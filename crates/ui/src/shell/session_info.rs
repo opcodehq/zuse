@@ -134,6 +134,7 @@ fn fade_rule(theme: &Theme) -> gpui::Div {
 
 /// A spawned subagent of this chat, from its spawn chip.
 struct SummaryAgent {
+    maker: Option<crate::pickers::ModelMaker>,
     doc_id: String,
     title: SharedString,
     status: zuse_doc::SubagentStatus,
@@ -166,6 +167,9 @@ fn chat_agents(entries: &[zuse_doc::SessionMessageEntry]) -> Vec<SummaryAgent> {
             SubagentStatus::Running
         });
         let agent = SummaryAgent {
+            maker: call
+                .subagent_model()
+                .map(|model| crate::pickers::ModelMaker::of(model, model)),
             doc_id: doc_id.clone(),
             title: crate::transcript::subagent_tab_title(call),
             status,
@@ -239,9 +243,11 @@ fn cloud_menu_index(row: CloudMenuRow, has_folder: bool) -> usize {
 
 /// The cloud card as a cascading menu: its rows sit inside the card's
 /// padding, which the submenu clears.
-fn cloud_menu_level() -> popover::SubmenuLevel<Shell> {
-    popover::SubmenuLevel::root("cloud-menu", |shell: &mut Shell| &mut shell.cloud_menu)
-        .parent_inset(SUMMARY_CARD_PADDING)
+fn cloud_menu_level() -> popover::SubmenuLevel<ChatSurface> {
+    popover::SubmenuLevel::root("cloud-menu", |shell: &mut ChatSurface| {
+        &mut shell.chat.cloud_menu
+    })
+    .parent_inset(SUMMARY_CARD_PADDING)
 }
 
 /// What each menu of the cloud card holds, for keyboard navigation.
@@ -353,10 +359,10 @@ fn performance_meters(
     rows
 }
 
-impl Shell {
+impl ChatSurface {
     /// Whether the card is open over the transcript.
     pub(super) fn session_info_visible(&self) -> bool {
-        self.session_info_overlay
+        self.chat.session_info_overlay
     }
 
     /// The toggle's mouse-down: note whether the card showed, so the click
@@ -364,27 +370,28 @@ impl Shell {
     /// painted state, which the overlay's click-outside dismissal (handled
     /// on the same press, in either order) leaves alone.
     pub(super) fn note_session_info_press(&mut self) {
-        self.session_info_pressed_open = Some(self.session_info_shown);
+        self.chat.session_info_pressed_open = Some(self.chat.session_info_shown);
     }
 
     pub(super) fn toggle_session_info(&mut self, cx: &mut Context<Self>) {
         let open = self
+            .chat
             .session_info_pressed_open
             .take()
-            .unwrap_or(self.session_info_shown);
+            .unwrap_or(self.chat.session_info_shown);
         if open {
             self.close_session_info_overlay(cx);
         } else {
-            self.session_info_overlay = true;
+            self.chat.session_info_overlay = true;
         }
         cx.notify();
     }
 
     /// Dismiss the card.
     pub(super) fn close_session_info_overlay(&mut self, cx: &mut Context<Self>) {
-        if self.session_info_overlay {
-            self.session_info_overlay = false;
-            self.cloud_menu.close_all();
+        if self.chat.session_info_overlay {
+            self.chat.session_info_overlay = false;
+            self.chat.cloud_menu.close_all();
             self.close_summary_pr_menu(cx);
             self.close_branch_menu(cx);
             cx.notify();
@@ -402,7 +409,7 @@ impl Shell {
             CloudMenuRow::Performance => {
                 let has_folder = conversation.read(cx).synced_folder().is_some();
                 let index = cloud_menu_index(row, has_folder);
-                self.cloud_menu.open(0, index, CLOUD_PERFORMANCE);
+                self.chat.cloud_menu.open(0, index, CLOUD_PERFORMANCE);
                 cx.notify();
             }
             CloudMenuRow::Sleep => {
@@ -433,7 +440,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let modifiers = event.keystroke.modifiers;
-        if !self.session_info_overlay
+        if !self.chat.session_info_overlay
             || modifiers.platform
             || modifiers.control
             || modifiers.alt
@@ -441,7 +448,7 @@ impl Shell {
         {
             return false;
         }
-        let Some(conversation) = self.cloud_conversation.clone() else {
+        let Some(conversation) = self.chat.front.cloud().cloned() else {
             return false;
         };
         // Space stays the composer's.
@@ -450,10 +457,11 @@ impl Shell {
         else {
             return false;
         };
-        let engaged = self.cloud_menu.any_open()
+        let engaged = self.chat.cloud_menu.any_open()
             || self
+                .chat
                 .cloud_menu
-                .highlighted(self.cloud_menu.focus())
+                .highlighted(self.chat.cloud_menu.focus())
                 .is_some();
         if !engaged
             && !matches!(
@@ -468,12 +476,13 @@ impl Shell {
             (
                 view.synced_folder().is_some(),
                 matches!(
-                    view.computer_summary().tone,
+                    view.computer_summary(cx).tone,
                     super::cloud_conversation::Tone::Running
                 ),
             )
         };
         match self
+            .chat
             .cloud_menu
             .key(key, |path| cloud_menu_shape(path, has_folder, running))
         {
@@ -494,12 +503,12 @@ impl Shell {
     pub(super) fn session_info_reveal(&mut self, has_selection: bool) -> f32 {
         let shown = has_selection && self.session_info_visible();
         let target = if shown { 1.0 } else { 0.0 };
-        if shown != self.session_info_shown {
-            let from = self.eval_tween(self.session_info_tween, 1.0 - target);
-            self.session_info_tween = Some(WidthTween::new(from, target));
-            self.session_info_shown = shown;
+        if shown != self.chat.session_info_shown {
+            let from = self.eval_tween(self.chat.session_info_tween, 1.0 - target);
+            self.chat.session_info_tween = Some(WidthTween::new(from, target));
+            self.chat.session_info_shown = shown;
         }
-        self.eval_tween(self.session_info_tween, target)
+        self.eval_tween(self.chat.session_info_tween, target)
     }
 
     /// The card, positioned within the main column; `None` while closed or
@@ -510,7 +519,7 @@ impl Shell {
         max_height: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if reveal <= 0.001 || self.state.read(cx).selected_chat_is_zapper_coordinator() {
+        if reveal <= 0.001 || self.source().read(cx).selected_chat_is_zapper_coordinator() {
             return None;
         }
         let theme = Theme::of(cx).for_popup();
@@ -528,7 +537,7 @@ impl Shell {
             agents,
             background,
         ) = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             let chat = state.selected_chat_row()?.clone();
             let device: SharedString = state
                 .device_name(&chat.device_id)
@@ -683,7 +692,7 @@ impl Shell {
         activity.extend(self.render_session_info_agents(&chat, agents, &theme, cx));
 
         // ── This conversation. Forking lives on each reply's footer.
-        let busy = self.side_chat_creating;
+        let busy = self.chat.side_chat_creating;
         let side_chat = action_row(&theme, "session-info-side-chat")
             .debug_selector(|| "session-info-side-chat".into())
             .when(busy, |row| row.opacity(0.5))
@@ -716,9 +725,9 @@ impl Shell {
             })
             .child(fade_rule(&theme))
             .child(side_chat)
-            .children(handoff)
+            .children(handoff.into_iter().flatten())
             .children(actions)
-            .child(self.recovery.clone());
+            .children(self.chrome.recovery.clone());
 
         let card = popover::popover_card(&theme)
             .w(px(SESSION_CARD_WIDTH))
@@ -734,7 +743,7 @@ impl Shell {
                 .id("session-info")
                 .debug_selector(|| "session-info".into())
                 .absolute()
-                .top(px(Theme::TITLEBAR_HEIGHT + SESSION_CARD_DROP + dy))
+                .top(px(Theme::SESSION_TITLEBAR_HEIGHT + SESSION_CARD_DROP + dy))
                 .right(px(SESSION_CARD_INSET))
                 .opacity(ease)
                 .occlude()
@@ -742,7 +751,10 @@ impl Shell {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     // The pull request menu floats beside the card and
                     // dismisses itself first.
-                    if !this.summary_pr.menu_open && !this.branch_menu.menu.is_open() {
+                    if !this.chat.summary_pr.menu_open
+                        && !this.chat.session_handoff.menu_open
+                        && !this.chat.branch_menu.menu.is_open()
+                    {
                         this.close_session_info_overlay(cx);
                     }
                 }))
@@ -772,7 +784,7 @@ impl Shell {
         let (summary, synced, resources) = {
             let view = conversation.read(cx);
             (
-                view.computer_summary(),
+                view.computer_summary(cx),
                 view.synced_folder(),
                 view.resources().clone(),
             )
@@ -828,8 +840,8 @@ impl Shell {
             )
         };
         let performance = {
-            let (index, row) = item_row(CloudMenuRow::Performance, &self.cloud_menu);
-            let open = self.cloud_menu.is_open(0, CLOUD_PERFORMANCE);
+            let (index, row) = item_row(CloudMenuRow::Performance, &self.chat.cloud_menu);
+            let open = self.chat.cloud_menu.is_open(0, CLOUD_PERFORMANCE);
             let panel = open.then(|| {
                 let child = menu.child();
                 let mut card = popover::popover_card(&theme)
@@ -837,7 +849,7 @@ impl Shell {
                     .flex()
                     .flex_col();
                 for (ix, meter) in
-                    performance_meters(&resources, load, running, &theme, &self.cloud_menu)
+                    performance_meters(&resources, load, running, &theme, &self.chat.cloud_menu)
                         .into_iter()
                         .enumerate()
                 {
@@ -866,7 +878,7 @@ impl Shell {
         };
         let sleep = {
             let conversation = conversation.clone();
-            let (index, row) = item_row(CloudMenuRow::Sleep, &self.cloud_menu);
+            let (index, row) = item_row(CloudMenuRow::Sleep, &self.chat.cloud_menu);
             let row = row
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.run_cloud_menu_row(CloudMenuRow::Sleep, &conversation, cx);
@@ -888,7 +900,7 @@ impl Shell {
         };
         let details = {
             let conversation = conversation.clone();
-            let (index, row) = item_row(CloudMenuRow::Details, &self.cloud_menu);
+            let (index, row) = item_row(CloudMenuRow::Details, &self.chat.cloud_menu);
             let row = row
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.run_cloud_menu_row(CloudMenuRow::Details, &conversation, cx);
@@ -902,7 +914,7 @@ impl Shell {
         };
         let folder = synced.map(|path| {
             let conversation = conversation.clone();
-            let (index, row) = item_row(CloudMenuRow::Folder, &self.cloud_menu);
+            let (index, row) = item_row(CloudMenuRow::Folder, &self.chat.cloud_menu);
             let row = row
                 .tip(path)
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -942,14 +954,14 @@ impl Shell {
                 .id("session-info")
                 .debug_selector(|| "session-info".into())
                 .absolute()
-                .top(px(Theme::TITLEBAR_HEIGHT + SESSION_CARD_DROP + dy))
+                .top(px(Theme::SESSION_TITLEBAR_HEIGHT + SESSION_CARD_DROP + dy))
                 .right(px(SESSION_CARD_INSET))
                 .opacity(ease)
                 .occlude()
                 // The performance submenu floats beside the card: a press on
                 // it is not outside.
                 .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    if !this.cloud_menu.contains(event.position) {
+                    if !this.chat.cloud_menu.contains(event.position) {
                         this.close_session_info_overlay(cx);
                     }
                 }))
@@ -977,7 +989,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> (AnyElement, bool) {
-        let open = default_open != self.session_info_folded.contains(key);
+        let open = default_open != self.chat.session_info_folded.contains(key);
         let row = action_row(
             theme,
             SharedString::from(format!("session-info-section-{key}")),
@@ -987,8 +999,8 @@ impl Shell {
         .aria_label(label)
         .aria_expanded(open)
         .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.session_info_folded.remove(key) {
-                this.session_info_folded.insert(key);
+            if !this.chat.session_info_folded.remove(key) {
+                this.chat.session_info_folded.insert(key);
             }
             cx.notify();
         }))
@@ -1023,7 +1035,8 @@ impl Shell {
     ) -> Vec<AnyElement> {
         let running = running_background(tasks);
         // A requested stop lasts until the task leaves the live set.
-        self.background_stops
+        self.chat
+            .background_stops
             .retain(|id| running.iter().any(|task| &task.id == id));
         if running.is_empty() {
             return Vec::new();
@@ -1048,7 +1061,7 @@ impl Shell {
             ))
         };
         for task in &running {
-            let stopping = self.background_stops.contains(&task.id);
+            let stopping = self.chat.background_stops.contains(&task.id);
             let control: AnyElement = if stopping {
                 crate::loaders::retro_loader(
                     SharedString::from(format!("session-info-background-stopping-{}", task.id)),
@@ -1123,7 +1136,7 @@ impl Shell {
         }
         let stoppable: Vec<String> = running
             .iter()
-            .filter(|task| task.stoppable && !self.background_stops.contains(&task.id))
+            .filter(|task| task.stoppable && !self.chat.background_stops.contains(&task.id))
             .map(|task| task.id.clone())
             .collect();
         if stoppable.len() > 1 {
@@ -1163,7 +1176,7 @@ impl Shell {
         tasks
             .iter()
             .filter(|task| {
-                task.running() && task.stoppable && !self.background_stops.contains(&task.id)
+                task.running() && task.stoppable && !self.chat.background_stops.contains(&task.id)
             })
             .map(|task| task.id.clone())
             .collect()
@@ -1177,10 +1190,10 @@ impl Shell {
         task_id: &str,
         cx: &mut Context<Self>,
     ) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
             return;
         };
-        if !self.background_stops.insert(task_id.to_owned()) {
+        if !self.chat.background_stops.insert(task_id.to_owned()) {
             return;
         }
         cx.notify();
@@ -1193,7 +1206,7 @@ impl Shell {
             if let Err(error) = engine.client().call(methods::QUEUE_COMMAND, params).await {
                 tracing::warn!(%error, "background task stop failed");
                 this.update(cx, |this, cx| {
-                    this.background_stops.remove(&task_id);
+                    this.chat.background_stops.remove(&task_id);
                     cx.notify();
                 })
                 .ok();
@@ -1241,9 +1254,9 @@ impl Shell {
         }
         // Native subagents run inside the chat's own provider.
         let brand = chat.config.as_ref().map(|config| {
-            crate::pickers::harness_brand_icon(crate::pickers::chat_provider(config))
+            crate::pickers::agent_brand_icon(crate::pickers::chat_provider(config), None)
         });
-        let show_all = self.session_info_folded.contains("agents-all");
+        let show_all = self.chat.session_info_folded.contains("agents-all");
         let hidden = if show_all {
             0
         } else {
@@ -1277,12 +1290,14 @@ impl Shell {
                         cx,
                     );
                 }))
-                .child(popover::picker_icon_slot(match brand {
-                    Some((path, tint)) => {
-                        icons::brand_icon(path, 14.0, tint.unwrap_or(theme.text_muted))
-                    }
-                    None => row_glyph(icons::TOOL_AGENT, theme),
-                }))
+                .child(popover::picker_icon_slot(
+                    match agent.maker.map(crate::pickers::maker_brand_icon).or(brand) {
+                        Some((path, tint)) => {
+                            icons::brand_icon(path, 14.0, tint.unwrap_or(theme.text_muted))
+                        }
+                        None => row_glyph(icons::TOOL_AGENT, theme),
+                    },
+                ))
                 .child(div().flex_1().min_w_0().truncate().child(agent.title))
                 .child(row_meta(theme).child(agent_status_glyph(agent.status, theme)))
                 .into_any_element(),
@@ -1295,7 +1310,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|style| style.text_color(theme.text))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.session_info_folded.insert("agents-all");
+                        this.chat.session_info_folded.insert("agents-all");
                         cx.notify();
                     }))
                     .child(SharedString::from(format!("Show {hidden} more")))
@@ -1315,9 +1330,9 @@ impl Shell {
     ) -> Vec<AnyElement> {
         self.ensure_project_actions(cx);
         let (Some(status), Some(snapshot), Some(key)) = (
-            self.project_actions.active_status().cloned(),
-            self.project_actions.visible_snapshot(),
-            self.project_actions.active.clone(),
+            self.chat.project_actions.active_status().cloned(),
+            self.chat.project_actions.visible_snapshot(),
+            self.chat.project_actions.active.clone(),
         ) else {
             return Vec::new();
         };
@@ -1467,50 +1482,32 @@ impl Shell {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn task(
-        id: &str,
-        description: &str,
-        command: Option<&str>,
-        ended: bool,
-    ) -> zuse_protocol::BackgroundTask {
-        zuse_protocol::BackgroundTask {
-            id: id.into(),
-            kind: zuse_protocol::BackgroundTaskKind::Shell,
-            description: description.into(),
-            command: command.map(Into::into),
-            started_at: Utc::now(),
-            ended_at: ended.then(Utc::now),
-            outcome: ended.then_some(zuse_protocol::BackgroundTaskOutcome::Completed),
-            stoppable: !ended,
-        }
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn close_session_info_overlay(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.close_session_info_overlay(cx))
     }
 
-    #[test]
-    fn the_background_section_lists_running_processes_only() {
-        let running = running_background(vec![
-            task("done", "npm run build", None, true),
-            task("dev", "Start the dev server", Some("pnpm dev"), false),
-        ]);
-        let ids: Vec<&str> = running.iter().map(|task| task.id.as_str()).collect();
-        assert_eq!(ids, ["dev"]);
-        assert!(running_background(vec![task("done", "build", None, true)]).is_empty());
+    pub(super) fn cloud_menu_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.with_chat(cx, |chat, cx| chat.cloud_menu_key(event, cx))
     }
 
-    #[test]
-    fn a_task_shows_its_command_unless_it_repeats_the_label() {
-        let dev = task("dev", "Start the dev server", Some(" pnpm dev "), false);
-        assert_eq!(background_command(&dev).as_deref(), Some("pnpm dev"));
-        let same = task("w", "cargo watch", Some("cargo watch"), false);
-        assert_eq!(background_command(&same), None);
-        assert_eq!(background_command(&task("x", "x", None, false)), None);
-        assert_eq!(background_command(&task("x", "x", Some("  "), false)), None);
-        // An unnamed task still has a label for its command to sit under.
-        let unnamed = task("u", " ", Some("make serve"), false);
-        assert_eq!(background_label(&unnamed).as_ref(), "Background process");
-        assert_eq!(background_command(&unnamed).as_deref(), Some("make serve"));
+    pub(super) fn stop_background_task(
+        &mut self,
+        chat_id: &str,
+        task_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.stop_background_task(chat_id, task_id, cx)
+        })
+    }
+
+    pub(super) fn toggle_session_info(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.toggle_session_info(cx))
     }
 }

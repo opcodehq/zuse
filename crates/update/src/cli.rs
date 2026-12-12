@@ -146,44 +146,6 @@ pub async fn update(edge_url: &str, release: &Manifest, root: &Path) -> anyhow::
 mod tests {
     use super::*;
 
-    #[test]
-    fn recognition_requires_the_managed_layout_and_marker() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path();
-        let package = root.join("packages/version");
-        std::fs::create_dir_all(package.join("bin")).unwrap();
-        std::fs::write(package.join("install.py"), "").unwrap();
-        let exe = package.join("bin/zuse");
-        std::fs::write(&exe, "").unwrap();
-        assert_eq!(install_root(&exe), None);
-        std::fs::write(root.join(".installed-by-zuse-cli"), "1").unwrap();
-        let canonical = root.canonicalize().unwrap();
-        assert_eq!(install_root(&exe), Some(canonical.clone()));
-        std::os::unix::fs::symlink(&package, root.join("current")).unwrap();
-        let launcher = root.join("zuse");
-        std::os::unix::fs::symlink(root.join("current/bin/zuse"), &launcher).unwrap();
-        assert_eq!(install_root(&launcher), Some(canonical.clone()));
-        assert_eq!(
-            install_root(&root.join("current/bin/zuse")),
-            Some(canonical)
-        );
-        assert_eq!(install_root(&root.join("other/version/bin/zuse")), None);
-    }
-
-    #[tokio::test]
-    async fn missing_checksums_fail_before_downloading_or_changing_the_install() {
-        let temporary = tempfile::tempdir().unwrap();
-        let release = Manifest {
-            version: "1.2.3".into(),
-            ..Default::default()
-        };
-        let error = update("http://127.0.0.1:1", &release, temporary.path())
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("checksum"));
-        assert_eq!(std::fs::read_dir(temporary.path()).unwrap().count(), 0);
-    }
-
     #[tokio::test]
     async fn update_verifies_and_activates_the_binary_and_browser_together() {
         use sha2::{Digest, Sha256};

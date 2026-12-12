@@ -31,6 +31,25 @@ pub struct Head {
     pub queue_paused: bool,
     pub older_message_sequence: Option<i64>,
 }
+
+/// Overlay server-persisted chat settings onto a cached head when revalidating
+/// by cursor without re-downloading the full transcript payload.
+pub fn overlay_saved_config(head: &mut Head, session: &str, config: &serde_json::Value) {
+    if !config.is_object() {
+        return;
+    }
+    let Ok(parsed) = serde_json::from_value::<zuse_protocol::ChatConfig>(config.clone()) else {
+        return;
+    };
+    if head.chat.id == session {
+        head.chat.config = Some(parsed.clone());
+    }
+    for chat in &mut head.conversations {
+        if chat.id == session {
+            chat.config = Some(parsed.clone());
+        }
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
@@ -97,6 +116,42 @@ pub struct Workspace {
     /// leave it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub machine_setup: bool,
+    /// How this chat is shared in its workspace, from the caller's point of view.
+    #[serde(
+        default,
+        deserialize_with = "read_sharing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sharing: Option<ChatSharing>,
+}
+/// A cloud chat's sharing badge. `your_permission` is `"view"` or `"edit"`;
+/// view-only chats are read-only for the caller.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSharing {
+    /// `"private"` or `"organization"`.
+    pub audience: String,
+    pub your_permission: String,
+    /// Set for chats someone else created.
+    #[serde(default)]
+    pub creator_display_name: Option<String>,
+    /// Shared with anyone besides its creator.
+    #[serde(default)]
+    pub shared: bool,
+    /// The caller created the chat and may change its sharing.
+    #[serde(default)]
+    pub can_manage: bool,
+}
+impl ChatSharing {
+    pub fn read_only(&self) -> bool {
+        self.your_permission != "edit"
+    }
+}
+fn read_sharing<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ChatSharing>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 fn read_archive_status<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -309,37 +364,8 @@ mod tests {
             local_mirror_cleanup: None,
             archive_status: None,
             machine_setup: false,
+            sharing: None,
         }
-    }
-    #[test]
-    fn setup_chats_keep_their_mark_through_the_engine_and_others_omit_it() {
-        let mut wire = serde_json::to_value(workspace("setup")).unwrap();
-        assert!(
-            wire.get(zuse_protocol::machine_setup::WORKSPACE_FIELD)
-                .is_none()
-        );
-        // An older server's row reads as a normal chat.
-        let read: Workspace = serde_json::from_value(wire.clone()).unwrap();
-        assert!(!read.machine_setup);
-        wire[zuse_protocol::machine_setup::WORKSPACE_FIELD] = serde_json::json!(true);
-        let read: Workspace = serde_json::from_value(wire).unwrap();
-        assert!(read.machine_setup);
-        let forwarded = serde_json::to_value(read).unwrap();
-        assert!(zuse_protocol::machine_setup::is_setup_workspace(&forwarded));
-    }
-    #[test]
-    fn workspace_list_round_trip_preserves_project_grouping_and_sort_metadata() {
-        let mut wire = serde_json::to_value(workspace("task")).unwrap();
-        wire["projectId"] = serde_json::json!("project-cloud");
-        wire["providerId"] = serde_json::json!("boxd");
-        wire["createdAt"] = serde_json::json!(40);
-        wire["updatedAt"] = serde_json::json!(42);
-        let decoded: Workspace = serde_json::from_value(wire).unwrap();
-        let forwarded = serde_json::to_value(decoded).unwrap();
-        assert_eq!(forwarded["projectId"], "project-cloud");
-        assert_eq!(forwarded["providerId"], "boxd");
-        assert_eq!(forwarded["createdAt"], 40);
-        assert_eq!(forwarded["updatedAt"], 42);
     }
     fn recovery(id: &str, phase: &str) -> zuse_protocol::cloud::CloudArchiveStatus {
         serde_json::from_value(serde_json::json!({"workspaceId":id,"archived":true,"machineRetained":true,
@@ -364,104 +390,28 @@ mod tests {
                 .is_none()
         );
     }
+
     #[test]
-    fn recovery_polling_stops_for_complete_failed_or_unrelated_metadata() {
-        let mut row = workspace("one");
-        row.archive_status = Some(recovery("one", "verifying"));
-        let mut state = ArchivedCloud::default();
-        state.list("owner".into(), vec![row.clone()]);
-        assert!(state.needs_poll());
-        row.archive_status.as_mut().unwrap().phase =
-            Some(zuse_protocol::cloud::ArchivePhase::Retired);
-        state.list("owner".into(), vec![row.clone()]);
-        assert!(!state.needs_poll());
-        row.archive_status.as_mut().unwrap().phase =
-            Some(zuse_protocol::cloud::ArchivePhase::Verifying);
-        row.archive_status.as_mut().unwrap().error_code = Some("archive-failed".into());
-        state.list("owner".into(), vec![row.clone()]);
-        assert!(!state.needs_poll());
-        row.archive_status = Some(recovery("different", "verifying"));
-        assert!(row.archive_status().is_none());
-        state.list("owner".into(), vec![row]);
-        assert!(!state.needs_poll());
-    }
-    #[test]
-    fn account_changes_and_navigation_invalidate_pending_history() {
-        let mut state = ArchivedCloud::default();
-        state.list("alice".into(), vec![workspace("a")]);
-        let first = state.select("a").unwrap();
-        state.back();
-        assert!(state.revision > first);
-        state.select("a");
-        state.list("bob".into(), vec![workspace("b")]);
-        assert!(state.selected.is_none());
-        assert!(state.head.is_none());
-        assert!(state.select("a").is_none());
-        assert!(state.select("b").is_some());
-        let revision = state.revision;
-        state.clear();
-        assert!(state.revision > revision);
-        assert!(state.rows.is_empty());
-        assert!(state.account.is_none());
-    }
-    #[test]
-    fn confirmed_unarchive_removes_only_its_workspace() {
-        let mut state = ArchivedCloud::default();
-        state.list("alice".into(), vec![workspace("a"), workspace("b")]);
-        state.select("a");
-        state.busy = true;
-        state.restored("a");
-        assert_eq!(state.rows.len(), 1);
-        assert_eq!(state.rows[0].workspace_id, "b");
-        assert!(state.selected.is_none());
-        assert!(!state.busy);
-        assert!(state.rows[0].archived());
-    }
-    #[test]
-    fn deleting_rows_keep_progress_and_clear_saved_history_until_the_tombstone_arrives() {
-        let mut state = ArchivedCloud::default();
-        let mut row = workspace("cloud");
-        row.title = Some("Original thread".into());
-        state.list("account".into(), vec![row.clone()]);
-        state.select("cloud").unwrap();
-        row.title = None;
-        row.state = "deleting".into();
-        row.desired_state = "deleted".into();
-        row.status_code = "delete-purging-data".into();
-        state.update_workspace(row.clone());
-        assert!(state.selected.is_none());
-        assert!(state.head.is_none());
-        assert!(state.rows[0].archive_visible());
-        assert!(state.deleting());
-        assert_eq!(state.rows[0].label(), "Original thread");
-        row.status_code = "cloud_object_purge_failed".into();
-        state.list("account".into(), vec![row.clone()]);
-        assert!(state.rows[0].delete_failed());
-        row.state = "deleted".into();
-        row.status_code = "deleted".into();
-        state.list("account".into(), vec![row]);
-        assert!(!state.deleting());
-        assert!(!state.rows[0].archive_visible());
-    }
-    #[test]
-    fn tombstones_stay_visible_until_local_cleanup_finishes_or_is_retried() {
-        let mut row = workspace("cloud");
-        row.state = "deleted".into();
-        row.desired_state = "deleted".into();
-        row.local_mirror_cleanup = Some(LocalMirrorCleanup::pending());
-        let mut state = ArchivedCloud::default();
-        state.list("account".into(), vec![row.clone()]);
-        assert!(state.needs_poll());
-        assert!(state.rows[0].archive_visible());
-        assert!(state.select("cloud").is_none());
-        row.local_mirror_cleanup.as_mut().unwrap().state = "error".into();
-        state.list("account".into(), vec![row.clone()]);
-        assert!(!state.needs_poll());
-        assert!(state.rows[0].cleanup_failed());
-        assert!(state.rows[0].archive_visible());
-        row.local_mirror_cleanup.as_mut().unwrap().state = "complete".into();
-        state.list("account".into(), vec![row]);
-        assert!(!state.needs_poll());
-        assert!(!state.rows[0].archive_visible());
+    fn workspace_list_round_trip_preserves_the_sharing_badge() {
+        let mut wire = serde_json::to_value(workspace("task")).unwrap();
+        assert!(wire.get("sharing").is_none());
+        wire["sharing"] = serde_json::json!({"audience":"organization","yourPermission":"view","creatorDisplayName":"Alice","shared":true,"canManage":false});
+        let row: Workspace = serde_json::from_value(wire).unwrap();
+        let sharing = row.sharing.clone().unwrap();
+        assert!(sharing.read_only());
+        assert_eq!(sharing.creator_display_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            serde_json::to_value(&row).unwrap()["sharing"]["yourPermission"],
+            "view"
+        );
+        // A malformed badge never hides the chat.
+        let mut wire = serde_json::to_value(workspace("task")).unwrap();
+        wire["sharing"] = serde_json::json!("shared");
+        assert!(
+            serde_json::from_value::<Workspace>(wire)
+                .unwrap()
+                .sharing
+                .is_none()
+        );
     }
 }

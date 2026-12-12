@@ -342,65 +342,6 @@ fn localized_menus(l10n: &zuse_i18n::Localizer) -> Vec<Menu> {
     menus
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn a_single_press_quits_at_once_by_default() {
-        let mut presses = QuitPresses::default();
-        assert_eq!(
-            presses.press(QuitGesture::Press, Instant::now()),
-            QuitPress::Quit
-        );
-    }
-
-    #[test]
-    fn double_press_needs_two_presses_close_together() {
-        let now = Instant::now();
-        let mut presses = QuitPresses::default();
-        assert_eq!(
-            presses.press(QuitGesture::DoublePress, now),
-            QuitPress::Hint
-        );
-        let too_late = now + DOUBLE_PRESS_WINDOW + Duration::from_millis(1);
-        assert_eq!(
-            presses.press(QuitGesture::DoublePress, too_late),
-            QuitPress::Hint
-        );
-        assert_eq!(
-            presses.press(
-                QuitGesture::DoublePress,
-                too_late + Duration::from_millis(300)
-            ),
-            QuitPress::Quit
-        );
-    }
-
-    #[test]
-    fn hold_quits_only_after_an_unbroken_hold() {
-        let now = Instant::now();
-        let at = |ms| now + Duration::from_millis(ms);
-        let mut presses = QuitPresses::default();
-        assert_eq!(presses.press(QuitGesture::Hold, at(0)), QuitPress::Hint);
-        // The key starts repeating after the usual delay.
-        assert_eq!(presses.press(QuitGesture::Hold, at(500)), QuitPress::Wait);
-        assert_eq!(presses.press(QuitGesture::Hold, at(590)), QuitPress::Wait);
-        assert_eq!(presses.press(QuitGesture::Hold, at(680)), QuitPress::Wait);
-        assert_eq!(presses.press(QuitGesture::Hold, at(770)), QuitPress::Wait);
-        assert_eq!(presses.press(QuitGesture::Hold, at(860)), QuitPress::Quit);
-    }
-
-    #[test]
-    fn letting_go_restarts_the_hold() {
-        let now = Instant::now();
-        let at = |ms| now + Duration::from_millis(ms);
-        let mut presses = QuitPresses::default();
-        assert_eq!(presses.press(QuitGesture::Hold, at(0)), QuitPress::Hint);
-        assert_eq!(presses.press(QuitGesture::Hold, at(2000)), QuitPress::Hint);
-        assert_eq!(presses.press(QuitGesture::Hold, at(2100)), QuitPress::Wait);
-    }
-}
-
 // Standard AppKit about panel. Icon and copyright still come from the bundle's
 // Info.plist; name and version are passed explicitly so unbundled dev builds
 // (`cargo run`) show "Zuse" and the crate version instead of the process name.

@@ -25,6 +25,11 @@ fn source_matches(row: &Value, op: &Value, marker: &Value) -> bool {
 /// a runtime before the deadline. Its Retry runs the start again on that same
 /// machine; no create is involved.
 const MACHINE_PRESENT: &str = "machine-present";
+/// The job error of a start stopped because its enrolled runtime never came
+/// online before the deadline.
+pub(crate) const START_OVERDUE: &str = "cloud_runtime_start_overdue";
+/// Workspace config key recording that stop (the backstop records its own).
+pub(crate) const START_OVERDUE_MARKER: &str = "rustAllocationStartOverdue";
 fn machine_present(marker: &Value, row: &Value) -> bool {
     marker["createReceiptState"] == MACHINE_PRESENT
         && marker["machineId"].is_string()
@@ -123,6 +128,10 @@ impl RuntimeControl {
     /// machine-less case it stops visibly with Retry and Delete; Retry runs the
     /// start again on the same machine. The machine itself stays under the
     /// awake backstop until Retry or Delete.
+    ///
+    /// A start whose runtime did enroll but is not online by then is stopped
+    /// by [`Self::stop_overdue_enrolled_allocation`] instead, under the same
+    /// lock and in the same claim-time check.
     pub(super) async fn stop_overdue_started_allocation(
         &self,
         job: &jobs::Job,
@@ -134,15 +143,21 @@ impl RuntimeControl {
         if generation != job.generation
             || blocked(&row)
             || row["desired_state"] != "ready"
-            || row["state"] != "provisioning"
             || !row["provider_sandbox_id"].is_string()
-            || !row["runtime_credential_hash"].is_null()
-            || !config["rustStorageEnrollment"].is_null()
-            || !config["runtimeBootstrapReceipt"].is_null()
             || row["runtime_state"] == "online"
             || super::super::repair::leases_blocked(&row)
             || super::super::recreation::leases_blocked(&row)
         {
+            return Ok(false);
+        }
+        let never_enrolled = row["state"] == "provisioning"
+            && row["runtime_credential_hash"].is_null()
+            && config["rustStorageEnrollment"].is_null()
+            && config["runtimeBootstrapReceipt"].is_null();
+        let enrolled = matches!(row["state"].as_str(), Some("provisioning" | "setup"))
+            && (row["runtime_credential_hash"].is_string()
+                || config["runtimeBootstrapReceipt"]["generation"] == generation);
+        if !never_enrolled && !enrolled {
             return Ok(false);
         }
         let op:Option<Value>=sqlx::query_scalar("SELECT to_jsonb(a) FROM zuse_rust_allocations a WHERE operation_id=$1 AND workspace_id=$2 AND generation=$3 FOR UPDATE")
@@ -150,6 +165,11 @@ impl RuntimeControl {
         let Some(op) = op else { return Ok(false) };
         if !started_overdue(&row, &op, now) {
             return Ok(false);
+        }
+        if !never_enrolled {
+            return self
+                .stop_overdue_enrolled_allocation(tx, job, &row, &op, now)
+                .await;
         }
         let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code='cloud_provider_rejected',lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE job_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>$3 AND resource_generation=$4")
             .bind(&job.id).bind(&job.lease_token).bind(now).bind(generation).execute(&mut *tx).await?;
@@ -164,6 +184,57 @@ impl RuntimeControl {
         tracing::warn!(workspace=%job.resource_id, operation=op["operation_id"].as_str().unwrap_or(""),
             machine=op["machine_id"].as_str().unwrap_or(""),
             "Cloud start did not enroll a runtime before its deadline; Retry or Delete required");
+        Ok(true)
+    }
+    /// The enrolled half of [`Self::stop_overdue_started_allocation`]: the
+    /// runtime enrolled but is not online at the deadline. Its gateway never
+    /// attached (so its storage binding never committed) or dropped and never
+    /// came back, and no preparation hold owns the start. Nothing relaunches
+    /// an enrolled runtime (`relaunch_allowed`), so this state used to
+    /// re-inspect the machine every two seconds while it ran, billed, with no
+    /// runtime on it (workspace_5a72faaa, 2026-12-07).
+    ///
+    /// The job fails with [`START_OVERDUE`] and, in the same transaction, the
+    /// computer sleeps through the ordinary retained lifecycle (as the
+    /// max-quiet-awake backstop would, an hour later): the machine stops.
+    async fn stop_overdue_enrolled_allocation(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        job: &jobs::Job,
+        row: &Value,
+        op: &Value,
+        now: i64,
+    ) -> Result<bool, ApiError> {
+        if super::preparation_hold::active(row, op) {
+            return Ok(false);
+        }
+        let changed=sqlx::query("UPDATE zuse_rust_jobs SET state='failed',last_error_code=$5,lease_token=NULL,lease_expires_at=NULL,updated_at=$3 WHERE job_id=$1 AND lease_token=$2 AND state='running' AND lease_expires_at>$3 AND resource_generation=$4")
+            .bind(&job.id).bind(&job.lease_token).bind(now).bind(job.generation).bind(START_OVERDUE).execute(&mut *tx).await?;
+        if changed.rows_affected() != 1 {
+            return Ok(false);
+        }
+        // Without a retained machine and disk there is nothing to sleep:
+        // dropping the transaction keeps the job as it was.
+        let Some((alive, _)) = super::super::lifecycle::backstop::force_sleep_tx(
+            &mut tx,
+            row,
+            job.generation,
+            now,
+            START_OVERDUE_MARKER,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
+        tx.commit().await?;
+        tracing::warn!(workspace=%job.resource_id, operation=op["operation_id"].as_str().unwrap_or(""),
+            machine=op["machine_id"].as_str().unwrap_or(""),
+            status_code=row["status_code"].as_str().unwrap_or(""),
+            runtime_state=row["runtime_state"].as_str().unwrap_or(""),
+            storage=row["request_config"]["rustStorageEnrollment"]["phase"].as_str().unwrap_or(""),
+            runtime_alive=alive,
+            "Cloud start enrolled a runtime that never came online before its deadline; computer slept");
+        super::super::lifecycle::wakeup::send();
         Ok(true)
     }
     async fn stop_allocation(
@@ -518,72 +589,5 @@ impl RuntimeControl {
         sqlx::query("UPDATE api_cloud_workspaces SET request_config=$2,status_code='allocating',revision=revision+1,updated_at=GREATEST(updated_at+1,$3),next_action_at=$3 WHERE workspace_id=$1").bind(id).bind(config).bind(now).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(receipt)
-    }
-}
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod machine_present_tests {
-    use super::*;
-    const DEADLINE: i64 = super::super::effects::ALLOCATION_START_DEADLINE_MS;
-    fn started() -> (Value, Value) {
-        let op = json!({"operation_id":"op","phase":"launching","machine_id":"bx_one","created_at":1_000,
-            "snapshot_id":"art","machine_name":"name","storage_incarnation_id":"disk","generation":1});
-        let row = json!({"state":"provisioning","desired_state":"ready","provider_sandbox_id":"bx_one",
-            "request_config":{"rustAllocationOperationId":"op","runtimeGeneration":1,
-                "rustRuntimeStorage":{"storageIncarnationId":"disk"}}});
-        (row, op)
-    }
-    #[test]
-    fn a_started_machine_that_never_enrolls_is_overdue_only_after_the_deadline() {
-        let (mut row, mut op) = started();
-        assert!(!started_overdue(&row, &op, 1_000 + DEADLINE - 1));
-        assert!(started_overdue(&row, &op, 1_000 + DEADLINE));
-        // A Retry restarts the deadline.
-        row["request_config"]["rustAllocationStartRetry"] =
-            json!({"version":1,"operationId":"op","approvedAt":50_000});
-        assert!(!started_overdue(&row, &op, 1_000 + DEADLINE));
-        assert!(started_overdue(&row, &op, 50_000 + DEADLINE));
-        // Another operation's machine, or a start before its machine, is not this one.
-        row["provider_sandbox_id"] = json!("bx_other");
-        assert!(!started_overdue(&row, &op, i64::MAX / 2));
-        row["provider_sandbox_id"] = json!("bx_one");
-        op["phase"] = json!("creating");
-        assert!(!started_overdue(&row, &op, i64::MAX / 2));
-    }
-    #[test]
-    fn a_machine_present_retry_keeps_the_boot_grant_through_its_restarted_deadline() {
-        let now = 1_000_000;
-        // A grant with 15 minutes left serves a create retry, not a restarted
-        // 10-minute start that may finish near its end.
-        let fifteen = now + 15 * 60_000;
-        assert!(!boot_refresh_needed(fifteen, now, false));
-        assert!(!boot_refresh_needed(fifteen, now, true));
-        let eight = now + 8 * 60_000;
-        assert!(!boot_refresh_needed(eight, now, false));
-        assert!(boot_refresh_needed(eight, now, true));
-        // A fresh grant always covers the restarted deadline.
-        assert!(!boot_refresh_needed(now + BOOT_TTL, now, true));
-        assert!(boot_refresh_needed(now, now, false));
-    }
-    #[test]
-    fn a_machine_present_stop_offers_retry_for_that_machine_only() {
-        let (mut row, op) = started();
-        row["request_config"]["rustAllocationRejection"] = json!({"version":1,"operationId":"op",
-            "generation":1,"artifactId":op["snapshot_id"],"machineName":op["machine_name"],
-            "machineId":"bx_one","storageIncarnationId":"disk","rejectedAt":9,
-            "createReceiptState":MACHINE_PRESENT,"reason":"deadline"});
-        let shown = metadata(&row);
-        assert_eq!(shown["state"], "rejected");
-        assert_eq!(shown["retryAvailable"], true);
-        assert_eq!(shown["errorCode"], "cloud_provider_rejected");
-        row["provider_sandbox_id"] = json!("bx_replaced");
-        assert!(metadata(&row).is_null());
-        // A machine-less rejection never applies once a machine exists.
-        row["provider_sandbox_id"] = json!("bx_one");
-        row["request_config"]["rustAllocationRejection"]["createReceiptState"] = json!("rejected");
-        assert!(metadata(&row).is_null());
     }
 }

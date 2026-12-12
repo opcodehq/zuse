@@ -14,8 +14,14 @@ pub(in crate::runtime) const EFFECT_MAX_SUBMISSIONS: u32 = 3;
 /// A launched capture helper that is neither running nor finished after
 /// this long never started (or died without a result).
 pub(super) const CAPTURE_START_GRACE_MS: i64 = 60_000;
-/// The whole capture and upload must finish within this.
-pub(super) const CAPTURE_LIMIT_MS: i64 = 30 * 60_000;
+/// Each capture attempt must finish within this. Large workspaces upload
+/// several gigabytes at a few MB/s, which can take most of an hour.
+pub(super) const CAPTURE_LIMIT_MS: i64 = 3 * 60 * 60_000;
+/// Capture attempts before the backup stops for attention. A relaunch is
+/// cheap: the helper keeps a finished archive on disk and re-sends it, and
+/// chunk uploads are content-addressed, so a dropped request costs one retry
+/// instead of the whole backup.
+pub(super) const CAPTURE_ATTEMPTS: i64 = 4;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -521,7 +527,8 @@ impl RuntimeControl {
     /// Relaunching on every pass is not harmless: each handoff touches the
     /// guest's data directory, which fails a capture already in flight. A
     /// failed helper, one that never starts, or one past the upload limit
-    /// stops the job with an attention code instead of looping.
+    /// ends that attempt; after [`CAPTURE_ATTEMPTS`] the job stops with an
+    /// attention code instead of looping.
     async fn recovery_capture(
         &self,
         provider: &dyn RecoveryProvider,
@@ -613,11 +620,15 @@ impl RuntimeControl {
         ended["endedCode"] = json!(code);
         sqlx::query("UPDATE zuse_rust_recovery_operations SET provider_effects=jsonb_set(provider_effects,'{capture}',$2),updated_at=$3 WHERE operation_id=$1")
             .bind(required(&current,"operation_id")?).bind(ended).bind(now).execute(&mut *tx).await?;
-        tracing::warn!(
-            code,
-            attempt = current["provider_effects"]["capture"]["attempt"].as_i64(),
-            "Recovery capture did not complete"
-        );
+        let attempt = current["provider_effects"]["capture"]["attempt"]
+            .as_i64()
+            .unwrap_or(1);
+        tracing::warn!(code, attempt, "Recovery capture did not complete");
+        if attempt < CAPTURE_ATTEMPTS {
+            // The next pass sees the ended attempt and launches a fresh one.
+            tx.commit().await?;
+            return Ok(None);
+        }
         let source = required(&current, "source_machine_id")?.to_owned();
         let error = self.recovery_attention(tx, job, &row, code).await?;
         self.recovery_park_source(provider, &source, code).await;

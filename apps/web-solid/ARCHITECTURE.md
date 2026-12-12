@@ -65,12 +65,7 @@ Node 22.12+ is required (system Node 18 is too old; use `~/.config/nvm/versions/
 bun install
 bun run typecheck && bun run lint
 ZUSE_WEB_OUT=/tmp/my-build bun run build   # private output; default is dist/web-solid
-node e2e/solid2.mjs                         # development runtime: frames, batching, cleanup, virtualization and Kobalte
 node e2e/smoke.mjs                          # real engine + headless Chromium
-node e2e/journey.mjs                        # full user journey, first-load and long-stream numbers
-node e2e/defects.mjs                        # regression checks for reviewed defects (lost answers, deleted chats, …)
-node e2e/review-fixes.mjs                   # later review round: desync freeze, queue edit reload, find in chat, focus, …
-node e2e/transcript/long-reply.mjs [4]      # a 120K+ char streamed reply from a real engine; LONG_REPLY_BASELINE=1 compares
 node e2e/transcript/stream-bench.mjs [4]    # per-frame cost of a streaming list/table/paragraph; BENCH_CODE=1500 for code
 zuse serve --assets dist/web-solid          # serve the production build
 ```
@@ -88,8 +83,6 @@ Kobalte is pinned to `2.0.0-alpha.4`, its published Solid 2 line. Its peer range
 `WatchZappers` is a standing connection watch. `core/zappers.ts` determines ownership, including previous coordinators and thread descendants. Owned threads are excluded from ordinary sidebar and search results; `openChat` routes them into the Zapper conversation and inspector. The regular list waits for the first ownership snapshot to avoid briefly leaking Zapper threads. Released workers return to their projects; archived workers remain accessible from the archive.
 
 The inspector mirrors desktop Overview, Issues, Threads and Drive, with History and detail surfaces in closable tabs. Commands carry an expected revision and stable command ID. A lost response preserves the exact command for an explicit idempotent retry. Delegated chat IDs derive from that command ID. Document edits/restores carry an expected file version. Display attribution parses the engine envelope without modifying the stored or submitted prompt. Pixel mascots are generated from the shared Rust presentation definitions using `scripts/gen-zapper-mascots.py`.
-
-Run `node e2e/zappers.mjs` for browser checks against a disposable engine and a scripted agent (creation, ownership, adoption, delegation, decisions, issues/comments, document versions/restores, reload and release).
 
 Zapper inspector tabs follow the desktop icon/label strip. Resource reads coalesce bursts of watch updates into one active request and a trailing refresh; late responses from another Zapper are ignored. Reconnect epochs refresh the inspector even when revisions do not change. Server snapshots reconcile into existing rows, and document drafts retain their DOM identity through updates. Composer and Zapper surfaces use spacing and background tones instead of decorative borders; the composer editor overrides the global focus ring while controls retain keyboard focus indicators.
 
@@ -128,9 +121,6 @@ then watches the original subagent doc, preserving the source chat's device rout
 for copied spawn chips. Closing/hiding the panel cancels its watch; reconnects
 refresh it. Only spawn calls can link to subagent docs.
 
-`bun run e2e:web-parity` runs browser regressions for onboarding isolation, icon
-aliases, live/frozen agent transcripts, reconnect cleanup, cloud RPC forwarding,
-cancellation and account revocation without provisioning paid cloud resources.
 Production OAuth, provider allocation and live domain routing require deployment
 verification separately.
 
@@ -151,15 +141,8 @@ app shell. Set `ZUSE_PREVIEW_OUT` to choose the output directory.
 Zapper forms use execution-device model catalogs through `zappers/Controls.tsx`;
 worker/coordinator models are selected from the same provider menu as Cloud.
 Issues open in closable panel pages; editing stays in the page and retains drafts across tab switches.
-`bun run e2e:zapper-polish` checks issue edit/save, completion criteria, Escape
-and close controls, search/reset, switching back from workspace panels, nested
-model-picker focus, and narrow-screen inspector navigation. All use fixture data
-without cloud allocation. Preview captures include issue lists/details and the
-narrow inspector.
 
-`bun run e2e:model-picker` verifies detail-card width, hover-targeted settings,
-absence of unsupported context controls, offered 1M context, reasoning keyboard
-controls, favorites and explicit default selection/clearing. Default model
+Default model
 selection is shared with Settings and independent of the current chat's model.
 
 The current Zapper inspector mirrors `presentation::ZapperPanelTabs`: Overview,

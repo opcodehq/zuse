@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 
 pub const EXPORT: &str = "ExportTaskCheckpoint";
 pub const STAGE: &str = "StageTaskCheckpoint";
+/// A new workspace chat carrying an exported local checkpoint.
+pub const WORKSPACE_PURPOSE: &str = "private-workspace-handoff";
+/// A private workspace destination that will import a checkpoint through object storage.
+pub const WORKSPACE_MOVE_PURPOSE: &str = "private-workspace-move";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -49,6 +53,76 @@ pub const MOVE_CLOUD_CHAT: &str = "MoveCloudChat";
 /// This computer's engine: the latest handoff of a cloud chat (or null), so
 /// a cloud chat can show "Moved to <device>".
 pub const CLOUD_HANDOFF_STATUS: &str = "CloudHandoffStatus";
+
+/// Cloud computer: claim handoff `handoff_id` (a device's chat moving here),
+/// download its checkpoint straight from storage, restore it into the
+/// checkout of conversation `chat_id` and import its history. Runs in the
+/// background and reports on the handoff record, like [`EXPORT_CLOUD`].
+pub const IMPORT_CLOUD: &str = "ImportHandoffCheckpoint";
+/// This computer's engine: move one of its chats to a new cloud computer.
+/// Streams [`MoveProgress`] until `done` or `failed`.
+pub const MOVE_CHAT_TO_CLOUD: &str = "MoveChatToCloud";
+/// This computer's engine: where a chat of this computer moved
+/// ([`LocalMove`] or null).
+pub const LOCAL_CHAT_MOVE: &str = "LocalChatMove";
+/// This computer's engine: every chat of this computer that moved or is
+/// moving, as `{ chatId: LocalMove }`, so the app lists each moved chat
+/// once (where it is now).
+pub const LOCAL_CHAT_MOVES: &str = "LocalChatMoves";
+
+/// `ImportHandoffCheckpoint` parameters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudImportRequest {
+    pub handoff_id: String,
+    /// The conversation on the computer the chat moves into.
+    pub chat_id: String,
+}
+
+/// `MoveChatToCloud`: move chat `chat_id` of this computer to a new cloud
+/// computer. `create` is the new computer's request (as `CloudCreate` takes
+/// it, without a first message); the move reuses its idempotency key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveChatToCloudRequest {
+    pub chat_id: String,
+    pub expected_account_id: String,
+    #[serde(default)]
+    pub expected_organization_id: Option<String>,
+    /// Repeating a request with the same id follows the same move.
+    pub request_id: String,
+    pub create: serde_json::Value,
+}
+
+/// `LocalChatMove` parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalChatMoveRequest {
+    pub chat_id: String,
+}
+
+/// A chat of this computer that moved to a cloud computer. While it is
+/// set, the chat here is inactive: its agent runs nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalMove {
+    pub handoff_id: String,
+    pub workspace_id: String,
+    /// The conversation on the computer.
+    pub session_id: String,
+    /// "Cloud".
+    pub destination_name: String,
+    pub moved_at: i64,
+    pub expected_account_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_organization_id: Option<String>,
+    /// Moved back: the chat on this computer that continues it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned_chat_id: Option<String>,
+    /// The move is still underway (the chat here is already held).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moving: bool,
+}
 
 /// `CloudHandoffStatus` parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +211,9 @@ pub struct MoveProgress {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timings: Option<MoveTimings>,
+    /// A move to the cloud: the new cloud computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
 }
 
 impl MoveProgress {
@@ -149,6 +226,7 @@ impl MoveProgress {
             path: None,
             error: None,
             timings: None,
+            workspace_id: None,
         }
     }
 }

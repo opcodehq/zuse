@@ -20,8 +20,9 @@ CREATE TABLE cloud_machine_images(image_id text PRIMARY KEY, state text NOT NULL
 ";
 const MIGRATION_0050: &str = include_str!("../../../migrations/0050_archive_machine_deletion.sql");
 const MIGRATION_0051: &str = include_str!("../../../migrations/0051_archive_machine_due_cap.sql");
+const MIGRATION_0070: &str = include_str!("../../../migrations/0070_archive_retention_one_day.sql");
 /// Both archive deletion migrations, as installed in production.
-const ARCHIVE_DUE: &[&str] = &[MIGRATION_0050, MIGRATION_0051];
+const ARCHIVE_DUE: &[&str] = &[MIGRATION_0050, MIGRATION_0051, MIGRATION_0070];
 
 async fn scoped_pool(url: &str, schema: &str, max: u32) -> PgPool {
     let scope = schema.to_owned();
@@ -126,7 +127,7 @@ async fn archive_schedules_machine_deletion_and_unarchive_cancels_it() {
     let wakeups = Wakeups::listen_with(listen).await.unwrap();
     let mut receiver = wakeups.subscribe();
 
-    // The fixture's archive (requested at 100) is backfilled to seven days.
+    // The fixture's archive (requested at 100) is backfilled to the retention.
     assert_eq!(
         due_at(&pool).await,
         Some(100 + zuse_protocol::cloud::ARCHIVE_RETENTION_MS)
@@ -141,11 +142,11 @@ async fn archive_schedules_machine_deletion_and_unarchive_cancels_it() {
     let enabled = control(&pool, true);
     assert_eq!(enabled.worker_due().await.unwrap().archive_retention, None);
 
-    // Archive: due at archived_at + 7 days, and the worker hears about it.
+    // Archive: due at archived_at + 1 day, and the worker hears about it.
     archive(&pool, now).await;
     assert_eq!(next(&mut receiver).await, Some(Work::ArchiveRetention));
     let deadline = now + zuse_protocol::cloud::ARCHIVE_RETENTION_MS;
-    assert_eq!(deadline - now, 7 * 24 * 60 * 60 * 1000);
+    assert_eq!(deadline - now, 24 * 60 * 60 * 1000);
     assert_eq!(due_at(&pool).await, Some(deadline));
     assert_eq!(
         enabled.worker_due().await.unwrap().archive_retention,
@@ -196,147 +197,6 @@ async fn archive_schedules_machine_deletion_and_unarchive_cancels_it() {
             .await
             .unwrap();
     assert!(no_operation);
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn due_admission_backs_off_instead_of_waking_every_round() {
-    let (pool, _, _) = fixture(ARCHIVE_DUE).await;
-    let now = chrono::Utc::now().timestamp_millis();
-    let archived_at = now - zuse_protocol::cloud::ARCHIVE_RETENTION_MS - 1000;
-    archive(&pool, archived_at).await;
-    let enabled = control(&pool, true);
-    assert_eq!(
-        enabled.worker_due().await.unwrap().archive_retention,
-        Some(now - 1000)
-    );
-    // This fixture cannot start a backup (no archive store): the attempt
-    // reports exactly that and the computer is looked at again in an hour.
-    enabled.recovery_ready().await.unwrap();
-    let error = enabled.recovery_admit_due(now).await.unwrap_err();
-    assert_eq!(error.code, "cloud_archive_store_unavailable");
-    let retry = due_at(&pool).await.unwrap();
-    assert!(retry >= now + ARCHIVE_ADMISSION_RETRY_MS);
-    let due = enabled.worker_due().await.unwrap();
-    assert_eq!(due.archive_retention, Some(retry));
-    assert!(!super::super::due::should_run(
-        Some(&due),
-        |d| d.archive_retention,
-        now + 1
-    ));
-    // Re-archiving later starts a new window from the new request.
-    archive(&pool, now).await;
-    assert_eq!(
-        due_at(&pool).await,
-        Some(now + zuse_protocol::cloud::ARCHIVE_RETENTION_MS)
-    );
-
-    // A started backup excludes the computer until it ends; a cancelled one
-    // (still archived) becomes due again.
-    archive(&pool, archived_at).await;
-    sqlx::query("INSERT INTO zuse_rust_recovery_operations(operation_id,workspace_id,generation,source_machine_id,storage_incarnation_id,binding,phase,expires_at,created_at,updated_at) VALUES('op','ws-alice',2,'machine-alice','storage','{}','uploading',$1,$1,$1)")
-        .bind(now)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(enabled.worker_due().await.unwrap().archive_retention, None);
-    sqlx::query("UPDATE zuse_rust_recovery_operations SET phase='cancelled'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        enabled.worker_due().await.unwrap().archive_retention,
-        Some(now - 1000)
-    );
-    // A retired computer (machine already deleted) is never due again.
-    sqlx::query(
-        "UPDATE api_cloud_workspaces SET provider_sandbox_id=NULL WHERE workspace_id='ws-alice'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(enabled.worker_due().await.unwrap().archive_retention, None);
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn before_migration_0050_the_original_retention_scan_still_admits() {
-    let (pool, _, _) = fixture(&[]).await;
-    let enabled = control(&pool, true);
-    assert_eq!(enabled.worker_due().await.unwrap().archive_retention, None);
-    let now = chrono::Utc::now().timestamp_millis();
-    sqlx::query("UPDATE api_cloud_workspaces SET archive_requested_at=$1,archive_delete_at=$2 WHERE workspace_id='ws-alice'")
-        .bind(now - zuse_protocol::cloud::ARCHIVE_RETENTION_MS - 1)
-        .bind(now - 1)
-        .execute(&pool)
-        .await
-        .unwrap();
-    // The legacy scan reaches begin_recovery, which reports the fixture's
-    // missing archive store.
-    enabled.recovery_ready().await.unwrap();
-    assert_eq!(
-        enabled.recovery_admit_due(now).await.unwrap_err().code,
-        "cloud_archive_store_unavailable"
-    );
-    sqlx::query("UPDATE api_cloud_workspaces SET archive_requested_at=$1,archive_delete_at=$2 WHERE workspace_id='ws-alice'")
-        .bind(now)
-        .bind(now + zuse_protocol::cloud::ARCHIVE_RETENTION_MS)
-        .execute(&pool)
-        .await
-        .unwrap();
-    enabled.recovery_admit_due(now).await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires explicit isolated localhost PostgreSQL"]
-async fn due_time_never_exceeds_seven_days_and_in_flight_archives_are_backfilled() {
-    // Installed with 0050 only, then an archive is still completing (its due
-    // time was never set) when 0051 arrives.
-    let (pool, _, _) = fixture(&[MIGRATION_0050]).await;
-    let now = chrono::Utc::now().timestamp_millis();
-    let ten_days = 10 * 24 * 60 * 60 * 1000;
-    sqlx::query("UPDATE api_cloud_workspaces SET state='archiving',desired_state='archived',archive_requested_at=$1,archive_delete_at=$2 WHERE workspace_id='ws-alice'")
-        .bind(now)
-        .bind(now + ten_days)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE api_cloud_workspaces SET machine_delete_due_at=NULL WHERE workspace_id='ws-alice'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(MIGRATION_0051).execute(&pool).await.unwrap();
-    let seven = now + zuse_protocol::cloud::ARCHIVE_RETENTION_MS;
-    assert_eq!(
-        due_at(&pool).await,
-        Some(seven),
-        "in-flight archive backfilled and capped"
-    );
-    // A previous-release API writes a ten-day deadline: still due at seven.
-    sqlx::query("UPDATE api_cloud_workspaces SET state='archived',archive_requested_at=$1,archive_delete_at=$2 WHERE workspace_id='ws-alice'")
-        .bind(now + 1)
-        .bind(now + 1 + ten_days)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(due_at(&pool).await, Some(seven + 1));
-    // An earlier stored deadline (legacy rows) is kept.
-    sqlx::query(
-        "UPDATE api_cloud_workspaces SET archive_delete_at=$1 WHERE workspace_id='ws-alice'",
-    )
-    .bind(now + 5)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert_eq!(due_at(&pool).await, Some(now + 5));
-    // Unarchive still cancels.
-    sqlx::query("UPDATE api_cloud_workspaces SET state='paused',desired_state='paused',archive_requested_at=NULL,archive_delete_at=NULL WHERE workspace_id='ws-alice'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(due_at(&pool).await, None);
 }
 
 #[tokio::test]

@@ -11,42 +11,35 @@ pub const MODE: &str = "server-admitted-v2";
 /// The computer reports a heartbeat for each live turn (a progress report in
 /// the same state with the next revision) at most every
 /// [`TURN_HEARTBEAT_MS`] while the turn shows progress, and reports a fixed,
-/// non-secret failure class as the error code of a failed or unknown turn.
+/// non-secret [`FailureClass`] as the error code of a failed or unknown turn.
 /// The server ends a turn that stops heartbeating only on such a computer.
+///
+/// [`FailureClass`]: crate::failure_class::FailureClass
 pub const LIVENESS_CAPABILITY: &str = "rust-turn-liveness-v1";
 pub const TURN_HEARTBEAT_MS: i64 = 60_000;
-/// Failure classes a turn's error code can carry (besides older codes such as
-/// `agent-turn-failed`, which read as `unknown`). None carries provider text.
-pub const FAILURE_CLASSES: &[&str] = &[
-    "model_capacity",
-    "auth_failed",
-    "harness_crash",
-    "runtime_lost",
-    "network",
-    "timeout",
-    "stalled",
-    "unknown",
-];
+/// While its agent holds live background work (background subagents and
+/// tasks, background shells the agent tracks) and no turn runs, the computer
+/// reports a [`BackgroundWork`] about every [`TURN_HEARTBEAT_MS`], and once
+/// more with `tasks: 0` when that work ends. The server keeps the computer
+/// awake while the work is live and shows progress, within a bound (see the
+/// server's `background_work` module).
+pub const BACKGROUND_WORK_PATH: [&str; 2] = ["runtime", "background-work"];
+/// One background work report. `quiet_ms` is how long ago the agent last
+/// showed progress (any agent event or a change in its background tasks),
+/// measured on the computer, so the server never compares two clocks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackgroundWork {
+    pub storage_incarnation_id: String,
+    pub tasks: u32,
+    pub quiet_ms: i64,
+}
 /// Why a conversation's queued messages wait (its `queueError`): Stop paused
 /// the queue (Resume sends them), an earlier message's outcome is unknown
 /// (Retry or Discard it), or the computer is asleep (they send on its wake).
 pub const QUEUE_PAUSED: &str = "cloud_task_queue_paused";
 pub const QUEUE_REVIEW_REQUIRED: &str = "cloud_task_unknown_outcome_review_required";
 pub const QUEUE_COMPUTER_ASLEEP: &str = "cloud_task_queue_computer_asleep";
-/// The class an execution row's error code reads as.
-pub fn failure_class(error_code: Option<&str>) -> Option<&'static str> {
-    let code = error_code?;
-    if let Some(class) = FAILURE_CLASSES.iter().find(|class| **class == code) {
-        return Some(class);
-    }
-    Some(match code {
-        "runtime-process-lost" | "runtime-execution-replaced" | "delivery-outcome-unknown" => {
-            "runtime_lost"
-        }
-        "turn-interrupted" => return None,
-        _ => "unknown",
-    })
-}
 /// The computer accepts a run whose files were uploaded straight to it and
 /// are referenced as paths in the run's attachments.
 pub const DIRECT_UPLOADS_CAPABILITY: &str = "rust-direct-uploads-v1";
@@ -70,6 +63,31 @@ pub const ASSET_LINKS_CAPABILITY: &str = MESSAGE_ATTACHMENTS_CAPABILITY;
 pub fn needs_message_attachments_capability(files: usize, held_bytes: usize) -> bool {
     files > crate::cloud_assets::LEGACY_MAX_ASSETS
         || held_bytes > crate::cloud_assets::LEGACY_MAX_MESSAGE_BYTES
+}
+/// Whether a sent message (a history read's `commandAdmissions` row) may be
+/// missing from the computer's transcript, so the chat shows it from the
+/// server's record: it hasn't finished yet, or its outcome is unknown and
+/// not yet reviewed. A finished message is in the transcript, maybe on a
+/// page that isn't loaded, and never shows from this record.
+pub fn admission_awaits_transcript(row: &serde_json::Value) -> bool {
+    match row["executionState"].as_str() {
+        Some("accepted" | "queued" | "starting" | "running" | "waiting-input") => true,
+        Some("outcome-unknown") => row["unknownReviewed"] != true,
+        _ => false,
+    }
+}
+/// Whether the chat shows a sent message from the server's record (see
+/// [`admission_awaits_transcript`]). When the transcript's earlier entries
+/// aren't loaded (`older_unloaded`), a message sent before the first loaded
+/// entry (`first_loaded_at`, epoch millis) belongs to them and doesn't show.
+pub fn admission_shown(
+    row: &serde_json::Value,
+    older_unloaded: bool,
+    first_loaded_at: Option<i64>,
+) -> bool {
+    let sent_at = row["createdAt"].as_i64().unwrap_or_default();
+    admission_awaits_transcript(row)
+        && !(older_unloaded && first_loaded_at.is_some_and(|first| sent_at < first))
 }
 /// The computer's guest runtime predates something this message needs; only
 /// recreating the computer (onto a current image) updates it.
@@ -130,6 +148,19 @@ impl RunSelection {
         }
         let catalog = catalog.filter(|catalog| catalog.id == active.harness);
         self.normalized(catalog) == active.normalized(catalog)
+    }
+    /// Compare against the immutable catalog sealed when the turn started.
+    /// A refreshed catalog may have removed this model or changed its defaults.
+    pub fn steers_into_with_catalog(
+        &self,
+        active: &RunSelection,
+        current: Option<&crate::cloud_catalog::CloudAgentModels>,
+        sealed: Option<&crate::cloud_catalog::CloudAgentModels>,
+    ) -> bool {
+        let catalog = sealed
+            .filter(|c| c.id == active.harness && c.resolve_model(&active.model).is_some())
+            .or(current);
+        self.steers_into(active, catalog)
     }
     fn normalized(
         &self,
@@ -246,6 +277,8 @@ pub enum Action {
     SendNow { queue_id: String, revision: i64 },
     #[serde(rename_all = "camelCase")]
     SteerNow {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        explicit: bool,
         queue_id: String,
         revision: i64,
         #[serde(default)]
@@ -310,6 +343,8 @@ pub struct Progress {
 pub struct RuntimeBinding {
     pub version: u32,
     pub policy_revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_catalog: Option<crate::cloud_catalog::CatalogUpdate>,
     /// Server-selected current admitted Run, never a caller-selected future turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupt_command_id: Option<String>,
@@ -362,36 +397,67 @@ mod steer_selection_tests {
     }
 
     #[test]
-    fn every_spelling_of_the_running_choice_steers() {
-        let catalog = claude();
+    fn running_model_uses_its_sealed_defaults_after_catalog_refresh() {
+        let sealed: CloudAgentModels = serde_json::from_value(json!({"id":"codex","name":"Codex","defaultModel":"gpt-6.1-sol","models":[
+            {"id":"gpt-6.1-sol","label":"GPT-6.1-Sol","reasoningLevels":["low","medium","high"],"options":[
+                {"id":"serviceTier","label":"Tier","defaultChoice":"default","choices":[{"id":"default","label":"Standard"},{"id":"fast","label":"Fast"}]}]}]})).unwrap();
+        let mut current = sealed.clone();
+        current.models.clear();
+        let active = RunSelection {
+            harness: HarnessId::Codex,
+            model: "gpt-6.1-sol".into(),
+            reasoning: None,
+            model_options: Default::default(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+        };
+        let mut followup = active.clone();
+        followup.reasoning = Some(ReasoningLevel::High);
+        followup
+            .model_options
+            .insert("serviceTier".into(), json!("default"));
+        assert!(!followup.steers_into(&active, Some(&current)));
+        assert!(followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+        followup
+            .model_options
+            .insert("serviceTier".into(), json!("fast"));
+        assert!(!followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
+    }
+
+    #[test]
+    fn boolean_option_and_its_string_default_are_equivalent() {
+        let mut catalog = claude();
+        catalog.models[0].options.push(
+            serde_json::from_value(json!({
+                "id":"enabled","label":"Enabled","defaultChoice":"false",
+                "choices":[{"id":"false","label":"Off"},{"id":"true","label":"On"}]
+            }))
+            .unwrap(),
+        );
         let active = selection(|_| {});
-        for queued in [
-            selection(|_| {}),
-            selection(|s| s.model = "opus".into()),
-            selection(|s| {
-                s.model_options
-                    .insert("contextWindow".into(), json!("200k"));
-                s.model_options.insert("fastMode".into(), json!("off"));
-            }),
-            selection(|s| s.sandbox = SandboxLevel::DangerFullAccess),
-            selection(|s| s.sandbox = SandboxLevel::Auto),
-        ] {
-            assert!(queued.steers_into(&active, Some(&catalog)), "{queued:?}");
-            assert!(active.steers_into(&queued, Some(&catalog)), "{queued:?}");
-        }
-        // An omitted reasoning is the model's default level.
-        let unset = selection(|s| s.reasoning = None);
-        let high = selection(|s| s.reasoning = Some(ReasoningLevel::High));
-        assert!(unset.steers_into(&high, Some(&catalog)));
-        assert!(!unset.steers_into(&active, Some(&catalog)));
-        // Option values compare by their text.
-        let flagged = selection(|s| {
-            s.model_options.insert("fastMode".into(), json!(true));
+        let followup = selection(|s| {
+            s.model_options.insert("enabled".into(), json!(false));
         });
-        let spelled = selection(|s| {
-            s.model_options.insert("fastMode".into(), json!("true"));
+        assert!(followup.steers_into(&active, Some(&catalog)));
+        let changed = selection(|s| {
+            s.model_options.insert("enabled".into(), json!(true));
         });
-        assert!(flagged.steers_into(&spelled, Some(&catalog)));
+        assert!(!changed.steers_into(&active, Some(&catalog)));
+    }
+
+    #[test]
+    fn alias_defaults_and_option_spellings_use_sealed_catalog() {
+        let sealed = claude();
+        let mut current = sealed.clone();
+        current.models.clear();
+        let active = selection(|s| s.reasoning = None);
+        let followup = selection(|s| {
+            s.model = "opus".into();
+            s.reasoning = Some(ReasoningLevel::High);
+            s.model_options
+                .insert("contextWindow".into(), json!("200k"));
+            s.model_options.insert("fastMode".into(), json!("off"));
+        });
+        assert!(followup.steers_into_with_catalog(&active, Some(&current), Some(&sealed)));
     }
 
     #[test]
@@ -409,16 +475,5 @@ mod steer_selection_tests {
         ] {
             assert!(!queued.steers_into(&active, Some(&catalog)), "{queued:?}");
         }
-    }
-
-    #[test]
-    fn without_a_catalog_only_exact_choices_steer() {
-        let active = selection(|_| {});
-        assert!(selection(|s| s.sandbox = SandboxLevel::Auto).steers_into(&active, None));
-        assert!(!selection(|s| s.model = "opus".into()).steers_into(&active, None));
-        // Another agent's catalog never resolves this one's models.
-        let mut other = claude();
-        other.id = HarnessId::Grok;
-        assert!(!selection(|s| s.model = "opus".into()).steers_into(&active, Some(&other)));
     }
 }

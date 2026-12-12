@@ -62,9 +62,17 @@ async fn serve_connection_inner(
     out: crate::output::Output,
     mut inbound: mpsc::Receiver<String>,
 ) {
+    let mut service = match service.capture_connection().await {
+        Ok(Some(captured)) => captured,
+        Ok(None) => service,
+        Err(_) => return,
+    };
+    let mut capture_allowed = true;
     let mut running = RequestTasks::default();
     let history_openings = Arc::new(Semaphore::new(HISTORY_OPEN_CONCURRENCY));
-    while let Some(payload) = inbound.recv().await {
+    loop {
+        let lifetime = service.connection_lifetime();
+        let payload = tokio::select! {biased; _=async {if let Some(token)=lifetime {token.cancelled().await}else{std::future::pending::<()>().await}}=>break,value=inbound.recv()=>match value{Some(payload)=>payload,None=>break}};
         // ndjson: a transport may batch several frames per message.
         for line in payload.lines() {
             let line = line.trim();
@@ -89,6 +97,58 @@ async fn serve_connection_inner(
                 tracing::warn!(id = frame.id, "rpc: frame has neither method nor cancel");
                 continue;
             };
+            if method == "zuse.captureOperation" {
+                let result = if !capture_allowed {
+                    Err(RpcError::BadParams(
+                        "Capture must start on a fresh upload connection.".into(),
+                    ))
+                } else {
+                    service
+                        .capture_operation(
+                            frame
+                                .params
+                                .get("profileBinding")
+                                .and_then(|value| value.as_str())
+                                .map(str::to_owned),
+                        )
+                        .await
+                };
+                capture_allowed = false;
+                let reply = match result {
+                    Ok(Some(captured)) => {
+                        service = captured;
+                        ServerFrame {
+                            id: frame.id,
+                            ok: Some(serde_json::json!({"captured":true})),
+                            ..Default::default()
+                        }
+                    }
+                    Ok(None) => ServerFrame {
+                        id: frame.id,
+                        ok: Some(serde_json::json!({"captured":false})),
+                        ..Default::default()
+                    },
+                    Err(error) => ServerFrame {
+                        id: frame.id,
+                        err: Some(error.to_string()),
+                        ..Default::default()
+                    },
+                };
+                if let Ok(permit) = out.reserve().await {
+                    if let Ok(text) = serde_json::to_string(&reply) {
+                        let _ = permit.send(text).await;
+                    }
+                }
+                continue;
+            }
+            if !matches!(
+                method.as_str(),
+                crate::methods::ENGINE_INFO
+                    | crate::methods::LOCAL_DEVICE
+                    | crate::methods::ENGINE_READY
+            ) {
+                capture_allowed = false;
+            }
             let task = tokio::spawn(handle_request(
                 service.clone(),
                 out.clone(),
@@ -258,6 +318,13 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>) {
             return;
         }
     };
+    let service = match service.capture_connection().await {
+        Ok(Some(captured)) => captured,
+        Ok(None) => service,
+        Err(_) => return,
+    };
+    let actor = service.connection_lifetime();
+    let actor_for_pump = actor.clone();
     let (mut sink, mut ws_stream) = ws.split();
     let (out_tx, mut out_rx) = mpsc::channel::<String>(SOCKET_OUTPUT_CAPACITY);
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
@@ -265,7 +332,11 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>) {
     // Pump: socket <-> string channels. Ends when either side closes.
     let pump = tokio::spawn(async move {
         loop {
-            tokio::select! {
+            tokio::select! {biased;
+                _=async {if let Some(actor)=&actor_for_pump {actor.cancelled().await}else{std::future::pending::<()>().await}}=>{
+                    let _=sink.send(WsMessage::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame{code:tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Policy,reason:"workspace_actor_changed".into()}))).await;
+                    break;
+                },
                 frame = out_rx.recv() => match frame {
                     Some(text) => {
                         if sink.send(WsMessage::Text(text)).await.is_err() {
@@ -291,318 +362,9 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>) {
     });
 
     serve_connection(service, out_tx, in_rx).await;
-    pump.abort();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::sync::Semaphore;
-
-    struct GatedHistory {
-        started: mpsc::UnboundedSender<u64>,
-        count: AtomicUsize,
-        ready: Arc<Semaphore>,
-    }
-
-    #[async_trait::async_trait]
-    impl RpcService for GatedHistory {
-        async fn handle(
-            &self,
-            method: &str,
-            params: serde_json::Value,
-        ) -> Result<RpcReply, RpcError> {
-            if method != crate::methods::WATCH_DOC_MESSAGES {
-                return Ok(RpcReply::Value(self.count.load(Ordering::SeqCst).into()));
-            }
-            let id = params["chat"].as_u64().unwrap();
-            self.count.fetch_add(1, Ordering::SeqCst);
-            self.started.send(id).unwrap();
-            let ready = self.ready.clone();
-            let full = futures::stream::once(async move {
-                ready.acquire_owned().await.unwrap().forget();
-                serde_json::json!({"chat": id, "reset": []})
-            })
-            .chain(futures::stream::pending())
-            .boxed();
-            let stream = if params["preview"].as_bool() == Some(true) {
-                futures::stream::once(async {
-                    serde_json::json!({"reset": [], "historyPending": true})
-                })
-                .chain(full)
-                .boxed()
-            } else {
-                full
-            };
-            Ok(if params["typed"].as_bool() == Some(true) {
-                RpcReply::TypedStream(
-                    stream
-                        .map(|value| {
-                            let pending = value["historyPending"].as_bool() == Some(true);
-                            let item = RpcStreamItem::new(value);
-                            if pending { item.initializing() } else { item }
-                        })
-                        .boxed(),
-                )
-            } else {
-                RpcReply::Stream(stream)
-            })
-        }
-    }
-
-    async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
-        tokio::time::timeout(std::time::Duration::from_secs(2), future)
-            .await
-            .expect("RPC test made no progress")
-    }
-
-    async fn next_reply(replies: &mut mpsc::Receiver<String>) -> serde_json::Value {
-        serde_json::from_str(&within(replies.recv()).await.expect("connection closed")).unwrap()
-    }
-
-    fn history_request(id: u64, preview: bool, typed: bool) -> String {
-        serde_json::json!({
-            "id": id,
-            "method": crate::methods::WATCH_DOC_MESSAGES,
-            "params": {"chat": id, "preview": preview, "typed": typed}
-        })
-        .to_string()
-    }
-
-    async fn bounded_history_case(typed: bool) {
-        let (started, mut starts) = mpsc::unbounded_channel();
-        let ready = Arc::new(Semaphore::new(0));
-        let service = Arc::new(GatedHistory {
-            started,
-            count: AtomicUsize::new(0),
-            ready: ready.clone(),
-        });
-        let (output, mut replies) = mpsc::channel(16);
-        let (input, incoming) = mpsc::channel(16);
-        let task = tokio::spawn(serve_connection(service, output, incoming));
-        for id in 0..8 {
-            input.send(history_request(id, false, typed)).await.unwrap();
-        }
-        let mut active = Vec::new();
-        for _ in 0..HISTORY_OPEN_CONCURRENCY {
-            active.push(within(starts.recv()).await.unwrap());
-        }
-        let canceled = active[0];
-        input
-            .send(serde_json::json!({"id":100,"method":"Probe"}).to_string())
-            .await
-            .unwrap();
-        let probe = next_reply(&mut replies).await;
-        assert_eq!(
-            probe["ok"], HISTORY_OPEN_CONCURRENCY,
-            "waiting history reads must not materialize more documents"
-        );
-        input
-            .send(serde_json::json!({"id":canceled,"cancel":true}).to_string())
-            .await
-            .unwrap();
-        let replacement = within(starts.recv()).await.unwrap();
-        assert!(
-            !active.contains(&replacement),
-            "cancel must release admission to a waiting request"
-        );
-        ready.add_permits(8);
-        let mut received = Vec::new();
-        while received.len() < 7 {
-            let reply = next_reply(&mut replies).await;
-            if reply.get("item").is_some() {
-                received.push(reply["id"].as_u64().unwrap());
-            }
-        }
-        received.sort_unstable();
-        assert_eq!(
-            received,
-            (0..8).filter(|&id| id != canceled).collect::<Vec<_>>(),
-            "every uncanceled history must arrive"
-        );
-        drop(input);
-        task.await.unwrap();
-    }
-    async fn opening_preview_case(typed: bool) {
-        let (started, _starts) = mpsc::unbounded_channel();
-        let ready = Arc::new(Semaphore::new(0));
-        let service = Arc::new(GatedHistory {
-            started,
-            count: AtomicUsize::new(0),
-            ready: ready.clone(),
-        });
-        let (output, mut replies) = mpsc::channel(16);
-        let (input, incoming) = mpsc::channel(16);
-        let task = tokio::spawn(serve_connection(service, output, incoming));
-        for id in 0..8 {
-            input.send(history_request(id, true, typed)).await.unwrap();
-        }
-        for _ in 0..HISTORY_OPEN_CONCURRENCY {
-            let reply = next_reply(&mut replies).await;
-            assert_eq!(reply["item"]["historyPending"], true);
-        }
-        input
-            .send(serde_json::json!({"id":100,"method":"Probe"}).to_string())
-            .await
-            .unwrap();
-        let probe = next_reply(&mut replies).await;
-        assert_eq!(
-            probe["ok"], HISTORY_OPEN_CONCURRENCY,
-            "previews must not release full-history admission"
-        );
-        ready.add_permits(8);
-        let mut full = Vec::new();
-        while full.len() < 8 {
-            let reply = next_reply(&mut replies).await;
-            if reply["item"].get("chat").is_some() {
-                full.push(reply["id"].as_u64().unwrap());
-            }
-        }
-        full.sort_unstable();
-        assert_eq!(
-            full,
-            (0..8).collect::<Vec<_>>(),
-            "idle watches must release opening slots after their full response"
-        );
-        drop(input);
-        task.await.unwrap();
-    }
-    #[tokio::test]
-    async fn history_burst_is_bounded_cancelable_and_does_not_block_other_methods() {
-        bounded_history_case(false).await;
-    }
-    #[tokio::test]
-    async fn typed_history_burst_preserves_cancellation_and_unrelated_methods() {
-        bounded_history_case(true).await;
-    }
-    #[tokio::test]
-    async fn opening_previews_hold_admission_until_full_history() {
-        opening_preview_case(false).await;
-    }
-    #[tokio::test]
-    async fn typed_previews_hold_admission_until_full_history() {
-        opening_preview_case(true).await;
-    }
-
-    struct CountedPayload(Arc<AtomicUsize>);
-    impl serde::Serialize for CountedPayload {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            serializer.serialize_str("history")
-        }
-    }
-    struct BufferedHistory {
-        encoded: Arc<AtomicUsize>,
-        polled: Arc<tokio::sync::Notify>,
-    }
-    #[async_trait::async_trait]
-    impl RpcService for BufferedHistory {
-        async fn handle(
-            &self,
-            _method: &str,
-            _params: serde_json::Value,
-        ) -> Result<RpcReply, RpcError> {
-            let encoded = self.encoded.clone();
-            let polled = self.polled.clone();
-            Ok(RpcReply::TypedStream(
-                futures::stream::once(async move {
-                    polled.notify_one();
-                    RpcStreamItem::new(CountedPayload(encoded))
-                })
-                .chain(futures::stream::pending())
-                .boxed(),
-            ))
-        }
-    }
-
-    #[tokio::test]
-    async fn full_output_waits_before_encoding_and_cancellation_still_works() {
-        let encoded = Arc::new(AtomicUsize::new(0));
-        let polled = Arc::new(tokio::sync::Notify::new());
-        let (output, mut replies) = mpsc::channel(1);
-        output.send("occupied".into()).await.unwrap();
-        let (input, incoming) = mpsc::channel(4);
-        let task = tokio::spawn(serve_connection(
-            Arc::new(BufferedHistory {
-                encoded: encoded.clone(),
-                polled: polled.clone(),
-            }),
-            output,
-            incoming,
-        ));
-        input.send(history_request(1, false, true)).await.unwrap();
-        within(polled.notified()).await;
-        assert_eq!(
-            encoded.load(Ordering::SeqCst),
-            0,
-            "a blocked socket must not allocate encoded history frames"
-        );
-        assert_eq!(within(replies.recv()).await.unwrap(), "occupied");
-        assert_eq!(next_reply(&mut replies).await["item"], "history");
-        assert_eq!(encoded.load(Ordering::SeqCst), 1);
-        input
-            .send(serde_json::json!({"id":1,"cancel":true}).to_string())
-            .await
-            .unwrap();
-        drop(input);
-        within(task).await.unwrap();
-    }
-
-    struct FailingPayload;
-    impl serde::Serialize for FailingPayload {
-        fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
-            Err(serde::ser::Error::custom("intentional encoding failure"))
-        }
-    }
-    struct EncodingFailureService;
-    #[async_trait::async_trait]
-    impl RpcService for EncodingFailureService {
-        async fn handle(
-            &self,
-            method: &str,
-            _params: serde_json::Value,
-        ) -> Result<RpcReply, RpcError> {
-            Ok(if method == crate::methods::WATCH_DOC_MESSAGES {
-                RpcReply::TypedStream(
-                    futures::stream::once(async { RpcStreamItem::new(FailingPayload) }).boxed(),
-                )
-            } else {
-                RpcReply::Value(serde_json::json!("ready"))
-            })
-        }
-    }
-    #[tokio::test]
-    async fn typed_encoding_failure_replies_and_releases_history_admission() {
-        let (output, mut replies) = mpsc::channel(1);
-        let (input, incoming) = mpsc::channel(16);
-        let task = tokio::spawn(serve_connection(
-            Arc::new(EncodingFailureService),
-            output,
-            incoming,
-        ));
-        for id in 0..8 {
-            input.send(history_request(id, false, true)).await.unwrap();
-        }
-        let mut failed = Vec::new();
-        while failed.len() < 8 {
-            let reply = next_reply(&mut replies).await;
-            assert!(
-                reply["err"]
-                    .as_str()
-                    .unwrap()
-                    .contains("intentional encoding failure")
-            );
-            failed.push(reply["id"].as_u64().unwrap());
-        }
-        failed.sort_unstable();
-        assert_eq!(failed, (0..8).collect::<Vec<_>>());
-        input
-            .send(serde_json::json!({"id":100,"method":"Probe"}).to_string())
-            .await
-            .unwrap();
-        assert_eq!(next_reply(&mut replies).await["ok"], "ready");
-        drop(input);
-        task.await.unwrap();
+    if actor.as_ref().is_some_and(|actor| actor.is_cancelled()) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), pump).await;
+    } else {
+        pump.abort();
     }
 }

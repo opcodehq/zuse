@@ -1,0 +1,193 @@
+//! Whether a cloud computer is up, read one way for every surface: the
+//! conversation's header and tabs, the sidebar's rows and cards, file tabs
+//! waiting on the computer, and the panels that need its tools.
+use gpui::SharedString;
+use serde_json::Value;
+
+/// A cloud computer's lifecycle as its workspace row reports it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Lifecycle {
+    /// The row names no state yet.
+    #[default]
+    Unknown,
+    Starting,
+    Running,
+    /// Ready, but its runtime is reported offline.
+    Offline,
+    /// Going to sleep, or asked to.
+    Pausing,
+    Asleep,
+    Archived,
+    Failed,
+    Deleted,
+}
+impl Lifecycle {
+    pub(crate) fn of_row(row: &Value) -> Self {
+        match row["state"].as_str() {
+            Some("deleting" | "deleted") => return Self::Deleted,
+            Some("archiving" | "archived") => return Self::Archived,
+            Some("paused") => return Self::Asleep,
+            Some("pausing") => return Self::Pausing,
+            _ => {}
+        }
+        match row["desiredState"].as_str() {
+            Some("archived") => return Self::Archived,
+            Some("paused") => return Self::Pausing,
+            _ => {}
+        }
+        match row["state"].as_str() {
+            Some("ready") if row["runtimeState"].as_str() == Some("offline") => Self::Offline,
+            Some("ready") => Self::Running,
+            Some("failed" | "error" | "blocked") => Self::Failed,
+            Some(_) => Self::Starting,
+            None => Self::Unknown,
+        }
+    }
+    /// Up and usable: running with its runtime online.
+    pub(crate) fn online(self) -> bool {
+        self == Self::Running
+    }
+    /// The server has it running, whatever its runtime reports.
+    pub(crate) fn up(self) -> bool {
+        matches!(self, Self::Running | Self::Offline)
+    }
+    /// Asleep, archived or on the way there: a wake has to bring it back.
+    pub(crate) fn sleeping(self) -> bool {
+        matches!(self, Self::Pausing | Self::Asleep | Self::Archived)
+    }
+}
+
+/// Whether the signed-in account may use the computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Access {
+    #[default]
+    Checking,
+    Owner,
+    /// Another account's now, or no longer available.
+    Revoked,
+}
+
+/// The computer's tools (files, terminal, the live transcript).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Tools {
+    /// The computer's connection is not ready to open them.
+    #[default]
+    Unreachable,
+    /// They can be opened and are not.
+    Detached,
+    /// Opening, or attached and reconnecting.
+    Connecting,
+    Connected,
+}
+
+/// Whether the computer takes a wake, a sleep or a new connection now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Controls {
+    #[default]
+    Free,
+    /// A sleep or a computer action is in flight.
+    Busy,
+    /// A computer action awaits a retry, or a repair or recreation runs.
+    Locked,
+}
+
+/// A cloud computer's availability, as its conversation publishes it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CloudAvailability {
+    pub(crate) access: Access,
+    /// The row's lifecycle; a computer whose connection reports it paused
+    /// reads as asleep.
+    pub(crate) lifecycle: Lifecycle,
+    /// Asleep, and the user asked it to wake.
+    pub(crate) waking: bool,
+    pub(crate) tools: Tools,
+    pub(crate) controls: Controls,
+    /// Why the last wake or connection did not bring the computer up. A new
+    /// request clears it.
+    pub(crate) failure: Option<SharedString>,
+}
+impl CloudAvailability {
+    /// The header glyph is green, the sidebar row's cloud is lit.
+    pub(crate) fn online(&self) -> bool {
+        self.access != Access::Revoked && self.lifecycle.online()
+    }
+    /// Running in the menu's sense: an offline runtime still counts, since
+    /// its machine is up.
+    pub(crate) fn running(&self) -> bool {
+        matches!(self.lifecycle, Lifecycle::Running | Lifecycle::Offline)
+    }
+    pub(crate) fn sleeping(&self) -> bool {
+        self.lifecycle.sleeping()
+    }
+    /// Its tools are connected and usable: panels open at once.
+    pub(crate) fn ready(&self) -> bool {
+        self.access == Access::Owner
+            && !self.sleeping()
+            && self.tools == Tools::Connected
+            && self.controls != Controls::Locked
+    }
+    /// A wake can start now.
+    pub(crate) fn can_wake(&self) -> bool {
+        self.controls == Controls::Free
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The sidebar, the header and the menus read a row the same way: a
+    /// row green in one and grey in another was the bug each definition of
+    /// "online" kept reintroducing.
+    #[test]
+    fn a_row_is_online_only_while_ready_and_its_runtime_is_up() {
+        for (row, lifecycle) in [
+            (json!({"state":"ready"}), Lifecycle::Running),
+            (
+                json!({"state":"ready","runtimeState":"online"}),
+                Lifecycle::Running,
+            ),
+            (
+                json!({"state":"ready","runtimeState":"offline"}),
+                Lifecycle::Offline,
+            ),
+            // Asked to sleep: no longer up, whatever the state says yet.
+            (
+                json!({"state":"ready","desiredState":"paused"}),
+                Lifecycle::Pausing,
+            ),
+            (json!({"state":"pausing"}), Lifecycle::Pausing),
+            (json!({"state":"paused"}), Lifecycle::Asleep),
+            (json!({"state":"archived"}), Lifecycle::Archived),
+            (
+                json!({"state":"ready","desiredState":"archived"}),
+                Lifecycle::Archived,
+            ),
+            (json!({"state":"provisioning"}), Lifecycle::Starting),
+            (json!({"state":"blocked"}), Lifecycle::Failed),
+            (
+                json!({"state":"deleted","desiredState":"archived"}),
+                Lifecycle::Deleted,
+            ),
+            (json!({}), Lifecycle::Unknown),
+        ] {
+            let read = Lifecycle::of_row(&row);
+            assert_eq!(read, lifecycle, "{row}");
+            assert_eq!(read.online(), lifecycle == Lifecycle::Running, "{row}");
+        }
+    }
+
+    #[test]
+    fn another_accounts_computer_is_never_online_or_ready() {
+        let mut value = CloudAvailability {
+            access: Access::Owner,
+            lifecycle: Lifecycle::Running,
+            tools: Tools::Connected,
+            ..CloudAvailability::default()
+        };
+        assert!(value.online() && value.ready());
+        value.access = Access::Revoked;
+        assert!(!value.online() && !value.ready());
+    }
+}

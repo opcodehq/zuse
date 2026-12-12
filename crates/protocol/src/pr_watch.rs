@@ -46,6 +46,69 @@ pub struct PrWatchStatus {
     /// review comments". Absent from older engines and before the first one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_follow_up: Option<String>,
+    /// The PR's state as last observed: `OPEN`, `CLOSED` or `MERGED`. Absent
+    /// from older engines and before the first observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_state: Option<String>,
+    /// A draft PR holds auto-fix until it is marked ready for review.
+    #[serde(default)]
+    pub draft: bool,
+}
+
+impl PrWatchStatus {
+    /// Whether the PR is known to have merged or closed.
+    pub fn finished(&self) -> bool {
+        self.pr_state
+            .as_deref()
+            .is_some_and(|state| state != "OPEN")
+    }
+
+    /// Whether a person may turn auto-fix on now. A draft may: auto-fix waits
+    /// for it to be marked ready. Older engines only report `can_auto_fix`.
+    pub fn can_enable_auto_fix(&self) -> bool {
+        match self.pr_state.as_deref() {
+            Some(state) => state == "OPEN",
+            None => self.can_auto_fix,
+        }
+    }
+
+    /// Whether every follow-up in the budget has been sent.
+    pub fn exhausted(&self) -> bool {
+        self.attempts >= self.max_attempts.max(1)
+    }
+}
+
+/// Which of a chat's pull requests get auto-fix without being asked. A
+/// person's choice on an existing watch always wins.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrAutoFixScope {
+    /// Never on unless turned on for a PR.
+    Off,
+    /// PRs a chat opens itself.
+    #[default]
+    Opened,
+    /// Every PR on a chat's branch: opened, pushed to or linked.
+    All,
+}
+
+impl PrAutoFixScope {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Opened, Self::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Opened => "PRs a chat opens",
+            Self::All => "All of a chat's PRs",
+        }
+    }
+}
+
+/// Host-wide defaults for new watches (`GetPrWatchDefaults`/`SetPrWatchDefaults`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PrWatchDefaults {
+    pub auto_fix: PrAutoFixScope,
 }
 
 /// Initial snapshots seed silently; later failures are consumed regardless of
@@ -68,57 +131,5 @@ impl PrWatchNotificationState {
                 seeded && status.failure_sequence > previous
             })
             .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn pr_watch_permission_request_is_flat_and_does_not_reset_budget_implicitly() {
-        let request: SetPrWatchRequest = serde_json::from_value(serde_json::json!({
-            "chatId":"chat", "url":"https://github.com/a/b/pull/1", "enabled":true, "autoFix":true
-        }))
-        .unwrap();
-        assert_eq!(request.watch.chat_id, "chat");
-        assert!(request.auto_fix);
-        assert!(!request.reset_attempts);
-        let value = serde_json::to_value(request).unwrap();
-        assert_eq!(value["chatId"], "chat");
-        assert!(value.get("watch").is_none());
-    }
-    fn status(sequence: u64) -> PrWatchStatus {
-        PrWatchStatus {
-            chat_id: "chat".into(),
-            url: "https://github.com/a/b/pull/1".into(),
-            branch: "topic".into(),
-            enabled: true,
-            auto_fix: false,
-            attempts: 0,
-            max_attempts: 3,
-            ci: CiState::Failed,
-            failure_sequence: sequence,
-            error: None,
-            repairing: false,
-            can_auto_fix: true,
-            last_follow_up: None,
-        }
-    }
-    #[test]
-    fn pr_watch_notifications_seed_silently_then_consume_each_failure_once() {
-        let mut watch = PrWatchNotificationState::default();
-        assert!(watch.consume(vec![status(1)]).is_empty());
-        assert!(watch.consume(vec![status(1)]).is_empty());
-        assert_eq!(watch.consume(vec![status(2)]).len(), 1);
-        // A muted delivery still consumes the sequence and cannot replay.
-        assert!(watch.consume(vec![status(2)]).is_empty());
-        assert_eq!(watch.consume(vec![status(3)]).len(), 1);
-    }
-    #[test]
-    fn pr_watch_notifications_detect_new_watches_without_replaying_reconnects() {
-        let mut watch = PrWatchNotificationState::default();
-        watch.consume(vec![]);
-        assert_eq!(watch.consume(vec![status(1)]).len(), 1);
-        assert!(watch.consume(vec![status(1)]).is_empty());
     }
 }

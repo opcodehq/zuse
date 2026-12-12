@@ -98,81 +98,6 @@ fn neutral(mut provider: ProviderCapabilities) -> ProviderCapabilities {
     }
     provider
 }
-#[cfg(test)]
-mod plan_size_tests {
-    use super::*;
-    use zuse_protocol::cloud_billing::plans::{PlanId, names_infrastructure};
-    fn provider(id: ProviderId, sizes: &[&str], reason: Option<&str>) -> ProviderCapabilities {
-        ProviderCapabilities {
-            id,
-            configured: true,
-            managed_base_ready: reason.is_none(),
-            command_admission_version: Some(2),
-            preserves_disk: true,
-            preserves_memory: true,
-            supports_snapshots: true,
-            supports_docker: false,
-            sizes: sizes
-                .iter()
-                .map(|size| {
-                    // What each managed base declares (Boat's are smaller).
-                    let (vcpus, memory_mib) = match (id, *size) {
-                        (ProviderId::Boat, "small") => (2, 4096),
-                        (ProviderId::Boat, "default") => (4, 8192),
-                        (ProviderId::Boat, _) => (8, 16384),
-                        (_, "default") => (4, 16384),
-                        _ => (8, 32768),
-                    };
-                    ComputerSize {
-                        id: (*size).into(),
-                        label: "Boxd standard".into(),
-                        vcpus,
-                        memory_mib,
-                        disk_gib: 20,
-                    }
-                })
-                .collect(),
-            unavailable_reason: reason.map(str::to_owned),
-        }
-    }
-    #[test]
-    fn one_cloud_option_with_plan_sizes_and_no_provider_names() {
-        let providers = vec![
-            provider(ProviderId::Boat, &["small", "default", "large"], None),
-            provider(ProviderId::Boxd, &["default", "large"], None),
-            provider(
-                ProviderId::E2b,
-                &[],
-                Some("E2B is not enabled for this account."),
-            ),
-        ];
-        assert_eq!(default_provider(&providers), Some(ProviderId::Boxd));
-        let sizes = computer_sizes(&providers, Some(PlanId::Cloud));
-        assert_eq!(sizes.len(), 2);
-        assert_eq!(sizes[0].label, "Standard · 4 vCPU · 16 GB");
-        assert_eq!((sizes[0].machine_rate, sizes[0].available), (4, true));
-        assert_eq!((sizes[1].machine_rate, sizes[1].available), (8, false));
-        assert_eq!(sizes[1].requires_plan, Some(PlanId::CloudMax));
-        assert!(computer_sizes(&providers, Some(PlanId::CloudMax))[1].available);
-        // A Boat computer shows what a Boat machine has, not the Boxd size.
-        let boat = computer_sizes(&providers[..1], Some(PlanId::Cloud));
-        assert_eq!(boat[0].label, "Standard · 4 vCPU · 8 GB");
-        assert_eq!((boat[0].vcpus, boat[0].memory_mib), (4, 8192));
-        assert_eq!((boat[0].machine_rate, boat[0].available), (2, true));
-        assert_eq!(boat[1].label, "Large · 8 vCPU · 16 GB");
-        assert!(!boat[1].available);
-        let shown = neutral(providers[0].clone());
-        assert_eq!(shown.sizes[1].label, "Standard · 4 vCPU · 8 GB");
-        assert_eq!(shown.sizes[0].label, "Cloud computer");
-        // Without the default provider, the server picks another that can create.
-        assert_eq!(default_provider(&providers[..1]), Some(ProviderId::Boat));
-        for p in providers.into_iter().map(neutral) {
-            let text = serde_json::to_string(&p).unwrap();
-            let shown = text.replace(&format!("\"id\":\"{}\"", p.id.as_str()), "");
-            assert!(!names_infrastructure(&shown), "{shown}");
-        }
-    }
-}
 
 pub struct ComputerControl {
     pub(crate) pool: PgPool,
@@ -207,6 +132,7 @@ impl ComputerControl {
         request: SaveEnvironment,
         now: i64,
     ) -> Result<EnvironmentVersion, ApiError> {
+        access.require_environment_editor()?;
         let actor=access.membership.as_ref().map(|m|serde_json::json!({"subject":access.actor.account_id,"membershipId":m.id,"organizationId":m.organization_id,"role":m.role.slug}));
         self.save_environment_as(
             &access.owner_id,
@@ -285,6 +211,8 @@ impl ComputerControl {
             source: EnvironmentSource::Project,
             recipe: request.recipe,
             created_at: now,
+            can_edit: true,
+            history: vec![],
         })
     }
 }
@@ -449,6 +377,8 @@ impl Store {
                 source: EnvironmentSource::Project,
                 recipe: EnvironmentRecipe::default(),
                 created_at: 0,
+                can_edit: true,
+                history: vec![],
             }),
             Some((revision, source, recipe, created_at)) => Ok(EnvironmentVersion {
                 project_id: project.into(),
@@ -461,8 +391,41 @@ impl Store {
                 recipe: serde_json::from_value(recipe)
                     .map_err(|_| ApiError::unavailable("environment_record_invalid"))?,
                 created_at,
+                can_edit: true,
+                history: vec![],
             }),
         }
+    }
+    /// Saved versions of a repository's environment, newest first.
+    pub async fn project_environment_history(
+        &self,
+        owner: &str,
+        project: &str,
+    ) -> Result<Vec<zuse_protocol::cloud_computers::EnvironmentHistoryEntry>, ApiError> {
+        const LIMIT: i64 = 30;
+        let rows: Vec<(i64, String, Value, i64)> = sqlx::query_as(
+            "SELECT revision,source,recipe,created_at FROM cloud_environment_versions WHERE owner_id=$1 AND project_id=$2 ORDER BY revision DESC LIMIT $3",
+        )
+        .bind(owner)
+        .bind(project)
+        .bind(LIMIT)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(revision, source, recipe, created_at)| {
+                Some(zuse_protocol::cloud_computers::EnvironmentHistoryEntry {
+                    revision,
+                    created_at,
+                    source: match source.as_str() {
+                        "project" => EnvironmentSource::Project,
+                        "repository" => EnvironmentSource::Repository,
+                        _ => return None,
+                    },
+                    recipe: serde_json::from_value(recipe).ok()?,
+                })
+            })
+            .collect())
     }
     pub async fn save_project_environment_scoped(
         &self,

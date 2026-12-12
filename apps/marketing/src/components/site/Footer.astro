@@ -1,0 +1,224 @@
+---
+import ZuseMark from "./ZuseMark.astro";
+import { languageNames } from "@/i18n/registry";
+import { localesFor, localizedHref, localizedPath, splitLocalizedPath, cleanPathname } from "@/lib/localized-pages";
+import {
+	BLOG_PATH,
+	CHANGELOG_PATH,
+	CLOUD_AGENTS_DIRECTORY_PATH,
+	DISCORD_URL,
+	DOCS_START_URL,
+	GITHUB_URL,
+	PRICING_PATH,
+	RELEASES_URL,
+	X_URL,
+} from "@/lib/site";
+import GlassArt from "./GlassArt.astro";
+import { SITE_COPY, siteLocale } from "./site-copy";
+
+interface Props {
+	/** The page's language (Base passes its `lang`). */
+	locale?: string;
+}
+
+const locale = siteLocale(Astro.props.locale);
+const t = SITE_COPY[locale];
+const columns = [
+	{
+		title: t.columns.product,
+		links: [
+			{ label: t.links.download, href: "/download" },
+			{ label: t.links.pricing, href: PRICING_PATH },
+			{ label: "For teams", href: "/teams" },
+			{ label: "Teams FAQ", href: "/teams/faq" },
+			{ label: t.links.changelog, href: CHANGELOG_PATH },
+			{ label: t.links.releases, href: RELEASES_URL },
+		],
+	},
+	{
+		title: t.columns.resources,
+		links: [
+			{ label: t.links.docs, href: DOCS_START_URL },
+			{ label: t.links.blog, href: BLOG_PATH },
+			{ label: t.links.compare, href: CLOUD_AGENTS_DIRECTORY_PATH },
+			{ label: t.links.developers, href: "/developers" },
+			{ label: t.links.dither, href: "/tools/dither" },
+			{ label: t.links.guidedReview, href: "/demo/guided-review" },
+		],
+	},
+	{
+		title: t.columns.community,
+		links: [
+			{ label: "GitHub", href: GITHUB_URL },
+			{ label: "Discord", href: DISCORD_URL },
+			{ label: "X", href: X_URL },
+		],
+	},
+	{
+		title: t.columns.legal,
+		links: [
+			{ label: t.links.privacy, href: "/privacy" },
+			{ label: t.links.terms, href: "/terms" },
+			{ label: t.links.cookies, href: "/cookies" },
+			{ label: t.links.acceptableUse, href: "/acceptable-use" },
+		],
+	},
+	{
+		title: t.columns.trust,
+		links: [
+			{ label: t.links.security, href: "/security" },
+			{ label: t.links.dataRights, href: "/data-rights" },
+			{ label: t.links.subprocessors, href: "/subprocessors" },
+			{ label: t.links.accessibility, href: "/accessibility" },
+		],
+	},
+].map((column) => ({
+	...column,
+	links: column.links.map((link) => ({ ...link, href: localizedHref(link.href, locale) })),
+}));
+
+// Plain, crawlable links to every shipped version of this page; the header
+// menu covers the rest.
+const { path } = splitLocalizedPath(cleanPathname(Astro.url.pathname));
+const versions = localesFor(path).map((value) => ({ value, href: localizedPath(path, value) }));
+const suggestions = Object.fromEntries(
+	Object.entries(SITE_COPY).map(([value, copy]) => [value, { label: copy.language, text: copy.suggestion, dismiss: copy.dismissSuggestion }]),
+);
+---
+
+<footer class="relative overflow-hidden">
+	<div class="container-page flex flex-col gap-10 pt-20 pb-10 lg:flex-row lg:justify-between">
+		<div>
+			<a href={localizedHref("/", locale)} class="text-ink flex items-center gap-2 font-medium tracking-tight">
+				<ZuseMark size={22} />
+				<span class="text-lg">Zuse</span>
+			</a>
+			<p class="text-muted mt-3 max-w-[28ch] text-sm">
+				{t.tagline}
+			</p>
+		</div>
+		<div class="grid grid-cols-2 gap-x-8 gap-y-10 sm:grid-cols-3 lg:grid-cols-[repeat(5,9.5rem)] lg:gap-x-6">
+		{
+			columns.map((column, i) => (
+				<div>
+					<p class="text-ink inline-block pb-1.5 text-sm font-medium" style={`border-bottom: 1.5px solid ${["#84cc16", "#22c55e", "#3b5bfd", "#6366f1", "#a3a3a8"][i]}`}>
+						{column.title}
+					</p>
+					<ul class="mt-3 space-y-2">
+						{column.links.map((link) => (
+							<li>
+								<a
+									href={link.href}
+									{...(link.href.startsWith("http")
+										? { target: "_blank", rel: "noopener noreferrer" }
+										: {})}
+									class="text-ink-2 hover:text-ink text-sm transition-colors"
+								>
+									{link.label}
+								</a>
+							</li>
+						))}
+					</ul>
+				</div>
+			))
+		}
+		</div>
+	</div>
+	<div class="container-page text-faint flex flex-wrap items-center justify-between gap-2 pb-6 text-xs">
+		<p>{t.copyright}</p>
+		{
+			versions.length > 1 && (
+				<nav aria-label={t.language}>
+					<ul class="flex flex-wrap items-center gap-x-4 gap-y-1">
+						{versions.map((version) => (
+							<li>
+								<a
+									href={version.href}
+									hreflang={version.value}
+									lang={version.value}
+									data-language={version.value}
+									aria-current={version.value === locale ? "page" : undefined}
+									class:list={["transition-colors", version.value === locale ? "text-ink-2" : "hover:text-ink hover:underline underline-offset-4"]}
+								>
+									{languageNames[version.value]}
+								</a>
+							</li>
+						))}
+					</ul>
+				</nav>
+			)
+		}
+		<p class="font-mono">zuse.sh</p>
+	</div>
+	<div class="relative mt-6">
+		<p aria-hidden="true" class="wordmark container-page relative z-10 text-center">Zuse</p>
+		<GlassArt variant="band" class="inset-x-0 -bottom-6 h-44" />
+	</div>
+</footer>
+
+{
+	locale === "en" && (
+		<aside
+			hidden
+			data-language-suggestion={JSON.stringify(suggestions)}
+			class="bg-surface ring-line text-ink fixed right-4 bottom-4 left-4 z-50 flex items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm shadow-lg ring-1 sm:right-auto sm:max-w-sm"
+		>
+			<p data-language-suggestion-text></p>
+			<button
+				type="button"
+				data-language-suggestion-dismiss
+				class="text-muted hover:text-ink relative grid size-6 flex-none place-items-center rounded-md transition-colors after:absolute after:-inset-2"
+			>
+				<svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+			</button>
+		</aside>
+	)
+}
+
+<script>
+	import { isWebsiteLocale, languageNames, websitePath } from "@/i18n/registry";
+	import { hasSavedWebsiteLanguage, rememberWebsiteLanguage, suggestWebsiteLanguage } from "@/lib/language-preference";
+	import { hasLocalizedPage, localizedPath, splitLocalizedPath } from "@/lib/localized-pages";
+
+	for (const link of document.querySelectorAll<HTMLAnchorElement>("footer [data-language]")) {
+		link.addEventListener("click", () => {
+			const value = link.dataset.language ?? "";
+			if (isWebsiteLocale(value)) rememberWebsiteLanguage(value);
+		});
+	}
+
+	// On English pages, offer the browser's language as a link. Never a
+	// redirect: crawlers and every visitor get the same page. Dismissing it, or
+	// picking any language, saves the choice so it does not come back.
+	const banner = document.querySelector<HTMLElement>("[data-language-suggestion]");
+	const suggested =
+		banner && !hasSavedWebsiteLanguage(document.cookie)
+			? suggestWebsiteLanguage(navigator.languages?.length ? navigator.languages : [navigator.language])
+			: null;
+	if (banner && suggested) {
+		const strings = JSON.parse(banner.dataset.languageSuggestion ?? "{}")[suggested] as
+			| { label: string; text: string; dismiss: string }
+			| undefined;
+		const text = banner.querySelector<HTMLElement>("[data-language-suggestion-text]");
+		const dismiss = banner.querySelector<HTMLButtonElement>("[data-language-suggestion-dismiss]");
+		if (strings && text && dismiss) {
+			const { path } = splitLocalizedPath(location.pathname);
+			const link = document.createElement("a");
+			link.href = hasLocalizedPage(path, suggested) ? localizedPath(path, suggested) : websitePath(suggested);
+			link.hreflang = suggested;
+			link.textContent = languageNames[suggested];
+			link.className = "font-medium underline underline-offset-4";
+			link.addEventListener("click", () => rememberWebsiteLanguage(suggested));
+			const [before, after = ""] = strings.text.split("{language}");
+			text.append(before ?? "", link, after);
+			banner.setAttribute("aria-label", strings.label);
+			banner.lang = suggested;
+			dismiss.setAttribute("aria-label", strings.dismiss);
+			dismiss.addEventListener("click", () => {
+				rememberWebsiteLanguage("en");
+				banner.hidden = true;
+			});
+			banner.hidden = false;
+		}
+	}
+</script>

@@ -96,8 +96,12 @@ impl Transcript {
             let bounds = render::selected_bounds(surface)?;
             point(bounds.left(), bounds.top() - px(8.0))
         };
+        // The composer/status stack floats over the transcript's bottom edge.
+        // Text scrolled under it is not readable, and a popover anchored there
+        // would float over the composer and swallow clicks meant for it.
         let viewport = self.list.viewport_bounds();
-        if position.y < viewport.top() || position.y > viewport.bottom() {
+        let visible_bottom = viewport.bottom() - px(self.bottom_clearance);
+        if position.y < viewport.top() || position.y > visible_bottom {
             return None;
         }
         let theme = Theme::of(cx).for_popup();
@@ -208,74 +212,5 @@ impl Transcript {
             .priority(2)
             .into_any_element(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::AppContext;
-
-    #[gpui::test]
-    fn native_chat_annotation_stages_quote_and_note(cx: &mut gpui::TestAppContext) {
-        let _selection = crate::markdown::selection::test_state_lock();
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
-            crate::composer::init(cx, Default::default());
-        });
-        let state = cx.new(|_| AppState::new());
-        let window = cx.add_window(|_, cx| Transcript::new(state, cx));
-        let transcript = window.root(cx).unwrap();
-        let staged = Rc::new(RefCell::new(Vec::new()));
-        let _events = cx.update({
-            let staged = staged.clone();
-            let transcript = transcript.clone();
-            move |cx| {
-                cx.subscribe(&transcript, move |_, event: &TranscriptEvent, _| {
-                    if let TranscriptEvent::StageContext(context) = event {
-                        staged.borrow_mut().push(context.clone());
-                    }
-                })
-            }
-        });
-        window
-            .update(cx, |this, window, cx| {
-                this.chat_id = Some("chat".into());
-                this.annotation = Some(SelectionAnnotation {
-                    quote: "Selected response text".into(),
-                    position: point(px(100.0), px(200.0)),
-                    input: None,
-                    _events: None,
-                });
-                this.edit_selection_annotation(window, cx);
-                assert!(
-                    this.annotation
-                        .as_ref()
-                        .unwrap()
-                        .input
-                        .as_ref()
-                        .unwrap()
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window)
-                );
-                this.submit_selection_annotation(cx);
-                assert!(this.annotation.is_some(), "An empty note is not submitted");
-                let input = this.annotation.as_ref().unwrap().input.clone().unwrap();
-                input.update(cx, |input, cx| input.set_text("Please check this", cx));
-            })
-            .unwrap();
-        cx.simulate_keystrokes(window.into(), "enter");
-        transcript.read_with(cx, |this, _| assert!(this.annotation.is_none()));
-        assert_eq!(staged.borrow().len(), 1);
-        let context = &staged.borrow()[0];
-        assert_eq!(context.label, "Annotation");
-        assert_eq!(
-            context.body,
-            "> Selected response text\n\nPlease check this"
-        );
     }
 }

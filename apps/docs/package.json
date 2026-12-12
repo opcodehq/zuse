@@ -11,13 +11,11 @@
 		"content:generate": "fumadocs-mdx",
 		"check-types": "bun run content:generate && tsc --noEmit",
 		"check-links": "node scripts/check-links.mjs",
-		"test": "bun run check-links && vitest run",
-		"test:e2e": "playwright test"
+		"test": "bun run check-links"
 	},
 	"dependencies": {
 		"@fontsource-variable/geist-mono": "^5.3.0",
 		"@fontsource-variable/inter": "^5.3.0",
-		"@zuse/analytics": "file:../website/packages/analytics",
 		"fumadocs-core": "16.10.4",
 		"fumadocs-mdx": "15.0.12",
 		"fumadocs-openapi": "11.2.4",

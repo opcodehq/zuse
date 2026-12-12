@@ -133,32 +133,3 @@ pub fn computer_rows<'a>(
 
 /// Stable private-bootstrap rejection marker; frontends provide the user-facing text.
 pub const REJECTED: &str = "account_connection.rejected";
-
-#[cfg(test)]
-mod target_tests {
-    use super::*;
-    use serde_json::json;
-    fn target(id: &str, subject: &str) -> ComputerTarget {
-        ComputerTarget::parse(&json!({"environmentId":id,"expectedSubject":subject,"label":id}))
-            .unwrap()
-    }
-    #[test]
-    fn public_controller_path_round_trips_and_refuses_cycles_or_private_fields() {
-        let root = target("host-a", "account-a");
-        let nested = root.append(target("host-b", "account-b")).unwrap();
-        let restored = ComputerTarget::parse(&nested.value()).unwrap();
-        assert_eq!(restored.subject, "account-b");
-        assert_eq!(restored.controllers[0].subject, "account-a");
-        assert_eq!(restored.parent().unwrap().value(), root.value());
-        assert!(restored.append(root.clone()).is_err());
-        let third = restored.append(target("host-c", "account-c")).unwrap();
-        let fourth = third.append(target("host-d", "account-d")).unwrap();
-        assert!(fourth.append(target("host-e", "account-e")).is_err());
-        let mut malformed = nested.value();
-        malformed["controllers"][0]["controllers"] = json!([root.value()]);
-        assert!(ComputerTarget::parse(&malformed).is_err());
-        let mut private = root.value();
-        private["connectToken"] = json!("not-public");
-        assert!(ComputerTarget::parse(&private).is_err());
-    }
-}

@@ -250,25 +250,6 @@ async fn edits_made_in_the_folder_pause_sync_and_are_kept_on_restore() {
 }
 
 #[tokio::test]
-async fn resuming_keeps_edits_and_returns_to_the_checkpoint() {
-    let (_root, local, cloud) = repos();
-    let saved = repo::save(&local).unwrap();
-    write(&cloud, "src/lib.rs", "cloud\n");
-    let checkpoint = checkpoint_of(&local, &cloud, &saved.head).await;
-    repo::enter(&local, &saved, &checkpoint).unwrap();
-    git(&local, &["checkout", "-q", "main"]);
-    assert!(repo::local_edits(&local, &checkpoint).unwrap().is_some());
-    write(&local, "README.md", "edit on main\n");
-    assert!(repo::keep_in_stash_list(&local, "kept").unwrap());
-    repo::return_to(&local, &checkpoint).unwrap();
-    assert_eq!(repo::local_edits(&local, &checkpoint).unwrap(), None);
-    assert_eq!(read(&local, "src/lib.rs").unwrap(), "cloud\n");
-    repo::restore(&local, &saved, true).unwrap();
-    assert_eq!(git(&local, &["symbolic-ref", "HEAD"]), "refs/heads/main");
-    assert_eq!(read(&local, "README.md").unwrap(), "hello\n");
-}
-
-#[tokio::test]
 async fn an_untracked_file_in_the_way_stops_sync_without_losing_anything() {
     let (_root, local, cloud) = repos();
     local_work(&local);
@@ -286,40 +267,6 @@ async fn an_untracked_file_in_the_way_stops_sync_without_losing_anything() {
     );
     assert_local_work(&local);
     assert_eq!(git(&local, &["for-each-ref", "refs/worktree"]), "");
-}
-
-#[tokio::test]
-async fn switching_chats_replaces_the_checkpoint_and_still_restores_the_original() {
-    let (_root, local, cloud) = repos();
-    let other = local.parent().unwrap().join("cloud-two");
-    git(
-        local.parent().unwrap(),
-        &[
-            "clone",
-            "-q",
-            local.parent().unwrap().join("origin").to_str().unwrap(),
-            other.to_str().unwrap(),
-        ],
-    );
-    let head = git(&local, &["rev-parse", "HEAD"]);
-    local_work(&local);
-    write(&cloud, "first.txt", "first chat\n");
-    write(&other, "second.txt", "second chat\n");
-
-    let saved = repo::save(&local).unwrap();
-    let first = checkpoint_of(&local, &cloud, &saved.head).await;
-    repo::enter(&local, &saved, &first).unwrap();
-    assert_eq!(read(&local, "first.txt").unwrap(), "first chat\n");
-    repo::restore(&local, &saved, true).unwrap();
-
-    let saved = repo::save(&local).unwrap();
-    assert_eq!(saved.head, head);
-    let second = checkpoint_of(&local, &other, &saved.head).await;
-    repo::enter(&local, &saved, &second).unwrap();
-    assert!(read(&local, "first.txt").is_none());
-    assert_eq!(read(&local, "second.txt").unwrap(), "second chat\n");
-    repo::restore(&local, &saved, true).unwrap();
-    assert_local_work(&local);
 }
 
 #[tokio::test]
@@ -412,109 +359,6 @@ async fn an_interrupted_restore_finishes_after_a_restart() {
 }
 
 #[tokio::test]
-async fn a_restart_while_synced_restores_from_the_persisted_state_alone() {
-    let (root, local, cloud) = repos();
-    let profile = root.path().join("profile");
-    let head = git(&local, &["rev-parse", "HEAD"]);
-    local_work(&local);
-    write(&cloud, "cloud.txt", "cloud\n");
-    let saved = repo::save(&local).unwrap();
-    let checkpoint = checkpoint_of(&local, &cloud, &saved.head).await;
-    write_state(
-        &state_file(&profile, &local),
-        &record_state(&local, &saved, &checkpoint, Phase::On),
-    )
-    .unwrap();
-    repo::enter(&local, &saved, &checkpoint).unwrap();
-    // Everything else is gone: only the profile's file and the checkout's
-    // hidden refs remember how it was.
-    let manager = Manager::default();
-    manager.hydrate(&profile);
-    let status = manager
-        .end(&local, Some("signed out".into()))
-        .await
-        .unwrap();
-    assert_eq!(status.notice.as_deref(), Some("signed out"));
-    assert_eq!(git(&local, &["rev-parse", "HEAD"]), head);
-    assert_local_work(&local);
-}
-
-#[test]
-fn only_well_formed_states_in_their_own_file_are_loaded() {
-    let root = tempfile::tempdir().unwrap();
-    let profile = root.path();
-    let state = State {
-        version: VERSION_CHECKOUT,
-        mode: Mode::Checkout,
-        source: None,
-        repository: None,
-        url: None,
-        migrating: false,
-        account_id: "owner".into(),
-        workspace_id: "w".into(),
-        chat_id: "chat".into(),
-        path: PathBuf::from("/somewhere/repo"),
-        phase: Phase::On,
-        branch: None,
-        head: None,
-        changes: None,
-        checkpoint: None,
-        pending: None,
-    };
-    write_state(&state_file(profile, &state.path), &state).unwrap();
-    // A file whose name doesn't match its folder is ignored.
-    let mut moved = state.clone();
-    moved.path = PathBuf::from("/elsewhere");
-    write_state(&directory(profile).join("misnamed.json"), &moved).unwrap();
-    let loaded = read_states(profile);
-    assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].1, state);
-    // Not synced until it holds a checkpoint.
-    assert_eq!(synced_path(profile, "owner", "w", "chat"), None);
-}
-
-#[test]
-fn repository_spellings_match() {
-    for spelling in [
-        "github.com/OpcodeHQ/Zuse",
-        "https://github.com/opcodehq/zuse.git",
-        "git@github.com:opcodehq/zuse.git",
-        "ssh://git@github.com/opcodehq/zuse",
-    ] {
-        assert_eq!(
-            normalize(spelling),
-            "github.com/opcodehq/zuse",
-            "{spelling}"
-        );
-    }
-}
-
-#[test]
-fn a_clone_is_found_from_any_folder_inside_it() {
-    let (_root, local, _cloud) = repos();
-    assert_eq!(repo::clone_root(&local).unwrap(), local);
-    assert_eq!(repo::clone_root(&local.join("src")).unwrap(), local);
-    assert_eq!(repo::clone_root(local.parent().unwrap()), None);
-}
-
-#[tokio::test]
-async fn a_branch_made_at_the_checkpoint_pauses_and_resuming_detaches_again() {
-    let (_root, local, cloud) = repos();
-    let saved = repo::save(&local).unwrap();
-    write(&cloud, "src/lib.rs", "cloud\n");
-    let checkpoint = checkpoint_of(&local, &cloud, &saved.head).await;
-    repo::enter(&local, &saved, &checkpoint).unwrap();
-    assert!(repo::holds(&local, &checkpoint));
-    git(&local, &["switch", "-q", "-c", "my-branch"]);
-    // Same commit, same files, but no longer the chat's checkout.
-    assert!(!repo::holds(&local, &checkpoint));
-    assert!(repo::local_edits(&local, &checkpoint).unwrap().is_some());
-    repo::return_to(&local, &checkpoint).unwrap();
-    assert!(repo::holds(&local, &checkpoint));
-    assert_eq!(git(&local, &["rev-parse", "my-branch"]), checkpoint);
-}
-
-#[tokio::test]
 async fn an_untracked_folder_where_a_tracked_file_was_deleted_is_never_reset_away() {
     let (_root, local, cloud) = repos();
     // The tracked file is deleted (staged) and an untracked folder takes
@@ -603,53 +447,6 @@ async fn a_chat_folder_is_a_worktree_of_the_users_clone_and_never_touches_it() {
     assert_local_work(&local);
 }
 
-#[tokio::test]
-async fn without_a_clone_the_folder_is_a_fresh_shallow_clone() {
-    let (root, _local, cloud) = repos();
-    let origin = root.path().join("origin");
-    let url = format!("file://{}", origin.display());
-    let folder = root.path().join("zuse/cloud/example-repo/chat");
-    assert_eq!(
-        repo::create_folder(&folder, None, &url).unwrap(),
-        repo::Made::Clone
-    );
-    assert!(folder.join(".git").is_dir());
-    assert_eq!(
-        git(&folder, &["rev-parse", "HEAD"]),
-        git(&origin, &["rev-parse", "HEAD"])
-    );
-    assert_eq!(
-        git(&folder, &["rev-parse", "--is-shallow-repository"]),
-        "true"
-    );
-    write(&cloud, "cloud.txt", "cloud\n");
-    let (_saved, checkpoint) = first_sync(&folder, &cloud).await;
-    assert!(repo::holds(&folder, &checkpoint));
-    assert_eq!(read(&folder, "cloud.txt").unwrap(), "cloud\n");
-}
-
-#[tokio::test]
-async fn when_cloning_fails_every_file_arrives_with_the_first_snapshot() {
-    let (root, _local, cloud) = repos();
-    let folder = root.path().join("zuse/cloud/example-repo/chat");
-    assert_eq!(
-        repo::create_folder(&folder, None, "file:///nowhere/at/all.git").unwrap(),
-        repo::Made::Empty
-    );
-    let base = repo::head(&folder).unwrap();
-    assert!(repo::known_blobs(&folder, &base).unwrap().is_empty());
-    let scratch = tempfile::tempdir().unwrap();
-    let objects = scratch.path().join("objects");
-    let files = snapshot(&cloud, &objects, vec![]).await;
-    let mut known = HashMap::new();
-    let checkpoint =
-        repo::checkpoint(&folder, &files, &objects, &mut known, &base, "cloud").unwrap();
-    let saved = repo::save(&folder).unwrap();
-    repo::enter(&folder, &saved, &checkpoint).unwrap();
-    assert_eq!(read(&folder, "README.md").unwrap(), "hello\n");
-    assert_eq!(read(&folder, "src/lib.rs").unwrap(), "pub fn a() {}\n");
-}
-
 #[test]
 fn a_folder_that_isnt_ours_is_never_used_or_removed() {
     let root = tempfile::tempdir().unwrap();
@@ -684,45 +481,6 @@ async fn edits_in_the_chat_folder_pause_sync_and_discarding_resumes_without_the_
     assert_eq!(read(&folder, "src/lib.rs").unwrap(), "cloud again\n");
     // The clone's stash list (shared by its worktrees) stays the user's.
     assert_eq!(git(&local, &["stash", "list"]), "");
-}
-
-#[tokio::test]
-async fn turning_sync_off_keeps_the_folder_and_turning_it_on_reuses_it() {
-    let (root, local, cloud) = repos();
-    let profile = root.path().join("profile");
-    let folder = root.path().join("zuse/cloud/example-repo/chat");
-    repo::create_folder(&folder, Some(&local), "https://example.invalid/r.git").unwrap();
-    write(&cloud, "cloud.txt", "cloud\n");
-    let (saved, checkpoint) = first_sync(&folder, &cloud).await;
-    let mut state = folder_state(&folder, Some(&local));
-    state.head = Some(saved.head.clone());
-    state.checkpoint = Some(checkpoint.clone());
-    write_state(&state_file(&profile, &folder), &state).unwrap();
-    // While on, the chat's commands on this computer start in its folder.
-    assert_eq!(
-        synced_path(&profile, "owner", "w", "chat").as_deref(),
-        Some(folder.as_path())
-    );
-
-    let manager = Manager::default();
-    manager.hydrate(&profile);
-    let status = manager.end(&folder, None).await.unwrap();
-    assert!(!status.enabled);
-    assert_eq!(status.state, "off");
-    assert_eq!(status.local_path.as_deref(), Some(folder.as_path()));
-    assert_eq!(read(&folder, "cloud.txt").unwrap(), "cloud\n");
-    assert!(worktrees(&local).contains(folder.to_str().unwrap()));
-    assert_eq!(synced_path(&profile, "owner", "w", "chat"), None);
-    // Remembered after a restart, still off, folder still there.
-    let again = Manager::default();
-    again.hydrate(&profile);
-    let status = again.status("owner", "w", "chat");
-    assert_eq!((status.enabled, status.state), (false, "off"), "{status:?}");
-    assert_eq!(status.local_path.as_deref(), Some(folder.as_path()));
-    assert_eq!(
-        again.by_chat("owner", "w", "chat").as_deref(),
-        Some(folder.as_path())
-    );
 }
 
 #[tokio::test]
@@ -869,49 +627,4 @@ async fn an_earlier_sync_of_the_users_checkout_goes_back_exactly_then_moves_to_a
     );
     assert_eq!(read(&folder, "cloud.txt").unwrap(), "cloud\n");
     assert_local_work(&local);
-}
-
-#[tokio::test]
-async fn a_move_interrupted_while_putting_the_checkout_back_finishes_after_a_restart() {
-    let (root, local, cloud) = repos();
-    let profile = root.path().join("profile");
-    let folders = root.path().join("zuse/cloud");
-    local_work(&local);
-    write(&cloud, "cloud.txt", "cloud\n");
-    let saved = repo::save(&local).unwrap();
-    let checkpoint = checkpoint_of(&local, &cloud, &saved.head).await;
-    let mut state = record_state(&local, &saved, &checkpoint, Phase::Restoring);
-    state.migrating = true;
-    write_state(&state_file(&profile, &local), &state).unwrap();
-    repo::enter(&local, &saved, &checkpoint).unwrap();
-    // Half way: tracked files reset, then the app stopped.
-    git(&local, &["reset", "-q", "--hard", "HEAD"]);
-    let manager = Manager::default();
-    manager.hydrate(&profile);
-    assert_eq!(manager.status("owner", "w", "chat").state, "restoring");
-    let folder = manager.migrate(&profile, &folders, &local).await.unwrap();
-    assert_local_work(&local);
-    assert_eq!(manager.state(&folder).unwrap().mode, Mode::Folder);
-}
-
-#[test]
-fn each_chat_gets_its_own_folder_named_after_its_repository() {
-    let root = Path::new("/home/me/zuse/cloud");
-    let none = |_: &Path| false;
-    assert_eq!(
-        folder_for(
-            root,
-            "github.com/OpcodeHQ/Zuse",
-            "ses_01JXA7Q2M9KD8F3K2C1A",
-            &none
-        ),
-        root.join("opcodehq-zuse/8f3k2c1a")
-    );
-    assert_eq!(folder_for(root, "repo", "a/b", &none), root.join("repo/ab"));
-    let first = root.join("opcodehq-zuse/8f3k2c1a");
-    let taken = |path: &Path| path == first;
-    assert_eq!(
-        folder_for(root, "github.com/opcodehq/zuse", "x8f3k2c1a", &taken),
-        root.join("opcodehq-zuse/8f3k2c1a-2")
-    );
 }

@@ -409,7 +409,6 @@ native-new_side_chat = サイドチャットを作成
 native-add_action = アクションを追加
 
 # Context: application-owned interface text; do not translate paths or product names.
-native-no_earlier_chats = 以前のチャットはありません
 
 # Context: application-owned interface text; do not translate paths or product names.
 native-open_voice = 音声を開く
@@ -1298,3 +1297,6 @@ native-background_work_collapse = バックグラウンド処理を隠す
 
 # Context: composer tray, accessible label of a running subagent row; opens its transcript.
 native-background_work_open_agent = エージェントを開く
+
+# Context: composer, caption under an attached context card's title (for example a pull request under review).
+native-context_for_message = このメッセージのコンテキスト

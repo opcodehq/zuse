@@ -1,0 +1,64 @@
+---
+import GlassArt from "@/components/site/GlassArt.astro";
+import Base from "@/layouts/Base.astro";
+import { getSEO } from "@/lib/seo";
+import { GITHUB_URL } from "@/lib/site";
+import { TEAM_FAQ, TEAM_SETUP_URL } from "@/lib/teams";
+
+const seo = getSEO({
+	title: "Teams FAQ: access, billing, and data",
+	description: "Answers for engineering leads evaluating Zuse: where code runs, agent accounts, shared workspaces, spending caps, and security practices.",
+	path: "/teams/faq",
+});
+const structuredData = [{
+	"@context": "https://schema.org",
+	"@type": "FAQPage",
+	mainEntity: TEAM_FAQ.map((faq) => ({
+		"@type": "Question",
+		name: faq.question,
+		acceptedAnswer: { "@type": "Answer", text: faq.answer },
+	})),
+}];
+const links = [
+	{ href: GITHUB_URL, label: "Source code" },
+	{ href: "/security", label: "Security" },
+	{ href: "/privacy", label: "Privacy" },
+	{ href: "/subprocessors", label: "Subprocessors" },
+];
+---
+
+<Base seo={seo} structuredData={structuredData}>
+	<main>
+		<section class="relative">
+			<GlassArt class="inset-x-0 -top-16 h-[620px] max-md:opacity-60" />
+			<div class="container-page relative pt-16 pb-12 md:pt-24">
+				<p class="font-mono text-xs uppercase tracking-widest text-accent-text">Zuse for teams / CTO FAQ</p>
+				<h1 class="mt-6 max-w-[19ch] text-5xl md:text-[72px]">Know what you’re bringing into your team.</h1>
+				<p class="mt-6 max-w-[50ch] text-lg text-ink-2 md:text-xl">How workspaces share context, where code runs, and what your cloud bill covers.</p>
+				<a href="/teams" class="mt-6 inline-flex min-h-11 items-center text-sm underline underline-offset-4">← Back to Zuse for teams</a>
+			</div>
+		</section>
+		<div class="container-page relative pb-16">
+			<section aria-label="Frequently asked questions">
+				{TEAM_FAQ.map((faq) => (
+					<details id={faq.id} class="group scroll-mt-20 border-b border-line py-6">
+						<summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-5 font-medium text-ink [&::-webkit-details-marker]:hidden">
+							<h2 class="text-xl md:text-2xl">{faq.question}</h2>
+							<span aria-hidden="true" class="shrink-0 font-mono text-accent-text group-open:rotate-45">+</span>
+						</summary>
+						<p class="mt-4 max-w-2xl text-sm leading-7 text-muted">{faq.answer}</p>
+						<a href={faq.href} class="mt-3 inline-flex min-h-11 items-center text-sm underline underline-offset-4">{faq.linkLabel}</a>
+					</details>
+				))}
+			</section>
+			<aside class="tile mt-12 p-7 md:p-9" aria-labelledby="review-title">
+				<h2 id="review-title" class="text-2xl md:text-3xl">Review it with your team.</h2>
+				<p class="mt-4 max-w-xl text-sm leading-7 text-muted">Read the source, check the data policies, or bring your requirements to a setup call.</p>
+				<div class="mt-5 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+					{links.map((link) => <a href={link.href} class="inline-flex min-h-11 items-center underline underline-offset-4">{link.label}</a>)}
+				</div>
+				<a class="btn btn-primary mt-6" href={TEAM_SETUP_URL} target="_blank" rel="noopener noreferrer">Book a team setup call <span aria-hidden="true">↗</span></a>
+			</aside>
+		</div>
+	</main>
+</Base>

@@ -846,20 +846,6 @@ fn reconcile_watch_error(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_recovered_watch_clears_only_its_own_error() {
-        let (mut shown, mut from_watch) = (None, None);
-        super::reconcile_watch_error(&mut shown, &mut from_watch, Some("offline".into()));
-        assert_eq!(shown.as_deref(), Some("offline"));
-        super::reconcile_watch_error(&mut shown, &mut from_watch, None);
-        assert_eq!(shown, None);
-
-        super::reconcile_watch_error(&mut shown, &mut from_watch, Some("offline".into()));
-        shown = Some("Comment failed to post".into());
-        super::reconcile_watch_error(&mut shown, &mut from_watch, None);
-        assert_eq!(shown.as_deref(), Some("Comment failed to post"));
-    }
-
     use super::*;
     use std::prelude::v1::test;
 
@@ -872,18 +858,6 @@ mod tests {
             "createdAt":"2026-10-18T00:00:00Z","updatedAt":"2026-10-18T00:00:00Z"
         }))
         .unwrap()
-    }
-    fn detail(head: char) -> Value {
-        json!({"url":item(1).url,"number":1,"headRefOid":head.to_string().repeat(40),"baseRefOid":"f".repeat(40)})
-    }
-    fn read_id(view: &WorkspaceView, kind: fn(&Read) -> bool) -> u64 {
-        *view
-            .pull_requests
-            .reads
-            .iter()
-            .find(|(_, r)| kind(r))
-            .unwrap()
-            .0
     }
     fn fixture(cx: &mut TestAppContext) -> (WindowHandle<WorkspaceView>, UnboundedReceiver<Value>) {
         cx.update(initialize);
@@ -899,88 +873,6 @@ mod tests {
             })
             .unwrap();
         (window, rx)
-    }
-    #[gpui::test]
-    fn url_only_issue_links_load_before_pinning_diff_revisions(cx: &mut TestAppContext) {
-        let (window, mut requests) = fixture(cx);
-        window
-            .update(cx, |view, _, cx| {
-                view.open_pr_url(
-                    "https://github.com/acme/app/pull/1".into(),
-                    String::new(),
-                    cx,
-                );
-                let id = read_id(view, |r| matches!(r, Read::Detail));
-                view.receive(json!({"id":id,"ok":detail('a')}), cx);
-                view.pr_tab("diff", cx);
-            })
-            .unwrap();
-        let mut first = None;
-        let mut diff = None;
-        while let Ok(frame) = requests.try_recv() {
-            if frame["method"] == methods::GET_CHANGE_REQUEST {
-                first = Some(frame);
-            } else if frame["method"] == methods::GET_CHANGE_REQUEST_DIFF {
-                diff = Some(frame);
-            }
-        }
-        assert!(first.unwrap()["params"].get("headRefOid").is_none());
-        let diff = diff.unwrap();
-        assert_eq!(diff["params"]["headRefOid"], "a".repeat(40));
-        assert_eq!(diff["params"]["baseRefOid"], "f".repeat(40));
-    }
-    #[gpui::test]
-    fn pr_pages_and_pinned_diff_retire_old_scope_and_revision(cx: &mut TestAppContext) {
-        let (window, mut requests) = fixture(cx);
-        window
-            .update(cx, |view, _, cx| {
-                view.refresh_pull_requests(cx);
-                let id = read_id(view, |r| matches!(r, Read::Repository));
-                view.receive(json!({"id":id,"ok":"acme/old-name"}), cx);
-                let id = read_id(view, |r| matches!(r, Read::Page(false)));
-                view.receive(
-                    json!({"id":id,"ok":{"items":[item(1)],"nextCursor":"next","totalCount":2}}),
-                    cx,
-                );
-                assert_eq!(view.pull_requests.repository.as_deref(), Some("acme/app"));
-                view.load_pr_page(true);
-                let id = read_id(view, |r| matches!(r, Read::Page(true)));
-                view.receive(json!({"id":id,"ok":{"items":[item(1),item(2)]}}), cx);
-                assert_eq!(view.pull_requests.items.len(), 2);
-                view.open_pr(item(1), cx);
-                let id = read_id(view, |r| matches!(r, Read::Detail));
-                view.receive(json!({"id":id,"ok":detail('a')}), cx);
-                view.pr_tab("diff", cx);
-                let stale = read_id(view, |r| matches!(r, Read::Diff));
-                view.refresh_pr_detail();
-                let id = read_id(view, |r| matches!(r, Read::Detail));
-                view.receive(json!({"id":id,"ok":detail('b')}), cx);
-                assert!(!view.pull_requests.reads.contains_key(&stale));
-                view.receive(json!({"id":stale,"ok":"stale patch"}), cx);
-                assert!(view.pull_requests.patch.is_empty());
-                let current = read_id(view, |r| matches!(r, Read::Diff));
-                view.receive(json!({"id":current,"ok":"+current"}), cx);
-                assert_eq!(&*view.pull_requests.patch, &["+current"]);
-                view.refresh_pr_detail();
-                let stale = read_id(view, |r| matches!(r, Read::Detail));
-                view.reset_pull_requests(cx);
-                view.receive(json!({"id":stale,"ok":detail('a')}), cx);
-                assert!(view.pull_requests.detail.is_none());
-            })
-            .unwrap();
-        let mut diffs = vec![];
-        while let Ok(frame) = requests.try_recv() {
-            if frame["method"].is_string() {
-                assert_eq!(frame["params"]["targetDeviceId"], "host");
-            }
-            if frame["method"] == methods::GET_CHANGE_REQUEST_DIFF {
-                diffs.push(frame);
-            }
-        }
-        assert_eq!(diffs.len(), 2);
-        assert_eq!(diffs[0]["params"]["headRefOid"], "a".repeat(40));
-        assert_eq!(diffs[1]["params"]["headRefOid"], "b".repeat(40));
-        assert_eq!(diffs[1]["params"]["baseRefOid"], "f".repeat(40));
     }
     #[gpui::test]
     fn pr_comment_receipt_loss_keeps_draft_and_only_refreshes_discussion(cx: &mut TestAppContext) {

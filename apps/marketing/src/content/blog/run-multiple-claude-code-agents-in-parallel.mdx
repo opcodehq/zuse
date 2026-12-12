@@ -1,0 +1,301 @@
+---
+title: "How to run multiple Claude Code agents in parallel, and how many is too many"
+seoTitle: "Run Multiple Claude Code Agents in Parallel"
+description: "A practical playbook for parallel Claude Code: worktrees, agent view, subagents, agent teams and cloud sessions, plus fixes for usage limits, port and database collisions, .env files and review overload. Updated 9 Dec 2026."
+date: "2026-12-09"
+category: "Guide"
+related: ["git-worktrees-for-every-chat", "clean-up-agent-worktrees", "parallel-agents-without-collisions"]
+timeToRead: "14 min read"
+authorName: "Zuse team"
+authorRole: "Product and engineering"
+authorAvatar: "/app-icon.png"
+labels:
+  [
+    { name: "Claude Code", hex: "#D97757" },
+    { name: "Workflow", hex: "#38BDF8" },
+  ]
+faq:
+  - q: "How do I run multiple Claude Code instances on the same repo?"
+    a: "Give each one its own git worktree. Run claude --worktree <name> in a separate terminal for each task, and each session gets its own folder under .claude/worktrees/ and its own branch, so the sessions never edit the same files."
+  - q: "How many Claude Code agents can I run at once?"
+    a: "There is no hard cap on sessions, but your plan's usage limits, your machine and your ability to review are real limits. Anthropic's own course suggests two or three sessions as a starting point, and for most people two or three well-scoped tasks get more merged than six."
+  - q: "Do parallel Claude Code sessions use up my limits faster?"
+    a: "Yes. Every session draws from the same five-hour and weekly limits on your Pro or Max plan, shared with claude.ai. Anthropic's agent view docs say running ten agents in parallel uses quota roughly ten times as fast as running one."
+  - q: "Why do my parallel agents keep fighting over port 3000?"
+    a: "Worktrees isolate files, not processes. Every checkout of the same app starts its dev server on the same default port. Give each worktree its own PORT value, for example derived from the worktree name, and tell Claude to use it."
+  - q: "Why is my .env file missing in a Claude Code worktree?"
+    a: "A worktree is a fresh checkout, and gitignored files like .env are not part of it. List only the ignored files you need for local testing in .worktreeinclude at the repo root. Use dummy or test-only values, not production secrets. Claude Code copies matching files into the worktrees it creates."
+  - q: "Should I use agent teams or separate worktree sessions?"
+    a: "Use separate worktree sessions when you want to steer and review each task yourself. Agent teams are experimental, use significantly more tokens, and do not put teammates in separate worktrees, so they suit research, review and work split cleanly by file."
+  - q: "Can I run parallel Claude Code agents in the cloud?"
+    a: "Yes. Each claude --cloud \"task\" command starts its own cloud session on Anthropic's infrastructure on Pro, Max, Ultra and Team plans. The cloud VM has no separate charge, but the sessions share your plan's usage limits."
+  - q: "Do I need a separate app to run Claude Code in parallel?"
+    a: "No. Terminals, worktrees and tmux are enough, and Claude Code ships agent view and a desktop app with parallel sessions. A workspace app such as Zuse helps when you also run other agents on the same repo or want one review flow and per-worktree setup in one place."
+---
+
+**Short answer:** give every Claude Code session its own git worktree, so no two agents edit the same files. The simplest version is `claude --worktree <name>` in a separate terminal per task. Claude Code also has built-in options: agent view (`claude --bg`, `claude agents`) for background sessions, subagents and `/batch` inside one session, experimental agent teams, and cloud sessions with `claude --cloud`. Desktop apps, including Claude's own and [Zuse](/), put the same idea behind a UI. Whatever you pick, the problems are the same: usage limits drain once per agent, dev servers fight over ports and databases, `.env` files don't follow you into worktrees, and you become the bottleneck at review. For most people, two or three well-scoped agents ship more than six.
+
+We build Zuse, so read this as a vendor's guide. Claude Code details link to Anthropic's docs at [code.claude.com](https://code.claude.com/docs/en/agents) and its help center, checked on 9 December 2026. Claude Code changes weekly; if a flag here doesn't work, run `claude update` and check the linked page.
+
+This post is the playbook for the whole workflow. For how worktrees work on disk and how Claude Code, Codex and Zuse each create them, see [Git worktrees for every chat](/blog/git-worktrees-for-every-chat). For removing them afterwards, see [Clean up agent worktrees](/blog/clean-up-agent-worktrees).
+
+## The ways to run Claude Code in parallel
+
+Anthropic's [Run agents in parallel](https://code.claude.com/docs/en/agents) page lists subagents, agent view, agent teams, dynamic workflows and projects, with worktrees as the isolation layer underneath. In practice, people pick from these:
+
+| Method | How you start it | Where it runs | Isolation | Best for |
+| --- | --- | --- | --- | --- |
+| Terminals + worktrees | `claude -w <name>`, one terminal each | Your machine | One worktree and branch per session | 2 to 4 tasks you steer yourself |
+| tmux | `claude -w <name> --tmux`, or a script | Your machine | Same as above | Terminal users who want one window |
+| Agent view | `claude --bg "task"`, then `claude agents` | Your machine, in the background | Moves into its own worktree before editing | Fire-and-check-back tasks |
+| Subagents and `/batch` | Ask Claude, or `isolation: worktree` in an agent file | Inside one session | Optional worktree per subagent | Side tasks and big mechanical changes |
+| Agent teams | `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`, then ask for teammates | Your machine | No worktrees; split by file | Research, review, competing hypotheses |
+| Cloud sessions | `claude --cloud "task"` or claude.ai/code | Anthropic's VMs | Fresh VM and branch per session | Work that should continue with your laptop closed |
+| Desktop apps | Claude desktop app, Zuse, others | Your machine (some add cloud) | Worktree per session or chat | People who want status, diffs and setup in a UI |
+
+### Several terminals and worktrees
+
+This is the baseline, and it is enough for a lot of people. From the repo root:
+
+```bash
+claude --worktree fix-login      # terminal 1
+claude --worktree csv-export     # terminal 2
+```
+
+Each session starts in `.claude/worktrees/<name>/` on a new branch `worktree-<name>`, branched from your remote's default branch unless you set `worktree.baseRef` to `"head"` ([worktree docs](https://code.claude.com/docs/en/worktrees)). Add `.claude/worktrees/` to `.gitignore`. While a session runs with `--worktree`, Claude Code blocks edits and git commands aimed at your main checkout, so a confused agent can't wander back into it. To branch from a pull request, pass `claude -w "#1234"`.
+
+When you exit, Claude Code removes a clean worktree from an unnamed session and asks about anything with changes. More on that, and on the folder layout, in [the worktree post](/blog/git-worktrees-for-every-chat).
+
+### tmux
+
+`claude -w <name> --tmux` creates a tmux session for the worktree, using iTerm2 panes when available ([CLI reference](https://code.claude.com/docs/en/cli-reference)). One caveat from the worktree docs: a session started with `--worktree` **and** `--tmux` is not covered by the isolation checks that block edits to the main checkout. If you want both, open the tmux windows yourself:
+
+```bash
+#!/usr/bin/env bash
+# agents.sh: one tmux window per task, each an isolated Claude Code session
+# usage: ./agents.sh fix-login csv-export
+set -euo pipefail
+repo=$(git rev-parse --show-toplevel)
+session="agents-$(basename "$repo")"
+tmux new-session -d -s "$session" -c "$repo" -n shell
+for name in "$@"; do
+  tmux new-window -t "$session" -c "$repo" -n "$name" "claude --worktree $name"
+done
+tmux attach -t "$session"
+```
+
+### Agent view and background sessions
+
+Agent view is Claude Code's own dashboard for parallel work, in research preview ([agent view docs](https://code.claude.com/docs/en/agent-view)):
+
+```bash
+claude --bg --name flaky-test "investigate the flaky SettingsChangeDetector test"
+claude --bg --name csv-export "add CSV export to the reports page"
+claude agents          # one screen: working, needs input, done
+claude attach <id>     # step into one
+```
+
+Before a background session edits files, Claude moves it into its own worktree under `.claude/worktrees/`. A session you push to the background from inside an open conversation with `/bg` keeps editing where it was, so start new work with `--bg` instead. Sessions run on your machine and stop if it shuts down. When a worktree-isolated background session finishes, it can commit, push its own branch and open a draft pull request; the docs say it opens one when the task calls for it, and your task or repository Git instructions take precedence. Ask for a draft PR in the prompt if you want one every time.
+
+### Subagents, `/batch` and agent teams
+
+These run parallel work inside one Claude Code session rather than as sessions you start yourself.
+
+- **Subagents** do a side task in their own context and return a summary. Add `isolation: worktree` to a custom subagent's frontmatter, or ask Claude to "use worktrees for your agents", and each gets its own checkout ([worktree docs](https://code.claude.com/docs/en/worktrees#isolate-subagents-with-worktrees)). Our older note on [sub-agent delegation](/blog/sub-agent-delegation) covers using cheaper models for this.
+- **`/batch`** has Claude split one large change into 5 to 30 worktree-isolated subagents ([parallel overview](https://code.claude.com/docs/en/agents)). Good for migrations and mechanical refactors.
+- **Agent teams** are experimental and off by default. A lead session spawns teammates that share a task list and message each other ([agent teams docs](https://code.claude.com/docs/en/agent-teams)). Anthropic suggests starting with 3 to 5 teammates and starting with research and review rather than parallel implementation. Teammates are not isolated in worktrees, so "two teammates editing the same file leads to overwrites." The costs page says teams use roughly 7x more tokens than a standard session when teammates run in plan mode ([costs](https://code.claude.com/docs/en/costs#manage-agent-team-costs)).
+
+### Cloud sessions
+
+`claude --cloud "Fix the flaky test in auth.spec.ts"` starts a session on Anthropic's infrastructure; run it three times with three tasks and you get three sessions running at once ([cloud docs](https://code.claude.com/docs/en/claude-code-on-the-web)). You can also start them from claude.ai/code or the Claude app. Cloud sessions are available on Pro, Max, Ultra and Team plans, with no separate charge for the VM, and work best with a GitHub repository. `claude --teleport` pulls a cloud session back into your terminal. Each session gets its own VM, so ports and databases don't collide, but you still review every branch yourself.
+
+### Desktop apps
+
+Claude's desktop app runs parallel sessions with **Cmd+N** / **Ctrl+N** and a **Worktree** toggle that is off by default; it runs on macOS and Windows, with Linux in beta ([desktop docs](https://code.claude.com/docs/en/desktop)). Its preview feature can pick a free port for each session's dev server through `autoPort` in `.claude/launch.json`. Third-party workspace apps, Zuse among them, wrap the same CLI with their own worktree, review and status features. We cover Zuse's version [near the end](#where-zuse-fits).
+
+## The problems people actually hit
+
+We read Claude Code GitHub issues, Hacker News threads and community posts about running agents side by side. The same complaints come up again and again.
+
+### Your usage limit drains once per agent
+
+This is the first surprise on a Pro plan. Pro and Max have a five-hour session limit and a weekly limit, shared across claude.ai and Claude Code ([Anthropic help center](https://support.claude.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan)). Parallel sessions don't get their own allowance. Anthropic's docs are blunt about it:
+
+- Agent view: background sessions "consume your subscription usage the same as interactive sessions, so running ten agents in parallel uses quota roughly ten times as fast as running one" ([agent view limitations](https://code.claude.com/docs/en/agent-view#limitations)).
+- Cloud: "Running multiple tasks in parallel consumes more rate limits proportionately" ([cloud limitations](https://code.claude.com/docs/en/claude-code-on-the-web#limitations)).
+
+On [Anthropic's pricing page](https://claude.com/pricing) today, Pro is $20 a month (1x), Max is $100 (5x Pro usage) and Ultra is $200 (10x Pro weekly usage, no five-hour limit for verified accounts). A common report on [Hacker News](https://news.ycombinator.com/item?id=47185671) is that the $20 plan doesn't last a full workday, while higher tiers handle several parallel sessions. Some users also report rate-limit errors with a few sessions open while still under their cap ([issue #46037](https://github.com/anthropics/claude-code/issues/46037)).
+
+What helps:
+
+- Run `/usage` to see what is eating your plan. It attributes recent usage to subagents, plugins and MCP servers and suggests changes ([costs](https://code.claude.com/docs/en/costs#plan-usage-breakdown)).
+- Put routine sessions on Sonnet and keep Opus for the hard one. `/model` per session.
+- `/clear` between unrelated tasks. A long session resends its whole history every turn.
+- Shut down idle background sessions and teammates. They keep spending until they stop.
+- If one agent does the real work and another just runs tests or searches, make the second a subagent on a smaller model instead of a full session.
+
+### Dev servers fight over ports
+
+Worktrees isolate files, not processes. Three checkouts of a Next.js app all want port 3000. Agents make this worse because they start servers on their own: the reporter of [issue #34385](https://github.com/anthropics/claude-code/issues/34385) describes sessions "grabbing ports back from each other, killing processes, and in some cases entering infinite restart loops." That request and its re-file ([#81277](https://github.com/anthropics/claude-code/issues/81277)) were both closed as not planned, so for the CLI this is still yours to solve. (The desktop app's preview `autoPort` setting is the exception.)
+
+The fix is one port per worktree, chosen up front and passed in through the environment. The shell function below does that, and the next sections build on it.
+
+### Databases, Docker and other shared state
+
+Two agents running migrations against the same local Postgres database will break each other's tests, even in separate worktrees. Same for Redis, a shared SQLite file outside the repo, or Docker Compose stacks that all claim the same container names and host ports.
+
+- Give each worktree its own database name: `createdb app_fix_login` and a matching `DATABASE_URL`.
+- Set `COMPOSE_PROJECT_NAME` per worktree so Compose creates separate containers and volumes, and parameterize host ports in `compose.yaml` (`"${DB_PORT:-5432}:5432"`).
+- For SQLite, keep the file inside the worktree, not in a shared path.
+- Seed each worktree's database with synthetic test records rather than using production data.
+
+### `.env` and other ignored files are missing
+
+A new worktree contains tracked files only. `.env`, `.env.local`, local certificates and secrets configs aren't there, and the agent's first run fails or, worse, falls back to defaults that hit the wrong service. Claude Code copies gitignored files that match a `.worktreeinclude` file at the repo root into every worktree it creates, including subagent and desktop worktrees ([docs](https://code.claude.com/docs/en/worktrees#copy-gitignored-files-into-worktrees)):
+
+```text
+# .worktreeinclude (dummy or development-only values)
+.env.test.local
+```
+
+A `WorktreeCreate` hook replaces this behavior, so copy only the intended test config in the hook instead. Changes to ignored files can disappear when a worktree is removed.
+
+### `node_modules` and disk space
+
+Worktrees share git history but not dependencies or build output. Five worktrees of a big JavaScript app can mean five `node_modules` trees and five `.next` folders. A fresh worktree also has no dependencies installed, which is why the agent's first `npm test` fails.
+
+- Use a package manager with a shared content-addressed store (pnpm, Bun, Yarn with a global cache) so installs are fast and mostly hard links.
+- Install in your setup step, not by asking the agent, so it happens the same way every time.
+- Remove merged worktrees the same day ([cleanup routine](/blog/clean-up-agent-worktrees)).
+- Watch memory too. Each session plus its dev server and test runner adds up on a 16 GB laptop.
+
+### A shell function that sets all of this up
+
+Drop this in `~/.bashrc` or `~/.zshrc` for a disposable development project. It creates a worktree from `origin/main`, copies only `.env.test.local` if present, reserves a port, and starts Claude with a separate test database. Put only test values in that file and configure your app to load it if needed. Set `pgport` to your disposable local Postgres instance, not a production tunnel.
+
+```bash
+agent() {
+  local name="$1"; shift
+  local root dir ports port db pghost pgport sum
+  root=$(git rev-parse --show-toplevel) || return 1
+  dir="$root/../$(basename "$root")-$name"
+
+  git -C "$root" fetch origin main --quiet || return 1
+  git -C "$root" worktree add --no-track -b "agent/$name" "$dir" origin/main || return 1
+
+  # Copy only the dedicated test config, not your general .env files.
+  if [ -f "$root/.env.test.local" ]; then
+    cp "$root/.env.test.local" "$dir/.env.test.local" || return 1
+  fi
+
+  # Reserve a port in 3100-3999. mkdir is atomic, so two tasks started at
+  # the same moment can't claim the same port. Free it when the task is done.
+  ports="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/agent-ports"
+  mkdir -p "$ports"
+  sum=$(printf '%s' "$name" | cksum | cut -d' ' -f1)
+  port=$(( 3100 + sum % 900 ))
+  while :; do
+    if mkdir "$ports/$port" 2>/dev/null; then
+      lsof -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 || break
+      rmdir "$ports/$port"
+    fi
+    port=$(( port < 3999 ? port + 1 : 3100 ))
+  done
+  printf '%s\n' "$name" > "$ports/$port/task"
+
+  # One database per task. The checksum suffix keeps fix-login and fix_login
+  # apart, and createdb fails instead of silently reusing a database.
+  db="app_$(printf '%s' "$name" | tr -c 'a-zA-Z0-9' '_' | cut -c1-40)_$sum"
+  pghost=127.0.0.1; pgport=5432  # Disposable local Postgres only.
+  createdb -h "$pghost" -p "$pgport" "$db" || {
+    echo "createdb $db failed; check your local test instance or pick another task name" >&2
+    return 1
+  }
+
+  (cd "$dir" && pnpm install --frozen-lockfile) || return 1
+  echo "$name: $dir  PORT=$port  DB=$db"
+
+  (cd "$dir" && PORT="$port" DATABASE_URL="postgres://$pghost:$pgport/$db" \
+    COMPOSE_PROJECT_NAME="app-$name" claude "$@")
+}
+```
+
+Usage: `agent fix-login "Fix the redirect loop after login. Tests in src/auth only."`
+
+Commands Claude runs inherit `PORT`, `DATABASE_URL` and `COMPOSE_PROJECT_NAME`. Next.js and many Node servers read `PORT` on their own; Vite doesn't, so add a line to `CLAUDE.md` such as "Start dev servers on `$PORT` (`vite --port $PORT`). Never kill processes you didn't start." These worktrees live outside `.claude/worktrees/`, so Claude Code's exit cleanup won't remove them; use the [cleanup routine](/blog/clean-up-agent-worktrees), then free the port with `rm -r "$(git rev-parse --path-format=absolute --git-common-dir)/agent-ports/<port>"` and remove only that task's disposable database, using the same explicit local host and port. If you prefer `claude --worktree`, the same steps fit in a `.worktreeinclude` plus a setup script you run in the new folder.
+
+### Merge conflicts, and the conflicts git can't see
+
+Worktrees prevent agents from overwriting each other while they work. They do nothing when you merge. Two agents that both touch `routes.ts` or the lockfile will conflict, and two agents that make independently correct changes to a shared API can pass their own tests and still break together. A Product Hunt thread on [running 3 to 4 sessions](https://www.producthunt.com/p/vibecoding/running-3-4-claude-code-codex-sessions-at-once-what-breaks-first-for-you) adds a quieter version: an agent "rebuilt a helper that already existed two files away under a different name."
+
+- Merge one branch at a time, rebase the next onto the new main, and rerun the full test suite after each.
+- Keep shared files (lockfiles, route tables, schema, generated code) owned by one task per round.
+- Settle any shared interface first, in one session, before parallel work builds on it.
+- Our [parallel agents without collisions](/blog/parallel-agents-without-collisions) post covers assigning one integrator.
+
+### Review is the real bottleneck
+
+Agents produce diffs faster than you can read them. Anthropic's own course on parallel sessions says it directly: "The practical ceiling is how many streams one person can review properly" ([Claude academy](https://academy.claude.com/courses/ai-native-sdlc-playbook/parallel-sessions-and-subagents)). Past that point you either merge code you haven't read or let finished branches go stale while main moves on.
+
+- Ask every agent to finish with a short report: files changed, commands run, test results, open questions.
+- Prefer small tasks with small diffs. Three 150-line PRs review faster than one 900-line PR.
+- Give agents a way to check their own work (tests, a type check, a screenshot) so you review evidence, not just code. See [review the evidence](/blog/review-the-evidence).
+
+### Knowing which agent is waiting on you
+
+The most common complaint in community threads isn't code quality. It's losing track of which terminal is blocked on a permission prompt, sometimes for "10+ minutes" ([Product Hunt thread](https://www.producthunt.com/p/vibecoding/running-3-4-claude-code-codex-sessions-at-once-what-breaks-first-for-you)). Plain tmux gives no signal. Options:
+
+- `claude agents` shows which background sessions need input, and agent view can send notifications ([agent view docs](https://code.claude.com/docs/en/agent-view)).
+- A [`Notification` hook](https://code.claude.com/docs/en/hooks) can ping you when a session waits.
+- Pre-approve routine commands (tests, lint, build) in permissions so prompts only appear for risky actions.
+- Batch your check-ins. Looking at every agent every two minutes is how parallel work turns into constant interruption.
+
+## How many Claude Code agents to run at once
+
+There is no hard limit on sessions. The limits that matter are your plan, your machine, and your attention, and attention usually runs out first.
+
+| Agents | What it looks like | Who it suits |
+| --- | --- | --- |
+| 1 + subagents | One task, with research and tests delegated | Pro plan, unfamiliar codebase, risky change |
+| 2 to 3 | One hard task you watch, one or two well-scoped side tasks | Most people. Anthropic's course calls this "a sensible starting point" |
+| 4 to 6 | Several small independent tasks, batched review | Max or higher, good tests, clear task list |
+| 10+ | Queues of small tasks, mostly running unattended | Teams with strong CI, merge queues and a review process built for it |
+
+People do run far more; an [HN Show post](https://news.ycombinator.com/item?id=47219382) describes peaking around 16 agents with a merge queue rebasing their branches. That works when the tasks are small, the tests are trustworthy and something other than you catches regressions. Without those, extra agents mostly produce half-reviewed branches.
+
+A useful test: if a finished branch regularly waits more than a day for your review, you are running too many agents. Drop one.
+
+## How to split work so agents don't overlap
+
+The goal is tasks that touch different files and can be reviewed alone.
+
+1. **Plan first, in one session.** Use plan mode to list the steps and which files each touches. Tasks that share files run in one session, one after another.
+2. **Split by ownership, not by role.** "Own `src/billing/retry.ts` and its tests; don't edit the transport layer" is checkable. "Help with the backend" isn't.
+3. **Good parallel pairs:** a bug fix plus documentation; a feature plus tests for an unrelated stable module; implementation plus a read-only review; two competing approaches to one problem on separate branches.
+4. **Keep sequential:** schema and data model changes, dependency upgrades, formatter or codemod runs, anything that changes a shared interface.
+5. **State the return contract.** End each prompt with what to report and what not to do:
+
+> Fix the redirect loop after login. Only edit files under src/auth and its tests. Use $PORT for the dev server. Run the auth tests and the type check. Report changed files, test output, and anything you weren't sure about. Don't merge or push to main.
+
+## Where Zuse fits
+
+Zuse is an open-source ([AGPL-3.0](https://github.com/opcodehq/zuse)) desktop app for macOS, Windows and Linux that runs the agent CLIs you already have, including your installed `claude`, on your own Claude plan ([Claude Code provider docs](https://docs.zuse.sh/providers/claude-code)). Local use is free during the beta.
+
+What it does for this workflow:
+
+- **A worktree per chat.** Pick **Worktree** on the workspace chip before the first message and the chat gets its own checkout under `~/.zuse/worktrees/` on a `zuse/...` branch, started from the freshly fetched remote default branch ([worktrees](https://docs.zuse.sh/projects/worktrees)).
+- **A setup action per project.** One saved project action can run automatically whenever a worktree is created, with `ZUSE_PROJECT_ROOT` and `ZUSE_WORKTREE_PATH` set, so the test config, install and port steps above live in one script ([project actions](https://docs.zuse.sh/projects/scripts)). Zuse does not copy `.env` into new worktrees on its own, and it doesn't assign ports for you; your setup script does that.
+- **Review per chat.** Each chat's Changes view shows its diff, and archiving a merged chat removes its worktree after saving a checkpoint ([cleanup post](/blog/clean-up-agent-worktrees)).
+- **Other agents on the same repo.** Codex, Cursor, OpenCode, Grok and others run in the same kind of chat with the same review flow ([providers](https://docs.zuse.sh/providers)).
+- **Optional cloud computers** at published prices on the [pricing page](/pricing), if you want sessions to keep running elsewhere.
+
+Where Claude Code alone is the better fit: if you only use Claude Code, `claude -w`, agent view and the Claude desktop app already cover isolation, background work and status, and features like agent teams, `/batch` and teleporting cloud sessions are Claude Code's own. Zuse doesn't change your Claude usage limits either; those still come from your plan.
+
+## Bottom line
+
+- **New to this, on Pro:** one main session plus subagents, or two worktree sessions at most. Watch `/usage`.
+- **Comfortable in a terminal:** `claude --worktree` per task, `.worktreeinclude` for test-only config, and the `agent` function or a tmux script for ports and databases.
+- **Want to hand off and check back:** `claude --bg` and `claude agents`, or `claude --cloud` if it should run with your laptop closed.
+- **Big mechanical change:** `/batch` before you reach for agent teams.
+- **Several agents and vendors on one repo, or you want setup and review in one UI:** try [Zuse](/).
+- **Everyone:** two or three agents you can actually review beat six you can't.

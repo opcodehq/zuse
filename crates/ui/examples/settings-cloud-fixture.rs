@@ -5,8 +5,8 @@
 //! trial-hold, none) and `FIXTURE_THEME=light` the light theme.
 //! `FIXTURE_FRESH=1` answers
 //! as a just-subscribed account: no GitHub, repositories or agent accounts,
-//! and the standard machine. `FIXTURE_ONBOARDING=<step>` opens first-run
-//! onboarding at `welcome`, `repositories`, `setup`, `agents` or `start`.
+//! and the standard machine. `FIXTURE_ONBOARDING=<step>` opens onboarding
+//! at `repositories`, `agents`, `anywhere` or `first-task`.
 //! `FIXTURE_NO_REPOS=1` keeps GitHub connected but adds no repositories.
 //! `FIXTURE_IMAGE` sets the account image (`queued`, `building`, `ready`,
 //! `failed`, or `none` for no machine version yet; default `ready`).
@@ -682,7 +682,7 @@ fn main() {
         composer::init(cx, settings.composer_send_behavior);
         terminal::panel::init(cx);
         app_menus::init(cx);
-        let state = cx.new(|_| {
+        let state = cx.new(|cx| {
             let mut s = state::AppState::new();
             s.connection = zuse_protocol::view::ConnectionStatus::Ready;
             s.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
@@ -705,7 +705,7 @@ fn main() {
             {
                 chat.archived = true;
             }
-            s.fixture_cloud_sidebar_catalog(client, &cloud_context(), &json!({"accountId": OWNER, "organizationId": null, "workspaces": []}));
+            s.fixture_cloud_sidebar_catalog(client, &cloud_context(), &json!({"accountId": OWNER, "organizationId": null, "workspaces": []}), cx);
             // `FIXTURE_LOCAL_SPACE=1`: a checkout of opcodehq/zuse on this
             // computer, the same repository as a Cloud one.
             if std::env::var("FIXTURE_LOCAL_SPACE").is_ok() {

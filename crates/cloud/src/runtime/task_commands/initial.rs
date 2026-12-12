@@ -66,17 +66,20 @@ impl RuntimeControl {
         } else {
             configured
         };
-        let harness = release["harnesses"]
-            .as_array()
-            .and_then(|v| v.iter().find(|v| v["agent"] == canonical))
-            .ok_or_else(|| error("cloud_task_model_catalog_missing"))?;
-        let catalog: zuse_protocol::cloud_catalog::CloudAgentModels =
-            serde_json::from_value(harness["catalog"].clone())
-                .map_err(|_| error("cloud_task_model_catalog_missing"))?;
-        let policy = Policy {
+        let (catalog, catalogs) =
+            agents::policy_catalogs(&row["request_config"], release, canonical)?;
+        let mut policy = Policy {
             agent: configured.into(),
-            connection_id: required(&row["request_config"], "agentConnectionId")?.into(),
-            connection_owner_id: required(&row["request_config"], "agentConnectionOwnerId")?.into(),
+            connection_id: agents::policy_connection(
+                &row["request_config"],
+                configured,
+                "agentConnectionId",
+            )?,
+            connection_owner_id: agents::policy_connection(
+                &row["request_config"],
+                configured,
+                "agentConnectionOwnerId",
+            )?,
             runtime_mode: serde_json::from_value(intent["runtimeMode"].clone())
                 .map_err(|_| error("cloud_task_policy_invalid"))?,
             initial_model: required(intent, "model")?.into(),
@@ -87,8 +90,16 @@ impl RuntimeControl {
                 .cloned()
                 .unwrap_or_default(),
             catalog,
-            catalogs: agents::installed_catalogs(release)?,
+            catalogs,
         };
+        agents::native_launch_catalogs(
+            &mut policy.catalog,
+            &mut policy.catalogs,
+            &policy.agent,
+            &policy.initial_model,
+        )?;
+        policy.seal_initial_model()?;
+
         let model = policy
             .catalog
             .resolve_model(&policy.initial_model)
@@ -113,7 +124,7 @@ impl RuntimeControl {
             zuse_protocol::cloud::CloudRuntimeMode::Auto => ("auto", false),
             _ => ("workspace-write", false),
         };
-        let config = json!({"harness":if canonical=="claude"{"claude-code"}else{canonical},"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":sandbox});
+        let config = json!({"harness":policy.catalog.id,"model":policy.initial_model,"reasoning":policy.reasoning,"modelOptions":policy.model_options,"sandbox":sandbox});
         let seal = |kind: &str, key: &str, value: &Value| {
             self.master
                 .seal_api(&context(owner, id, session, kind, key), &value.to_string())
@@ -165,9 +176,11 @@ impl RuntimeControl {
                 payload,
                 based_on: None,
                 expires_at: None,
+                author: None,
                 runtime_binding: Some(wire::RuntimeBinding {
                     version: wire::VERSION,
                     policy_revision: 1,
+                    model_catalog: None,
                     interrupt_command_id: None,
                     interrupt_message_id: None,
                     cwd_relative: ".".into(),
@@ -203,6 +216,9 @@ impl RuntimeControl {
                 ciphertext: String::new(),
                 dependencies: vec![],
                 actor: authorized_actor(access),
+                author: row["request_config"]["automationAuthor"]
+                    .as_str()
+                    .map(|name| json!({"name":name})),
             };
             let (iv, ciphertext) = key
                 .encrypt(&envelope, &bytes)
@@ -225,7 +241,7 @@ impl RuntimeControl {
                 presentation_ciphertext: seal(
                     "presentation",
                     cid,
-                    &json!({"messageId":mid,"text":prompt,"attachments":assets}),
+                    &json!({"messageId":mid,"text":prompt,"attachments":assets,"runCatalog":policy.catalog}),
                 )?,
                 acceptance: json!({"commandId":cid,"durablyAdmitted":true,"workspaceSequence":1,"revision":1,"acceptedAt":now,"state":"waiting-for-runtime","deliveryState":"waiting-for-runtime","executionState":"queued"}),
             })

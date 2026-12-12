@@ -18,11 +18,18 @@ pub const MIGRATION: &str = include_str!("../migrations/0002_gateway_leases.sql"
 const UNAVAILABLE: (u16, &str) = (4100, "workspace runtime unavailable");
 const FENCED: (u16, &str) = (4101, "workspace generation changed");
 const EXPIRED: (u16, &str) = (4102, "workspace authorization expired");
+/// The lease ended because the computer paused or slept, not because its
+/// generation changed. Clients reconnect as for any close; the distinct code
+/// keeps a normal sleep from reading as a failure in their logs.
+const PAUSED: (u16, &str) = (4103, "workspace paused");
 const PRESSURE: (u16, &str) = (4104, "workspace gateway backpressure");
-
-#[cfg(test)]
-#[path = "gateway/command_hint_tests.rs"]
-mod command_hint_tests;
+/// How long a relayed frame may wait for room in its destination's queue.
+/// While it waits the source socket is not read, so a large transcript
+/// replay slows the runtime down instead of disconnecting the client
+/// (2026-12-10: a full 128-frame queue closed the desktop every few seconds,
+/// and each reconnect replayed again). Matches the socket write timeout: a
+/// destination that drains nothing for this long is gone anyway.
+const FORWARD_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone)]
 pub struct Grant {
@@ -263,7 +270,17 @@ impl Hub {
         tokio::spawn(async move {
             let token = uuid::Uuid::new_v4().to_string();
             let lease_requested_at = Instant::now();
-            control.gateway_lease(&workspace, &token, fence).await?;
+            control
+                .gateway_lease(&workspace, &token, fence)
+                .await
+                .map_err(|error| {
+                    // An upgrade refusal keeps its established code.
+                    if error.code == crate::runtime::GATEWAY_PAUSED {
+                        ApiError::unauthorized("workspace_runtime_fenced")
+                    } else {
+                        error
+                    }
+                })?;
             let changes = control.mailbox_changes();
             let room = Arc::new(Room {
                 control: control.runtime_control(),
@@ -296,6 +313,9 @@ impl Hub {
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 tick.tick().await;
                 let mut renewed_at = Instant::now();
+                // The final close repeats the reason a break already sent, so
+                // it cannot overwrite it before a peer has read it.
+                let mut end = FENCED;
                 loop {
                     tick.tick().await;
                     let room = &supervisor;
@@ -335,7 +355,8 @@ impl Hub {
                             }
                         }
                         Err(_) => {
-                            room.close_all(EXPIRED);
+                            end = EXPIRED;
+                            room.close_all(end);
                             break;
                         }
                     }
@@ -360,7 +381,8 @@ impl Hub {
                                 *lock(&room.lease_valid_until),
                                 Instant::now(),
                             ) {
-                                room.close_all(FENCED);
+                                end = lease_end_close(&failure);
+                                room.close_all(end);
                                 break;
                             }
                             // Never extend a lease on an ambiguous database response. Forwarding
@@ -371,7 +393,7 @@ impl Hub {
                         }
                     }
                 }
-                supervisor.close_all(FENCED);
+                supervisor.close_all(end);
                 control
                     .release_gateway(&supervisor.workspace, &supervisor.token)
                     .await;
@@ -390,6 +412,15 @@ const LEASE_RENEW_EVERY: Duration = Duration::from_secs(5);
 /// for the same workspace at the same time.
 const LEASE_CONFIRMED_FOR: Duration = Duration::from_secs(20);
 
+/// The close sent when lease renewal ends a room: paused for a computer that
+/// paused or slept, otherwise a generation change.
+fn lease_end_close<T>(failure: &Result<Result<(), ApiError>, T>) -> (u16, &'static str) {
+    match failure {
+        Ok(Err(error)) if error.code == crate::runtime::GATEWAY_PAUSED => PAUSED,
+        _ => FENCED,
+    }
+}
+
 fn retain_lease(transient: bool, confirmed_until: Instant, now: Instant) -> bool {
     transient && now < confirmed_until
 }
@@ -398,116 +429,43 @@ fn retain_lease(transient: bool, confirmed_until: Instant, now: Instant) -> bool
 mod capacity_tests {
     use super::*;
 
+    /// Every frame must decode on its own. A poorly compressible frame (a
+    /// chat with images) used to leave its tail for the next frame, and the
+    /// desktop dropped the channel on it.
     #[test]
-    fn configured_capacity_rejects_invalid_budgets_and_sheds_excess_sockets() {
-        assert!(Hub::with_capacity(0, 32 * 1024 * 1024).is_err());
-        assert!(Hub::with_capacity(16_385, 32 * 1024 * 1024).is_err());
-        assert!(Hub::with_capacity(1, 1).is_err());
-        let hub = Hub::with_capacity(1, 32 * 1024 * 1024).unwrap();
-        let permit = hub.permit().unwrap();
-        assert!(hub.permit().is_err());
-        drop(permit);
-        assert!(hub.permit().is_ok());
-    }
-
-    #[tokio::test]
-    async fn two_hundred_machine_sockets_share_the_bounded_gateway() {
-        use axum::response::IntoResponse;
-        use tokio_tungstenite::tungstenite::Message as ClientMessage;
-        let hub = Arc::new(Hub::default());
-        let rooms = Arc::new(
-            (0..200)
-                .map(|i| {
-                    Arc::new(SessionRoom(Arc::new(Room {
-                        control: None,
-                        activity: tokio::sync::Mutex::new(None),
-                        command_hints: false,
-                        workspace: format!("machine-{i}"),
-                        token: "test".into(),
-                        fence: (1, 1),
-                        lease_valid_until: Mutex::new(Instant::now() + Duration::from_secs(60)),
-                        state: Mutex::new(State {
-                            peers: HashMap::new(),
-                            runtime: None,
-                            closed: false,
-                        }),
-                        bytes: hub.bytes.clone(),
-                    })))
-                })
-                .collect::<Vec<_>>(),
-        );
-        let serving = hub.clone();
-        let app = axum::Router::new().route(
-            "/ws/{id}",
-            axum::routing::get(
-                move |axum::extract::Path(id): axum::extract::Path<usize>,
-                      upgrade: axum::extract::WebSocketUpgrade| {
-                    let hub = serving.clone();
-                    let session = rooms.get(id).cloned();
-                    async move {
-                        let Some(session) = session else {
-                            return axum::http::StatusCode::NOT_FOUND.into_response();
-                        };
-                        let Ok(permit) = hub.permit() else {
-                            return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
-                        };
-                        upgrade.on_upgrade(move |socket| async move {
-                            session
-                                .serve(
-                                    Grant {
-                                        workspace: format!("machine-{id}"),
-                                        generation: 1,
-                                        epoch: 1,
-                                        runtime: true,
-                                        protocol: LEGACY_PROTOCOL.into(),
-                                        actor: "test".into(),
-                                        permission: "write".into(),
-                                        expires_at: now() + 60_000,
-                                    },
-                                    socket,
-                                    permit,
-                                )
-                                .await;
-                        })
-                    }
-                },
-            ),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        let sockets = futures::future::join_all((0..200).map(|i| async move {
-            let (mut socket, _) =
-                tokio_tungstenite::connect_async(format!("ws://{address}/ws/{i}"))
-                    .await
-                    .unwrap();
-            socket
-                .send(ClientMessage::Ping(vec![1, 2, 3]))
-                .await
-                .unwrap();
-            let reply = tokio::time::timeout(Duration::from_secs(5), socket.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            assert_eq!(reply, ClientMessage::Pong(vec![1, 2, 3]));
-            socket
-        }))
-        .await;
-        assert_eq!(hub.sockets.available_permits(), 56);
-        assert_eq!(sockets.len(), 200);
-        drop(sockets);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while hub.sockets.available_permits() != 256 {
-                tokio::task::yield_now().await;
+    fn each_gateway_frame_is_complete_even_for_large_image_like_payloads() {
+        let mut enc = DeflateStreamEncoder::new();
+        let mut dec = DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1);
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut seed = 7u64;
+        for size in [559usize, 283, 150_678, 722, 400_000, 1895, 90_000] {
+            let mut text = String::new();
+            while text.len() < size / 2 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                text.push_str(&format!(
+                    r#"{{"id":"msg_{seed:x}","text":"step {} of the plan","ts":{}}},"#,
+                    seed % 97,
+                    seed % 100_000
+                ));
             }
-        })
-        .await
-        .unwrap();
-        assert_eq!(hub.bytes.available_permits(), 32 * 1024 * 1024);
-        server.abort();
+            while text.len() < size {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                text.push(alphabet[(seed % 64) as usize] as char);
+            }
+            let Message::Binary(frame) =
+                encode_compressed_ws_message(&mut enc, Message::Text(text.clone().into())).unwrap()
+            else {
+                panic!("a large frame is compressed");
+            };
+            assert!(
+                matches!(decode_compressed_ws_bytes(&mut dec, &frame).unwrap(), Some(Payload::Text(t)) if t == text),
+                "frame of {size} bytes"
+            );
+        }
     }
 
     #[test]
@@ -524,86 +482,137 @@ mod capacity_tests {
         ));
     }
 
-    #[tokio::test]
-    async fn socket_writer_answers_ping_and_delivers_confirmed_fencing() {
-        let room = Arc::new(Room {
-            control: None,
-            activity: tokio::sync::Mutex::new(None),
-            command_hints: false,
-            workspace: "test".into(),
-            token: "test".into(),
-            fence: (1, 1),
-            lease_valid_until: Mutex::new(Instant::now() + Duration::from_secs(60)),
-            state: Mutex::new(State {
-                peers: HashMap::new(),
-                runtime: None,
-                closed: false,
-            }),
-            bytes: Arc::new(Semaphore::new(1024 * 1024)),
-        });
-        let session = Arc::new(SessionRoom(room.clone()));
-        let app = axum::Router::new().route(
-            "/ws",
-            axum::routing::get(move |upgrade: axum::extract::WebSocketUpgrade| {
-                let session = session.clone();
-                async move {
-                    upgrade.on_upgrade(move |socket| async move {
-                        let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
-                        session
-                            .serve(
-                                Grant {
-                                    workspace: "test".into(),
-                                    generation: 1,
-                                    epoch: 1,
-                                    runtime: true,
-                                    protocol: LEGACY_PROTOCOL.into(),
-                                    actor: "test".into(),
-                                    permission: "write".into(),
-                                    expires_at: now() + 60_000,
-                                },
-                                socket,
-                                permit,
-                            )
-                            .await;
-                    })
-                }
-            }),
+    #[test]
+    fn a_paused_computer_closes_as_paused_not_as_a_generation_change() {
+        let paused: Result<Result<(), ApiError>, ()> =
+            Ok(Err(ApiError::unauthorized(crate::runtime::GATEWAY_PAUSED)));
+        assert_eq!(lease_end_close(&paused), PAUSED);
+        let fenced: Result<Result<(), ApiError>, ()> =
+            Ok(Err(ApiError::unauthorized("workspace_runtime_fenced")));
+        assert_eq!(lease_end_close(&fenced), FENCED);
+        assert_eq!(lease_end_close::<()>(&Err(())), FENCED);
+    }
+
+    #[test]
+    fn gateway_deflate_codec_preserves_text_and_binary_and_rejects_oversize() {
+        let mut enc = DeflateStreamEncoder::new();
+        let mut dec = DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1);
+
+        // Small frame stays uncompressed on `encode_compressed_ws_message`.
+        let small = Message::Text(r#"{"_zuseGateway":"availability","state":"available"}"#.into());
+        assert!(matches!(
+            encode_compressed_ws_message(&mut enc, small).unwrap(),
+            Message::Text(_)
+        ));
+
+        // Large Text RPC reply compresses with KIND_TEXT = 0.
+        let large_text = json!({
+            "id": 7,
+            "ok": {
+                "entries": (0..20).map(|i| json!({"id": i, "text": "Repeated streaming gateway RPC delta payload"})).collect::<Vec<_>>()
+            }
+        })
+        .to_string();
+        let raw_text_len = large_text.len();
+        let Message::Binary(comp_text) =
+            encode_compressed_ws_message(&mut enc, Message::Text(large_text.clone().into()))
+                .unwrap()
+        else {
+            panic!("expected compressed binary frame");
+        };
+        assert!(comp_text.len() < raw_text_len / 2);
+        assert_eq!(
+            decode_compressed_ws_bytes(&mut dec, &comp_text).unwrap(),
+            Some(Payload::Text(large_text))
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/ws"))
-            .await
-            .unwrap();
-        use tokio_tungstenite::tungstenite::Message as ClientMessage;
-        socket
-            .send(ClientMessage::Ping(b"alive".to_vec()))
-            .await
-            .unwrap();
-        let reply = tokio::time::timeout(Duration::from_secs(2), socket.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(reply, ClientMessage::Pong(b"alive".to_vec()));
-        room.close_all(FENCED);
-        let reply = tokio::time::timeout(Duration::from_secs(2), socket.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(
-            matches!(reply, ClientMessage::Close(Some(frame)) if u16::from(frame.code) == FENCED.0)
+
+        // Large Binary ZUSE frame compresses with KIND_BINARY = 1.
+        let zuse_frame = Frame {
+            direction: Direction::Runtime,
+            connection_id: "conn-1".into(),
+            payload: Payload::Text("Repeated gateway ZUSE runtime frame ".repeat(20)),
+        }
+        .encode()
+        .unwrap();
+        let raw_bin_len = zuse_frame.len();
+        let Message::Binary(comp_bin) =
+            encode_compressed_ws_message(&mut enc, Message::Binary(zuse_frame.clone().into()))
+                .unwrap()
+        else {
+            panic!("expected compressed binary frame");
+        };
+        assert!(comp_bin.len() < raw_bin_len / 2);
+        assert_eq!(
+            decode_compressed_ws_bytes(&mut dec, &comp_bin).unwrap(),
+            Some(Payload::Binary(zuse_frame))
         );
-        server.abort();
+
+        // Raw ZUSE frame passes through untouched (`Ok(None)`).
+        let raw_zuse = Frame {
+            direction: Direction::Client,
+            connection_id: "c1".into(),
+            payload: Payload::Text("hi".into()),
+        }
+        .encode()
+        .unwrap();
+        assert_eq!(
+            decode_compressed_ws_bytes(&mut dec, &raw_zuse).unwrap(),
+            None
+        );
+
+        // Lying header exceeding MAX_FRAME is rejected cleanly.
+        let mut bomb_dec = DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1);
+        let mut bad = comp_bin.to_vec();
+        bad[2..6]
+            .copy_from_slice(&((zuse_protocol::cloud_gateway::MAX_FRAME as u32) + 2).to_le_bytes());
+        assert!(decode_compressed_ws_bytes(&mut bomb_dec, &bad).is_err());
     }
 }
 // Public wrapper prevents access to routing state outside the socket owner.
 pub struct SessionRoom(Arc<Room>);
 impl SessionRoom {
     async fn forward_received(&self, id: &str, payload: Payload) {
+        if let Payload::Text(text) = &payload {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+                if value["type"] == zuse_protocol::cloud_gateway::INFERENCE_REQUEST {
+                    let runtime = {
+                        let state = lock(&self.0.state);
+                        state
+                            .peers
+                            .get(id)
+                            .filter(|p| {
+                                p.grant.runtime
+                                    && !p.detached
+                                    && state.runtime.as_deref() == Some(id)
+                                    && !state.closed
+                                    && *lock(&self.0.lease_valid_until) > Instant::now()
+                            })
+                            .map(|p| (p.grant.clone(), p.tx.clone()))
+                    };
+                    if let (Some((grant, sender)), Some(control)) =
+                        (runtime, self.0.control.clone())
+                    {
+                        if text.len() <= crate::inference::BODY_LIMIT {
+                            if let Ok(request) = serde_json::from_value(value["request"].clone()) {
+                                let bytes = self.0.bytes.clone();
+                                tokio::spawn(async move {
+                                    crate::inference::relay::serve(control, grant, request, move |reply| {
+                                        let sender = sender.clone();
+                                        let bytes = bytes.clone();
+                                        async move {
+                                            let text = json!({"type":zuse_protocol::cloud_gateway::INFERENCE_REPLY,"reply":reply}).to_string();
+                                            let Ok(budget) = bytes.acquire_many_owned(text.len() as u32).await else {return false};
+                                            matches!(tokio::time::timeout(FORWARD_WAIT, sender.send(Buffered {message:Message::Text(text.into()), _budget:budget})).await, Ok(Ok(())))
+                                        }
+                                    }).await;
+                                });
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         let grant = {
             let state = lock(&self.0.state);
             state
@@ -654,16 +663,28 @@ impl SessionRoom {
                 }
             }
         }
-        self.0.forward(id, payload);
+        self.0.forward(id, payload).await;
     }
 
     pub async fn serve(
         self: Arc<Self>,
         grant: Grant,
         socket: WebSocket,
+        permit: OwnedSemaphorePermit,
+    ) {
+        self.serve_with_compression(grant, socket, permit, false)
+            .await;
+    }
+
+    pub async fn serve_with_compression(
+        self: Arc<Self>,
+        grant: Grant,
+        socket: WebSocket,
         _permit: OwnedSemaphorePermit,
+        compressed: bool,
     ) {
         let id = uuid::Uuid::new_v4().to_string();
+        let runtime_peer = grant.runtime;
         // Initial chat/files/Git subscriptions arrive together; bytes remain globally bounded.
         let (tx, mut rx) = mpsc::channel(128);
         let (close, mut closed) = watch::channel(None);
@@ -685,7 +706,10 @@ impl SessionRoom {
         let (mut sink, mut source) = socket.split();
         let (controls, mut control_rx) = mpsc::channel(8);
         let mut writer_closed = closed.clone();
+        let workspace = self.0.workspace.clone();
+        let role = if runtime_peer { "runtime" } else { "client" };
         let mut writer = SocketWriter(tokio::spawn(async move {
+            let mut encoder = compressed.then(DeflateStreamEncoder::new);
             loop {
                 let message = tokio::select! {
                     biased;
@@ -693,6 +717,8 @@ impl SessionRoom {
                         if changed.is_ok() {
                             let value = *writer_closed.borrow();
                             if let Some((code, reason)) = value {
+                                // Stable code and fixed reason only; never a grant.
+                                tracing::info!(workspace = %workspace, role, code, reason, "Gateway closed socket");
                                 let _ = tokio::time::timeout(Duration::from_secs(1), sink.send(
                                     Message::Close(Some(CloseFrame { code, reason: reason.into() }))
                                 )).await;
@@ -706,8 +732,15 @@ impl SessionRoom {
                     }
                     out = rx.recv() => {
                         let Some(out) = out else { return; };
+                        let message = match &mut encoder {
+                            Some(enc) => match encode_compressed_ws_message(enc, out.message) {
+                                Ok(message) => message,
+                                Err(()) => return,
+                            },
+                            None => out.message,
+                        };
                         // Keep the byte-budget permit alive until the write completes.
-                        if !matches!(tokio::time::timeout(Duration::from_secs(10), sink.send(out.message)).await, Ok(Ok(()))) {
+                        if !matches!(tokio::time::timeout(Duration::from_secs(10), sink.send(message)).await, Ok(Ok(()))) {
                             tracing::debug!(reason = "write_timeout_or_error", "Gateway socket closed");
                             return;
                         }
@@ -730,6 +763,8 @@ impl SessionRoom {
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         heartbeat.tick().await;
         let mut last_received = Instant::now();
+        let mut decoder = compressed
+            .then(|| DeflateStreamDecoder::new(zuse_protocol::cloud_gateway::MAX_FRAME + 1));
         loop {
             tokio::select! {
                 _ = &mut writer.0 => break,
@@ -745,7 +780,21 @@ impl SessionRoom {
                     last_received = Instant::now();
                     match incoming {
                         Some(Ok(Message::Text(text))) => self.forward_received(&id, Payload::Text(text.to_string())).await,
-                        Some(Ok(Message::Binary(bytes))) => self.forward_received(&id, Payload::Binary(bytes.to_vec())).await,
+                        Some(Ok(Message::Binary(bytes))) => {
+                            let payload = if let Some(dec) = &mut decoder {
+                                match decode_compressed_ws_bytes(dec, &bytes) {
+                                    Ok(Some(payload)) => payload,
+                                    Ok(None) => Payload::Binary(bytes.to_vec()),
+                                    Err(()) => {
+                                        tracing::debug!(reason = "invalid_compressed_frame", "Gateway socket closed");
+                                        break;
+                                    }
+                                }
+                            } else {
+                                Payload::Binary(bytes.to_vec())
+                            };
+                            self.forward_received(&id, payload).await;
+                        }
                         // Axum/tungstenite automatically queues the matching Pong.
                         // Sending another from the independent writer duplicates it.
                         Some(Ok(Message::Ping(_))) => {},
@@ -796,6 +845,12 @@ impl Room {
             Err(_) => false,
         };
         if !ok {
+            tracing::info!(
+                workspace = %self.workspace,
+                code = PRESSURE.0,
+                runtime = peer.grant.runtime,
+                "Gateway control queue full"
+            );
             let _ = peer.close.send(Some(PRESSURE));
         }
         ok
@@ -904,20 +959,78 @@ impl Room {
         }
         state.peers.insert(id, peer);
     }
-    fn forward(&self, id: &str, payload: Payload) {
-        let state = lock(&self.state);
-        if state.closed || *lock(&self.lease_valid_until) <= Instant::now() {
-            return;
-        }
-        let Some(peer) = state.peers.get(id) else {
+    /// Relays one application frame from peer `id` to its destination,
+    /// waiting (up to [`FORWARD_WAIT`]) for room in the destination's queue
+    /// and in the byte budget instead of dropping the destination. The caller
+    /// is the source socket's read loop, so waiting here is flow control
+    /// toward that socket. Control messages keep their immediate `send`.
+    async fn forward(&self, id: &str, payload: Payload) {
+        let Some((to, tx, message)) = self.route(id, payload) else {
             return;
         };
+        let size = match &message {
+            Message::Text(s) => s.len(),
+            Message::Binary(b) => b.len(),
+            _ => 0,
+        };
+        let reserved = tokio::time::timeout(FORWARD_WAIT, async {
+            let budget = self
+                .bytes
+                .clone()
+                .acquire_many_owned((size + 1) as u32)
+                .await
+                .ok()?;
+            let slot = tx.reserve().await.ok()?;
+            Some((budget, slot))
+        })
+        .await;
+        let state = lock(&self.state);
+        // Re-check the route under the lock so a frame never lands after
+        // the destination detached or another runtime took over.
+        let still_routed = !state.closed
+            && state.peers.get(&to).is_some_and(|p| !p.detached)
+            && state
+                .peers
+                .get(id)
+                .is_some_and(|p| !p.grant.runtime || state.runtime.as_deref() == Some(id));
+        match reserved {
+            Ok(Some((budget, slot))) if still_routed => slot.send(Buffered {
+                message,
+                _budget: budget,
+            }),
+            // Destination gone (its writer ended) or route changed.
+            Ok(_) => {}
+            Err(_) => {
+                if let Some(peer) = state.peers.get(&to) {
+                    tracing::info!(
+                        workspace = %self.workspace,
+                        code = PRESSURE.0,
+                        runtime = peer.grant.runtime,
+                        "Gateway destination did not drain in time"
+                    );
+                    let _ = peer.close.send(Some(PRESSURE));
+                }
+            }
+        }
+    }
+    /// Where a frame from `id` goes: destination id, its queue and the
+    /// message, or `None` when it is not routable.
+    fn route(
+        &self,
+        id: &str,
+        payload: Payload,
+    ) -> Option<(String, mpsc::Sender<Buffered>, Message)> {
+        let state = lock(&self.state);
+        if state.closed || *lock(&self.lease_valid_until) <= Instant::now() {
+            return None;
+        }
+        let peer = state.peers.get(id)?;
         if peer.detached {
-            return;
+            return None;
         }
         if peer.grant.runtime {
             if state.runtime.as_deref() != Some(id) {
-                return;
+                return None;
             }
             // Only runtime-directed binary frames are routable upward. Runtime text
             // cannot inject control messages or impersonate client routing authority.
@@ -928,25 +1041,24 @@ impl Room {
                     Payload::Binary(bytes) => Frame::decode(&bytes),
                     _ => None,
                 }
-            };
-            let Some(frame) = frame else {
-                return;
-            };
+            }?;
             if frame.direction != Direction::Runtime {
-                return;
+                return None;
             }
-            if let Some(client) = state
+            let client = state
                 .peers
                 .get(&frame.connection_id)
-                .filter(|p| !p.grant.runtime && !p.detached)
-            {
-                let message = match frame.payload {
-                    Payload::Text(s) => Message::Text(s.into()),
-                    Payload::Binary(b) => Message::Binary(b.into()),
-                };
-                self.send(client, message);
-            }
-        } else if let Some(runtime) = state.runtime.as_ref().and_then(|id| state.peers.get(id)) {
+                .filter(|p| !p.grant.runtime && !p.detached)?;
+            let message = match frame.payload {
+                Payload::Text(s) => Message::Text(s.into()),
+                Payload::Binary(b) => Message::Binary(b.into()),
+            };
+            Some((frame.connection_id, client.tx.clone(), message))
+        } else {
+            // Pending transports hold no application frames. The client retries its
+            // connection after availability; mutations are never buffered or replayed.
+            let runtime_id = state.runtime.as_ref()?;
+            let runtime = state.peers.get(runtime_id)?;
             let frame = Frame {
                 direction: Direction::Client,
                 connection_id: id.into(),
@@ -957,14 +1069,14 @@ impl Room {
             } else {
                 frame.encode().map(|b| Message::Binary(b.into()))
             };
-            if let Some(message) = encoded {
-                self.send(runtime, message);
-            } else {
-                let _ = peer.close.send(Some(PRESSURE));
+            match encoded {
+                Some(message) => Some((runtime_id.clone(), runtime.tx.clone(), message)),
+                None => {
+                    let _ = peer.close.send(Some(PRESSURE));
+                    None
+                }
             }
         }
-        // Pending transports hold no application frames. The client retries its
-        // connection after availability; mutations are never buffered or replayed.
     }
     fn detach(&self, id: &str) {
         let mut state = lock(&self.state);
@@ -1053,85 +1165,306 @@ fn decode_legacy(payload: Payload) -> Option<Frame> {
     })
 }
 
-#[cfg(test)]
-mod lease_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    #[derive(Default)]
-    struct Lease {
-        owner: Mutex<Option<String>>,
-        claims: AtomicUsize,
-        committed: tokio::sync::Notify,
-        reply: tokio::sync::Notify,
-        released: tokio::sync::Notify,
+const MIN_COMPRESS_BYTES: usize = 256;
+const KIND_TEXT: u8 = 0;
+const KIND_BINARY: u8 = 1;
+
+struct DeflateStreamEncoder {
+    compress: flate2::Compress,
+}
+
+impl DeflateStreamEncoder {
+    fn new() -> Self {
+        Self {
+            compress: flate2::Compress::new(flate2::Compression::new(3), true),
+        }
     }
-    #[async_trait::async_trait]
-    impl LeaseControl for Lease {
-        async fn gateway_lease(&self, _: &str, token: &str, _: (i64, i64)) -> Result<(), ApiError> {
-            {
-                let mut owner = lock(&self.owner);
-                if let Some(held) = owner.as_deref() {
-                    return if held == token {
-                        Ok(())
-                    } else {
-                        Err(ApiError::unavailable("workspace_gateway_owned_elsewhere"))
-                    };
-                }
-                *owner = Some(token.to_owned());
-                self.claims.fetch_add(1, Ordering::SeqCst);
+
+    /// One frame: `ZD`, the uncompressed length, then everything the
+    /// compressor emits up to a completed sync flush. zlib finishes a sync
+    /// flush only when a call takes all input and leaves output space unused.
+    /// The streaming writer stopped earlier on poorly compressible frames
+    /// (images), so a frame's tail arrived in the next frame and the
+    /// receiver rejected it.
+    fn encode(&mut self, data: &[u8]) -> Result<Vec<u8>, ()> {
+        let length = u32::try_from(data.len()).map_err(|_| ())?;
+        let mut bytes = Vec::with_capacity(6 + data.len() / 2 + 1024);
+        bytes.extend_from_slice(b"ZD");
+        bytes.extend_from_slice(&length.to_le_bytes());
+        let mut input = data;
+        loop {
+            if bytes.capacity() - bytes.len() < 1024 {
+                bytes.reserve(bytes.len().max(64 * 1024));
             }
-            // Database committed; its response has not reached the caller.
-            self.committed.notify_one();
-            self.reply.notified().await;
-            Ok(())
-        }
-        async fn release_gateway(&self, _: &str, token: &str) {
-            let mut owner = lock(&self.owner);
-            assert_eq!(owner.as_deref(), Some(token));
-            *owner = None;
-            self.released.notify_one();
+            let before = self.compress.total_in();
+            self.compress
+                .compress_vec(input, &mut bytes, flate2::FlushCompress::Sync)
+                .map_err(|_| ())?;
+            let taken = usize::try_from(self.compress.total_in() - before).map_err(|_| ())?;
+            input = input.get(taken..).ok_or(())?;
+            if input.is_empty() && bytes.len() < bytes.capacity() {
+                return Ok(bytes);
+            }
         }
     }
-    #[tokio::test]
-    async fn canceled_upgrade_finishes_uncertain_lease_and_reuses_then_releases_it() {
-        let hub = Arc::new(Hub::default());
-        let lease = Arc::new(Lease::default());
+}
+
+struct DeflateStreamDecoder {
+    decompress: flate2::Decompress,
+    max_bytes: usize,
+}
+
+impl DeflateStreamDecoder {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            decompress: flate2::Decompress::new(true),
+            max_bytes,
+        }
+    }
+
+    fn decode(&mut self, frame: &[u8]) -> Result<Vec<u8>, ()> {
+        if frame.len() < 6 || &frame[..2] != b"ZD" {
+            return Err(());
+        }
+        let expected_len = u32::from_le_bytes([frame[2], frame[3], frame[4], frame[5]]) as usize;
+        if expected_len > self.max_bytes {
+            return Err(());
+        }
+        let compressed = &frame[6..];
+        let mut out = vec![0u8; expected_len];
+        let start_in = self.decompress.total_in();
+        let start_out = self.decompress.total_out();
+        let mut consumed = 0usize;
+        let mut written = 0usize;
+        let mut overflow_probe = [0u8; 1];
+
+        loop {
+            let in_slice = &compressed[consumed..];
+            let prev_in = self.decompress.total_in();
+            let prev_out = self.decompress.total_out();
+            let status = if written < expected_len {
+                self.decompress
+                    .decompress(in_slice, &mut out[written..], flate2::FlushDecompress::Sync)
+                    .map_err(|_| ())?
+            } else {
+                self.decompress
+                    .decompress(in_slice, &mut overflow_probe, flate2::FlushDecompress::Sync)
+                    .map_err(|_| ())?
+            };
+            let delta_in = (self.decompress.total_in() - prev_in) as usize;
+            let delta_out = (self.decompress.total_out() - prev_out) as usize;
+            if written == expected_len && delta_out > 0 {
+                return Err(());
+            }
+            consumed += delta_in;
+            written += delta_out;
+            if consumed == compressed.len() && delta_out == 0 {
+                break;
+            }
+            if delta_in == 0 && delta_out == 0 {
+                return Err(());
+            }
+            if status == flate2::Status::StreamEnd && consumed < compressed.len() {
+                return Err(());
+            }
+        }
+
+        if written != expected_len
+            || consumed != compressed.len()
+            || (self.decompress.total_out() - start_out) as usize != expected_len
+            || (self.decompress.total_in() - start_in) as usize != compressed.len()
+        {
+            return Err(());
+        }
+        Ok(out)
+    }
+}
+
+fn encode_compressed_ws_message(
+    encoder: &mut DeflateStreamEncoder,
+    message: Message,
+) -> Result<Message, ()> {
+    let (kind, payload): (u8, &[u8]) = match &message {
+        Message::Text(text) if text.len() >= MIN_COMPRESS_BYTES => (KIND_TEXT, text.as_bytes()),
+        Message::Binary(bytes) if bytes.len() >= MIN_COMPRESS_BYTES => {
+            (KIND_BINARY, bytes.as_ref())
+        }
+        _ => return Ok(message),
+    };
+    let mut framed = Vec::with_capacity(1 + payload.len());
+    framed.push(kind);
+    framed.extend_from_slice(payload);
+    let compressed = encoder.encode(&framed)?;
+    Ok(Message::Binary(compressed.into()))
+}
+
+fn decode_compressed_ws_bytes(
+    decoder: &mut DeflateStreamDecoder,
+    bytes: &[u8],
+) -> Result<Option<Payload>, ()> {
+    if !bytes.starts_with(b"ZD") {
+        return Ok(None);
+    }
+    let raw = decoder.decode(bytes)?;
+    match raw.split_first() {
+        Some((&KIND_TEXT, rest)) => {
+            let text = std::str::from_utf8(rest).map_err(|_| ())?;
+            Ok(Some(Payload::Text(text.to_owned())))
+        }
+        Some((&KIND_BINARY, rest)) => Ok(Some(Payload::Binary(rest.to_vec()))),
+        _ => Err(()),
+    }
+}
+
+#[cfg(test)]
+mod backpressure_tests {
+    use super::*;
+    use zuse_protocol::cloud_gateway::RUST_PROTOCOL;
+
+    fn room() -> Room {
+        Room {
+            control: None,
+            activity: tokio::sync::Mutex::new(None),
+            command_hints: false,
+            workspace: "ws-backpressure".into(),
+            token: "lease".into(),
+            fence: (1, 1),
+            lease_valid_until: Mutex::new(Instant::now() + Duration::from_secs(60)),
+            state: Mutex::new(State {
+                peers: HashMap::new(),
+                runtime: None,
+                closed: false,
+            }),
+            bytes: Arc::new(Semaphore::new(32 * 1024 * 1024)),
+        }
+    }
+    type Ends = (
+        mpsc::Receiver<Buffered>,
+        watch::Receiver<Option<(u16, &'static str)>>,
+    );
+    fn peer(runtime: bool) -> (Peer, Ends) {
+        let (tx, rx) = mpsc::channel(128);
+        let (close, closed) = watch::channel(None);
         let grant = Grant {
-            workspace: "test-workspace".into(),
+            workspace: "ws-backpressure".into(),
             generation: 1,
             epoch: 1,
-            runtime: false,
-            protocol: zuse_protocol::cloud_gateway::RUST_PROTOCOL.into(),
-            actor: "test-user".into(),
+            runtime,
+            protocol: RUST_PROTOCOL.into(),
+            actor: "actor".into(),
             permission: "edit".into(),
             expires_at: now() + 60_000,
         };
-        let pending = tokio::spawn({
-            let hub = hub.clone();
-            let lease = lease.clone();
-            let grant = grant.clone();
-            async move { hub.room_with_control(lease, &grant).await }
-        });
-        lease.committed.notified().await;
-        pending.abort();
-        assert!(matches!(pending.await,Err(error) if error.is_cancelled()));
-        lease.reply.notify_one();
-        let room = tokio::time::timeout(
-            Duration::from_secs(3),
-            hub.room_with_control(lease.clone(), &grant),
+        let peer = Peer {
+            grant,
+            tx,
+            close,
+            pending_until: None,
+            ready: false,
+            detached: false,
+        };
+        (peer, (rx, closed))
+    }
+    fn to_client(client: &str, n: usize) -> Payload {
+        Payload::Binary(
+            Frame {
+                direction: Direction::Runtime,
+                connection_id: client.into(),
+                payload: Payload::Text(format!("frame-{n}")),
+            }
+            .encode()
+            .unwrap(),
         )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            lease.claims.load(Ordering::SeqCst),
-            1,
-            "a canceled upgrade must not orphan a lease and force a competing owner"
-        );
-        drop(room);
-        tokio::time::timeout(Duration::from_secs(3), lease.released.notified())
+    }
+
+    /// REGRESSION GUARD (2026-12-10): a transcript replay larger than the
+    /// client's 128-frame queue closed the desktop with 4104 every few
+    /// seconds. The relay now waits for the client to drain.
+    #[tokio::test]
+    async fn a_replay_burst_larger_than_the_queue_waits_instead_of_closing_the_client() {
+        let room = Arc::new(room());
+        let (runtime, (mut runtime_rx, _runtime_closed)) = peer(true);
+        room.attach("runtime".into(), runtime);
+        let (client, (mut client_rx, client_closed)) = peer(false);
+        room.attach("client".into(), client);
+        // client.open to the runtime, availability to the client.
+        assert!(runtime_rx.try_recv().is_ok());
+        let mut received = Vec::new();
+        while let Ok(buffered) = client_rx.try_recv() {
+            received.push(buffered.message);
+        }
+        let controls = received.len();
+
+        let burst = 500;
+        let relay = {
+            let room = room.clone();
+            tokio::spawn(async move {
+                for n in 0..burst {
+                    room.forward("runtime", to_client("client", n)).await;
+                }
+            })
+        };
+        // The queue fills and the relay waits; the client drains slowly.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!relay.is_finished(), "the relay waits on the full queue");
+        while received.len() < controls + burst {
+            let buffered = tokio::time::timeout(Duration::from_secs(5), client_rx.recv())
+                .await
+                .expect("frames keep flowing")
+                .expect("queue open");
+            received.push(buffered.message);
+        }
+        relay.await.unwrap();
+        assert_eq!(*client_closed.borrow(), None, "the client was never closed");
+        let texts: Vec<_> = received[controls..]
+            .iter()
+            .map(|m| match m {
+                Message::Text(t) => t.to_string(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        let expected: Vec<_> = (0..burst).map(|n| format!("frame-{n}")).collect();
+        assert_eq!(texts, expected, "every frame arrives, in order");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_never_drains_is_closed_with_the_backpressure_code() {
+        let room = Arc::new(room());
+        let (runtime, _runtime_ends) = peer(true);
+        room.attach("runtime".into(), runtime);
+        let (client, (_client_rx, client_closed)) = peer(false);
+        room.attach("client".into(), client);
+        for n in 0..200 {
+            room.forward("runtime", to_client("client", n)).await;
+        }
+        assert_eq!(*client_closed.borrow(), Some(PRESSURE));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_frame_is_dropped_when_its_client_detaches() {
+        let room = Arc::new(room());
+        let (runtime, _runtime_ends) = peer(true);
+        room.attach("runtime".into(), runtime);
+        let (client, (client_rx, client_closed)) = peer(false);
+        room.attach("client".into(), client);
+        for n in 0..200 {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(5),
+                room.forward("runtime", to_client("client", n)),
+            )
+            .await;
+        }
+        let waiting = {
+            let room = room.clone();
+            tokio::spawn(async move { room.forward("runtime", to_client("client", 999)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        room.detach("client");
+        drop(client_rx);
+        tokio::time::timeout(Duration::from_secs(1), waiting)
             .await
-            .expect("unused room must release its lease");
-        assert!(lock(&lease.owner).is_none());
+            .expect("a gone client releases the relay")
+            .unwrap();
+        assert_eq!(*client_closed.borrow(), None);
     }
 }

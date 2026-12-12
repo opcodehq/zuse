@@ -37,6 +37,10 @@ pub struct CloudSessionCommand {
     pub based_on: Option<crate::session_commands::CommandBasedOn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// Who sent it, derived by the computer from the server-attached actor.
+    /// Never read from the encrypted payload.
+    #[serde(skip)]
+    pub author: Option<crate::slack::MessageSource>,
 }
 pub const MAX_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_NONTERMINAL: i64 = 256;
@@ -104,6 +108,11 @@ pub struct CommandEnvelope {
     pub dependencies: Vec<Dependency>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<Value>,
+    /// Display profile for `actor` (`{name, email, imageUrl}`), added by the
+    /// API when it hands the command to the computer. Presentation only: it is
+    /// outside the authenticated data and never part of execution identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Value>,
 }
 impl CommandEnvelope {
     /// The original ordered JSON array is authenticated by AES-GCM on the client/guest.

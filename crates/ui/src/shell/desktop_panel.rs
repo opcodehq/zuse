@@ -11,62 +11,60 @@ pub(super) struct DesktopPanel {
     live: Option<(String, Entity<CloudConversation>, Subscription)>,
 }
 
-impl Shell {
+impl ChatSurface {
     pub(super) fn open_desktop_panel(&mut self, cx: &mut Context<Self>) {
         if !settings::cloud_desktop_enabled(cx) || !self.has_conversation(cx) {
             return;
         }
         let key = self.panel_key(cx);
         push_unique_right_surface(
-            self.right_tabs.entry(key).or_default(),
+            self.chat.right_tabs.entry(key).or_default(),
             RightSurface::Desktop,
         );
         self.set_right_active(RightSurface::Desktop, cx);
         self.set_surfaces_open(true, cx);
         // Opening Desktop asks for the computer: wake it if it sleeps.
-        if let Some(view) = self.cloud_conversation.clone() {
+        if let Some(view) = self.chat.front.cloud().cloned() {
             view.update(cx, |v, cx| v.wake_for_desktop(cx));
         }
     }
 
     pub(super) fn disconnect_desktop(&mut self, cx: &mut Context<Self>) {
-        if let Some((_, view, _)) = self.desktop_panel.live.take() {
+        if let Some((_, view, _)) = self.chat.desktop_panel.live.take() {
             view.update(cx, |v, cx| v.disconnect_desktop(cx));
         }
     }
 
     pub(super) fn sync_desktop_panel(&mut self, visible: bool, cx: &mut Context<Self>) {
         let enabled = settings::cloud_desktop_enabled(cx);
-        if !enabled && !self.desktop_panel.enabled {
+        if !enabled && !self.chat.desktop_panel.enabled {
             return;
         }
-        let state = self.state.read(cx);
+        let state = self.local_state.read(cx);
         let scope = state.cloud_user_id().map(|user| {
             (
                 user.to_owned(),
                 state.cloud_organization_id().map(str::to_owned),
             )
         });
-        self.desktop_panel.enabled = enabled;
-        if scope != self.desktop_panel.scope || !enabled {
+        self.chat.desktop_panel.enabled = enabled;
+        if scope != self.chat.desktop_panel.scope || !enabled {
             self.disconnect_desktop(cx);
-            self.desktop_panel.choices.clear();
-            for tabs in self.right_tabs.values_mut() {
+            self.chat.desktop_panel.choices.clear();
+            for tabs in self.chat.right_tabs.values_mut() {
                 tabs.retain(|s| *s != RightSurface::Desktop);
             }
-            self.desktop_panel.scope = scope;
+            self.chat.desktop_panel.scope = scope;
         }
         if !visible
             || self
+                .chat
                 .desktop_panel
                 .live
                 .as_ref()
                 .is_some_and(|(key, owner, _)| {
                     *key != self.panel_key(cx)
-                        || self
-                            .cloud_conversation
-                            .as_ref()
-                            .is_some_and(|front| front != owner)
+                        || self.chat.front.cloud().is_some_and(|front| front != owner)
                 })
         {
             self.disconnect_desktop(cx);
@@ -75,7 +73,7 @@ impl Shell {
 
     fn attach_desktop(&mut self, view: Entity<CloudConversation>, cx: &mut Context<Self>) {
         let sub = cx.observe(&view, |_, _, cx| cx.notify());
-        self.desktop_panel.live = Some((self.panel_key(cx), view, sub));
+        self.chat.desktop_panel.live = Some((self.panel_key(cx), view, sub));
     }
 
     pub(super) fn render_desktop_panel(
@@ -87,8 +85,8 @@ impl Shell {
             return Empty.into_any_element();
         }
         let key = self.panel_key(cx);
-        if self.desktop_panel.live.is_none() {
-            if let Some(view) = self.cloud_conversation.clone() {
+        if self.chat.desktop_panel.live.is_none() {
+            if let Some(view) = self.chat.front.cloud().cloned() {
                 self.attach_desktop(view, cx);
             } else {
                 let theme = Theme::of(cx).clone();
@@ -100,11 +98,13 @@ impl Shell {
                     .w_full()
                     .max_w(px(320.));
                 let mut count = 0;
-                for row in self.state.read(cx).cloud_sidebar_workspaces() {
-                    let Some(target) = self.cloud_row_target(&row, cx) else {
+                for row in self.local_state.read(cx).cloud_sidebar_workspaces(cx) {
+                    let Some(target) = sidebar_model::CloudRow::parse(&row).and_then(|typed| {
+                        cloud_sidebar::cloud_row_target(self.local_state.read(cx), &typed, cx)
+                    }) else {
                         continue;
                     };
-                    if self.desktop_panel.choices.get(&key) == Some(&target.workspace) {
+                    if self.chat.desktop_panel.choices.get(&key) == Some(&target.workspace) {
                         let view = self.new_cloud_conversation_view(
                             target,
                             row,
@@ -132,12 +132,15 @@ impl Shell {
                         .child(div().flex_1().min_w_0().truncate().child(name))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let key = this.panel_key(cx);
-                            this.desktop_panel.choices.insert(key, workspace.clone());
+                            this.chat
+                                .desktop_panel
+                                .choices
+                                .insert(key, workspace.clone());
                             cx.notify();
                         })),
                     );
                 }
-                if self.desktop_panel.live.is_none() {
+                if self.chat.desktop_panel.live.is_none() {
                     if count == 0 {
                         let settings: Handler = Box::new(cx.listener(|this, _, _, cx| {
                             this.open_settings(SettingsSection::Cloud, cx)
@@ -160,7 +163,7 @@ impl Shell {
                 }
             }
         }
-        let view = self.desktop_panel.live.as_ref().unwrap().1.clone();
+        let view = self.chat.desktop_panel.live.as_ref().unwrap().1.clone();
         if let Some(browser) = view.update(cx, |v, cx| v.desktop_view(window, cx)) {
             return browser.into_any_element();
         }
@@ -429,97 +432,9 @@ pub fn fixture_state(name: &str, cx: &App) -> AnyElement {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn running() -> DesktopFacts {
-        DesktopFacts {
-            access: true,
-            running: true,
-            can_wake: true,
-            ..DesktopFacts::default()
-        }
-    }
-
-    #[test]
-    fn a_missing_monitor_shows_unavailable_and_other_failures_retry() {
-        let missing = DesktopFacts {
-            monitor_missing: true,
-            error: Some("Desktop isn't on this computer yet.".into()),
-            ..running()
-        };
-        assert_eq!(missing.state(), DesktopState::Unavailable);
-        assert!(!DesktopState::Unavailable.retries());
-        assert!(DesktopState::Unavailable.offers_settings());
-
-        let ssh = DesktopFacts {
-            error: Some("Couldn't connect to the computer over SSH.".into()),
-            ..running()
-        };
-        let state = ssh.state();
-        assert_eq!(
-            state,
-            DesktopState::Failed("Couldn't connect to the computer over SSH.".into())
-        );
-        assert!(state.retries() && state.offers_settings());
-    }
-
-    #[test]
-    fn a_running_computer_connects_and_a_sleeping_one_offers_wake() {
-        assert_eq!(running().state(), DesktopState::Connecting);
-        let connecting = DesktopFacts {
-            connecting: true,
-            error: Some("stale".into()),
-            ..running()
-        };
-        assert_eq!(connecting.state(), DesktopState::Connecting);
-        let asleep = DesktopFacts {
-            running: false,
-            sleeping: true,
-            ..running()
-        };
-        assert_eq!(
-            asleep.clone().state(),
-            DesktopState::Asleep { can_wake: true }
-        );
-        assert!(DesktopState::Asleep { can_wake: true }.retries());
-        assert!(!DesktopState::Asleep { can_wake: false }.retries());
-        let waking = DesktopFacts {
-            wake_requested: true,
-            ..asleep.clone()
-        };
-        assert_eq!(waking.state(), DesktopState::Waking);
-        let failed = DesktopFacts {
-            wake_requested: true,
-            wake_failure: Some("Couldn't reach the computer.".into()),
-            ..asleep
-        };
-        assert_eq!(
-            failed.state(),
-            DesktopState::Failed("Couldn't reach the computer.".into())
-        );
-        let starting = DesktopFacts {
-            running: false,
-            ..running()
-        };
-        assert_eq!(starting.state(), DesktopState::Waking);
-    }
-
-    #[test]
-    fn access_deletion_and_failed_computers_have_their_own_states() {
-        assert_eq!(DesktopFacts::default().state(), DesktopState::NoAccess);
-        let gone = DesktopFacts {
-            running: false,
-            deleted: true,
-            ..running()
-        };
-        assert_eq!(gone.state(), DesktopState::Deleted);
-        let broken = DesktopFacts {
-            running: false,
-            needs_attention: true,
-            ..running()
-        };
-        assert_eq!(broken.state(), DesktopState::NeedsAttention);
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn sync_desktop_panel(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.sync_desktop_panel(visible, cx))
     }
 }

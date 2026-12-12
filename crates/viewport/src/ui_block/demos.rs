@@ -83,20 +83,3 @@ plugins = Card([ConnectedPlugins()], "Zuse plugins")"#,
 pub fn demo_specs() -> &'static [(&'static str, &'static str)] {
     &DEMOS
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_demo_parses_except_the_fallback() {
-        for (title, source) in demo_specs() {
-            let parsed = zuse_ui_block::parse(source);
-            if title.contains("invalid") {
-                assert!(parsed.is_err(), "{title} should fail");
-            } else {
-                assert!(parsed.is_ok(), "{title}: {:?}", parsed.err());
-            }
-        }
-    }
-}

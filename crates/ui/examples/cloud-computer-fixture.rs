@@ -47,7 +47,7 @@ impl RpcService for Controller {
             let mut frames = vec![json!({"state":"connecting","message":"Waking…"})];
             if !matches!(
                 std::env::var("FIXTURE_COMPUTER_STATE").as_deref(),
-                Ok("starting" | "asleep")
+                Ok("starting" | "asleep") | Ok("backing-up" | "creating" | "restoring")
             ) {
                 frames.push(json!({"state":"ready","epoch":1}));
             }
@@ -103,7 +103,13 @@ impl RpcService for Controller {
             methods::CLOUD_CREATE if self.new_chat => {
                 assert_eq!(_params["projectId"], "cloud-only-project");
                 assert_eq!(_params["firstMessage"], "Fix the flaky sync test");
-                assert_eq!(_params["agentConnectionId"], "fixture-codex");
+                // `FIXTURE_CLOUD_ACCOUNTS=1` picks the second Codex connection.
+                let connection = if cloud_accounts() {
+                    "fixture-codex-work"
+                } else {
+                    "fixture-codex"
+                };
+                assert_eq!(_params["agentConnectionId"], connection);
                 *self.admitted.lock().unwrap() = Some(_params.clone());
                 // `FIXTURE_ADMIT=1`: the server admits the chat at once.
                 // `FIXTURE_ADMIT=provisioning`: admitted while the computer
@@ -397,6 +403,18 @@ fn main() -> anyhow::Result<()> {
                         .update(cx, |_, window, cx| capture(window, cx, &before))
                         .unwrap()
                         .unwrap();
+                    // `FIXTURE_PICK_CLICKS="x,y;x,y"`: clicks in the composer
+                    // (open the model picker, pick an account), each captured.
+                    for (n, point) in std::env::var("FIXTURE_PICK_CLICKS").unwrap_or_default().split(';').filter(|p| !p.is_empty()).enumerate() {
+                        let status = std::process::Command::new("python3").env("ZUSE_MIXED_CLOUD_CLICK", point).args(["-c", MIXED_CLICK, "click"]).status().unwrap();
+                        assert!(status.success());
+                        cx.background_executor().timer(Duration::from_millis(900)).await;
+                        let shot = output.with_file_name(format!("{}-pick-{}.png", output.file_stem().unwrap().to_string_lossy(), n + 1));
+                        window.update(cx, |_, window, cx| capture(window, cx, &shot)).unwrap().unwrap();
+                    }
+                    if std::env::var("FIXTURE_STOP_AFTER_PICK").is_ok() {
+                        std::process::exit(0);
+                    }
                     let status = std::process::Command::new("python3")
                         .args(["-c", TYPE_AND_SEND])
                         .status()
@@ -521,6 +539,20 @@ fn computer_seed() -> Value {
         workspace["state"] = json!(state);
         workspace["desiredState"] = json!(desired);
         workspace["statusCode"] = json!(code);
+        // `FIXTURE_COMPUTER_STATE=backing-up|creating|restoring`: Update
+        // computer is replacing the machine, which sleeps meanwhile.
+        let update = match std::env::var("FIXTURE_COMPUTER_STATE").as_deref() {
+            Ok("backing-up") => Some(("capturing", "archive-uploading")),
+            Ok("creating") => Some(("retiring", "paused")),
+            Ok("restoring") => Some(("restoring", "allocating")),
+            _ => None,
+        };
+        if let Some((phase, code)) = update {
+            workspace["state"] = json!("paused");
+            workspace["desiredState"] = json!("paused");
+            workspace["statusCode"] = json!(code);
+            workspace["computerRecreation"] = json!({"operationId":"fixture-update","state":phase});
+        }
     }
     // `FIXTURE_CHECKOUT`: the chat's repository has a checkout on this Mac.
     if checkout_mode().is_some() {
@@ -586,6 +618,19 @@ fn collide() -> bool {
 }
 fn new_chat_context() -> Value {
     let mut context = new_chat_context_base();
+    if cloud_accounts() {
+        let connections = context["agentConnections"].as_array_mut().unwrap();
+        connections.push(json!({"connectionId":"fixture-codex-work","agent":"codex","state":"connected","method":"api-key","accountLabel":"Work API key"}));
+        connections.push(json!({"connectionId":"fixture-claude","agent":"claude","state":"connected","method":"setup-token","accountLabel":"alex@example.test"}));
+        connections.push(json!({"connectionId":"fixture-claude-team","agent":"claude","state":"connected","method":"api-key","accountLabel":"Team API key"}));
+        // Every account's models offer reasoning effort.
+        let levels = json!(["low", "medium", "high", "xhigh"]);
+        let catalog = json!({"providers":[
+            {"id":"codex","name":"Codex","defaultModel":"gpt-5.5","models":[{"id":"gpt-5.5","label":"GPT-5.5","reasoningLevels":levels}]},
+            {"id":"claude-code","name":"Claude Code","defaultModel":"opus","models":[{"id":"opus","label":"Opus","reasoningLevels":levels},{"id":"sonnet","label":"Sonnet","reasoningLevels":levels}]}]});
+        context["agentCatalog"] = catalog.clone();
+        context["providerAgentCatalogs"] = json!({"boxd": catalog});
+    }
     if collide() {
         let base = context["projects"][0].clone();
         let project = |id: &str, name: &str, repo: &str| {
@@ -627,6 +672,10 @@ for char in 'Fix the flaky sync test':
     if char.isupper():key('Shift_L',0)
 key('Return',1);key('Return',0);x.XFlush(d)
 "#;
+
+fn cloud_accounts() -> bool {
+    std::env::var("FIXTURE_CLOUD_ACCOUNTS").is_ok()
+}
 
 fn admit() -> bool {
     std::env::var("FIXTURE_ADMIT").is_ok()
@@ -692,10 +741,21 @@ fn native_mixed_window(
     cx: &mut gpui::App,
 ) -> gpui::AnyWindowHandle {
     use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, px, size};
-    let state=cx.new(|_|{
+    let state=cx.new(|cx|{
         let mut s=state::AppState::new();
         s.connection=if offline{zuse_protocol::view::ConnectionStatus::Failed("Local engine is offline".into())}else{zuse_protocol::view::ConnectionStatus::Ready};
-        s.workspace_scope=Some(zuse_protocol::WorkspaceScope::Local);s.local_device_id=Some("fixture-local".into());s.devices=vec![serde_json::from_value(json!({"id":"fixture-local","name":"Offline local computer","platform":std::env::consts::OS,"lastSeenAt":null})).unwrap()];s.auto_selected=true;s.spaces_synced=true;s.chats_synced=true;
+        s.workspace_scope=Some(zuse_protocol::WorkspaceScope::Local);s.local_device_id=Some("fixture-local".into());s.devices=vec![serde_json::from_value(json!({"id":"fixture-local","name":"Offline local computer","platform":std::env::consts::OS,"lastSeenAt":null})).unwrap()];
+        // `FIXTURE_DEVICES=1`: this Mac is named, and the account has an
+        // online Linux box and an offline laptop to hand off to.
+        if std::env::var("FIXTURE_DEVICES").is_ok() {
+            let cap=zuse_protocol::capabilities::CLOUD_HANDOFF_DESTINATION_V1;let now=chrono::Utc::now();
+            s.devices=vec![
+                serde_json::from_value(json!({"id":"fixture-local","name":"MacBook Pro","platform":"macos","lastSeenAt":now,"capabilities":[cap]})).unwrap(),
+                serde_json::from_value(json!({"id":"fixture-box","name":"build-box","platform":"linux","lastSeenAt":now,"capabilities":[cap]})).unwrap(),
+                serde_json::from_value(json!({"id":"fixture-old","name":"Old laptop","platform":"macos","lastSeenAt":now-chrono::Duration::days(3),"capabilities":[cap]})).unwrap(),
+            ];
+        }
+        s.auto_selected=true;s.spaces_synced=true;s.chats_synced=true;
         s.apply_cloud_account(json!({"user":{"id":"fixture-owner","email":"alex@example.test"},"orgId":null}));
         s.spaces=vec![serde_json::from_value(if collide() {
             json!({"id":"mixed-space","deviceId":"fixture-local","path":"/Users/alex/code/zuse","remoteRepository":"https://github.com/opcodehq/zuse.git","createdAt":"2026-10-30T12:00:00Z"})
@@ -704,7 +764,7 @@ fn native_mixed_window(
         }).unwrap()];
         s.chats=vec![serde_json::from_value(json!({"id":"mixed-local-chat","deviceId":"fixture-local","spaceId":"mixed-space","title":"Tidy the settings layout","archived":false,"createdAt":"2026-10-30T12:00:00Z","config":{"harness":"codex","model":"gpt-5.5","sandbox":"workspace-write"}})).unwrap()];s.selected_chat=Some("mixed-local-chat".into());s.selected_space=Some("mixed-space".into());
         let mut workspace=computer_seed()["workspace"].clone();workspace["projectId"]=json!("cloud-only-project");
-        assert!(s.fixture_cloud_sidebar_catalog(client,&context,&json!({"accountId":"fixture-owner","organizationId":null,"workspaces":[workspace]})));
+        assert!(s.fixture_cloud_sidebar_catalog(client,&context,&json!({"accountId":"fixture-owner","organizationId":null,"workspaces":[workspace]}), cx));
         if subscribed {s.fixture_cloud_subscription(true);}
         s
     });
@@ -896,8 +956,8 @@ static CHECKOUT_CHANGED: Mutex<Option<Value>> = Mutex::new(None);
 /// `FIXTURE_CHECKOUT=off|kept|synced|paused|behind|update|error`: this chat
 /// synced to a folder of its own on this Mac. `kept` is off with the folder
 /// left behind; `update` means the cloud computer is too old to sync.
-/// `FIXTURE_NESTED=folder|ssh` (with a click that opens the computer menu,
-/// e.g. `FIXTURE_CLICKS`) also opens the folder's or SSH's app menu.
+/// `FIXTURE_NESTED=folder|ssh|handoff` (with a click that opens the
+/// computer menu, e.g. `FIXTURE_CLICKS`) also opens that row's submenu.
 fn checkout_reply(method: &str, params: &Value) -> Option<Result<RpcReply, RpcError>> {
     let mode = checkout_mode()?;
     if !matches!(

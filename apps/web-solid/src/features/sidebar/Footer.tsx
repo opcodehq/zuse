@@ -13,8 +13,8 @@ import { now } from "./util";
 
 function AccountButton() {
   const label = () => planLabel();
-  const upgrade = () => label() === "Upgrade";
-  const tip = () => account.accountError ?? account.planError ?? label();
+  const upgrade = () => label() === "Free";
+  const tip = () => account.accountError ?? account.planError ?? (upgrade() ? "Free plan · Upgrade to Cloud" : label());
   return (
     <Tooltip content={tip()}>
       <button
@@ -69,13 +69,11 @@ function ProviderDetail(props: { name: string; icon: string; account: AgentAccou
             }}
           </For>
         </Match>
-        <Match when={true}>
+        <Match when={!props.account?.usageError}>
           <div class="sb-detail-empty">
             {account.pending.usage
               ? "Loading usage…"
-              : props.account
-                ? "Usage limits are unavailable for this account."
-                : "Sign in to this provider to see usage limits."}
+              : "Usage limits are unavailable for this account."}
           </div>
         </Match>
       </Switch>
@@ -90,6 +88,7 @@ function usageEntries(): Entry[] {
       kind: "custom",
       label: provider.name,
       icon: provider.icon,
+      get visible() { return !!providerAccount(provider.harness); },
       get meta() {
         const first = providerAccount(provider.harness)?.usageWindows[0];
         return first ? `${percentLeft(first)}% left` : undefined;

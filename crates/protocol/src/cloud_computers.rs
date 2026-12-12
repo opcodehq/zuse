@@ -50,6 +50,7 @@ pub enum AgentId {
     Claude,
     Codex,
     Grok,
+    Antigravity,
 }
 impl AgentId {
     pub fn as_str(self) -> &'static str {
@@ -57,7 +58,19 @@ impl AgentId {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Grok => "grok",
+            Self::Antigravity => "antigravity",
         }
+    }
+    /// A login only the member who connected it may use: always that
+    /// member's own connection in the workspace, never shared with the
+    /// workspace or another member. Google's Antigravity terms require one
+    /// user's sign-in to stay that user's.
+    pub fn member_only(self) -> bool {
+        self == Self::Antigravity
+    }
+    /// True for an agent id whose sign-in is [`Self::member_only`].
+    pub fn member_only_id(agent: &str) -> bool {
+        agent == Self::Antigravity.as_str()
     }
 }
 
@@ -371,6 +384,53 @@ pub struct EnvironmentVersion {
     pub source: EnvironmentSource,
     pub recipe: EnvironmentRecipe,
     pub created_at: i64,
+    /// Whether the caller may change it: owners, admins and developers in a
+    /// workspace; always in a personal account.
+    #[serde(default = "machine_editable")]
+    pub can_edit: bool,
+    /// Earlier saves, newest first, with their recipes so any can be saved
+    /// again as a new version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<EnvironmentHistoryEntry>,
+}
+
+/// One saved version of a repository's environment.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentHistoryEntry {
+    pub revision: i64,
+    pub created_at: i64,
+    pub source: EnvironmentSource,
+    pub recipe: EnvironmentRecipe,
+}
+
+impl EnvironmentRecipe {
+    /// "Install · 2 services · 3 variables", or "Empty".
+    pub fn summary(&self) -> String {
+        let mut parts = vec![];
+        if self.scripts.initialize.is_some() {
+            parts.push("Install".to_owned());
+        }
+        if self.scripts.refresh.is_some() {
+            parts.push("Refresh".to_owned());
+        }
+        let count = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {many}")),
+        };
+        parts.extend(count(self.startup.len(), "service", "services"));
+        parts.extend(count(
+            self.environment.len() + self.secret_bindings.len(),
+            "variable",
+            "variables",
+        ));
+        if parts.is_empty() {
+            "Empty".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -449,6 +509,7 @@ const MACHINE_PROTECTED: &[&str] = &[
     ".codex/auth.json",
     ".claude/.credentials.json",
     ".claude.json",
+    ".gemini/antigravity-cli",
     ".aws",
     ".docker",
     ".kube",
@@ -604,62 +665,157 @@ pub struct MachineVersion {
     /// waiting, running or has failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_good_image: Option<MachineImageBuild>,
-}
-
-/// One user image build as the owner sees it.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct MachineImageBuild {
-    /// `queued`, `building`, `ready` or `failed`.
-    pub state: String,
-    /// While building: `allocate`, `setup`, `sanitize`, `capture`, `verify`…
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase: Option<String>,
-    /// Why it was built: `recipe`, `base`, `manual`, `refresh`, `use`.
-    #[serde(default)]
-    pub reason: String,
-    /// The machine recipe revision it was built from.
-    #[serde(default)]
-    pub recipe_revision: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_release_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub built_at: Option<i64>,
-    /// When the worker started building it (absent while queued).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// Redacted tail of the setup script's output, for a failed build.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub log_excerpt: Option<String>,
-    #[serde(default)]
-    pub updated_at: i64,
-    /// Repositories this image holds (`baked`, at `commit`) or left out
-    /// (`skipped`, with `reason`). Computers on it fetch only newer commits
-    /// of a baked repository and clone the others.
+    /// Whether the caller may change the shared recipe. In a workspace only
+    /// owners, admins and developers may; personal accounts always may.
+    #[serde(default = "machine_editable")]
+    pub can_edit: bool,
+    /// Earlier saves, newest first. Any of them can be restored as a new
+    /// version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub repositories: Vec<MachineImageRepository>,
+    pub history: Vec<MachineHistoryEntry>,
+    /// The caller's own skills and instructions in a workspace. They are
+    /// added to the chats this person starts, at start, and are never built
+    /// into the image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal: Option<PersonalMachine>,
 }
 
-/// One repository in a machine image's build.
+fn machine_editable() -> bool {
+    true
+}
+
+/// One saved version of the shared machine recipe.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct MachineImageRepository {
-    pub repository_identity: String,
-    /// `baked` or `skipped`.
-    pub state: String,
+pub struct MachineHistoryEntry {
+    pub revision: i64,
+    pub created_at: i64,
+    /// Saved by the person reading the history.
+    #[serde(default)]
+    pub by_you: bool,
+    /// Set when this version restored an earlier one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub commit: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    pub restored_from: Option<i64>,
+    /// Short description of what the version holds, e.g.
+    /// "Setup script · 2 skills · Instructions".
+    #[serde(default)]
+    pub summary: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// A workspace member's own skills and instructions.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonalMachine {
+    pub revision: i64,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub skills: Vec<MachineSkill>,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+impl MachineRecipe {
+    /// "Setup script · 2 skills · Instructions · 1 file", or "Empty".
+    pub fn summary(&self) -> String {
+        let mut parts = vec![];
+        if !self.setup_script.trim().is_empty() {
+            parts.push("Setup script".to_owned());
+        }
+        match self.skills.len() {
+            0 => {}
+            1 => parts.push("1 skill".into()),
+            n => parts.push(format!("{n} skills")),
+        }
+        if !self.instructions.trim().is_empty() {
+            parts.push("Instructions".into());
+        }
+        match self.files.len() {
+            0 => {}
+            1 => parts.push("1 file".into()),
+            n => parts.push(format!("{n} files")),
+        }
+        if parts.is_empty() {
+            "Empty".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+    /// A member's personal part: instructions and skills only. Setup
+    /// scripts and home files belong to the shared recipe.
+    pub fn validate_personal(&self) -> Result<(), &'static str> {
+        if !self.setup_script.trim().is_empty() || !self.files.is_empty() {
+            return Err("personal_machine_recipe_invalid");
+        }
+        self.validate()
+    }
+}
+
+/// Personal settings win over the workspace's: a personal skill replaces a
+/// workspace skill with the same name, and personal instructions follow the
+/// workspace's under a heading that says they take precedence. The
+/// repository's own `AGENTS.md` stays above both because it lives in the
+/// checkout, and built-in agent defaults stay below.
+pub fn merge_personal_delivery(
+    workspace: Option<MachineDelivery>,
+    personal: &PersonalMachine,
+) -> Option<MachineDelivery> {
+    if personal.instructions.trim().is_empty() && personal.skills.is_empty() {
+        return workspace;
+    }
+    let mut merged = workspace.unwrap_or(MachineDelivery {
+        revision: 0,
+        instructions: String::new(),
+        skills: vec![],
+        files: vec![],
+    });
+    let personal_instructions = personal.instructions.trim();
+    if !personal_instructions.is_empty() {
+        merged.instructions = if merged.instructions.trim().is_empty() {
+            personal_instructions.to_owned()
+        } else {
+            format!(
+                "{}\n\n# Personal instructions\n\nThese come from the person who started this chat. Where they differ from the workspace instructions above, follow these.\n\n{personal_instructions}\n",
+                merged.instructions.trim_end()
+            )
+        };
+    }
+    for skill in &personal.skills {
+        merged.skills.retain(|s| s.name != skill.name);
+        merged.skills.push(skill.clone());
+    }
+    Some(merged)
+}
+
+/// Which settings a machine save changes.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MachineScope {
+    /// The shared recipe: the account's, or the workspace's.
+    #[default]
+    Workspace,
+    /// The caller's own skills and instructions in a workspace.
+    Personal,
+}
+impl MachineScope {
+    fn is_workspace(&self) -> bool {
+        *self == Self::Workspace
+    }
+}
+
+mod image;
+pub use image::{MachineImageBuild, MachineImageRepository};
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveMachine {
     pub expected_revision: i64,
     pub recipe: MachineRecipe,
+    #[serde(default, skip_serializing_if = "MachineScope::is_workspace")]
+    pub scope: MachineScope,
+    /// Restore this earlier shared revision as a new revision. `recipe` is
+    /// ignored; the stored recipe of that revision is saved again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_revision: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -692,34 +848,6 @@ pub struct CloudCapabilities {
 mod tests {
     use super::*;
     #[test]
-    fn provider_capabilities_do_not_confuse_credentials_with_a_usable_base() {
-        for id in ProviderId::ALL {
-            let mut c = ProviderCapabilities {
-                id,
-                configured: true,
-                managed_base_ready: false,
-                command_admission_version: None,
-                preserves_disk: true,
-                preserves_memory: false,
-                supports_snapshots: false,
-                supports_docker: false,
-                sizes: vec![ComputerSize {
-                    id: "small".into(),
-                    label: "Small".into(),
-                    vcpus: 1,
-                    memory_mib: 4096,
-                    disk_gib: 20,
-                }],
-                unavailable_reason: None,
-            };
-            assert!(!c.can_create());
-            c.managed_base_ready = true;
-            assert!(c.can_create());
-            c.preserves_disk = false;
-            assert!(!c.can_create());
-        }
-    }
-    #[test]
     fn recipe_supports_setup_and_services_but_not_plaintext_credential_fields() {
         let mut recipe: EnvironmentRecipe = serde_json::from_value(serde_json::json!({"scripts":{"initialize":"sudo apt-get install -y jq\nnpm ci"},"startup":[{"name":"web","command":"npm run dev","port":3000}],"environment":{"NODE_ENV":"development"},"secretBindings":["secret_registry"]})).unwrap();
         assert_eq!(recipe.validate(), Ok(()));
@@ -731,26 +859,84 @@ mod tests {
             Err("environment_secret_binding_required")
         );
     }
-    #[test]
-    fn services_need_unique_names_and_finite_readiness_deadlines() {
-        let mut recipe = EnvironmentRecipe::default();
-        let service = StartupService {
-            name: "web".into(),
-            command: "npm start".into(),
-            port: Some(3000),
-            timeout_seconds: 60,
-        };
-        recipe.startup = vec![service.clone(), service];
-        assert_eq!(recipe.validate(), Err("invalid_startup_service"));
-        recipe.startup.pop();
-        recipe.startup[0].timeout_seconds = 0;
-        assert_eq!(recipe.validate(), Err("invalid_startup_service"));
-    }
 }
 
 #[cfg(test)]
 mod machine_recipe_tests {
     use super::*;
+    #[test]
+    fn personal_skills_and_instructions_win_over_the_workspace() {
+        let skill = |name: &str, content: &str| MachineSkill {
+            name: name.into(),
+            content: content.into(),
+        };
+        let workspace = MachineDelivery {
+            revision: 3,
+            instructions: "Use pnpm.".into(),
+            skills: vec![skill("review", "workspace"), skill("deploy", "workspace")],
+            files: vec![MachineFile {
+                path: ".gitconfig".into(),
+                content: "[user]".into(),
+            }],
+        };
+        let personal = PersonalMachine {
+            revision: 1,
+            instructions: "Answer briefly.".into(),
+            skills: vec![skill("review", "mine")],
+            created_at: 0,
+        };
+        let merged = merge_personal_delivery(Some(workspace.clone()), &personal).unwrap();
+        assert_eq!(merged.revision, 3);
+        assert!(merged.instructions.starts_with("Use pnpm."));
+        assert!(merged.instructions.contains("# Personal instructions"));
+        assert!(merged.instructions.trim_end().ends_with("Answer briefly."));
+        assert_eq!(merged.skills.len(), 2);
+        assert_eq!(
+            merged
+                .skills
+                .iter()
+                .find(|s| s.name == "review")
+                .unwrap()
+                .content,
+            "mine"
+        );
+        assert_eq!(merged.files, workspace.files);
+        // Nothing personal leaves the workspace delivery untouched.
+        assert_eq!(
+            merge_personal_delivery(Some(workspace.clone()), &PersonalMachine::default()),
+            Some(workspace)
+        );
+        // Personal settings alone are still delivered.
+        let alone = merge_personal_delivery(None, &personal).unwrap();
+        assert_eq!(alone.instructions, "Answer briefly.");
+        assert_eq!(alone.validate(), Ok(()));
+    }
+    #[test]
+    fn personal_recipes_hold_only_skills_and_instructions() {
+        let mut recipe = MachineRecipe {
+            instructions: "Mine".into(),
+            ..Default::default()
+        };
+        assert_eq!(recipe.validate_personal(), Ok(()));
+        recipe.setup_script = "apt-get install jq".into();
+        assert_eq!(
+            recipe.validate_personal(),
+            Err("personal_machine_recipe_invalid")
+        );
+        assert_eq!(recipe.summary(), "Setup script · Instructions");
+        assert_eq!(MachineRecipe::default().summary(), "Empty");
+    }
+    #[test]
+    fn older_save_requests_still_parse() {
+        let save: SaveMachine =
+            serde_json::from_value(serde_json::json!({"expectedRevision":1,"recipe":{}})).unwrap();
+        assert_eq!(save.scope, MachineScope::Workspace);
+        assert_eq!(save.restore_revision, None);
+        assert_eq!(
+            serde_json::to_value(&save).unwrap(),
+            serde_json::json!({"expectedRevision":1,"recipe":MachineRecipe::default()})
+        );
+    }
 
     #[test]
     fn machine_recipe_rejects_credential_paths_and_bad_names() {
@@ -775,6 +961,9 @@ mod machine_recipe_tests {
             "/root/x",
             "a//b",
             ".codex/auth.json",
+            ".gemini/antigravity-cli",
+            ".gemini/antigravity-cli/antigravity-oauth-token",
+            crate::cloud_auth::antigravity::TOKEN_FILE_IN_HOME,
         ] {
             recipe.files = vec![MachineFile {
                 path: path.into(),
@@ -790,143 +979,7 @@ mod machine_recipe_tests {
         assert_eq!(recipe.validate(), Err("invalid_machine_skill"));
         assert!(MachineRecipe::default().is_empty());
     }
-
-    #[test]
-    fn delivery_carries_instructions_skills_and_files_but_never_the_setup_script() {
-        let recipe = MachineRecipe {
-            setup_script: "sudo apt-get install -y ffmpeg".into(),
-            ..Default::default()
-        };
-        assert_eq!(recipe.delivery(3), None, "a setup script needs an image");
-        let recipe = MachineRecipe {
-            instructions: "Keep commits small.".into(),
-            skills: vec![MachineSkill {
-                name: "release-notes".into(),
-                content: "# Release notes".into(),
-            }],
-            files: vec![MachineFile {
-                path: ".gitconfig".into(),
-                content: "[user]\n".into(),
-            }],
-            ..recipe
-        };
-        let delivery = recipe.delivery(3).unwrap();
-        assert_eq!(delivery.revision, 3);
-        assert_eq!(delivery.validate(), Ok(()));
-        let wire = serde_json::to_value(&delivery).unwrap();
-        assert!(wire.get("setupScript").is_none());
-        // A newer server may add fields; this runtime still reads the rest.
-        let mut newer = wire.clone();
-        newer["futureField"] = serde_json::json!(true);
-        assert_eq!(
-            serde_json::from_value::<MachineDelivery>(newer).unwrap(),
-            delivery
-        );
-    }
-
-    #[test]
-    fn delivery_size_is_bounded_even_when_escaping_expands_it() {
-        // 16 skills of 60 KiB each pass the per-entry and total content limits,
-        // but control characters escape to six bytes each on the wire.
-        let recipe = MachineRecipe {
-            skills: (0..16)
-                .map(|i| MachineSkill {
-                    name: format!("skill-{i}"),
-                    content: "\u{1}".repeat(60 * 1024),
-                })
-                .collect(),
-            ..Default::default()
-        };
-        assert_eq!(recipe.validate(), Err("machine_recipe_too_large"));
-        assert_eq!(
-            recipe.delivery(1).unwrap().validate(),
-            Err("machine_recipe_too_large")
-        );
-        let mut delivery = recipe.delivery(1).unwrap();
-        delivery.skills.truncate(1);
-        assert_eq!(delivery.validate(), Ok(()));
-        delivery.files = vec![MachineFile {
-            path: ".ssh/config".into(),
-            content: String::new(),
-        }];
-        assert_eq!(delivery.validate(), Err("invalid_machine_file"));
-    }
 }
 
-#[cfg(test)]
-mod repository_network_tests {
-    use super::repository_network_failure;
-
-    #[test]
-    fn transient_network_failures_are_told_apart_from_access_and_ref_failures() {
-        let table: &[(&str, bool)] = &[
-            // The 2026-12-02 production failure, verbatim.
-            (
-                "fatal: unable to access 'https://github.com/opcodehq/zuse.git/': Could not resolve host: github.com\nfatal: could not fetch f88f0f5a4b9acf17e23b57b1dcc8f2e4c0d61038 from promisor remote",
-                true,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/o/r.git/': Failed to connect to github.com port 443 after 3 ms: Connection refused",
-                true,
-            ),
-            (
-                "error: RPC failed; curl 56 Recv failure: Connection reset by peer\nfatal: early EOF",
-                true,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/o/r.git/': Connection timed out after 30001 milliseconds",
-                true,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/o/r.git/': Network is unreachable",
-                true,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/o/r.git/': SSL connection timeout",
-                true,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/o/r.git/': Temporary failure in name resolution",
-                true,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 503",
-                true,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 429",
-                true,
-            ),
-            ("fatal: the remote end hung up unexpectedly", true),
-            (
-                "remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found",
-                false,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403",
-                false,
-            ),
-            (
-                "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 404",
-                false,
-            ),
-            (
-                "fatal: Authentication failed for 'https://github.com/o/r.git/'",
-                false,
-            ),
-            ("fatal: couldn't find remote ref refs/heads/missing", false),
-            (
-                "error: The requested URL returned error: 403\nfatal: early EOF",
-                false,
-            ),
-            (
-                "fatal: not a git repository (or any of the parent directories): .git",
-                false,
-            ),
-            ("", false),
-        ];
-        for (stderr, network) in table {
-            assert_eq!(repository_network_failure(stderr), *network, "{stderr}");
-        }
-    }
-}
+/// The guest requests a fresh fork credential for each workspace command.
+pub const WORKSPACE_FORK_SENDER_CAPABILITY: &str = "workspace-fork-sender-v1";

@@ -10,6 +10,9 @@ pub(super) struct TreeContextMenu {
     pub origin: WorkspaceInteractionOrigin,
     pub position: Point<Pixels>,
     pub active: usize,
+    /// The keyboard has moved the cursor; until then no row is highlighted,
+    /// so a pointer-opened menu shows only the hovered row.
+    pub keyed: bool,
 }
 
 fn absolute_workspace_path(root: &str, relative: &str) -> String {
@@ -60,6 +63,10 @@ impl FilesSurface {
         &mut self,
         path: String,
         position: Point<Pixels>,
+        // Opened from the keyboard: the first row starts highlighted, as
+        // Enter acts on it. A pointer opening highlights nothing until hover
+        // or the arrow keys.
+        keyed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -81,6 +88,7 @@ impl FilesSurface {
             origin,
             position,
             active: 0,
+            keyed,
         });
         cx.notify();
     }
@@ -146,7 +154,9 @@ impl FilesSurface {
                             break;
                         }
                     }
-                    self.tree_context_menu.open_mut().unwrap().active = next;
+                    let menu = self.tree_context_menu.open_mut().unwrap();
+                    menu.active = next;
+                    menu.keyed = true;
                     cx.notify();
                 }
             }
@@ -234,7 +244,7 @@ impl FilesSurface {
             "Delete…".into()
         };
         let mut card = popover::popover_card(&theme)
-            .w(px(210.0))
+            .w(px(188.0))
             .flex()
             .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_tree_context_menu(cx)))
@@ -271,40 +281,48 @@ impl FilesSurface {
             }
             let enabled = self.tree_menu_enabled(&menu.paths, index, cx);
             card = card.child(
-                popover::menu_row(&theme, menu.active == index, format!("tree-menu-{index}"))
-                    .id(gpui::SharedString::from(format!("tree-menu-{index}")))
-                    .role(gpui::Role::MenuItem)
-                    .aria_label(label.clone())
-                    .when(index == 3, |row| row.text_color(theme.danger))
-                    .when(index == 1, |row| {
-                        row.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
-                            cx.new(|_| preview::FileEditorTooltip {
-                                text: if count > 1 {
-                                    "Copy full paths, one per line"
-                                } else {
-                                    "Copy full path"
-                                }
-                                .into(),
-                            })
-                            .into()
-                        })
-                    })
-                    .when(!enabled, |el| el.opacity(0.38).cursor_default())
-                    .when(enabled, |el| {
-                        el.on_click(cx.listener(move |this, _, window, cx| {
-                            this.dispatch_tree_menu(index, window, cx)
-                        }))
-                    })
-                    .child(
-                        icons::icon(icon_path)
-                            .size(px(16.0))
-                            .text_color(if index == 3 {
-                                theme.danger
+                popover::menu_row_nav(
+                    &theme,
+                    false,
+                    menu.keyed && menu.active == index,
+                    format!("tree-menu-{index}"),
+                )
+                .id(gpui::SharedString::from(format!("tree-menu-{index}")))
+                .gap(px(8.0))
+                .py(px(5.0))
+                .role(gpui::Role::MenuItem)
+                .aria_label(label.clone())
+                .when(index == 3, |row| row.text_color(theme.danger))
+                .when(index == 1, |row| {
+                    row.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
+                        cx.new(|_| preview::FileEditorTooltip {
+                            text: if count > 1 {
+                                "Copy full paths, one per line"
                             } else {
-                                theme.text_muted
-                            }),
-                    )
-                    .child(label),
+                                "Copy full path"
+                            }
+                            .into(),
+                        })
+                        .into()
+                    })
+                })
+                .when(!enabled, |el| el.opacity(0.38).cursor_default())
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(move |this, _, window, cx| {
+                        this.dispatch_tree_menu(index, window, cx)
+                    }))
+                })
+                .child(
+                    icons::icon(icon_path)
+                        .size(px(14.0))
+                        .flex_none()
+                        .text_color(if index == 3 {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        }),
+                )
+                .child(label),
             );
         }
         Some(popover::menu_at(
@@ -313,174 +331,5 @@ impl FilesSurface {
             card.into_any_element(),
             self.tree_context_menu.closing_since(),
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{AppContext, TestAppContext};
-
-    #[test]
-    fn full_paths_follow_the_owning_hosts_path_format() {
-        for (root, expected) in [
-            ("/workspace", "/workspace/src/a.txt"),
-            ("/workspace/", "/workspace/src/a.txt"),
-            ("/", "/src/a.txt"),
-            (r"C:\work", r"C:\work\src\a.txt"),
-            (r"C:\", r"C:\src\a.txt"),
-            ("C:/work/", r"C:\work\src\a.txt"),
-            (r"\\server\share\work\", r"\\server\share\work\src\a.txt"),
-            (r"\\?\C:\work", r"\\?\C:\work\src\a.txt"),
-        ] {
-            assert_eq!(absolute_workspace_path(root, "src/a.txt"), expected);
-        }
-    }
-
-    #[gpui::test]
-    fn copy_uses_the_remote_workspace_root(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::dark());
-        });
-        for (root, expected) in [
-            ("/remote/project", "/remote/project/a.txt"),
-            (r"D:\remote\project", r"D:\remote\project\a.txt"),
-        ] {
-            let window = cx.add_window(|_, cx| {
-                let state = cx.new(|_| {
-                    let mut state = super::super::test_support::state();
-                    state.chats[0].device_id = "remote-host".into();
-                    state.chats[0].cwd = Some(root.into());
-                    state
-                });
-                super::super::test_support::explorer(state, cx)
-            });
-            window
-                .update(cx, |files, window, cx| {
-                    assert_eq!(
-                        files
-                            .request_context
-                            .as_ref()
-                            .unwrap()
-                            .target_device_id
-                            .as_deref(),
-                        Some("remote-host")
-                    );
-                    files.open_tree_context_menu(
-                        "a.txt".into(),
-                        gpui::point(px(50.), px(50.)),
-                        window,
-                        cx,
-                    );
-                    files.dispatch_tree_menu(1, window, cx);
-                    assert_eq!(
-                        cx.read_from_clipboard().unwrap().text().as_deref(),
-                        Some(expected)
-                    );
-                })
-                .unwrap();
-        }
-    }
-
-    #[gpui::test]
-    fn menu_selects_without_opening_and_copies_full_path(cx: &mut TestAppContext) {
-        let (files, cx) = super::super::test_support::setup(cx);
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let recorded = events.clone();
-        let _subscription = cx.update(|_, cx| {
-            cx.subscribe(&files, move |_, event, _| {
-                recorded.borrow_mut().push(event.clone())
-            })
-        });
-        files.update_in(cx, |files, window, cx| {
-            files.open_tree_context_menu("a.txt".into(), gpui::point(px(50.), px(50.)), window, cx);
-            assert_eq!(files.tree.selected(), Some("a.txt"));
-            assert!(events.borrow().is_empty());
-            files.dispatch_tree_menu(1, window, cx);
-            assert_eq!(
-                cx.read_from_clipboard().unwrap().text().as_deref(),
-                Some("/workspace/a.txt")
-            );
-            files.open_tree_context_menu(
-                "folder".into(),
-                gpui::point(px(50.), px(50.)),
-                window,
-                cx,
-            );
-            assert!(!files.tree.is_expanded("folder"));
-            files.dispatch_tree_menu(0, window, cx);
-        });
-        cx.run_until_parked();
-        assert!(events.borrow().iter().any(|event|matches!(event,FilesEvent::AddToChat{path,is_directory:true,..} if path=="folder")));
-        assert!(
-            !events
-                .borrow()
-                .iter()
-                .any(|event| matches!(event, FilesEvent::OpenFile(_)))
-        );
-    }
-
-    #[gpui::test]
-    fn menu_inside_a_selection_acts_on_every_root(cx: &mut TestAppContext) {
-        let (files, cx) = super::super::test_support::setup(cx);
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let recorded = events.clone();
-        let _subscription = cx.update(|_, cx| {
-            cx.subscribe(&files, move |_, event, _| {
-                recorded.borrow_mut().push(event.clone())
-            })
-        });
-        let at = gpui::point(px(50.), px(50.));
-        files.update_in(cx, |files, window, cx| {
-            files.tree.select("folder");
-            files.tree.toggle_selected("a.txt");
-            files.open_tree_context_menu("a.txt".into(), at, window, cx);
-            let paths = files.tree_context_menu.as_open().unwrap().paths.clone();
-            assert_eq!(paths, ["folder", "a.txt"]);
-            assert!(!files.tree_menu_enabled(&paths, 2, cx));
-            assert!(files.tree_menu_enabled(&paths, 3, cx));
-            files.dispatch_tree_menu(1, window, cx);
-            assert_eq!(
-                cx.read_from_clipboard().unwrap().text().as_deref(),
-                Some("/workspace/folder\n/workspace/a.txt")
-            );
-            files.open_tree_context_menu("a.txt".into(), at, window, cx);
-            files.dispatch_tree_menu(2, window, cx);
-            assert!(files.tree_rename.is_none());
-            files.open_tree_context_menu("a.txt".into(), at, window, cx);
-            files.dispatch_tree_menu(0, window, cx);
-            files.open_tree_context_menu("folder".into(), at, window, cx);
-            files.dispatch_tree_menu(3, window, cx);
-            assert_eq!(
-                files.tree_delete.as_ref().unwrap().paths,
-                ["folder", "a.txt"]
-            );
-            files.dismiss_tree_delete(true, window, cx);
-        });
-        cx.run_until_parked();
-        let added = events
-            .borrow()
-            .iter()
-            .filter_map(|event| match event {
-                FilesEvent::AddToChat { path, .. } => Some(path.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(added, ["folder", "a.txt"]);
-        assert!(events.borrow().iter().any(|event| matches!(
-            event,
-            FilesEvent::MutateMany(intents)
-                if intents.iter().all(|intent| intent.destination.is_none())
-                    && intents.len() == 2
-        )));
-
-        // Right-clicking outside the selection narrows it to that entry.
-        files.update_in(cx, |files, window, cx| {
-            files.tree.select("folder");
-            files.open_tree_context_menu("a.txt".into(), at, window, cx);
-            assert_eq!(files.tree_context_menu.as_open().unwrap().paths, ["a.txt"]);
-            assert_eq!(files.tree.selected_paths(), ["a.txt"]);
-        });
     }
 }

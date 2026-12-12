@@ -65,7 +65,7 @@ async fn blank_journaled_chat_recovers_entries_from_fat_rollback() {
 
     // Phase 2: plant the loss artifacts the salvage keys on — a non-empty run
     // journal, and the fat lineage holding the real transcript.
-    let org_dir = dir.join("orgs").join("dev-org").join("dev-user");
+    let org_dir = dir.join("workspaces").join("local").join("local");
     let journals = org_dir.join("journals");
     std::fs::create_dir_all(&journals).unwrap();
     std::fs::write(

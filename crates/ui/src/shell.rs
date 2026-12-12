@@ -27,8 +27,6 @@ use gpui::{
 
 use gpui_tokio::Tokio;
 use zuse_engine::InstanceLock;
-#[cfg(test)]
-use zuse_protocol::HarnessId;
 use zuse_protocol::presentation::zapper_panel;
 use zuse_protocol::{AuthState, WorkspaceScope};
 use zuse_rpc::methods;
@@ -63,7 +61,7 @@ use crate::settings::{
 };
 use crate::state::{
     AppState, CloudAccess, ConnectionStatus, EngineBootConfig, EngineMode, GatePhase, Indicator,
-    OrgRow, format_time_ago, org_name_valid, parse_orgs, sort_memberships,
+    format_time_ago,
 };
 use crate::terminal::panel::{TerminalPanel, ToggleTerminal, clamp_terminal_height};
 use crate::theme::Theme;
@@ -74,53 +72,55 @@ mod activity;
 mod attention;
 mod automations;
 mod chat_dropzone;
-#[cfg(test)]
-mod chat_dropzone_tests;
 mod chat_peek;
 mod chat_pull_requests;
-#[cfg(test)]
-mod chat_rename_tests;
 mod chat_shortcuts;
+mod chat_surface;
 mod command_palette;
 mod computer;
+mod computer_rows;
+mod devices_page;
+
 mod file_mutations;
 mod files_panel;
+mod first_run;
 mod harness_updates;
 mod keyboard_commands;
 mod main_tabs;
 mod navigation_focus;
-#[cfg(test)]
-mod navigation_tests;
-#[cfg(test)]
-mod new_chat_destination_tests;
+#[cfg(debug_assertions)]
+pub(crate) mod one_shell_per_window;
 pub(crate) mod open_in;
 mod panel_layout;
 mod panel_menu;
 mod pr_watch;
 mod project_setup;
 mod pull_request_links;
+mod remote_conversation;
 mod remote_workspaces;
 mod sidebar_undo;
 mod ssh_open;
 mod update_notes;
 mod update_restart;
-use panel_layout::{AuxiliaryPanel, FitInputs, HorizontalPanelFit, panel_content_tween};
+use panel_layout::{
+    AuxiliaryPanel, FitInputs, HorizontalPanelFit, horizontal_panel_fit, panel_content_tween,
+};
 mod archives;
-#[cfg(test)]
-mod panel_interaction_tests;
 pub(crate) mod project_icon;
 mod pull_request_pane;
 mod search_warm;
 mod session_handoff;
 mod session_info;
 mod settings_cloud;
+mod settings_computers;
+use computer_rows::{RowComputer, offline_dot};
+pub(crate) use remote_workspaces::shared_project_key;
 pub(crate) use settings_cloud::SETUP_PROJECT_FLAG;
 mod agent_usage;
 mod side_chats;
-#[cfg(test)]
-mod sidebar_background_tests;
 mod sidebar_controls;
 mod sidebar_fit;
+mod sidebar_model;
 mod sidebar_pins;
 mod sidebar_sections;
 mod slack_link;
@@ -128,21 +128,22 @@ pub(crate) mod spaces;
 mod summary_pull_request;
 mod thread_search;
 mod usage_dashboard;
+mod workspace_identity;
 mod workspace_layout;
-mod workspace_storage;
 mod zapper_avatar;
 mod zapper_forms;
-#[cfg(test)]
-mod zapper_sidebar_tests;
 mod zappers;
 use side_chats::SideChatTab;
+use sidebar_model::RowId;
 mod cloud_activity;
 mod cloud_conversation;
 mod cloud_info;
 mod cloud_sidebar;
 mod cloud_start;
 mod cloud_tabs;
+mod conversation_strip;
 mod desktop_panel;
+mod front_conversation;
 #[cfg(feature = "cloud-computer-fixture")]
 pub use desktop_panel::fixture_state as desktop_fixture_state;
 #[cfg(feature = "image-links-fixture")]
@@ -177,6 +178,7 @@ actions!(
         SaveFile,
         RandomWallpaper,
         ToggleSidebar,
+        SwitchWorkspace,
         ToggleChanges,
         ToggleFiles,
         AddSpacePalette,
@@ -193,23 +195,6 @@ actions!(
         ArchiveSession
     ]
 );
-
-/// Restore a default focus only after an in-flight handoff has had a frame to
-/// claim the window. A synchronous focus-lost fallback can otherwise steal
-/// focus from controls that are mounting in response to the same input event.
-#[cfg(test)]
-pub(crate) fn restore_focus_if_empty_on_next_frame<T: 'static>(
-    focus: FocusHandle,
-    window: &mut Window,
-    cx: &mut Context<T>,
-) {
-    window.on_next_frame(move |window, cx| {
-        if window.focused(cx).is_none() {
-            window.focus(&focus, cx);
-        }
-    });
-    cx.notify();
-}
 
 /// Check the completed dispatch tree, not just the lifetime of the focused
 /// handle: a hidden editor can stay alive after its element has unmounted.
@@ -294,6 +279,8 @@ enum TabCloseAction {
 
 #[derive(Clone)]
 struct ChatMenuState {
+    /// The key of the computer the chat belongs to.
+    computer: String,
     // Empty for surfaces that have no underlying chat.
     chat_id: String,
     tab: Option<(String, RightSurface)>,
@@ -368,7 +355,9 @@ fn composer_target_width(panel_width: f32, content_width: f32, docked: bool) -> 
 }
 
 fn titlebar_new_session_alpha(route: &Route, has_selected_chat: bool) -> f32 {
-    if matches!(route, Route::PullRequests) || (matches!(route, Route::Chat) && has_selected_chat) {
+    // Pull requests start no session, so their titlebar keeps only the
+    // sidebar toggle and history arrows.
+    if matches!(route, Route::Chat) && has_selected_chat {
         1.0
     } else {
         0.0
@@ -557,6 +546,7 @@ pub fn apply_keymap(
 /// The settings sections (feature-inventory §1.5 routes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
+    Workspace,
     /// Cloud computer → Overview (slug `cloud`, the historical Cloud page).
     Cloud,
     CloudRepositories,
@@ -581,6 +571,10 @@ pub enum SettingsSection {
     Appearance,
     Files,
     Notifications,
+    /// The nightly lock that covers Zuse until morning.
+    Bedtime,
+    /// Branch naming, pull request defaults and Zuse Review.
+    PullRequests,
     Voice,
     Shortcuts,
     /// Composer and conversation behavior plus thread naming.
@@ -593,38 +587,41 @@ pub enum SettingsSection {
 
 impl SettingsSection {
     /// Sections shown in Settings. `Agents` is a legacy Accounts route alias.
-    /// App settings first, followed by plan, local agents and cloud computer.
-    /// See [`Self::heading`].
-    pub const ALL: [SettingsSection; 21] = [
+    /// App settings first, followed by the workspace, plan, local agents and
+    /// cloud computer. See [`Self::heading`].
+    pub const ALL: [SettingsSection; 24] = [
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Notifications,
+        SettingsSection::Bedtime,
+        SettingsSection::PullRequests,
         SettingsSection::Voice,
         SettingsSection::Shortcuts,
         SettingsSection::Files,
-        SettingsSection::Devices,
         SettingsSection::Appshots,
         SettingsSection::ComputerUse,
         SettingsSection::Archived,
-        SettingsSection::Usage,
+        SettingsSection::Workspace,
+        SettingsSection::Plugins,
+        SettingsSection::CloudAgents,
+        SettingsSection::CloudRepositories,
         SettingsSection::Billing,
+        SettingsSection::Usage,
         SettingsSection::Harnesses,
         SettingsSection::Defaults,
-        SettingsSection::Plugins,
+        SettingsSection::Devices,
         SettingsSection::Cloud,
-        SettingsSection::CloudRepositories,
         SettingsSection::CloudEnvironments,
         SettingsSection::CloudMachine,
-        SettingsSection::CloudAgents,
         SettingsSection::CloudComputers,
     ];
 
     /// The sidebar heading this section opens, if it starts a group.
     fn heading(self) -> Option<&'static str> {
         match self {
-            SettingsSection::Harnesses => Some("Local agents"),
+            SettingsSection::Workspace => Some("Workspace"),
+            SettingsSection::Harnesses => Some("This computer"),
             SettingsSection::Cloud => Some("Cloud computer"),
-            SettingsSection::Usage => Some("Plan & usage"),
             SettingsSection::General => Some("App"),
             _ => None,
         }
@@ -750,9 +747,12 @@ impl SettingsSection {
             SettingsSection::Appearance => "appearance",
             SettingsSection::Files => "files",
             SettingsSection::Notifications => "notifications",
+            SettingsSection::Bedtime => "bedtime",
+            SettingsSection::PullRequests => "pull-requests",
             SettingsSection::Voice => "voice",
             SettingsSection::Shortcuts => "shortcuts",
             SettingsSection::General => "general",
+            SettingsSection::Workspace => "workspace",
             SettingsSection::Appshots => "appshots",
             SettingsSection::ComputerUse => "computer-use",
             SettingsSection::Archived => "archived",
@@ -778,9 +778,12 @@ impl SettingsSection {
             "appearance" => SettingsSection::Appearance,
             "files" => SettingsSection::Files,
             "notifications" => SettingsSection::Notifications,
+            "bedtime" => SettingsSection::Bedtime,
+            "pull-requests" => SettingsSection::PullRequests,
             "voice" => SettingsSection::Voice,
             "shortcuts" => SettingsSection::Shortcuts,
             "general" | "conversations" => SettingsSection::General,
+            "workspace" => SettingsSection::Workspace,
             "appshots" => SettingsSection::Appshots,
             "computer-use" => SettingsSection::ComputerUse,
             "archived" => SettingsSection::Archived,
@@ -793,7 +796,7 @@ impl SettingsSection {
     pub fn label(self) -> &'static str {
         match self {
             SettingsSection::Cloud => "Overview",
-            SettingsSection::CloudRepositories => "Repositories",
+            SettingsSection::CloudRepositories => "GitHub & repositories",
             SettingsSection::CloudEnvironments => "Environments",
             SettingsSection::CloudMachine => "Machine",
             SettingsSection::CloudAgents => "Agent accounts",
@@ -801,16 +804,19 @@ impl SettingsSection {
             SettingsSection::Usage => "Usage",
             SettingsSection::Billing => "Billing",
             SettingsSection::Devices => "Remote access",
-            SettingsSection::Harnesses => "Providers & accounts",
+            SettingsSection::Harnesses => "Local agents",
             SettingsSection::Defaults => "Default models",
             SettingsSection::Plugins => "Plugins & MCP",
             SettingsSection::Agents => "Accounts",
             SettingsSection::Appearance => "Appearance",
             SettingsSection::Files => "Files",
             SettingsSection::Notifications => "Notifications",
+            SettingsSection::Bedtime => "Bedtime",
+            SettingsSection::PullRequests => "Pull requests",
             SettingsSection::Voice => "Voice",
             SettingsSection::Shortcuts => "Keyboard shortcuts",
             SettingsSection::General => "General",
+            SettingsSection::Workspace => "General & members",
             SettingsSection::Appshots => "Appshots",
             SettingsSection::ComputerUse => "Computer use",
             SettingsSection::Archived => "Archived chats",
@@ -899,6 +905,8 @@ pub enum RightSurface {
     SideChat(u64),
     /// A pull request opened from the chat — keys [`Shell::chat_pull_requests`].
     PullRequest(u64),
+    /// All pull requests linked to the conversation.
+    PullRequestList,
     /// The chat's file tree (one per panel) — keys [`Shell::files`].
     Files,
 }
@@ -941,6 +949,17 @@ fn push_unique_right_surface(tabs: &mut Vec<RightSurface>, surface: RightSurface
     }
 }
 
+fn right_tab_drop_index(x: f32, widths: &[f32]) -> usize {
+    let mut slot_end = 0.0;
+    for (index, width) in widths.iter().enumerate() {
+        slot_end += width + crate::surface_chrome::CONTROL_GAP;
+        if x < slot_end {
+            return index;
+        }
+    }
+    widths.len().saturating_sub(1)
+}
+
 fn workspace_file_title(path: &str) -> SharedString {
     path.rsplit('/').next().unwrap_or(path).to_string().into()
 }
@@ -978,6 +997,13 @@ pub struct SessionPanels {
     map: std::collections::HashMap<String, ChatPanels>,
     /// Unique surface visits, oldest first, independent of the strip order.
     right_tab_history: std::collections::HashMap<String, Vec<RightSurface>>,
+}
+
+fn panel_cache_prefix(profile: Option<&str>) -> String {
+    match profile {
+        Some(profile) => format!("@ui-panel:workspace:{}:{profile}:", profile.len()),
+        None => "@ui-panel:local:".into(),
+    }
 }
 
 impl SessionPanels {
@@ -1048,8 +1074,12 @@ impl SessionPanels {
 /// history — every route the user visited, browser-style).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NavEntry {
-    /// A chat route; the id of the selected chat ("" = the new-chat canvas).
+    /// A chat route on this computer; the id of the selected chat ("" = the
+    /// new-chat canvas).
     Chat(String),
+    /// A chat on another computer. Back and Forward open it on its own
+    /// computer, beside this computer's chrome.
+    ComputerChat(crate::computers::ChatRef),
     PullRequests,
     /// One pull request's detail view over the board, and the device whose
     /// `gh` reads it (`None` = this device).
@@ -1238,8 +1268,6 @@ impl Shell {
     }
 }
 
-/// Sidebar row ids for cloud tasks: `cloud:<workspace id>`.
-pub(crate) const CLOUD_ROW_PREFIX: &str = "cloud:";
 /// The engine's stable code for a rejected attention precondition.
 pub(crate) const ATTENTION_CONFLICT_CODE: &str = "attention.conflict";
 
@@ -1330,9 +1358,6 @@ const SIDEBAR_LIST_GAP: f32 = 2.0;
 /// Space between the Pinned (or a custom) section and the Threads view's
 /// unpinned rows, which carry no heading of their own.
 const SIDEBAR_THREADS_GAP: f32 = 10.0;
-/// Fixed vertical slot occupied by one active sidebar card.
-#[cfg(test)]
-const SIDEBAR_SESSION_SLOT: f32 = 61.0 + SIDEBAR_LIST_GAP;
 const SIDEBAR_DRAG_SCROLL_BAND: f32 = 48.0;
 const SIDEBAR_DRAG_SCROLL_MAX: f32 = 12.0;
 const SIDEBAR_DRAG_SCROLL_FRAME_MS: u64 = 16;
@@ -1498,6 +1523,8 @@ struct RightTabDragState {
 /// Sidebar-only drag payload. Regular sessions never acquire a manual order.
 #[derive(Clone)]
 struct SidebarSessionDrag {
+    /// The key of the computer the dragged row belongs to.
+    computer: String,
     chat_id: String,
     visible_ids: std::sync::Arc<Vec<String>>,
     filter: Option<String>,
@@ -1573,6 +1600,7 @@ struct SidebarSessionReturn {
 /// Live destination for a pinned-session drag. The real row remains clipped
 /// to the sidebar and slides between slots with its pinned siblings.
 struct PinnedSessionDragState {
+    computer: String,
     chat_id: String,
     visible_ids: std::sync::Arc<Vec<String>>,
     from: usize,
@@ -1600,7 +1628,7 @@ struct SharedProjectRows {
     key: String,
     title: String,
     header: AnyElement,
-    rows: Vec<(i64, SidebarKeyedRow)>,
+    rows: Vec<(RowId, AnyElement)>,
 }
 
 struct SidebarSessionRows {
@@ -1609,6 +1637,8 @@ struct SidebarSessionRows {
     rows: Vec<SidebarKeyedRow>,
     pinned_count: usize,
     moving_row: Option<(AnyElement, f32)>,
+    /// What the rows draw, in order.
+    model: sidebar_model::Model,
 }
 
 /// One computer's rendered session list, its in-flight drag row, and
@@ -1741,6 +1771,12 @@ pub(crate) fn new_thread_background_opacity(is_frost: bool) -> f32 {
     }
 }
 
+/// Whether the conversation card draws squircle corners: only over an opaque
+/// window, whose tone the carved corners can match (see [`crate::squircle`]).
+fn canvas_squircle(theme: &Theme) -> bool {
+    !theme.is_glass()
+}
+
 pub(crate) fn new_thread_background_height(viewport_height: f32) -> f32 {
     viewport_height.max(0.0)
 }
@@ -1750,8 +1786,7 @@ fn new_thread_background(
     artwork: Option<std::sync::Arc<gpui::RenderImage>>,
     frame: crate::new_thread_background_mask::AnimationFrame,
     adjustment: settings::NewThreadBackgroundAdjustment,
-    viewport_height: f32,
-    hero_width: f32,
+    hero: NewThreadHero,
     composer_bounds: crate::new_thread_background_mask::SurfaceBounds,
     dissolve: f32,
     opacity: f32,
@@ -1760,7 +1795,6 @@ fn new_thread_background(
     let Some(artwork) = artwork else {
         return Empty.into_any_element();
     };
-    let hero_height = new_thread_background_height(viewport_height);
     let dissolve = dissolve.clamp(0.0, 1.0);
     // Image and treatment share a fixed crop and fade together in place.
     // The hero uses the full conversation canvas even while the destination
@@ -1769,8 +1803,8 @@ fn new_thread_background(
         .absolute()
         .top_0()
         .left_0()
-        .w(px(hero_width))
-        .h(px(hero_height))
+        .w(px(hero.width))
+        .h(px(hero.height))
         .overflow_hidden()
         .child(crate::new_thread_background_mask::artwork(
             artwork,
@@ -1779,8 +1813,61 @@ fn new_thread_background(
             composer_bounds,
             (1.0 - dissolve) * opacity,
             Some(frame),
+            hero.radius,
         ))
         .into_any_element()
+}
+
+/// The new-thread artwork's size and corners: the inside of the rounded
+/// conversation card, so the image takes the card's shape instead of the
+/// window's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NewThreadHero {
+    width: f32,
+    height: f32,
+    radius: f32,
+    /// From the window edge to the card's inside, on every side.
+    inset: f32,
+}
+
+impl NewThreadHero {
+    /// Inside a card inset `gutter` from the window and the sidebar. A
+    /// circular card rounds the artwork itself within its 1px hairline; a
+    /// squircle card has no border and carves its corners over the artwork
+    /// (see [`crate::squircle`]). Without a gutter the artwork meets the
+    /// window edges.
+    fn inside_card(
+        viewport_width: f32,
+        viewport_height: f32,
+        sidebar: f32,
+        gutter: f32,
+        squircle: bool,
+    ) -> Self {
+        let inset = match (gutter > 0.0, squircle) {
+            (false, _) => 0.0,
+            (true, true) => gutter,
+            (true, false) => gutter + 1.0,
+        };
+        Self {
+            width: (viewport_width - sidebar - 2.0 * inset).max(0.0),
+            height: (new_thread_background_height(viewport_height) - 2.0 * inset).max(0.0),
+            radius: if gutter > 0.0 && !squircle {
+                (zuse_viewport::workspace_style::RADIUS - 1.0).max(0.0)
+            } else {
+                0.0
+            },
+            inset,
+        }
+    }
+
+    /// Where the artwork sits in the window, for sampling what's under text.
+    fn bounds(self, sidebar: f32) -> gpui::Bounds<gpui::Pixels> {
+        let inset = self.inset;
+        gpui::Bounds::new(
+            gpui::point(px(sidebar + inset), px(inset)),
+            gpui::size(px(self.width.max(1.0)), px(self.height.max(1.0))),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1805,6 +1892,8 @@ enum ChatRenameSurface {
 /// A chat title edited in place on its row (double-click, or Rename in the
 /// chat menu). Enter or blur commits, Escape cancels.
 struct ChatRename {
+    /// The key of the computer the chat belongs to.
+    computer: String,
     chat_id: String,
     surface: ChatRenameSurface,
     input: Entity<ComposerInput>,
@@ -1816,87 +1905,6 @@ struct ChatRename {
     _events: Subscription,
     /// Commit-on-blur, armed once the input has taken focus.
     _blur: Option<Subscription>,
-}
-
-/// Account lifecycle owned by this process. Sign-in on a local workspace
-/// flows through the in-place switch wizard (offer → switch → import → done);
-/// `RestartPending` survives only as the fallback when the in-place swap
-/// fails and a full quit is the safe way out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SyncFlow {
-    Idle,
-    Enabling,
-    Canceling,
-    /// Signed in on a local runtime: the wizard's choice step (bring local
-    /// work / start fresh / later). `notice_open: false` = postponed, badge
-    /// in the account menu.
-    SwitchOffer {
-        notice_open: bool,
-    },
-    /// Stopping the local runtime and bootstrapping the synced one in-place.
-    Switching {
-        import: bool,
-    },
-    /// The one-time import stream is running on the new synced runtime.
-    Importing {
-        done: usize,
-        total: usize,
-    },
-    /// Import finished; the success step stays until dismissed.
-    ImportDone {
-        imported: usize,
-        skipped: usize,
-    },
-    /// The import stream reported errors or died early. Explicit retry step —
-    /// structural idempotence makes re-running safe (only missing rows copy).
-    /// Details ride `runtime_change_error`. `notice_open: false` = postponed:
-    /// the dialog is hidden but the failure stays pending, reachable through
-    /// the account menu — dismissal must never discard the only retry
-    /// entry point (under Synced scope the menu otherwise offers just
-    /// Sign out, and the local rows would be unreachable).
-    ImportFailed {
-        notice_open: bool,
-    },
-    RestartPending {
-        notice_open: bool,
-    },
-    SignOutConfirm,
-    SigningOut,
-    SignedOutRestartRequired,
-}
-
-impl SyncFlow {
-    /// States the in-place switch driver owns end-to-end — auth/scope edges
-    /// must not reset them while the runtime is being replaced under the UI.
-    fn is_switch_lifecycle(self) -> bool {
-        matches!(
-            self,
-            SyncFlow::Switching { .. }
-                | SyncFlow::Importing { .. }
-                | SyncFlow::ImportDone { .. }
-                | SyncFlow::ImportFailed { .. }
-        )
-    }
-
-    fn has_visible_overlay(self) -> bool {
-        match self {
-            SyncFlow::Idle
-            | SyncFlow::SwitchOffer { notice_open: false }
-            | SyncFlow::ImportFailed { notice_open: false }
-            | SyncFlow::RestartPending { notice_open: false }
-            | SyncFlow::SignedOutRestartRequired => false,
-            SyncFlow::Enabling
-            | SyncFlow::Canceling
-            | SyncFlow::SwitchOffer { notice_open: true }
-            | SyncFlow::Switching { .. }
-            | SyncFlow::Importing { .. }
-            | SyncFlow::ImportDone { .. }
-            | SyncFlow::ImportFailed { notice_open: true }
-            | SyncFlow::RestartPending { notice_open: true }
-            | SyncFlow::SignOutConfirm
-            | SyncFlow::SigningOut => true,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1995,15 +2003,6 @@ fn resolve_shell_escape(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AccountMenuAction {
-    EnableSync,
-    SyncInProgress,
-    /// Postponed switch wizard (or legacy restart fallback) — reopen it.
-    RestartPending,
-    SignOut,
-}
-
 #[derive(Debug, Clone)]
 enum DiscardWorkingTreeFlow {
     Confirm(DiscardWorkingTreeRequest),
@@ -2070,161 +2069,6 @@ async fn stop_synced_runtime(
     }
 }
 
-/// What an import-summary stream item means for the wizard: `Ok((imported,
-/// skipped))` only when the engine reported zero errors; otherwise the
-/// user-facing failure message. Pure so the partial-failure path is testable.
-fn import_summary_outcome(item: &serde_json::Value) -> Result<(usize, usize), String> {
-    let count = |key: &str| item.get(key).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-    let errors: Vec<&str> = item
-        .get("errors")
-        .and_then(|e| e.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    if errors.is_empty() {
-        return Ok((count("importedChats"), count("skippedChats")));
-    }
-    let first = errors.first().copied().unwrap_or("unknown error");
-    Err(if errors.len() == 1 {
-        format!("{} imported, 1 failure: {first}", count("importedChats"))
-    } else {
-        format!(
-            "{} imported, {} failures — first: {first}",
-            count("importedChats"),
-            errors.len()
-        )
-    })
-}
-
-/// The offer step's description of what a switch would bring along, or `None`
-/// when the local profile holds nothing importable. Spaces count as work:
-/// a projects-only profile must get the import choice too.
-fn local_work_phrase(chats: usize, spaces: usize) -> Option<String> {
-    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-    match (chats, spaces) {
-        (0, 0) => None,
-        (c, 0) => Some(format!("the {}", plural(c, "session"))),
-        (0, s) => Some(format!("the {}", plural(s, "project"))),
-        (c, s) => Some(format!(
-            "the {} and {}",
-            plural(c, "session"),
-            plural(s, "project")
-        )),
-    }
-}
-
-fn account_menu_action(scope: Option<WorkspaceScope>, flow: SyncFlow) -> Option<AccountMenuAction> {
-    match scope {
-        Some(WorkspaceScope::Local) => match flow {
-            // Local-only builds never offer to start syncing.
-            SyncFlow::Idle => {
-                zuse_viewport::cloud_gate::enabled().then_some(AccountMenuAction::EnableSync)
-            }
-            SyncFlow::Enabling | SyncFlow::Canceling => Some(AccountMenuAction::SyncInProgress),
-            SyncFlow::SwitchOffer { .. } | SyncFlow::RestartPending { .. } => {
-                Some(AccountMenuAction::RestartPending)
-            }
-            SyncFlow::ImportFailed { .. } => Some(AccountMenuAction::RestartPending),
-            SyncFlow::Switching { .. }
-            | SyncFlow::Importing { .. }
-            | SyncFlow::ImportDone { .. } => Some(AccountMenuAction::SyncInProgress),
-            SyncFlow::SignOutConfirm
-            | SyncFlow::SigningOut
-            | SyncFlow::SignedOutRestartRequired => None,
-        },
-        Some(WorkspaceScope::Synced) => match flow {
-            SyncFlow::SignedOutRestartRequired => None,
-            // A pending import failure must stay reachable: this is the only
-            // surface that can reopen the retry dialog on a synced runtime.
-            SyncFlow::ImportFailed { .. } => Some(AccountMenuAction::RestartPending),
-            _ if flow.is_switch_lifecycle() => Some(AccountMenuAction::SyncInProgress),
-            _ => Some(AccountMenuAction::SignOut),
-        },
-        Some(WorkspaceScope::Development) | None => None,
-    }
-}
-
-/// The sidebar footer's profile label and the account menu's identity line.
-/// Anything without a signed-in account reads "Local"; the menu carries the
-/// storage/sync detail.
-fn sidebar_account_identity(
-    scope: Option<WorkspaceScope>,
-    flow: SyncFlow,
-    user: Option<&zuse_protocol::UserProfile>,
-) -> (SharedString, SharedString) {
-    match scope {
-        Some(WorkspaceScope::Local) => {
-            let identity = if matches!(flow, SyncFlow::RestartPending { .. }) {
-                "Sync ready after restart"
-            } else {
-                "Stored on this device"
-            };
-            ("Local".into(), identity.into())
-        }
-        Some(WorkspaceScope::Development) => ("Local".into(), "Stored on this device".into()),
-        Some(WorkspaceScope::Synced) | None => match user {
-            Some(user) => {
-                let name = user
-                    .name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(&user.email);
-                (name.to_owned().into(), user.email.clone().into())
-            }
-            None => ("Local".into(), "Not signed in".into()),
-        },
-    }
-}
-
-fn sync_flow_after_auth(
-    flow: SyncFlow,
-    scope: Option<WorkspaceScope>,
-    auth: Option<&AuthState>,
-) -> SyncFlow {
-    match scope {
-        Some(WorkspaceScope::Local) => match (flow, auth) {
-            // The in-place switch owns its own lifecycle once started.
-            (flow, _) if flow.is_switch_lifecycle() => flow,
-            // AuthStatus belongs to the runtime, not to the Shell that opened
-            // the browser. Every attached viewport must advertise the pending
-            // profile switch once any of them completes sign-in.
-            (SyncFlow::SwitchOffer { .. }, Some(AuthState::SignedOut)) => SyncFlow::Idle,
-            (SyncFlow::RestartPending { .. }, Some(AuthState::SignedOut)) => SyncFlow::Idle,
-            (SyncFlow::Canceling, Some(AuthState::SignedIn { .. })) => flow,
-            (SyncFlow::SwitchOffer { .. }, Some(AuthState::SignedIn { .. })) => flow,
-            (SyncFlow::RestartPending { .. }, Some(AuthState::SignedIn { .. })) => flow,
-            (_, Some(AuthState::SignedIn { .. })) => SyncFlow::SwitchOffer { notice_open: true },
-            _ => flow,
-        },
-        Some(WorkspaceScope::Synced) => match auth {
-            // AuthStatus is shared by every viewport attached to the runtime.
-            // Once a synced store loses its credentials, every Shell must stop:
-            // letting another viewport sign in would authenticate a new account
-            // while the engine still serves the previous account's fixed store.
-            Some(AuthState::SignedOut) => SyncFlow::SignedOutRestartRequired,
-            _ => match flow {
-                SyncFlow::SignOutConfirm
-                | SyncFlow::SigningOut
-                | SyncFlow::SignedOutRestartRequired => flow,
-                flow if flow.is_switch_lifecycle() => flow,
-                _ => SyncFlow::Idle,
-            },
-        },
-        Some(WorkspaceScope::Development) => SyncFlow::Idle,
-        None => flow,
-    }
-}
-
-/// The "Create your workspace" gate (feature-inventory §1.2 OrgGate).
-struct OrgGateUi {
-    name_input: Entity<ComposerInput>,
-    orgs: Loadable<Vec<OrgRow>>,
-    submitting: bool,
-    error: Option<SharedString>,
-    task: Option<Task<()>>,
-    _events: Subscription,
-}
-
 /// One right-pane subagent tab: the doc it shows, its strip title, and the
 /// read-only transcript entity whose drop tears the view down.
 struct SubagentTab {
@@ -2265,6 +2109,22 @@ impl Render for SidebarPane {
     }
 }
 
+/// The window's conversation tab row as its chat area draws it, inside the
+/// conversation card. The row's tabs span the window's threads and the chat's
+/// own tabs, so the window renders it.
+pub(super) struct TabRowPane {
+    shell: gpui::WeakEntity<Shell>,
+}
+
+impl Render for TabRowPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(shell) = self.shell.upgrade() else {
+            return div().into_any_element();
+        };
+        shell.update(cx, |shell, cx| shell.render_conversation_tab_row(cx))
+    }
+}
+
 /// A button in the "Check for Updates…" dialog.
 #[derive(Debug, Clone, Copy)]
 enum UpdatePromptButton {
@@ -2293,6 +2153,7 @@ pub(crate) struct AppshotDeliveryIdentity {
     pub(crate) account: Option<String>,
     pub(crate) organization: Option<String>,
     pub(crate) canvas: Option<String>,
+    pub(crate) profile_binding: Option<String>,
 }
 fn dismiss_update_prompt(cx: &mut App) {
     if let Some(update) = crate::app_update::AppUpdate::global(cx) {
@@ -2300,46 +2161,373 @@ fn dismiss_update_prompt(cx: &mut App) {
     }
 }
 
+/// One computer's chat area: its conversation, tabs, composer and side
+/// panels, with the subscriptions that feed them (see internal-docs/computers.md).
+/// What a chat area reads of its window: the route, settings, viewport and
+/// sidebar as the window last laid them out. The window replaces it before
+/// it calls into the chat area and when it draws (`Shell::chat_chrome`);
+/// the chat area never writes it.
+#[derive(Clone)]
+pub(super) struct ChatChrome {
+    route: Route,
+    settings: UiSettings,
+    viewport_width: f32,
+    viewport_resized: bool,
+    reduced_motion: bool,
+    render_time: Option<std::time::Instant>,
+    #[cfg(test)]
+    test_time: Option<std::time::Instant>,
+    pane_resize_dragging: Option<PaneResizeKind>,
+    pane_resize_active: Option<PaneResizeKind>,
+    sidebar_opened_at: u64,
+    sidebar_tween: Option<WidthTween>,
+    /// The sidebar's painted width and its destination this frame.
+    sidebar_now: f32,
+    sidebar_target: f32,
+    gutter: f32,
+    /// The window's focus scopes for the conversation, the right pane and
+    /// its tab strip.
+    navigation_focus: navigation_focus::NavigationFocus,
+    /// The sidebar's project filter as a project on this computer, and
+    /// whether it names a project only another computer holds.
+    project_filter: Option<String>,
+    filter_elsewhere: bool,
+    /// The Zapper panel's open pages, which host a coordinator chat's
+    /// subagents and diffs.
+    zapper_pages: Vec<zapper_panel::ZapperPage>,
+    linked_prs: pull_request_links::LinkedPrSnapshot,
+    /// The guide a first cloud chat shows, and the window's recovery card.
+    cloud_first_chat: Option<settings_cloud::FirstCloudChat>,
+    recovery: Option<Entity<crate::recovery::RecoveryCard>>,
+    shortcut_focus: Option<FocusHandle>,
+    /// Whether the window waits on unsaved files before it closes.
+    pending_exit: bool,
+    viewport_height: f32,
+    /// The sidebar's content width (it keeps it while sliding out).
+    sidebar_content_width: f32,
+    /// The orb a live call shows above this chat's composer.
+    voice_orb: Option<Entity<crate::orb::Orb>>,
+    /// How the window lays the chat area out this frame.
+    frame: ChatFrame,
+    tab_row: Option<Entity<TabRowPane>>,
+}
+
+/// How the window lays its chat area out this frame (`Shell::chat_frame`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ChatFrame {
+    /// The width of the window's own right column (the Zapper panel or the
+    /// pull request pane), or `None` when the chat area draws its right pane.
+    right_override: Option<f32>,
+    /// Whether the conversation tab row shows.
+    tab_row: bool,
+    /// The page's opacity under the voice stage.
+    under_stage: f32,
+    /// Whether dropped files attach to the chat (no gate or onboarding).
+    accepts_drops: bool,
+}
+
+impl Default for ChatFrame {
+    fn default() -> Self {
+        Self {
+            right_override: None,
+            tab_row: false,
+            under_stage: 1.0,
+            accepts_drops: false,
+        }
+    }
+}
+
+/// The window's one chat area as an entity: its `ChatArea` over this
+/// computer's state, which never changes. A chat on another computer is put
+/// in front the way a cloud conversation is (see `remote_conversation`): it
+/// reads and writes through that computer's engine, and nothing else in the
+/// window changes (see internal-docs/computers.md).
+pub struct ChatSurface {
+    chat: ChatArea,
+    /// This computer's state: the window's one state. Selection, tabs and
+    /// panels are read from it and from `chat`; another computer's chat in
+    /// front is read through `ChatArea::remote_front` (see [`Self::source`]).
+    local_state: Entity<AppState>,
+    root: gpui::WeakEntity<Shell>,
+    chrome: std::rc::Rc<ChatChrome>,
+    motion_active: std::rc::Rc<std::cell::Cell<bool>>,
+    data_dir: PathBuf,
+    boot: EngineBootConfig,
+    fit_memo: [std::cell::Cell<Option<(FitInputs, HorizontalPanelFit)>>; 2],
+    painted_columns: Option<(String, HorizontalPanelFit, [(f32, f32); 3])>,
+    fit_exits: [Option<(WidthTween, f32)>; 3],
+    /// The new chat canvas's artwork as it fades in.
+    new_thread_artwork_ready: crate::new_thread_background_effects::Readiness,
+}
+
+impl ChatSurface {
+    fn create(
+        state: Entity<AppState>,
+        (root, motion_active): (gpui::WeakEntity<Shell>, std::rc::Rc<std::cell::Cell<bool>>),
+        (data_dir, boot): (PathBuf, EngineBootConfig),
+        cx: &mut Context<Shell>,
+    ) -> Entity<ChatSurface> {
+        let chrome = std::rc::Rc::new(ChatChrome {
+            route: Route::Chat,
+            settings: UiSettings::default(),
+            viewport_width: 0.0,
+            viewport_resized: false,
+            reduced_motion: false,
+            render_time: None,
+            #[cfg(test)]
+            test_time: None,
+            pane_resize_dragging: None,
+            pane_resize_active: None,
+            sidebar_opened_at: 0,
+            sidebar_tween: None,
+            sidebar_now: 0.0,
+            sidebar_target: 0.0,
+            gutter: 0.0,
+            navigation_focus: navigation_focus::NavigationFocus::new(cx),
+            project_filter: None,
+            filter_elsewhere: false,
+            zapper_pages: Vec::new(),
+            linked_prs: Default::default(),
+            cloud_first_chat: None,
+            recovery: None,
+            shortcut_focus: None,
+            pending_exit: false,
+            viewport_height: 0.0,
+            sidebar_content_width: 0.0,
+            voice_orb: None,
+            frame: ChatFrame::default(),
+            tab_row: None,
+        });
+        let surface = cx.new(|cx| ChatSurface {
+            chat: ChatArea::new(&state, cx),
+            local_state: state,
+            root,
+            chrome,
+            motion_active,
+            data_dir,
+            boot,
+            fit_memo: Default::default(),
+            painted_columns: None,
+            fit_exits: [None; 3],
+            new_thread_artwork_ready: Default::default(),
+        });
+        cx.observe(&surface, |_, _, cx| cx.notify()).detach();
+        surface
+    }
+
+    /// Run `f` on the window once the current update ends. A chat area
+    /// never updates its window while the window may be calling into it.
+    fn defer_root(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Shell, &mut Context<Shell>) + 'static,
+    ) {
+        let root = self.root.clone();
+        cx.defer(move |cx| {
+            root.update(cx, f).ok();
+        });
+    }
+}
+
+pub(super) struct ChatArea {
+    /// The cloud conversation in front, if any (see `show_front`).
+    front: front_conversation::FrontConversation,
+    /// Rerenders a chat's machine image draft bar as its proposals load.
+    machine_setup_watch: Option<Subscription>,
+    desktop_panel: desktop_panel::DesktopPanel,
+    cloud_tabs: cloud_tabs::CloudTabs,
+    /// Live status reports from every open cloud conversation.
+    cloud_activity: cloud_activity::CloudActivity,
+    /// This computer's transcript view; see `ChatArea::transcript` for the one in front.
+    own_transcript: Entity<Transcript>,
+    /// This computer's composer; see `ChatArea::composer` for the one in front.
+    own_composer: Entity<Composer>,
+    /// Measured height of the bottom chrome stack (status strip + composer +
+    /// terminal dock) the full-height transcript scrolls under. Paint-time
+    /// measurement schedules another frame whenever this value changes.
+    bottom_stack: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Whether `bottom_stack` was measured with the session composer present.
+    /// A newly selected transcript stays hidden until this matches its route,
+    /// preventing one frame at the blank canvas's stale bottom clearance.
+    bottom_stack_has_composer: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Shared route clock and measured prepaint geometry for the persistent composer.
+    composer_dock: crate::composer_dock::SharedDock,
+    /// Lazy panes: no entity (and no RPC) until first opened.
+    own_terminal: Option<Entity<TerminalPanel>>,
+    /// Last resolved layout, for drag anchors and matching transcript clearance.
+    terminal_geometry: crate::terminal::dock::SharedGeometry,
+    /// Embedded terminal host for right-pane Terminal surfaces — a SEPARATE
+    /// entity from the bottom drawer's (own PTYs, own grid geometry; one
+    /// panel can only size one visible grid at a time).
+    own_right_terminal: Option<Entity<TerminalPanel>>,
+    /// The surface-tab strip's `+` menu (see `panel_menu`).
+    right_plus: popover::Popup<()>,
+    right_plus_pr_picker: Option<panel_menu::RightPlusPrPicker>,
+    /// The titlebar's "Open in" menu and the apps it found.
+    open_in: open_in::OpenIn,
+    branch_menu: top_bar::BranchMenu,
+    cloud_info: cloud_info::CloudInfo,
+    /// Host-owned project Actions cached per (device, space).
+    project_actions: crate::project_actions::ProjectActionsController,
+    /// Diff surfaces by id — each tab its own [`Changes`] viewer with its own
+    /// scope/base pick and diff watch (multiple diff panels, user request).
+    diffs: std::collections::HashMap<u64, Entity<Changes>>,
+    /// One workspace browser per chat/panel key. Dropping the entity closes
+    /// its file watcher and every in-flight workspace request.
+    files: std::collections::HashMap<String, Entity<FilesSurface>>,
+    files_subs: std::collections::HashMap<String, Subscription>,
+    /// One independent editor per opened workspace file. IDs are global
+    /// while the lookup key keeps a file tab scoped to its chat panel.
+    file_surfaces: std::collections::HashMap<u64, Entity<FilesSurface>>,
+    file_surface_paths: std::collections::HashMap<u64, String>,
+    /// Open editors by (pane, owning chat, path): a side chat's file links
+    /// open editors bound to the side chat, beside the main chat's own.
+    file_surface_keys: std::collections::HashMap<(String, String, String), u64>,
+    file_surface_subs: std::collections::HashMap<u64, Subscription>,
+    file_surface_seq: u64,
+    pending_file_closes: std::collections::HashSet<RightSurface>,
+    /// Event hookups for [`Self::diffs`] (History rows opening commit tabs).
+    diff_subs: std::collections::HashMap<u64, Subscription>,
+    diff_seq: u64,
+    /// Review and commit-diff tabs in the main area, per chat panel key.
+    main_tabs: std::collections::HashMap<String, main_tabs::MainTabs>,
+    /// Subagent transcript surfaces by id — each tab a read-only
+    /// [`Transcript`] pinned to its subagent doc.
+    subagent_tabs: std::collections::HashMap<u64, SubagentTab>,
+    subagent_seq: u64,
+    side_chats: std::collections::HashMap<u64, SideChatTab>,
+    side_chat_seq: u64,
+    side_chat_creating: bool,
+    thread_conversation_creating: bool,
+    browsers: std::collections::HashMap<u64, Entity<crate::browser::BrowserSurface>>,
+    browser_subs: std::collections::HashMap<u64, Subscription>,
+    browser_seq: u64,
+    simulators: std::collections::HashMap<u64, Entity<crate::simulator::SimulatorPane>>,
+    simulator_seq: u64,
+    /// Pull request tabs in session panes, keyed like the other surfaces.
+    chat_pull_requests: std::collections::HashMap<u64, chat_pull_requests::ChatPullRequest>,
+    chat_pull_request_seq: u64,
+    browser_context: crate::browser::BrowserContext,
+    browser_profile: Option<crate::browser::profile::BrowserProfile>,
+    /// Ordered surface tabs per panel key (drag-reorderable; stale entries —
+    /// closed terminals/diffs — are skipped at read time).
+    right_tabs: std::collections::HashMap<String, Vec<RightSurface>>,
+    /// In-flight surface-tab drag (slide animation state).
+    right_tab_drag: Option<RightTabDragState>,
+    /// Surface-tab strip scroll (the strip overflows horizontally, scroll-area
+    /// style; drag drop-math reads the offset back out).
+    right_tab_scroll: gpui::ScrollHandle,
+    /// Global confirmation/error dialog for the Changes-pane trash action. The
+    /// RPC task is retained separately so rerenders do not cancel it.
+    discard_working_tree: Option<DiscardWorkingTreeFlow>,
+    discard_working_tree_task: Option<Task<()>>,
+    /// Per chat, the files opened in editor tabs, most recent first.
+    recent_files: std::collections::HashMap<String, std::collections::VecDeque<String>>,
+    pending_workspace_command: Option<crate::composer::WorkspaceCommand>,
+    /// A panel selection waiting for its cloud computer's tools.
+    pending_panel_choice: Option<panel_menu::PendingPanelChoice>,
+    /// A composer file chip's path, opened by the next render.
+    pending_chip_file: Option<String>,
+    /// Session-scoped panel open flags (terminal / changes per chat; §1.10-1.11
+    /// parity — heights stay in [`UiSettings`]).
+    panels: SessionPanels,
+    panel_open_sequence: u64,
+    /// The conversation currently shown ("" = new-chat canvas).
+    active_chat: String,
+    active_panel_key: String,
+    files_tween: Option<WidthTween>,
+    /// The session card's reveal (0 closed → 1 open).
+    session_info_tween: Option<WidthTween>,
+    /// Whether the card showed last frame; a change starts the reveal tween.
+    session_info_shown: bool,
+    /// The session card is open over the transcript.
+    session_info_overlay: bool,
+    /// The card's sections the user toggled away from their default (by key).
+    session_info_folded: std::collections::HashSet<&'static str>,
+    /// The cloud card's Performance submenu, keyboard highlight and hover
+    /// intent.
+    cloud_menu: popover::Submenus,
+    /// The session card's pull request: details, menu and updates.
+    summary_pr: summary_pull_request::SummaryPullRequest,
+    session_handoff: session_handoff::Handoff,
+    /// Background tasks with a stop request on its way (by task id); their
+    /// row shows a spinner until the task leaves the live set.
+    background_stops: std::collections::HashSet<String>,
+    /// Whether the card showed at the toggle's press (see
+    /// `note_session_info_press`).
+    session_info_pressed_open: Option<bool>,
+    files_content_tween: Option<WidthTween>,
+    /// The closed surface host already released its image previews.
+    right_images_suspended: bool,
+    right_tween: Option<WidthTween>,
+    right_edge_bounce: Option<motion::ResizeEdgeBounce>,
+    right_resize_edge: Option<motion::ResizeEdge>,
+    /// Holds content geometry during masked open/close (including reversals),
+    /// or resizes it during takeover. The outer mask has its own tween.
+    right_content_tween: Option<WidthTween>,
+    /// Takeover mask transition. `from` also retains the conversation's content
+    /// width while covered, even after expansion settles. Ordinary panel
+    /// open/close keeps the upstream flex behavior.
+    main_takeover_tween: Option<WidthTween>,
+    /// Changes-panel takeover (the header's expand button): the panel fills
+    /// everything right of the sidebar and the conversation column collapses
+    /// to zero. Session-local view state — never persisted, reset on close.
+    right_pane_expanded: bool,
+    terminal_tween: Option<WidthTween>,
+    /// Clears the height tween once it completes (so a closed panel unmounts).
+    terminal_tween_task: Option<Task<()>>,
+    /// Height-drag anchor: (pointer y, height) at mouse-down on the handle.
+    terminal_drag_anchor: Option<(f32, f32)>,
+    /// What the window listens to on the transcript and composer in front.
+    _view_events: [Subscription; 3],
+    /// Other computers' conversations, by computer key: each one's
+    /// transcript, composer (with its chats' drafts and held sends, by chat
+    /// id) and terminals, fed by that computer's engine. The one in front is
+    /// `front`'s (see `remote_conversation`).
+    remote: std::collections::HashMap<String, remote_conversation::RemoteConversation>,
+    _transcript_invalidation: Subscription,
+    /// The tab the strip last scrolled into view; a newly active tab (one
+    /// just opened, usually at the end) is revealed once.
+    right_tab_revealed: Option<RightSurface>,
+    /// The tab under the pointer, which widens to show its close button.
+    right_tab_hovered: Option<RightSurface>,
+}
+
 pub struct Shell {
+    /// This computer's chat area (see internal-docs/computers.md).
+    chat_surface: Entity<ChatSurface>,
+    /// The workspace profile whose private panes are on screen; a switch
+    /// retires them and swaps navigation history.
+    private_pane_scope: String,
+    profile_navigation: std::collections::HashMap<String, NavHistory>,
     sidebar_undo: Option<sidebar_undo::Undo>,
+    /// What the sidebar keeps between frames for each computer's rows, by key.
+    computer_rows: std::collections::HashMap<String, computer_rows::ComputerRows>,
+    /// What rows call each computer while the list holds chats from several.
+    row_computer_names: std::collections::HashMap<String, String>,
     sidebar_undoing: bool,
-    computer_registry: remote_workspaces::Registry,
-    computer_navigation: Vec<remote_workspaces::ComputerChat>,
-    computer_jump_slots: Option<std::collections::HashMap<String, usize>>,
-    computer_jump_hints: bool,
-    remote_workspaces: Vec<remote_workspaces::Workspace>,
-    active_remote_workspace: Option<usize>,
-    sidebar_project_catalog: Vec<zuse_protocol::Space>,
-    /// Another connection already contributes this account's cloud catalog
-    /// to the shared sidebar. Keep its stale copies out of rows and navigation.
-    sidebar_cloud_catalog_owner: Option<crate::state::CloudSidebarScope>,
-    sidebar_owner: Option<gpui::WeakEntity<Shell>>,
-    sidebar_is_active: bool,
+    /// Every computer this window holds a connection to: each one's
+    /// connection and data. The UI (the chat in front, tabs, panels) is this
+    /// shell's and its chat area's alone.
+    computers: crate::computers::Computers,
+    /// The organization selected on this computer, `None` in the legacy
+    /// personal workspace. Paired computers are listed only in the legacy
+    /// personal workspace, where they were paired.
+    foreground_organization: Option<String>,
     local_computer_collapsed: bool,
     update_restart: Option<update_restart::RestartPlan>,
     update_restart_task: Option<Task<()>>,
     zapper_ui: zappers::ZapperUi,
     state: Entity<AppState>,
-    cloud_conversation: Option<Entity<cloud_conversation::CloudConversation>>,
-    cloud_conversation_events: Option<Subscription>,
-    /// Rerenders a chat's machine image draft bar as its proposals load.
-    machine_setup_watch: Option<Subscription>,
-    /// The cloud conversation's transcript events (spawn chips).
-    cloud_transcript_events: Option<Subscription>,
-    desktop_panel: desktop_panel::DesktopPanel,
-    cloud_tabs: cloud_tabs::CloudTabs,
-    /// Live status reports from every open cloud conversation.
-    cloud_activity: cloud_activity::CloudActivity,
     desktop_import: Entity<crate::desktop_import::Onboarding>,
-    onboarding: Entity<crate::onboarding::Wizard>,
+    onboarding: Entity<crate::onboarding::FirstRun>,
     /// A chat onboarding asked to open before its row synced in.
     pending_open_chat: Option<String>,
     sidebar_pane: Entity<SidebarPane>,
+    tab_row_pane: Entity<TabRowPane>,
     sidebar_controls: Entity<zuse_viewport::sidebar_controls::SidebarControls>,
     workspace_sidebar_focus: FocusHandle,
     sidebar_control_tasks: std::collections::HashMap<u64, Task<()>>,
-    transcript: Entity<Transcript>,
-    composer: Entity<Composer>,
     /// The window's voice orchestrator: independent of the selected chat.
     voice: Entity<crate::voice::VoiceController>,
     /// Sidebar footer orb (session live) and the full-window stage's orb.
@@ -2357,17 +2545,8 @@ pub struct Shell {
     voice_stage_selection: Option<String>,
     _voice_observation: gpui::Subscription,
     _voice_catalog: gpui::Subscription,
-    /// Measured height of the bottom chrome stack (status strip + composer +
-    /// terminal dock) the full-height transcript scrolls under. Paint-time
-    /// measurement schedules another frame whenever this value changes.
-    bottom_stack: std::rc::Rc<std::cell::Cell<f32>>,
-    /// Whether `bottom_stack` was measured with the session composer present.
-    /// A newly selected transcript stays hidden until this matches its route,
-    /// preventing one frame at the blank canvas's stale bottom clearance.
-    bottom_stack_has_composer: std::rc::Rc<std::cell::Cell<bool>>,
-    /// Shared route clock and measured prepaint geometry for the persistent composer.
-    composer_dock: crate::composer_dock::SharedDock,
-    new_thread_artwork_ready: crate::new_thread_background_effects::Readiness,
+    /// The auto-fix default follows Settings to every host.
+    _pr_watch_defaults: gpui::Subscription,
     /// The Pinned disclosure: open by default, session-transient.
     pub(super) pinned_open: bool,
     /// Ephemeral collapsed project/device sections, keyed by organization + id.
@@ -2390,79 +2569,16 @@ pub struct Shell {
     /// deactivation clears it, so a chip cannot stick after an app switch
     /// swallows the key-up.
     pub(super) jump_hints: bool,
-    /// Lazy panes: no entity (and no RPC) until first opened.
-    terminal: Option<Entity<TerminalPanel>>,
-    /// Last resolved layout, for drag anchors and matching transcript clearance.
-    terminal_geometry: crate::terminal::dock::SharedGeometry,
-    /// Embedded terminal host for right-pane Terminal surfaces — a SEPARATE
-    /// entity from the bottom drawer's (own PTYs, own grid geometry; one
-    /// panel can only size one visible grid at a time).
-    right_terminal: Option<Entity<TerminalPanel>>,
-    /// The surface-tab strip's `+` menu (see `panel_menu`).
-    right_plus: popover::Popup<()>,
-    /// The titlebar's "Open in" menu and the apps it found.
-    open_in: open_in::OpenIn,
-    branch_menu: top_bar::BranchMenu,
-    cloud_info: cloud_info::CloudInfo,
-    /// Host-owned project Actions cached per (device, space).
-    project_actions: crate::project_actions::ProjectActionsController,
     automations: automations::AutomationsUi,
-    /// Diff surfaces by id — each tab its own [`Changes`] viewer with its own
-    /// scope/base pick and diff watch (multiple diff panels, user request).
-    diffs: std::collections::HashMap<u64, Entity<Changes>>,
-    /// One workspace browser per chat/panel key. Dropping the entity closes
-    /// its file watcher and every in-flight workspace request.
-    files: std::collections::HashMap<String, Entity<FilesSurface>>,
-    files_subs: std::collections::HashMap<String, Subscription>,
-    /// One independent editor per opened workspace file. IDs are global
-    /// while the lookup key keeps a file tab scoped to its chat panel.
-    file_surfaces: std::collections::HashMap<u64, Entity<FilesSurface>>,
-    file_surface_paths: std::collections::HashMap<u64, String>,
-    /// Open editors by (pane, owning chat, path): a side chat's file links
-    /// open editors bound to the side chat, beside the main chat's own.
-    file_surface_keys: std::collections::HashMap<(String, String, String), u64>,
-    file_surface_subs: std::collections::HashMap<u64, Subscription>,
-    file_surface_seq: u64,
-    pending_file_closes: std::collections::HashSet<RightSurface>,
     pending_exit: Option<PendingExit>,
-    /// Event hookups for [`Self::diffs`] (History rows opening commit tabs).
-    diff_subs: std::collections::HashMap<u64, Subscription>,
-    diff_seq: u64,
-    /// Review and commit-diff tabs in the main area, per chat panel key.
-    main_tabs: std::collections::HashMap<String, main_tabs::MainTabs>,
-    /// Subagent transcript surfaces by id — each tab a read-only
-    /// [`Transcript`] pinned to its subagent doc.
-    subagent_tabs: std::collections::HashMap<u64, SubagentTab>,
-    subagent_seq: u64,
-    side_chats: std::collections::HashMap<u64, SideChatTab>,
-    side_chat_seq: u64,
-    side_chat_creating: bool,
-    thread_conversation_creating: bool,
-    /// The tab strip's history menu: this thread's closed conversations.
-    conversation_history: popover::Popup<()>,
-    browsers: std::collections::HashMap<u64, Entity<crate::browser::BrowserSurface>>,
-    browser_subs: std::collections::HashMap<u64, Subscription>,
-    browser_seq: u64,
-    simulators: std::collections::HashMap<u64, Entity<crate::simulator::SimulatorPane>>,
-    simulator_seq: u64,
-    computers: std::collections::HashMap<String, computer::Player>,
+    desktop_players: std::collections::HashMap<String, computer::Player>,
     computer_drag: Option<computer::PlayerDrag>,
     computer_watch_key: Option<(String, String)>,
     computer_watch: Option<Task<()>>,
     computer_dismissed: std::collections::HashSet<String>,
-    /// Pull request tabs in session panes, keyed like the other surfaces.
-    chat_pull_requests: std::collections::HashMap<u64, chat_pull_requests::ChatPullRequest>,
-    chat_pull_request_seq: u64,
-    browser_context: crate::browser::BrowserContext,
-    browser_profile: Option<crate::browser::profile::BrowserProfile>,
-    /// Ordered surface tabs per panel key (drag-reorderable; stale entries —
-    /// closed terminals/diffs — are skipped at read time).
-    right_tabs: std::collections::HashMap<String, Vec<RightSurface>>,
-    /// In-flight surface-tab drag (slide animation state).
-    right_tab_drag: Option<RightTabDragState>,
-    /// Surface-tab strip scroll (the strip overflows horizontally, scroll-area
-    /// style; drag drop-math reads the offset back out).
-    right_tab_scroll: gpui::ScrollHandle,
+    /// How the chat area is laid out this frame (see `ChatFrame`).
+    chat_frame: ChatFrame,
+
     /// Chat outlet, pull request dashboard, or settings pages.
     route: Route,
     settings_focus: FocusHandle,
@@ -2507,9 +2623,25 @@ pub struct Shell {
     appearance_page: Option<Entity<AppearancePage>>,
     files_settings_page: Option<Entity<FilesSettingsPage>>,
     notifications_page: Option<Entity<NotificationsPage>>,
+    bedtime_page: Option<Entity<settings::bedtime::BedtimePage>>,
+    /// The bedtime lock screen, while it covers this window.
+    bedtime_lock: Option<Entity<crate::bedtime::lock_screen::LockScreen>>,
+    pr_settings_page: Option<Entity<settings::pull_requests::PullRequestsPage>>,
     shortcuts_page: Option<Entity<ShortcutsPage>>,
+    workspace_card: Option<Entity<zuse_viewport::workspace_team::TeamCard>>,
+    workspace_card_events: Option<Subscription>,
+    chat_sharing: Option<Entity<zuse_viewport::chat_sharing::ChatSharing>>,
+    chat_sharing_events: Option<Subscription>,
     accounts_page: Option<Entity<AccountsPage>>,
     harnesses_page: Option<Entity<HarnessesPage>>,
+    /// Which computer the computer settings pages edit.
+    settings_target: settings_computers::SettingsTarget,
+    settings_computer_select: settings::widgets::SelectState,
+    /// Other computers' Providers pages and plugins cards, by computer key.
+    computer_harnesses: std::collections::HashMap<String, Entity<HarnessesPage>>,
+    computer_plugins: std::collections::HashMap<String, Entity<settings::plugins::PluginsCard>>,
+    computer_accounts: std::collections::HashMap<String, Entity<AccountsPage>>,
+    computer_archived: std::collections::HashMap<String, Entity<ArchivedPage>>,
     defaults_page: Option<Entity<settings::defaults::DefaultsPage>>,
     shortcuts_sub: Option<Subscription>,
     notifications_sub: Option<Subscription>,
@@ -2520,17 +2652,8 @@ pub struct Shell {
     cloud_thread_rename: Option<thread_actions::CloudThreadRename>,
     /// Custom "Snooze until…" date entry.
     snooze_dialog: Option<attention::SnoozeDialog>,
-    /// The single wake-up for the nearest snooze deadline.
-    attention_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
-    /// Activity layout: local Working/return state for this account scope
-    /// ([`zuse_protocol::activity::ActivityTracker`]) and the runtime
-    /// generation it belongs to; reset whenever the scope is replaced.
-    activity_tracker: zuse_protocol::activity::ActivityTracker,
     activity_settled_limit: usize,
     activity_list_inset: f32,
-    activity_generation: u64,
-    /// The single wake-up for the nearest Working exit deadline.
-    activity_wake: Option<(chrono::DateTime<Utc>, Task<()>)>,
     chat_menu: popover::Popup<ChatMenuState>,
     /// The open submenu's (Copy or Slack) hover grace, painted bounds, and
     /// which side of the menu it opens on (the sidebar options menu's recipe).
@@ -2540,27 +2663,24 @@ pub struct Shell {
     /// The chat title being edited in place on its row.
     chat_rename: Option<ChatRename>,
     /// Chat id awaiting delete confirmation.
-    delete_confirm: Option<String>,
+    /// The chat awaiting delete confirmation: (computer key, chat id).
+    delete_confirm: Option<(String, String)>,
     /// Open "What's new" dialog: the bundled changelog release it shows.
     whats_new: Option<usize>,
     deleting_chat: bool,
     cloud_delete_commands: std::collections::HashMap<String, String>,
-    /// Global confirmation/error dialog for the Changes-pane trash action. The
-    /// RPC task is retained separately so rerenders do not cancel it.
-    discard_working_tree: Option<DiscardWorkingTreeFlow>,
-    discard_working_tree_task: Option<Task<()>>,
     /// Space-row context menu (dropdown rows): (space id, window position).
-    space_menu: popover::Popup<(String, Point<Pixels>)>,
+    /// Project context menu: (computer key, space id, window position).
+    space_menu: popover::Popup<(String, String, Point<Pixels>)>,
     space_menu_active: usize,
     rename_space_dialog: Option<RenameSpaceDialog>,
-    sidebar_section_migration: Option<(String, crate::state::EngineHandle)>,
     section_dialog: Option<sidebar_sections::SectionDialog>,
-    section_menu: Option<(String, Point<Pixels>)>,
+    section_menu: Option<(String, String, Point<Pixels>)>,
     section_header_hover: Option<String>,
     section_menu_focus: FocusHandle,
     section_menu_active: Option<usize>,
     /// Space id awaiting delete confirmation (hard delete + session cascade).
-    delete_space_confirm: Option<String>,
+    delete_space_confirm: Option<(String, String)>,
     /// The keyboard shortcuts panel (Mod+/, or `?` in an empty composer).
     shortcuts_panel_open: bool,
     /// The first stop-background-tasks press, waiting for its confirmation.
@@ -2575,13 +2695,6 @@ pub struct Shell {
     command_palette: Option<command_palette::CommandPalette>,
     /// The focus whose workspace search index was last warmed (see `search_warm`).
     search_warm: Option<search_warm::SearchWarm>,
-    /// Per chat, the files opened in editor tabs, most recent first.
-    recent_files: std::collections::HashMap<String, std::collections::VecDeque<String>>,
-    pending_workspace_command: Option<crate::composer::WorkspaceCommand>,
-    /// A panel selection waiting for its cloud computer's tools.
-    pending_panel_choice: Option<panel_menu::PendingPanelChoice>,
-    /// A composer file chip's path, opened by the next render.
-    pending_chip_file: Option<String>,
     /// The sidebar's space-filter dropdown.
     spaces_menu: popover::Popup<spaces::SpacesMenu>,
     /// Hover/drag + scroll-linger state of the dropdown's floating rail.
@@ -2590,8 +2703,6 @@ pub struct Shell {
     sidebar_view_menu: popover::Popup<spaces::SidebarViewMenu>,
     /// Natural-tab-order focus target for the icon-only view-options button.
     sidebar_view_trigger_focus: gpui::FocusHandle,
-    /// Current pinned-row metrics shared by hit testing and displacement animations.
-    sidebar_pinned_heights: Vec<f32>,
     project_icons: project_icon::ProjectIcons,
     /// Hovered row whose status is replaced by the archive control.
     chat_status_hover: Option<String>,
@@ -2607,15 +2718,15 @@ pub struct Shell {
     pinned_session_drag_generation: u64,
     sidebar_session_transfer: Option<SidebarSessionTransfer>,
     sidebar_session_return: Option<SidebarSessionReturn>,
-    /// Pending pin intents are scoped to the active profile and engine attachment.
-    sidebar_pin_write: Option<sidebar_pins::PendingSidebarPins>,
     sidebar_pin_write_generation: u64,
     sidebar_pin_write_notice: Option<SharedString>,
     /// `settings.last_space_id` applied once after the first spaces frame.
     space_boot_applied: bool,
     /// Last seen session status per chat — the chime trigger compares against
     /// it (a row's FIRST appearance never chimes, so boot stays silent).
-    sound_prev: zuse_protocol::notifications::NotificationBaselines,
+    /// Per computer key: chat ids live on one computer's engine.
+    sound_prev:
+        std::collections::HashMap<String, zuse_protocol::notifications::NotificationBaselines>,
     /// Startup-aware durable connectivity notification baseline.
     connectivity_notifications: crate::sound::ConnectivityNotificationState,
     /// Persistent across AppState observer callbacks so simultaneous session
@@ -2640,21 +2751,12 @@ pub struct Shell {
     /// Inline sidebar error strip (mutation failures); click dismisses.
     sidebar_notice: Option<SharedString>,
     /// Cloud tasks with an archive request in flight (one per task).
-    cloud_archiving: std::collections::HashMap<String, u64>,
     /// Repaints the update strip and dialog as the app-level update
     /// lifecycle ([`crate::app_update`]) moves. `None` when the app runs
     /// without a desktop checker (tests).
     _app_update_observation: Option<Subscription>,
-    org: Option<OrgGateUi>,
-    sync_flow: SyncFlow,
     mutate_task: Option<Task<()>>,
-    auth_task: Option<Task<()>>,
     runtime_change_task: Option<Task<()>>,
-    runtime_change_error: Option<SharedString>,
-    /// The one-time local→synced import stream (switch wizard progress step).
-    import_task: Option<Task<()>>,
-    /// Title of the chat the import stream is copying right now.
-    import_current: Option<SharedString>,
     /// Kept for the failed-gate "Retry" action.
     boot: EngineBootConfig,
     data_dir: PathBuf,
@@ -2662,25 +2764,9 @@ pub struct Shell {
     /// The store's settings when `settings` last synced with it. Fields that
     /// differ from this are the Shell's edits; all others follow the store.
     settings_base: UiSettings,
-    /// Session-scoped panel open flags (terminal / changes per chat; §1.10-1.11
-    /// parity — heights stay in [`UiSettings`]).
-    panels: SessionPanels,
-    panel_open_sequence: u64,
     sidebar_opened_at: u64,
-    /// The conversation currently shown ("" = new-chat canvas).
-    active_chat: String,
-    active_panel_key: String,
     /// Last selected session survives opening the blank Appshot destination.
     last_appshot_chat: Option<String>,
-    /// Last rendered sidebar order (key + estimated height) — the FLIP baseline
-    /// for the §1.6 resort glide.
-    sidebar_prev_order: Vec<(String, f32)>,
-    /// Per-key paint offsets of the resort in flight, keyed elements restart on
-    /// `resort_epoch` bumps.
-    sidebar_resort: std::collections::HashMap<String, f32>,
-    /// Keys that just appeared in a live list (fade in, no glide).
-    sidebar_new_keys: std::collections::HashSet<String>,
-    resort_epoch: usize,
     /// Last observed `window.is_window_active()` — rising edge fires a
     /// ProbeSync so a broadcast-deaf room heals as the user looks at the app.
     was_window_active: bool,
@@ -2690,29 +2776,7 @@ pub struct Shell {
     debug_gate: Option<GatePhase>,
     debug_upload: Option<String>,
     sidebar_tween: Option<WidthTween>,
-    files_tween: Option<WidthTween>,
     recovery: Entity<crate::recovery::RecoveryCard>,
-    /// The session card's reveal (0 closed → 1 open).
-    session_info_tween: Option<WidthTween>,
-    /// Whether the card showed last frame; a change starts the reveal tween.
-    session_info_shown: bool,
-    /// The session card is open over the transcript.
-    session_info_overlay: bool,
-    /// The card's sections the user toggled away from their default (by key).
-    session_info_folded: std::collections::HashSet<&'static str>,
-    /// The cloud card's Performance submenu, keyboard highlight and hover
-    /// intent.
-    cloud_menu: popover::Submenus,
-    /// The session card's pull request: details, menu and updates.
-    summary_pr: summary_pull_request::SummaryPullRequest,
-    session_handoff: session_handoff::Handoff,
-    /// Background tasks with a stop request on its way (by task id); their
-    /// row shows a spinner until the task leaves the live set.
-    background_stops: std::collections::HashSet<String>,
-    /// Whether the card showed at the toggle's press (see
-    /// `note_session_info_press`).
-    session_info_pressed_open: Option<bool>,
-    files_content_tween: Option<WidthTween>,
     /// The last tracked frame: its chat, the window fit, and for each of
     /// `[sidebar, surface host, Files]` the width painted and the width its
     /// content laid out at.
@@ -2726,8 +2790,6 @@ pub struct Shell {
     /// per frame while a close runs. Not a per-frame value, since handlers
     /// re-read the fit right after changing what it depends on.
     fit_memo: [std::cell::Cell<Option<(FitInputs, HorizontalPanelFit)>>; 2],
-    /// The closed surface host already released its image previews.
-    right_images_suspended: bool,
     sidebar_edge_bounce: Option<motion::ResizeEdgeBounce>,
     /// Boundary currently held during a sidebar drag. Cleared on re-entry or
     /// release so the next genuine edge crossing can acknowledge the limit.
@@ -2740,26 +2802,11 @@ pub struct Shell {
     /// The window changed width since the previous frame. Live window
     /// resizing moves layout directly instead of through motion springs.
     viewport_resized: bool,
-    right_tween: Option<WidthTween>,
-    right_edge_bounce: Option<motion::ResizeEdgeBounce>,
-    right_resize_edge: Option<motion::ResizeEdge>,
-    /// Holds content geometry during masked open/close (including reversals),
-    /// or resizes it during takeover. The outer mask has its own tween.
-    right_content_tween: Option<WidthTween>,
-    /// Takeover mask transition. `from` also retains the conversation's content
-    /// width while covered, even after expansion settles. Ordinary panel
-    /// open/close keeps the upstream flex behavior.
-    main_takeover_tween: Option<WidthTween>,
-    /// Changes-panel takeover (the header's expand button): the panel fills
-    /// everything right of the sidebar and the conversation column collapses
-    /// to zero. Session-local view state — never persisted, reset on close.
-    right_pane_expanded: bool,
     /// Viewport width stamped each frame at render — the expanded panel's
     /// width target and the physical ceiling for free-form resizing
     /// ([`Self::right_target`] has no `Window`).
     viewport_width: f32,
     viewport_height: f32,
-    terminal_tween: Option<WidthTween>,
     /// Last observed `window.is_fullscreen()` (`None` before first paint) —
     /// flips key the traffic-light inset tween.
     fullscreen: Option<bool>,
@@ -2778,17 +2825,13 @@ pub struct Shell {
     /// `button-layout` gsetting). Registered on first paint — [`Shell::new`]
     /// has no window.
     button_layout_sub: Option<Subscription>,
-    /// Clears the height tween once it completes (so a closed panel unmounts).
-    terminal_tween_task: Option<Task<()>>,
-    /// Height-drag anchor: (pointer y, height) at mouse-down on the handle.
-    terminal_drag_anchor: Option<(f32, f32)>,
     /// `motion::reduced_motion` snapshot, refreshed at the top of each render
     /// pass so [`Shell::eval_tween`] (called from `&self` render helpers) can
     /// snap without a `cx`.
     reduced_motion: bool,
     /// Set by [`Shell::eval_tween`] when any tween is mid-flight this frame;
     /// render schedules the next animation frame off it.
-    motion_active: std::cell::Cell<bool>,
+    motion_active: std::rc::Rc<std::cell::Cell<bool>>,
     /// All pane masks and chrome evaluate animation at the same frame time.
     /// A slow render must not give the native page and its titlebar different widths.
     render_time: Option<std::time::Instant>,
@@ -2812,21 +2855,343 @@ pub struct Shell {
     /// Redraw scheduled for the next clock-driven change (see [`shell_clock_wake`]).
     clock: ClockRedraw,
     _state_observation: Subscription,
-    _composer_events: Subscription,
-    _computer_picker_events: Subscription,
-    /// The primary transcript's spawn-chip events (subagent tabs).
-    _transcript_events: Subscription,
-    _transcript_invalidation: Subscription,
+}
+
+/// Sidebar rows drawn as selected since the last [`selected_rows::take`],
+/// with their computer: tests check that only one row is ever selected.
+#[cfg(test)]
+pub(crate) mod selected_rows {
+    use std::cell::RefCell;
+    thread_local! {
+        static DRAWN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    }
+    pub(crate) fn note(computer: &str, chat: &str) {
+        DRAWN.with(|drawn| {
+            drawn
+                .borrow_mut()
+                .push((computer.to_owned(), chat.to_owned()))
+        });
+    }
+    /// The distinct rows drawn as selected since the last call.
+    pub(crate) fn take() -> Vec<(String, String)> {
+        let mut rows = DRAWN.with(|drawn| std::mem::take(&mut *drawn.borrow_mut()));
+        rows.sort();
+        rows.dedup();
+        rows
+    }
 }
 
 /// The tooltip of a setup chat's sidebar mark.
 pub(crate) const SETUP_CHAT_TIP: &str = "Setup chat — can change the machine image";
+
+impl ChatArea {
+    /// The window's chat area, built on this computer's `state`: its own
+    /// conversation and composer entities and the subscriptions that feed
+    /// them.
+    fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
+        let ConversationViews {
+            transcript,
+            composer,
+            events: view_events,
+            ..
+        } = ConversationViews::new(state, cx);
+        // Parent notifications carry presentation changes (session status,
+        // elapsed labels, menus); sibling animation/caret ticks do not.
+        let transcript_invalidation = cx.observe_self(|shell, cx| {
+            shell.chat.transcript().update(cx, |_, cx| cx.notify());
+        });
+        Self::with_views(transcript, composer, view_events, transcript_invalidation)
+    }
+}
+
+/// The transcript and composer a computer's chats are read and written
+/// through, with what the window listens to on them: this computer's (built
+/// once, in `ChatArea::new`) and each other computer's remote conversation's.
+pub(super) struct ConversationViews {
+    pub(super) transcript: Entity<Transcript>,
+    pub(super) composer: Entity<Composer>,
+    pub(super) events: [Subscription; 3],
+    /// Its terminals run on that computer.
+    pub(super) terminal: Option<Entity<TerminalPanel>>,
+    pub(super) right_terminal: Option<Entity<TerminalPanel>>,
+}
+
+impl ConversationViews {
+    pub(super) fn new(state: &Entity<AppState>, cx: &mut Context<ChatSurface>) -> Self {
+        let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
+        transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        let links = ChatSurface::session_links(None, cx);
+        transcript.update(cx, |transcript, _| {
+            transcript.set_workspace_link_handler(links)
+        });
+        let computer_picker = composer.read(cx).pickers().clone();
+        let computer_picker_events = cx.subscribe(
+            &computer_picker,
+            |this: &mut ChatSurface, _, event: &crate::pickers::ComputerPicked, cx| {
+                let project = event.1.clone().or_else(|| {
+                    this.source()
+                        .read(cx)
+                        .selected_space_row()
+                        .map(remote_workspaces::shared_project_key)
+                });
+                let from = this.chat.composer().clone();
+                this.open_computer_canvas(event.0.clone(), project, from, cx);
+            },
+        );
+        // Every send glides the prompt to the viewport top and reserves the
+        // reply's space below it (notes-app parity).
+        let composer_events = cx.subscribe(&composer, {
+            let transcript = transcript.clone();
+            move |this: &mut ChatSurface, composer, event: &ComposerEvent, cx| match event {
+                ComposerEvent::DraftCleared {
+                    key,
+                    text,
+                    revision,
+                } => this.remember_sidebar_change(
+                    sidebar_undo::Change::Draft {
+                        composer: composer.downgrade(),
+                        key: key.clone(),
+                        text: text.clone(),
+                        revision: *revision,
+                    },
+                    "Draft cleared",
+                    cx,
+                ),
+                ComposerEvent::CloudAdmitted {
+                    key,
+                    workspace,
+                    account,
+                    organization,
+                    launch,
+                } => {
+                    // The tab's pending row goes with the launch: the sidebar
+                    // lists the created chat from here on, without a gap.
+                    let current_account = this.local_state.read(cx).cloud_user_id()
+                        == Some(account.as_str())
+                        && this.local_state.read(cx).cloud_organization_id()
+                            == organization.as_deref();
+                    if current_account {
+                        this.local_state.update(cx, |state, cx| {
+                            state.note_created_cloud_workspace(workspace, launch, cx);
+                            cx.notify();
+                        });
+                    }
+                    let controller = crate::computers::local_engine(cx);
+                    if let Some(controller) = controller {
+                        let Some(id) = workspace["workspaceId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                        else {
+                            return;
+                        };
+                        let Some(session) = workspace["initialSessionId"]
+                            .as_str()
+                            .filter(|id| !id.is_empty())
+                        else {
+                            return;
+                        };
+                        let target = crate::state::CloudTarget {
+                            controller,
+                            subject: account.clone(),
+                            organization: organization.clone(),
+                            workspace: id.into(),
+                            initial_session: session.into(),
+                        };
+                        this.open_admitted_cloud_chat(
+                            key,
+                            target,
+                            workspace.clone(),
+                            launch.clone(),
+                            cx,
+                        );
+                    }
+                }
+                ComposerEvent::CloudLaunchChanged => {
+                    // The draft key a new chat launched under is its tab's.
+                    this.track_current_cloud_canvas(cx);
+                    cx.notify();
+                }
+                ComposerEvent::ResumeCloud { .. }
+                | ComposerEvent::CloudSleepRequested
+                | ComposerEvent::CloudWakeRequested
+                | ComposerEvent::CloudComputerRecreating { .. }
+                | ComposerEvent::CloudForegroundAdmitted
+                | ComposerEvent::CloudStatusRetry
+                | ComposerEvent::CloudStatusDelete => {}
+                ComposerEvent::WorkspaceCommand(command) => {
+                    this.chat.pending_workspace_command = Some(*command);
+                    cx.notify();
+                }
+                ComposerEvent::NewThreadTransitionStarted => {
+                    // Route observation drives the dock once selection commits.
+                    cx.notify();
+                }
+                ComposerEvent::OpenSubagent {
+                    chat_id,
+                    doc_id,
+                    title,
+                } => this.add_subagent_surface(
+                    chat_id.clone(),
+                    doc_id.clone(),
+                    title.clone(),
+                    false,
+                    cx,
+                ),
+                ComposerEvent::Sent {
+                    chat_id,
+                    message_id,
+                } => {
+                    transcript.update(cx, |t, cx| {
+                        t.on_own_send(chat_id.clone(), message_id.clone(), cx)
+                    });
+                }
+                ComposerEvent::WorktreeSetup {
+                    chat_id,
+                    setup_action,
+                    setup_error,
+                    target_device_id,
+                } => this.attach_worktree_setup(
+                    chat_id.clone(),
+                    setup_action.clone(),
+                    setup_error.clone(),
+                    target_device_id.clone(),
+                    cx,
+                ),
+                ComposerEvent::Queued {
+                    chat_id,
+                    message_id,
+                } => {
+                    transcript.update(cx, |t, cx| {
+                        t.on_own_queued_send(chat_id.clone(), message_id.clone(), cx)
+                    });
+                }
+                // A file chip in the draft opens on the next frame, which has
+                // the window the file surface needs.
+                ComposerEvent::OpenFile(path) => {
+                    this.chat.pending_chip_file = Some(path.to_string());
+                    cx.notify();
+                }
+            }
+        });
+        // Spawn chips open their subagent's transcript as a right-pane tab.
+        let transcript_events = cx.subscribe(&transcript, ChatSurface::on_transcript_event);
+        Self {
+            transcript,
+            composer,
+            events: [composer_events, computer_picker_events, transcript_events],
+            terminal: None,
+            right_terminal: None,
+        }
+    }
+}
+
+impl ChatArea {
+    fn with_views(
+        transcript: Entity<Transcript>,
+        composer: Entity<Composer>,
+        view_events: [Subscription; 3],
+        transcript_invalidation: Subscription,
+    ) -> Self {
+        Self {
+            front: Default::default(),
+            machine_setup_watch: None,
+            desktop_panel: Default::default(),
+            cloud_tabs: Default::default(),
+            cloud_activity: Default::default(),
+            own_transcript: transcript,
+            own_composer: composer,
+            // Seed with the compact composer stack's rough height so the
+            // first frame's clearance isn't zero (the measure corrects it).
+            bottom_stack: std::rc::Rc::new(std::cell::Cell::new(120.0)),
+            bottom_stack_has_composer: std::rc::Rc::new(std::cell::Cell::new(false)),
+            composer_dock: Default::default(),
+            own_terminal: None,
+            own_right_terminal: None,
+            right_plus: popover::Popup::default(),
+            right_plus_pr_picker: None,
+            open_in: open_in::OpenIn::default(),
+            branch_menu: top_bar::BranchMenu::default(),
+            cloud_info: cloud_info::CloudInfo::default(),
+            project_actions: crate::project_actions::ProjectActionsController::default(),
+            diffs: std::collections::HashMap::new(),
+            files: std::collections::HashMap::new(),
+            files_subs: std::collections::HashMap::new(),
+            file_surfaces: std::collections::HashMap::new(),
+            file_surface_paths: std::collections::HashMap::new(),
+            file_surface_keys: std::collections::HashMap::new(),
+            file_surface_subs: std::collections::HashMap::new(),
+            file_surface_seq: 0,
+            pending_file_closes: std::collections::HashSet::new(),
+            diff_subs: std::collections::HashMap::new(),
+            diff_seq: 0,
+            main_tabs: std::collections::HashMap::new(),
+            subagent_tabs: std::collections::HashMap::new(),
+            subagent_seq: 0,
+            side_chats: std::collections::HashMap::new(),
+            side_chat_seq: 0,
+            side_chat_creating: false,
+            thread_conversation_creating: false,
+            browsers: std::collections::HashMap::new(),
+            browser_subs: std::collections::HashMap::new(),
+            browser_seq: 0,
+            simulators: std::collections::HashMap::new(),
+            simulator_seq: 0,
+            chat_pull_requests: std::collections::HashMap::new(),
+            chat_pull_request_seq: 0,
+            browser_context: crate::browser::BrowserContext::default(),
+            browser_profile: None,
+            right_tabs: std::collections::HashMap::new(),
+            right_tab_drag: None,
+            right_tab_scroll: gpui::ScrollHandle::new(),
+            discard_working_tree: None,
+            discard_working_tree_task: None,
+            recent_files: std::collections::HashMap::new(),
+            pending_workspace_command: None,
+            pending_panel_choice: None,
+            pending_chip_file: None,
+            panels: SessionPanels::default(),
+            panel_open_sequence: 0,
+            active_chat: String::new(),
+            active_panel_key: String::new(),
+            files_tween: None,
+            session_info_tween: None,
+            session_info_shown: false,
+            session_info_overlay: false,
+            session_info_folded: Default::default(),
+            cloud_menu: Default::default(),
+            background_stops: Default::default(),
+            summary_pr: Default::default(),
+            session_handoff: Default::default(),
+            session_info_pressed_open: None,
+            files_content_tween: None,
+            right_images_suspended: false,
+            right_tween: None,
+            right_edge_bounce: None,
+            right_resize_edge: None,
+            right_content_tween: None,
+            main_takeover_tween: None,
+            right_pane_expanded: false,
+            terminal_tween: None,
+            terminal_geometry: Default::default(),
+            terminal_tween_task: None,
+            terminal_drag_anchor: None,
+            _view_events: view_events,
+            remote: Default::default(),
+            _transcript_invalidation: transcript_invalidation,
+            right_tab_revealed: None,
+            right_tab_hovered: None,
+        }
+    }
+}
 
 impl Shell {
     pub fn new(state: Entity<AppState>, boot: EngineBootConfig, cx: &mut Context<Self>) -> Self {
         // Setup chats' image cards read through this app's engine and
         // account, never a cloud chat's own (its computer sleeps on Rebuild).
         crate::machine_setup_cards::MachineSetupCards::shared(state.clone(), cx);
+        // The first shell is this computer's; cloud work always runs through it.
+        crate::computers::claim_this_computer(&state, cx);
         let desktop_import = cx.new(|cx| crate::desktop_import::Onboarding::new(state.clone(), cx));
         cx.subscribe(
             &desktop_import,
@@ -2848,7 +3213,7 @@ impl Shell {
                         this.open_settings(SettingsSection::Archived, cx);
                     }
                 }
-                let pickers = this.composer.read(cx).pickers().clone();
+                let pickers = this.chat(cx).composer().read(cx).pickers().clone();
                 pickers.update(cx, |pickers, cx| {
                     pickers.reload_defaults();
                     cx.notify();
@@ -2857,24 +3222,12 @@ impl Shell {
         )
         .detach();
 
-        let onboarding =
-            cx.new(|cx| crate::onboarding::Wizard::new(state.clone(), desktop_import.clone(), cx));
+        let onboarding = cx
+            .new(|cx| crate::onboarding::FirstRun::new(state.clone(), desktop_import.clone(), cx));
         cx.subscribe(
             &onboarding,
-            |this: &mut Self, _, event: &crate::onboarding::Finished, cx| {
-                if let Some(id) = &event.open_chat {
-                    this.pending_open_chat = Some(id.clone());
-                    this.open_pending_chat(cx);
-                } else if event.add_project {
-                    this.open_add_space(cx);
-                }
-                this.pull_settings(cx);
-                let pickers = this.composer.read(cx).pickers().clone();
-                pickers.update(cx, |pickers, cx| {
-                    pickers.reload_defaults();
-                    cx.notify();
-                });
-                cx.notify();
+            |this: &mut Self, _, request: &crate::onboarding::Request, cx| {
+                this.on_onboarding_request(request, cx)
             },
         )
         .detach();
@@ -2926,9 +3279,6 @@ impl Shell {
             ConnectionStatus::Connecting => SplashPhase::Visible,
             ConnectionStatus::Ready | ConnectionStatus::Failed(_) => SplashPhase::Gone,
         };
-        let transcript = cx.new(|cx| Transcript::new(state.clone(), cx));
-        transcript.update(cx, |transcript, _| transcript.retain_for_route_exit());
-        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
         let voice = cx.new(|_| crate::voice::VoiceController::default());
         let voice_stage_orb = cx.new(|_| {
             crate::orb::Orb::new()
@@ -2949,160 +3299,10 @@ impl Shell {
             cx.observe_global::<crate::pickers::HarnessCatalogChanged>(|this: &mut Shell, cx| {
                 this.check_voice_codex(true, cx)
             });
-        let links = Self::session_links(None, cx);
-        transcript.update(cx, |transcript, _| {
-            transcript.set_workspace_link_handler(links)
-        });
-        let computer_picker = composer.read(cx).pickers().clone();
-        let computer_picker_events = cx.subscribe(
-            &computer_picker,
-            |this: &mut Shell, _, event: &crate::pickers::ComputerPicked, cx| {
-                let project = this
-                    .state
-                    .read(cx)
-                    .selected_space_row()
-                    .map(remote_workspaces::shared_project_key);
-                let from = this.composer.clone();
-                this.open_computer_canvas(event.0.clone(), project, from, cx);
-            },
-        );
-        // Every send glides the prompt to the viewport top and reserves the
-        // reply's space below it (notes-app parity).
-        let composer_events = cx.subscribe(&composer, {
-            let transcript = transcript.clone();
-            move |this: &mut Shell, composer, event: &ComposerEvent, cx| match event {
-                ComposerEvent::DraftCleared {
-                    key,
-                    text,
-                    revision,
-                } => this.remember_sidebar_change(
-                    sidebar_undo::Change::Draft {
-                        composer: composer.downgrade(),
-                        key: key.clone(),
-                        text: text.clone(),
-                        revision: *revision,
-                    },
-                    "Draft cleared",
-                    cx,
-                ),
-                ComposerEvent::CloudAdmitted {
-                    key,
-                    workspace,
-                    account,
-                    organization,
-                    launch,
-                } => {
-                    // The tab's pending row goes with the launch: the sidebar
-                    // lists the created chat from here on, without a gap.
-                    let current_account = this.state.read(cx).cloud_user_id()
-                        == Some(account.as_str())
-                        && this.state.read(cx).cloud_organization_id() == organization.as_deref();
-                    if current_account {
-                        this.note_admitted_cloud_workspace(workspace, launch, cx);
-                    }
-                    let controller = this
-                        .state
-                        .read(cx)
-                        .engine()
-                        .map(|engine| engine.controller());
-                    if let Some(controller) = controller {
-                        let Some(id) = workspace["workspaceId"]
-                            .as_str()
-                            .filter(|id| !id.is_empty())
-                        else {
-                            return;
-                        };
-                        let Some(session) = workspace["initialSessionId"]
-                            .as_str()
-                            .filter(|id| !id.is_empty())
-                        else {
-                            return;
-                        };
-                        let target = crate::state::CloudTarget {
-                            controller,
-                            subject: account.clone(),
-                            organization: organization.clone(),
-                            workspace: id.into(),
-                            initial_session: session.into(),
-                        };
-                        this.open_admitted_cloud_chat(
-                            key,
-                            target,
-                            workspace.clone(),
-                            launch.clone(),
-                            cx,
-                        );
-                    }
-                }
-                ComposerEvent::CloudLaunchChanged => {
-                    // The draft key a new chat launched under is its tab's.
-                    this.track_current_cloud_canvas(cx);
-                    cx.notify();
-                }
-                ComposerEvent::ResumeCloud { .. }
-                | ComposerEvent::CloudSleepRequested
-                | ComposerEvent::CloudWakeRequested
-                | ComposerEvent::CloudComputerRecreating { .. }
-                | ComposerEvent::CloudForegroundAdmitted
-                | ComposerEvent::CloudStatusRetry
-                | ComposerEvent::CloudStatusDelete => {}
-                ComposerEvent::WorkspaceCommand(command) => {
-                    this.pending_workspace_command = Some(*command);
-                    cx.notify();
-                }
-                ComposerEvent::NewThreadTransitionStarted => {
-                    // Route observation drives the dock once selection commits.
-                    cx.notify();
-                }
-                ComposerEvent::OpenSubagent {
-                    chat_id,
-                    doc_id,
-                    title,
-                } => this.add_subagent_surface(
-                    chat_id.clone(),
-                    doc_id.clone(),
-                    title.clone(),
-                    false,
-                    cx,
-                ),
-                ComposerEvent::Sent {
-                    chat_id,
-                    message_id,
-                } => {
-                    transcript.update(cx, |t, cx| {
-                        t.on_own_send(chat_id.clone(), message_id.clone(), cx)
-                    });
-                }
-                ComposerEvent::WorktreeSetup {
-                    chat_id,
-                    setup_action,
-                    setup_error,
-                    target_device_id,
-                } => this.attach_worktree_setup(
-                    chat_id.clone(),
-                    setup_action.clone(),
-                    setup_error.clone(),
-                    target_device_id.clone(),
-                    cx,
-                ),
-                ComposerEvent::Queued {
-                    chat_id,
-                    message_id,
-                } => {
-                    transcript.update(cx, |t, cx| {
-                        t.on_own_queued_send(chat_id.clone(), message_id.clone(), cx)
-                    });
-                }
-                // A file chip in the draft opens on the next frame, which has
-                // the window the file surface needs.
-                ComposerEvent::OpenFile(path) => {
-                    this.pending_chip_file = Some(path.to_string());
-                    cx.notify();
-                }
-            }
-        });
-        // Spawn chips open their subagent's transcript as a right-pane tab.
-        let transcript_events = cx.subscribe(&transcript, Self::on_transcript_event);
+        let pr_watch_defaults =
+            cx.observe_global::<crate::settings::SettingsStore>(|this: &mut Shell, cx| {
+                this.refresh_pr_watches(cx)
+            });
         let data_dir = boot.data_dir.clone();
         let mut settings = settings::current(cx);
         state.update(cx, |state, cx| state.watch_clock_transitions(cx));
@@ -3178,36 +3378,33 @@ impl Shell {
             },
             Route::Settings(section) => NavEntry::Settings(section),
         });
-        // Parent notifications carry presentation changes (session status,
-        // elapsed labels, menus); sibling animation/caret ticks do not.
-        let transcript_invalidation = cx.observe_self(|shell, cx| {
-            shell.transcript.update(cx, |_, cx| cx.notify());
-        });
+        let motion_active: std::rc::Rc<std::cell::Cell<bool>> = Default::default();
+        let chat_surface = ChatSurface::create(
+            state.clone(),
+            (cx.weak_entity(), motion_active.clone()),
+            (data_dir.clone(), boot.clone()),
+            cx,
+        );
         let shell = cx.entity();
         let sidebar_pane = cx.new(|cx| SidebarPane {
             shell: shell.downgrade(),
             _observation: cx.observe(&shell, |_, _, cx| cx.notify()),
         });
+        let tab_row_pane = cx.new(|_| TabRowPane {
+            shell: shell.downgrade(),
+        });
         let sidebar_controls = Self::create_sidebar_controls(state.clone(), cx);
         Self {
             state: state.clone(),
-            cloud_conversation: None,
-            cloud_conversation_events: None,
-            machine_setup_watch: None,
-            cloud_transcript_events: None,
-            desktop_panel: Default::default(),
-            cloud_tabs: Default::default(),
-            cloud_activity: Default::default(),
             desktop_import,
             onboarding,
             pending_open_chat: None,
             zapper_ui: zappers::ZapperUi::default(),
             sidebar_pane,
+            tab_row_pane,
             sidebar_controls,
             workspace_sidebar_focus: cx.focus_handle().tab_stop(true),
             sidebar_control_tasks: Default::default(),
-            transcript,
-            composer,
             voice,
             voice_stage_orb,
             voice_composer_orb,
@@ -3219,12 +3416,7 @@ impl Shell {
             voice_stage_selection: None,
             _voice_observation: voice_observation,
             _voice_catalog: voice_catalog,
-            // Seed with the compact composer stack's rough height so the
-            // first frame's clearance isn't zero (the measure corrects it).
-            bottom_stack: std::rc::Rc::new(std::cell::Cell::new(120.0)),
-            bottom_stack_has_composer: std::rc::Rc::new(std::cell::Cell::new(false)),
-            composer_dock: Default::default(),
-            new_thread_artwork_ready: Default::default(),
+            _pr_watch_defaults: pr_watch_defaults,
             pinned_open: true,
             sidebar_collapsed_groups: std::collections::HashSet::new(),
             sidebar_threads_expanded: std::collections::HashSet::new(),
@@ -3233,51 +3425,17 @@ impl Shell {
             sidebar_reveal_motions: std::collections::HashSet::new(),
             sidebar_disclosure_motion: std::collections::HashMap::new(),
             jump_hints: false,
-            terminal: None,
-            right_terminal: None,
-            right_plus: popover::Popup::default(),
-            open_in: open_in::OpenIn::default(),
-            branch_menu: top_bar::BranchMenu::default(),
-            cloud_info: cloud_info::CloudInfo::default(),
-            project_actions: crate::project_actions::ProjectActionsController::default(),
             automations: automations::AutomationsUi::default(),
-            diffs: std::collections::HashMap::new(),
-            files: std::collections::HashMap::new(),
-            files_subs: std::collections::HashMap::new(),
-            file_surfaces: std::collections::HashMap::new(),
-            file_surface_paths: std::collections::HashMap::new(),
-            file_surface_keys: std::collections::HashMap::new(),
-            file_surface_subs: std::collections::HashMap::new(),
-            file_surface_seq: 0,
-            pending_file_closes: std::collections::HashSet::new(),
             pending_exit: None,
-            diff_subs: std::collections::HashMap::new(),
-            diff_seq: 0,
-            main_tabs: std::collections::HashMap::new(),
-            subagent_tabs: std::collections::HashMap::new(),
-            subagent_seq: 0,
-            side_chats: std::collections::HashMap::new(),
-            side_chat_seq: 0,
-            side_chat_creating: false,
-            thread_conversation_creating: false,
-            conversation_history: popover::Popup::default(),
-            browsers: std::collections::HashMap::new(),
-            browser_subs: std::collections::HashMap::new(),
-            browser_seq: 0,
-            simulators: std::collections::HashMap::new(),
-            simulator_seq: 0,
-            computers: Default::default(),
+            desktop_players: Default::default(),
             computer_drag: None,
             computer_watch_key: None,
             computer_watch: None,
             computer_dismissed: Default::default(),
-            chat_pull_requests: std::collections::HashMap::new(),
-            chat_pull_request_seq: 0,
-            browser_context: crate::browser::BrowserContext::default(),
-            browser_profile: None,
-            right_tabs: std::collections::HashMap::new(),
-            right_tab_drag: None,
-            right_tab_scroll: gpui::ScrollHandle::new(),
+            chat_frame: ChatFrame::default(),
+            private_pane_scope: panel_cache_prefix(None),
+            profile_navigation: Default::default(),
+
             route,
             settings_focus: cx.focus_handle(),
             settings_end_focus: cx.focus_handle(),
@@ -3315,9 +3473,22 @@ impl Shell {
             appearance_page: None,
             files_settings_page: None,
             notifications_page: None,
+            bedtime_page: None,
+            bedtime_lock: None,
+            pr_settings_page: None,
             shortcuts_page: None,
+            workspace_card: None,
+            workspace_card_events: None,
+            chat_sharing: None,
+            chat_sharing_events: None,
             accounts_page: None,
             harnesses_page: None,
+            settings_target: Default::default(),
+            settings_computer_select: Default::default(),
+            computer_harnesses: Default::default(),
+            computer_plugins: Default::default(),
+            computer_accounts: Default::default(),
+            computer_archived: Default::default(),
             defaults_page: None,
             shortcuts_sub: None,
             notifications_sub: None,
@@ -3327,12 +3498,8 @@ impl Shell {
             sidebar_thread_tabs: Vec::new(),
             cloud_thread_rename: None,
             snooze_dialog: None,
-            attention_wake: None,
-            activity_tracker: Default::default(),
             activity_settled_limit: 10,
             activity_list_inset: 0.0,
-            activity_generation: 0,
-            activity_wake: None,
             chat_submenu: Default::default(),
             slack_links: Default::default(),
             chat_rename: None,
@@ -3340,12 +3507,9 @@ impl Shell {
             whats_new: None,
             deleting_chat: false,
             cloud_delete_commands: std::collections::HashMap::new(),
-            discard_working_tree: None,
-            discard_working_tree_task: None,
             space_menu: popover::Popup::default(),
             space_menu_active: 0,
             rename_space_dialog: None,
-            sidebar_section_migration: None,
             section_dialog: None,
             section_menu: None,
             section_header_hover: None,
@@ -3360,15 +3524,10 @@ impl Shell {
             project_crumb_menu: popover::Popup::default(),
             command_palette: None,
             search_warm: None,
-            recent_files: std::collections::HashMap::new(),
-            pending_workspace_command: None,
-            pending_panel_choice: None,
-            pending_chip_file: None,
             spaces_menu: popover::Popup::default(),
             spaces_menu_bar: popover::MenuScrollbarState::default(),
             sidebar_view_menu: popover::Popup::default(),
             sidebar_view_trigger_focus: cx.focus_handle().tab_stop(true),
-            sidebar_pinned_heights: Vec::new(),
             project_icons: Default::default(),
             chat_status_hover: None,
             chat_hover_resync: false,
@@ -3377,7 +3536,6 @@ impl Shell {
             pinned_session_drag_generation: 0,
             sidebar_session_transfer: None,
             sidebar_session_return: None,
-            sidebar_pin_write: None,
             sidebar_pin_write_generation: 0,
             sidebar_pin_write_notice: None,
             space_boot_applied: false,
@@ -3396,7 +3554,6 @@ impl Shell {
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
             sidebar_notice: None,
-            cloud_archiving: Default::default(),
             update_restart: None,
             update_restart_task: None,
             _app_update_observation: crate::app_update::AppUpdate::global(cx).map(|update| {
@@ -3407,87 +3564,45 @@ impl Shell {
                     cx.notify();
                 })
             }),
-            org: None,
-            sync_flow: SyncFlow::Idle,
             mutate_task: None,
-            auth_task: None,
             runtime_change_task: None,
-            runtime_change_error: None,
-            import_task: None,
-            import_current: None,
-            computer_registry: Default::default(),
-            computer_navigation: Vec::new(),
-            computer_jump_slots: None,
-            computer_jump_hints: false,
             sidebar_undo: None,
+            computer_rows: Default::default(),
+            row_computer_names: Default::default(),
             sidebar_undoing: false,
-            remote_workspaces: Vec::new(),
-            active_remote_workspace: None,
-            sidebar_project_catalog: Vec::new(),
-            sidebar_cloud_catalog_owner: None,
-            sidebar_owner: None,
-            sidebar_is_active: true,
+            computers: crate::computers::Computers::new(state.clone()),
+            foreground_organization: None,
             local_computer_collapsed: false,
             boot,
             data_dir,
             settings_base: settings::current(cx),
             settings,
-            panels: SessionPanels::default(),
-            panel_open_sequence: 0,
             sidebar_opened_at: 0,
-            active_chat: String::new(),
-            active_panel_key: String::new(),
             last_appshot_chat: None,
-            sidebar_prev_order: Vec::new(),
-            sidebar_resort: std::collections::HashMap::new(),
-            sidebar_new_keys: std::collections::HashSet::new(),
-            resort_epoch: 0,
             was_window_active: false,
             debug_dialog,
             debug_gate,
             debug_upload,
             sidebar_tween: None,
-            files_tween: None,
             recovery: cx.new(|cx| crate::recovery::RecoveryCard::new(state.clone(), cx)),
-            session_info_tween: None,
-            session_info_shown: false,
-            session_info_overlay: false,
-            session_info_folded: Default::default(),
-            cloud_menu: Default::default(),
-            background_stops: Default::default(),
-            summary_pr: Default::default(),
-            session_handoff: Default::default(),
-            session_info_pressed_open: None,
-            files_content_tween: None,
             painted_columns: None,
             fit_exits: [None; 3],
             fit_memo: Default::default(),
-            right_images_suspended: false,
             sidebar_edge_bounce: None,
             sidebar_resize_edge: None,
             pane_resize_active: None,
             pane_resize_dragging: None,
             viewport_resized: false,
-            right_tween: None,
-            right_edge_bounce: None,
-            right_resize_edge: None,
-            right_content_tween: None,
-            main_takeover_tween: None,
-            right_pane_expanded: false,
             viewport_width: 1280.0,
             viewport_height: 880.0,
-            terminal_tween: None,
-            terminal_geometry: Default::default(),
             fullscreen: None,
             titlebar_tween: None,
             titlebar_island: None,
             titlebar_should_move: false,
             linux_captions: None,
             button_layout_sub: None,
-            terminal_tween_task: None,
-            terminal_drag_anchor: None,
             reduced_motion: false,
-            motion_active: std::cell::Cell::new(false),
+            motion_active,
             render_time: None,
             #[cfg(test)]
             test_time: None,
@@ -3500,10 +3615,7 @@ impl Shell {
             activation_sub: None,
             clock: ClockRedraw::default(),
             _state_observation: observation,
-            _composer_events: composer_events,
-            _computer_picker_events: computer_picker_events,
-            _transcript_events: transcript_events,
-            _transcript_invalidation: transcript_invalidation,
+            chat_surface,
         }
     }
 
@@ -3522,38 +3634,61 @@ impl Shell {
         let canvas = if self.settings.appshot_destination
             == crate::appshots::AppshotDestination::Automatic
         {
-            if let Some(view) = &self.cloud_conversation {
+            if let Some(view) = self.chat(cx).front.cloud() {
                 Some(view.read(cx).target.initial_session.clone())
             } else if self.state.read(cx).selected_chat.is_none()
                 && self.state.read(cx).cloud_project.is_some()
             {
                 self.track_current_cloud_canvas(cx);
-                Some(self.composer.read(cx).current_key.clone())
+                Some(self.chat(cx).composer().read(cx).current_key.clone())
             } else {
                 None
             }
         } else {
             None
         };
+        let profile_binding = self.state.read(cx).engine().and_then(|engine| {
+            engine
+                .engine_info()
+                .capabilities
+                .iter()
+                .find(|cap| cap.starts_with("workspace-runtime-binding:"))
+                .cloned()
+        });
         AppshotDeliveryIdentity {
+            profile_binding,
             account,
             organization,
             canvas,
         }
     }
+
     pub(crate) fn accepts_appshot_identity(
         &self,
         identity: &AppshotDeliveryIdentity,
         cx: &App,
     ) -> bool {
         let state = self.state.read(cx);
-        state.cloud_user_id() == identity.account.as_deref()
+        let profile_binding = state.engine().and_then(|engine| {
+            engine
+                .engine_info()
+                .capabilities
+                .iter()
+                .find(|cap| cap.starts_with("workspace-runtime-binding:"))
+        });
+        profile_binding == identity.profile_binding.as_ref()
+            && state.cloud_user_id() == identity.account.as_deref()
             && state.cloud_organization_id() == identity.organization.as_deref()
             && identity.canvas.as_deref().is_none_or(|key| {
-                self.retains_cloud_canvas(key)
-                    || self.cloud_tabs.composer_for_session(key, cx).is_some()
+                self.retains_cloud_canvas(key, cx)
+                    || self
+                        .chat(cx)
+                        .cloud_tabs
+                        .composer_for_session(key, cx)
+                        .is_some()
             })
     }
+
     pub(crate) fn receive_scoped_appshot(
         &mut self,
         identity: AppshotDeliveryIdentity,
@@ -3567,9 +3702,10 @@ impl Shell {
         }
         if let Some(key) = identity.canvas {
             let composer = self
+                .chat(cx)
                 .cloud_tabs
                 .composer_for_session(&key, cx)
-                .unwrap_or_else(|| self.composer.clone());
+                .unwrap_or_else(|| self.chat(cx).composer().clone());
             let accepted = composer.update(cx, |composer, cx| {
                 composer.stage_appshot_for(key.clone(), appshot, cx)
             });
@@ -3582,6 +3718,7 @@ impl Shell {
         self.receive_appshot(appshot, window, cx);
         true
     }
+
     /// Route a completed viewer-side capture only after its source window is
     /// safely captured. The explicit target key avoids relying on the
     /// state-observation/draft-swap effect ordering when opening the canvas.
@@ -3617,11 +3754,11 @@ impl Shell {
         if target.is_none() && self.state.read(cx).cloud_project.is_some() {
             self.track_current_cloud_canvas(cx);
         }
-        let key = target.unwrap_or_else(|| self.composer.read(cx).current_key.clone());
-        self.composer.update(cx, |composer, cx| {
+        let key = target.unwrap_or_else(|| self.chat(cx).composer().read(cx).current_key.clone());
+        self.chat(cx).composer().clone().update(cx, |composer, cx| {
             composer.stage_appshot_for(key, appshot, cx)
         });
-        window.focus(&self.composer.focus_handle(cx), cx);
+        window.focus(&self.chat(cx).composer().focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -3632,9 +3769,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.set_route(Route::Chat, cx);
-        self.composer
+        self.chat(cx)
+            .composer()
+            .clone()
             .update(cx, |composer, cx| composer.show_appshot_error(message, cx));
-        window.focus(&self.composer.focus_handle(cx), cx);
+        window.focus(&self.chat(cx).composer().focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -3664,8 +3803,27 @@ impl Shell {
     }
 
     fn on_state_changed(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
-        self.schedule_attention_wake(cx);
-        self.close_stale_snooze_dialog(cx);
+        let local = self.own_rows();
+        self.schedule_attention_wake(&local, cx);
+        self.close_stale_snooze_dialog(&local, cx);
+        self.sync_private_pane_scope(cx);
+        if state.read(cx).workspace_switch_requested && self.runtime_change_task.is_none() {
+            state.update(cx, |state, cx| {
+                state.workspace_switch_requested = false;
+                cx.notify();
+            });
+            if state.read(cx).has_workspace_runtime_host() {
+                self.space_boot_applied = false;
+                // The device host retains the original execution graph. Only
+                // foreground views/receivers are replaced here.
+                state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
+                AppState::bootstrap(state.clone(), self.boot.clone(), cx);
+                cx.notify();
+            } else {
+                self.start_local_runtime_transition(cx);
+            }
+            return;
+        }
         self.refresh_pr_watches(cx);
         self.refresh_pull_request_links(cx);
         self.open_pending_chat(cx);
@@ -3684,42 +3842,18 @@ impl Shell {
         self.sync_search_warm(cx);
         self.follow_cloud_access(cx);
         if state.read(cx).engine().is_none() {
-            self.side_chats.clear();
-            self.side_chat_creating = false;
-            self.thread_conversation_creating = false;
+            self.chat_surface
+                .update(cx, |chat, _| chat.chat.side_chats.clear());
+            self.chat_surface
+                .update(cx, |chat, _| chat.chat.side_chat_creating = false);
+            self.chat_surface
+                .update(cx, |chat, _| chat.chat.thread_conversation_creating = false);
         }
         if let Some(workspace) = state.update(cx, |state, cx| state.take_cloud_deep_link(cx)) {
-            self.open_cloud_sidebar_row(&format!("{CLOUD_ROW_PREFIX}{workspace}"), cx);
+            self.open_cloud_workspace(&workspace, cx);
         }
         if let Some(notice) = state.update(cx, |state, _| state.take_deep_link_notice()) {
             self.show_notice(crate::toast::ToastKind::Info, notice, cx);
-        }
-        let next_sync_flow = {
-            let state = state.read(cx);
-            sync_flow_after_auth(self.sync_flow, state.workspace_scope, state.auth.as_ref())
-        };
-        if next_sync_flow != self.sync_flow {
-            self.sync_flow = next_sync_flow;
-            if matches!(
-                self.sync_flow,
-                SyncFlow::RestartPending { .. } | SyncFlow::SwitchOffer { .. }
-            ) {
-                self.org = None;
-            }
-        }
-        // The in-place local→synced switch: once the replacement runtime is
-        // attached and Ready, kick the import (or finish) from here.
-        self.drive_sync_switch(cx);
-        let signed_out_synced = {
-            let state = state.read(cx);
-            state.workspace_scope == Some(WorkspaceScope::Synced)
-                && matches!(state.auth, Some(AuthState::SignedOut))
-        };
-        // AuthStatus is shared by every viewport. Whichever viewport owns the
-        // embedded runtime drains it; remote viewports request daemon shutdown
-        // and all of them independently reattach to the new local runtime.
-        if signed_out_synced && self.runtime_change_task.is_none() {
-            self.start_local_runtime_transition(false, cx);
         }
         // Capture knob: the add-space palette needs only the device registry.
         if self.debug_dialog.as_deref() == Some("add-space") && !state.read(cx).devices.is_empty() {
@@ -3732,9 +3866,9 @@ impl Shell {
         {
             self.debug_dialog = None;
             match which.as_str() {
-                "rename" => self.open_rename_chat(first, cx),
+                "rename" => self.open_rename_chat(&self.own_rows(), first, cx),
                 "delete" => {
-                    self.delete_confirm = Some(first);
+                    self.delete_confirm = Some((crate::computers::LOCAL.into(), first));
                 }
                 _ => {}
             }
@@ -3792,106 +3926,7 @@ impl Shell {
                 });
             }
         }
-        // Banners and chimes share one session detector. Completion markers survive
-        // queue handoffs and never advance for interrupts or stale activity.
-        // A row's first appearance seeds the baseline silently (boot/replay).
-        // Pending sends consume completion changes silently, while questions
-        // still ring immediately. Output settings do not affect the baseline.
-        {
-            let now = Utc::now();
-            type Ping = (
-                String,
-                crate::sound::SessionNotificationState,
-                bool,
-                Option<String>,
-                zuse_protocol::notifications::AlertGate,
-            );
-            let (sessions, connectivity, connectivity_observed) = {
-                let state = state.read(cx);
-                let sessions: Vec<Ping> = state
-                    .sessions
-                    .iter()
-                    .map(|s| {
-                        let status = crate::sound::SessionNotificationState::new(s, now);
-                        let send_pending = state.send_pending(&s.chat_id, now);
-                        let chat = state.chats.iter().find(|c| c.id == s.chat_id);
-                        let title = chat.and_then(|c| c.title.clone());
-                        let gate = state.attention_alert_gate(&s.chat_id, now);
-                        (s.chat_id.clone(), status, send_pending, title, gate)
-                    })
-                    .collect();
-                (
-                    sessions,
-                    state.connectivity.state,
-                    state.connectivity_observed,
-                )
-            };
-            // Background-only banners: `active_window()` is app-level (any
-            // Zuse window being key), so a ping for a *background chat* in a
-            // focused app still stays a chime — you're already looking at
-            // Zuse; the sidebar dot carries the rest.
-            let app_focused = cx.active_window().is_some();
-            // Index live session ids once: pruning otherwise rescans every
-            // session for every retained baseline (O(baselines × sessions)).
-            let live: std::collections::HashSet<&str> =
-                sessions.iter().map(|(id, ..)| id.as_str()).collect();
-            self.sound_prev.retain(|chat| live.contains(chat));
-            for (chat_id, status, send_pending, title, gate) in sessions {
-                // Baselines advance for every row; suppressed rows (quiet,
-                // side chats) and gate changes reseed
-                // silently, so nothing replays when attention returns.
-                if let Some(sound) =
-                    self.sound_prev
-                        .observe(&chat_id, status, gate, send_pending, now)
-                {
-                    if self.settings.session_sound_enabled(sound) {
-                        let should_play = sound != crate::sound::Sound::Attention
-                            || self
-                                .attention_sound_gate
-                                .should_play(std::time::Instant::now());
-                        if should_play {
-                            crate::sound::play_with_completion_preset(
-                                sound,
-                                self.settings.completion_sound_preset,
-                            );
-                        }
-                    }
-                    if self.settings.notifications_enabled
-                        && !(self.settings.notifications_background_only && app_focused)
-                    {
-                        let title = title.unwrap_or_else(|| "New session".into());
-                        let body = match sound {
-                            crate::sound::Sound::Done => "Run finished",
-                            crate::sound::Sound::Request => "Waiting on your input",
-                            crate::sound::Sound::Attention => "Run failed",
-                        };
-                        crate::notify::post(&title, body, Some(&chat_id));
-                    }
-                }
-            }
-            if let Some(sound) = self.connectivity_notifications.update(
-                connectivity,
-                connectivity_observed,
-                std::time::Instant::now(),
-            ) {
-                if self.settings.session_sound_enabled(sound)
-                    && self
-                        .attention_sound_gate
-                        .should_play(std::time::Instant::now())
-                {
-                    crate::sound::play(sound);
-                }
-                if self.settings.notifications_enabled
-                    && !(self.settings.notifications_background_only && app_focused)
-                {
-                    let body = match connectivity {
-                        zuse_protocol::ConnectivityState::Offline => "Your device is offline",
-                        _ => "Zuse is trying to reconnect",
-                    };
-                    crate::notify::post("Connection unavailable", body, None);
-                }
-            }
-        }
+        self.notify_sessions(crate::computers::LOCAL, state, cx);
         // Agent release discoveries finish independently (bounded provider
         // concurrency), so debounce the transition and deliver one aggregate
         // banner. Versioned releases deduplicate by version. Versionless
@@ -3983,7 +4018,7 @@ impl Shell {
                 // chats, so it is only the fallback), unless opted out.
                 let exists = |id: &String| state.read(cx).space_row(id).is_some();
                 let filter = self
-                    .computer_project_filter(self.settings.space_filter.as_deref(), cx)
+                    .computer_project_filter(&local, self.settings.space_filter.as_deref(), cx)
                     .filter(&exists);
                 let target = match filter {
                     Some(filter) => Some(filter),
@@ -4014,76 +4049,18 @@ impl Shell {
         // Heal a dangling sidebar filter (space deleted, possibly elsewhere):
         // fall back to "All" rather than filtering everything out. Only the
         // owner can validate the saved filter against its own spaces.
-        if self.sidebar_owner.is_none()
-            && state.read(cx).spaces_synced
+        if state.read(cx).spaces_synced
             && let Some(filter) = self.settings.space_filter.clone()
             && self.sidebar_filter_is_missing(&filter, cx)
         {
             self.settings.space_filter = None;
             self.schedule_save(cx);
         }
-        self.reconcile_sidebar_pins(cx);
+        self.reconcile_sidebar_pins(&local, cx);
         if !self.pinned_session_drag_is_valid(cx) {
             self.cancel_pinned_session_drag(cx);
         }
-        // Conversation switches restore the owning thread's panel state.
-        // Snap, no tween; tabs in one thread use the same state. The
-        // new-chat canvas is the exception: it always lands with the terminal
-        // hidden.
-        let selected = self
-            .conversation_state(cx)
-            .read(cx)
-            .selected_chat
-            .clone()
-            .unwrap_or_default();
-        if !selected.is_empty() {
-            self.last_appshot_chat = Some(selected.clone());
-        }
-        if selected != self.active_chat {
-            self.suspend_file_images(cx);
-            self.active_chat = selected;
-            // Route history: a chat switch is a navigation. The very first
-            // selection off the untouched boot canvas REPLACES that entry —
-            // zuse's `/` route redirected into the last-used chat, leaving no
-            // dead Back target. Walking history lands here too, but the
-            // destination already equals `current()`, so the push dedups.
-            if matches!(self.route, Route::Chat) {
-                let entry = NavEntry::Chat(self.active_chat.clone());
-                if self.nav.len() == 1 && *self.nav.current() == NavEntry::Chat(String::new()) {
-                    self.nav.replace(entry);
-                } else {
-                    self.nav.push(entry);
-                }
-            }
-            self.clear_panel_transitions();
-            self.terminal_tween = None;
-            self.fit_exits = [None; 3];
-            let key = self.panel_key(cx);
-            self.active_panel_key = key.clone();
-            // Entering the new-chat canvas always lands with the terminal
-            // hidden (user request) — a previously opened canvas drawer must
-            // not pop open on a fresh canvas. The source chat's flag stays in
-            // the map, so returning restores it.
-            let panels = if self.active_chat.is_empty() {
-                self.panels.update(&key, |panels| {
-                    panels.terminal_open = false;
-                });
-                self.panels.get(&key)
-            } else {
-                self.panels.get(&key)
-            };
-            self.right_pane_expanded =
-                !self.active_chat.is_empty() && panels.changes_open && panels.right_expanded;
-            if let Some(panel) = self.terminal.clone() {
-                panel.update(cx, |panel, cx| panel.set_open(panels.terminal_open, cx));
-            }
-            if panels.changes_open
-                && let RightSurface::Diff(id) = self.resolved_right_active(cx)
-                && let Some(changes) = self.diffs.get(&id).cloned()
-            {
-                changes.update(cx, |changes, cx| changes.ensure_content(cx));
-            }
-        }
+        self.follow_selection(cx);
         match state.read(cx).connection {
             ConnectionStatus::Ready => {
                 if self.splash == SplashPhase::Visible {
@@ -4107,52 +4084,269 @@ impl Shell {
     }
 
     // ---- layout state ----
+}
 
-    fn sidebar_target(&self) -> f32 {
-        let fit = self.horizontal_fit();
-        if self.settings.sidebar_collapsed || !fit.sidebar {
-            0.0
-        } else {
-            fit.sidebar_limit
+impl Shell {
+    /// Chimes and banners for computer `key`'s sessions, and for this
+    /// computer, its connectivity.
+    fn notify_sessions(&mut self, key: &str, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        // Banners and chimes share one session detector. Completion markers survive
+        // queue handoffs and never advance for interrupts or stale activity.
+        // A row's first appearance seeds the baseline silently (boot/replay).
+        // Pending sends consume completion changes silently, while questions
+        // still ring immediately. Output settings do not affect the baseline.
+        {
+            let now = Utc::now();
+            type Ping = (
+                String,
+                crate::sound::SessionNotificationState,
+                bool,
+                Option<String>,
+                zuse_protocol::notifications::AlertGate,
+            );
+            let (sessions, connectivity, connectivity_observed) = {
+                let state = state.read(cx);
+                let sessions: Vec<Ping> = state
+                    .sessions
+                    .iter()
+                    .map(|s| {
+                        let status = crate::sound::SessionNotificationState::new(s, now);
+                        let send_pending = state.send_pending(&s.chat_id, now);
+                        let chat = state.chats.iter().find(|c| c.id == s.chat_id);
+                        let title = chat.and_then(|c| c.title.clone());
+                        let gate = state.attention_alert_gate(&s.chat_id, now);
+                        (s.chat_id.clone(), status, send_pending, title, gate)
+                    })
+                    .collect();
+                (
+                    sessions,
+                    state.connectivity.state,
+                    state.connectivity_observed,
+                )
+            };
+            // Background-only banners: `active_window()` is app-level (any
+            // Zuse window being key), so a ping for a *background chat* in a
+            // focused app still stays a chime — you're already looking at
+            // Zuse; the sidebar dot carries the rest.
+            let app_focused = cx.active_window().is_some();
+            // Index live session ids once: pruning otherwise rescans every
+            // session for every retained baseline (O(baselines × sessions)).
+            let live: std::collections::HashSet<&str> =
+                sessions.iter().map(|(id, ..)| id.as_str()).collect();
+            let baselines = self.sound_prev.entry(key.to_owned()).or_default();
+            baselines.retain(|chat| live.contains(chat));
+            for (chat_id, status, send_pending, title, gate) in sessions {
+                // Baselines advance for every row; suppressed rows (quiet,
+                // side chats) and gate changes reseed
+                // silently, so nothing replays when attention returns.
+                let observed = self.sound_prev.entry(key.to_owned()).or_default().observe(
+                    &chat_id,
+                    status,
+                    gate,
+                    send_pending,
+                    now,
+                );
+                if let Some(sound) = observed {
+                    if self.settings.session_sound_enabled(sound) {
+                        let should_play = sound != crate::sound::Sound::Attention
+                            || self
+                                .attention_sound_gate
+                                .should_play(std::time::Instant::now());
+                        if should_play {
+                            crate::sound::play_with_completion_preset(
+                                sound,
+                                self.settings.completion_sound_preset,
+                            );
+                        }
+                    }
+                    if self.settings.notifications_enabled
+                        && !(self.settings.notifications_background_only && app_focused)
+                    {
+                        let title = title.unwrap_or_else(|| "New session".into());
+                        let body = match sound {
+                            crate::sound::Sound::Done => "Run finished",
+                            crate::sound::Sound::Request => "Waiting on your input",
+                            crate::sound::Sound::Attention => "Run failed",
+                        };
+                        crate::notify::post(&title, body, Some(&chat_id));
+                    }
+                }
+            }
+            if key != crate::computers::LOCAL {
+                return;
+            }
+            if let Some(sound) = self.connectivity_notifications.update(
+                connectivity,
+                connectivity_observed,
+                std::time::Instant::now(),
+            ) {
+                if self.settings.session_sound_enabled(sound)
+                    && self
+                        .attention_sound_gate
+                        .should_play(std::time::Instant::now())
+                {
+                    crate::sound::play(sound);
+                }
+                if self.settings.notifications_enabled
+                    && !(self.settings.notifications_background_only && app_focused)
+                {
+                    let body = match connectivity {
+                        zuse_protocol::ConnectivityState::Offline => "Your device is offline",
+                        _ => "Zuse is trying to reconnect",
+                    };
+                    crate::notify::post("Connection unavailable", body, None);
+                }
+            }
         }
     }
+}
 
+impl Shell {
+    fn sync_private_pane_scope(&mut self, cx: &mut Context<Self>) {
+        let next = self.current_panel_cache_prefix(cx);
+        if self.private_pane_scope == next {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.private_pane_scope, next.clone());
+        let nav = std::mem::replace(
+            &mut self.nav,
+            NavHistory::new(NavEntry::Chat(String::new())),
+        );
+        self.profile_navigation.insert(previous, nav);
+        if let Some(nav) = self.profile_navigation.remove(&next) {
+            self.nav = nav;
+        }
+        self.computer_watch = None;
+        self.computer_watch_key = None;
+        self.computer_drag = None;
+        for (_, player) in self.desktop_players.drain() {
+            player
+                .pane
+                .update(cx, |pane, cx| pane.set_active(false, cx));
+        }
+        self.computer_dismissed.clear();
+        self.computer_use_page = None;
+        // Retire private presentation, never the retained execution graph.
+        self.with_chat(cx, |chat, cx| chat.reset_private_presentation(cx));
+        self.pull_requests_page = None;
+        self.pending_pull_request = None;
+        self.pull_request_cache = Default::default();
+        self.reset_pull_request_pane();
+        self.archived_page = None;
+        self.project_archives.clear();
+        self.project_archive_events.clear();
+        self.archive_project = None;
+        self.usage_dashboard = None;
+        self.usage_tasks.clear();
+        self.usage_project = None;
+        self.cloud_billing_page = None;
+        self.cloud_page_sub = None;
+        self.workspace_card = None;
+        self.workspace_card_events = None;
+        self.chat_sharing = None;
+        self.chat_sharing_events = None;
+        self.sidebar_controls
+            .update(cx, |controls, cx| controls.set_workspace_switcher(None, cx));
+        self.usage_pending = true;
+        self.pending_exit = None;
+        self.chat_menu = Default::default();
+        self.space_menu = Default::default();
+        self.chat_rename = None;
+        self.delete_confirm = None;
+        self.delete_space_confirm = None;
+        self.rename_space_dialog = None;
+        self.section_dialog = None;
+        self.section_menu = None;
+        self.background_stop_armed_at = None;
+        self.add_space = None;
+        self.project_setup = None;
+        self.sidebar_session_transfer = None;
+        self.pinned_session_drag = None;
+        self.cloud_delete_commands.clear();
+    }
+
+    fn current_panel_cache_prefix(&self, cx: &App) -> String {
+        current_panel_cache_prefix(self.state.read(cx))
+    }
+
+    /// UI-only keys, as the chat area keys them for the computer in front.
+    /// Raw creator chat IDs are still passed separately to RPCs.
+    fn panel_cache_key(&self, chat: &str, cx: &App) -> String {
+        self.chat_surface.read(cx).panel_cache_key(chat, cx)
+    }
+}
+
+/// The panel cache prefix for `state`'s workspace profile.
+fn current_panel_cache_prefix(state: &AppState) -> String {
+    let mut prefix = panel_cache_prefix(state.engine().and_then(|engine| engine.profile_id()));
+    if state.workspace_content_revoked {
+        prefix.push_str("content-revoked:");
+    }
+    prefix
+}
+
+impl ChatSurface {
     /// Does the selected space's folder have git? Owner-stamped and synced —
     /// gates the Changes pane, its toggle, and Cmd-B with zero RPCs.
     fn space_git_detected(&self, cx: &App) -> bool {
         self.conversation_state(cx).read(cx).selected_space_git()
     }
 
-    /// Conversation tabs share their thread's panels and surface tabs. The
-    /// new-chat canvas keeps its own per-space layout.
-    fn panel_key(&self, cx: &App) -> String {
-        if self.active_chat.is_empty() {
-            crate::state::canvas_panel_key(self.state.read(cx).selected_space.as_deref())
-        } else if let Some(view) = &self.cloud_conversation {
-            let target = &view.read(cx).target;
-            format!(
-                "cloud-panel:{}:{}:{}",
-                target.subject,
-                target.organization.as_deref().unwrap_or_default(),
-                target.workspace
-            )
-        } else {
-            self.state
-                .read(cx)
-                .chats
-                .iter()
-                .find(|chat| chat.id == self.active_chat)
-                .map(|chat| chat.thread_id().to_owned())
-                .unwrap_or_else(|| self.active_chat.clone())
+    /// A workspace switch retires this chat area's private presentation
+    /// (never the retained execution graph). Editors keep unsaved buffers
+    /// under their original profile keys; their affinity guard cancels
+    /// autosaves and rejects foreground rebinding.
+    pub(super) fn reset_private_presentation(&mut self, cx: &mut Context<Self>) {
+        for pane in self.chat.simulators.values() {
+            pane.update(cx, |pane, cx| pane.set_active(false, cx));
+        }
+        for browser in self.chat.browsers.values() {
+            browser.update(cx, |browser, cx| browser.close(cx));
+        }
+        self.chat.simulators.clear();
+        self.chat.browsers.clear();
+        self.chat.browser_subs.clear();
+        self.chat.diffs.clear();
+        self.chat.diff_subs.clear();
+        self.chat.subagent_tabs.clear();
+        self.chat.side_chats.clear();
+        self.chat.side_chat_creating = false;
+        self.chat.thread_conversation_creating = false;
+        self.chat.chat_pull_requests.clear();
+        self.drop_cloud_front();
+        self.chat.own_terminal = None;
+        self.chat.own_right_terminal = None;
+        for remote in self.chat.remote.values_mut() {
+            remote.views.terminal = None;
+            remote.views.right_terminal = None;
+        }
+        self.chat.right_tab_drag = None;
+        self.chat.pending_file_closes.clear();
+        self.chat.right_plus = Default::default();
+        self.chat.discard_working_tree = None;
+        for file in self
+            .chat
+            .files
+            .values()
+            .chain(self.chat.file_surfaces.values())
+        {
+            file.update(cx, |file, cx| file.suspend_foreign_profile(cx));
         }
     }
 
-    fn restore_thread_panels(&mut self, cx: &mut Context<Self>) {
-        self.active_panel_key = self.panel_key(cx);
-        let panels = self.panels.get(&self.active_panel_key);
-        self.right_pane_expanded = panels.changes_open && panels.right_expanded;
-        self.clear_panel_transitions();
-        self.fit_exits = [None; 3];
+    /// The panel key prefix: the profile's, and another computer's key for
+    /// its chats, so panels of chats on different computers never meet.
+    fn current_panel_cache_prefix(&self, cx: &App) -> String {
+        let prefix = current_panel_cache_prefix(self.local_state.read(cx));
+        match self.chat.front.remote() {
+            None => prefix,
+            Some(computer) => format!("{prefix}computer:{computer}:"),
+        }
+    }
+
+    /// UI-only keys. Raw creator chat IDs are still passed separately to RPCs.
+    fn panel_cache_key(&self, chat: &str, cx: &App) -> String {
+        format!("{}{chat}", self.current_panel_cache_prefix(cx))
     }
 
     /// Whether the right pane shows. NOT gated on git any more: the pane is
@@ -4161,14 +4355,16 @@ impl Shell {
     /// new-session canvas, where the titlebar carries no toggle to close it
     /// again (an earlier user request).
     fn right_pane_open(&self, cx: &App) -> bool {
-        !self.active_chat.is_empty() && self.panels.get(&self.panel_key(cx)).changes_open
+        !self.chat.active_chat.is_empty() && self.chat.panels.get(&self.panel_key(cx)).changes_open
     }
 
     /// Open and on screen: the window fit is not hiding it.
     fn right_pane_shown(&self, cx: &App) -> bool {
         self.right_pane_open(cx) && self.horizontal_fit().right
     }
+}
 
+impl Shell {
     /// Whether a Zapper coordinator chat's right side shows the Zapper panel.
     /// Open surface tabs (a subagent chip's transcript) take the side over
     /// until they close, so the titlebar's surface strip always lists what
@@ -4178,10 +4374,12 @@ impl Shell {
             && self.selected_zapper(cx).is_some()
             && !self.right_pane_shown(cx)
     }
+}
 
+impl ChatSurface {
     /// The current chat's terminal flag (per-session, in-memory).
     fn terminal_open(&self, cx: &App) -> bool {
-        self.cloud_conversation.is_none() && self.panels.get(&self.panel_key(cx)).terminal_open
+        self.chat.front.cloud().is_none() && self.chat.panels.get(&self.panel_key(cx)).terminal_open
     }
 
     fn right_target(&self, cx: &App) -> f32 {
@@ -4202,25 +4400,30 @@ impl Shell {
             // Manual sizing preserves a usable conversation column. Takeover
             // intentionally consumes it completely. Both ride the sidebar
             // tween so toggling it remains seamless.
-            if self.right_pane_expanded {
-                right_pane_takeover_width(self.viewport_width - files, sidebar)
+            if self.chat.right_pane_expanded {
+                right_pane_takeover_width(self.chrome.viewport_width - files, sidebar)
             } else {
-                self.settings.right_pane_width.min(right_pane_max_width(
-                    self.viewport_width - files,
-                    sidebar,
-                    CHAT_PANEL_MIN,
-                ))
+                self.chrome
+                    .settings
+                    .right_pane_width
+                    .min(right_pane_max_width(
+                        self.chrome.viewport_width - files,
+                        sidebar,
+                        CHAT_PANEL_MIN,
+                    ))
             }
         }
     }
+}
 
+impl Shell {
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         if !self.settings.sidebar_collapsed
             && self.promote_hidden_panel(AuxiliaryPanel::Sidebar, cx)
         {
             return;
         }
-        let from = self.sidebar_now();
+        let from = self.sidebar_now(cx);
         let before = self.painted_panels(cx);
         self.sidebar_edge_bounce = None;
         self.sidebar_resize_edge = None;
@@ -4237,9 +4440,9 @@ impl Shell {
         // Record the open before targeting: the fit ranks columns by recency,
         // and an unrecorded sidebar would target the width of a hidden one.
         if !self.settings.sidebar_collapsed {
-            self.record_panel_open(AuxiliaryPanel::Sidebar, &self.panel_key(cx));
+            self.record_panel_open(AuxiliaryPanel::Sidebar, &self.panel_key(cx), cx);
         }
-        self.sidebar_tween = Some(self.panel_tween(from, self.sidebar_target()));
+        self.sidebar_tween = Some(self.panel_tween(from, self.sidebar_target(cx)));
         self.schedule_save(cx);
         self.resplit_panels(before, None, cx);
         cx.notify();
@@ -4266,12 +4469,18 @@ impl Shell {
         }
         self.set_surfaces_open(!self.right_pane_open(cx), cx);
     }
+}
 
+impl ChatSurface {
     /// Closing the last surface tab closes the surface host; a docked
     /// explorer keeps the pane open on its own.
     fn collapse_surfaces_if_empty(&mut self, panel_key: &str, cx: &mut Context<Self>) {
         if panel_key == self.panel_key(cx)
-            && self.right_tabs.get(panel_key).is_none_or(Vec::is_empty)
+            && self
+                .chat
+                .right_tabs
+                .get(panel_key)
+                .is_none_or(Vec::is_empty)
         {
             self.set_surfaces_open(false, cx);
         }
@@ -4283,8 +4492,8 @@ impl Shell {
     /// An open pane the window fit hides is brought forward instead, so the
     /// requested content is reachable.
     fn set_surfaces_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.active_panel_key = self.panel_key(cx);
-        if self.active_chat.is_empty() {
+        self.chat.active_panel_key = self.panel_key(cx);
+        if self.chat.active_chat.is_empty() {
             return;
         }
         if self.right_pane_open(cx) == open {
@@ -4297,25 +4506,26 @@ impl Shell {
         let before = self.painted_panels(cx);
         let from = before.right;
         let content_from = before.right_content;
-        self.right_edge_bounce = None;
-        self.right_resize_edge = None;
-        self.finish_pane_resize(PaneResizeKind::Right);
+        self.chat.right_edge_bounce = None;
+        self.chat.right_resize_edge = None;
+        self.finish_pane_resize(PaneResizeKind::Right, cx);
         let sidebar_now = self.sidebar_now();
         let from_main = self.main_content_width(self.main_target_width(from, cx), cx);
-        let was_expanded = self.right_pane_expanded || self.tween_active(self.main_takeover_tween);
+        let was_expanded =
+            self.chat.right_pane_expanded || self.tween_active(self.chat.main_takeover_tween);
         let key = self.panel_key(cx);
         if open {
-            self.record_panel_open(AuxiliaryPanel::Right, &key);
+            self.record_panel_open(AuxiliaryPanel::Right, &key, cx);
             // Its previews load again; the next hide releases them anew.
-            self.right_images_suspended = false;
+            self.chat.right_images_suspended = false;
         } else {
             // Closing always leaves takeover mode — reopening at full bleed
             // with the conversation gone read as a broken chat.
-            self.right_pane_expanded = false;
+            self.chat.right_pane_expanded = false;
         }
-        self.panels.update(&key, |p| {
+        self.chat.panels.update(&key, |p| {
             p.changes_open = open;
-            p.right_expanded = self.right_pane_expanded;
+            p.right_expanded = self.chat.right_pane_expanded;
         });
         self.desktop_event(
             zuse_analytics::desktop::Event::PanelChanged {
@@ -4327,18 +4537,18 @@ impl Shell {
         self.resplit_panels(before, Some(AuxiliaryPanel::Right), cx);
         let to = self.right_settled_target(cx);
         let pane = self.panel_tween(from, to);
-        self.right_tween = Some(pane);
+        self.chat.right_tween = Some(pane);
         let (content_start, content_end) = panel_content_tween(content_from, from, to);
-        self.right_content_tween = Some(WidthTween {
+        self.chat.right_content_tween = Some(WidthTween {
             from: content_start,
             to: content_end,
             ..pane
         });
         // The conversation's return rides the pane's own tween.
-        self.main_takeover_tween = was_expanded.then(|| WidthTween {
+        self.chat.main_takeover_tween = was_expanded.then(|| WidthTween {
             from: from_main,
             to: conversation_width(
-                self.viewport_width - self.files_reserved_width(cx),
+                self.chrome.viewport_width - self.files_reserved_width(cx),
                 sidebar_now,
                 to,
             ),
@@ -4346,7 +4556,7 @@ impl Shell {
         });
         if open
             && let RightSurface::Diff(id) = self.resolved_right_active(cx)
-            && let Some(changes) = self.diffs.get(&id).cloned()
+            && let Some(changes) = self.chat.diffs.get(&id).cloned()
         {
             // Reopening onto a diff tab revalidates its watch.
             changes.update(cx, |changes, cx| changes.ensure_content(cx));
@@ -4355,7 +4565,7 @@ impl Shell {
     }
 
     fn right_terminal_panel(&mut self, cx: &mut Context<Self>) -> Entity<TerminalPanel> {
-        if let Some(view) = self.cloud_conversation.clone() {
+        if let Some(view) = self.chat.front.cloud().cloned() {
             return view.update(cx, |view, cx| {
                 if let Some(terminal) = &view.terminal {
                     return terminal.clone();
@@ -4365,11 +4575,11 @@ impl Shell {
                 terminal
             });
         }
-        if let Some(terminal) = &self.right_terminal {
+        if let Some(terminal) = self.chat.right_terminal() {
             return terminal.clone();
         }
-        let terminal = cx.new(|cx| TerminalPanel::new_embedded(self.state.clone(), cx));
-        self.right_terminal = Some(terminal.clone());
+        let terminal = cx.new(|cx| TerminalPanel::new_embedded(self.source().client(cx), cx));
+        *self.chat.right_terminal_slot() = Some(terminal.clone());
         terminal
     }
 
@@ -4382,18 +4592,22 @@ impl Shell {
     ) -> Vec<(RightSurface, SharedString, bool, Option<SharedString>)> {
         let key = self.panel_key(cx);
         let stored: &[RightSurface] = self
+            .chat
             .right_tabs
             .get(&key)
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
         let terminal = self
-            .cloud_conversation
-            .as_ref()
+            .chat
+            .front
+            .cloud()
             .and_then(|view| view.read(cx).terminal.clone())
             .or_else(|| {
-                self.cloud_conversation
+                self.chat
+                    .front
+                    .cloud()
                     .is_none()
-                    .then(|| self.right_terminal.clone())
+                    .then(|| self.chat.right_terminal().cloned())
                     .flatten()
             });
         let terminals: Vec<(u64, SharedString, bool)> = terminal
@@ -4403,8 +4617,8 @@ impl Shell {
         stored
             .iter()
             .filter_map(|surface| match surface {
-                RightSurface::File(id) => self.file_surfaces.get(id).map(|file| {
-                    let path = self.file_surface_paths.get(id);
+                RightSurface::File(id) => self.chat.file_surfaces.get(id).map(|file| {
+                    let path = self.chat.file_surface_paths.get(id);
                     let title = path
                         .map(|path| workspace_file_title(path))
                         .unwrap_or_else(|| SharedString::from("File"));
@@ -4416,6 +4630,7 @@ impl Shell {
                     )
                 }),
                 RightSurface::Diff(id) => self
+                    .chat
                     .diffs
                     .get(id)
                     // Contextual title (user request): the pane's scope
@@ -4433,7 +4648,7 @@ impl Shell {
                     .iter()
                     .find(|(k, _, _)| k == tab)
                     .map(|(_, title, _)| (*surface, title.clone(), false, None)),
-                RightSurface::SideChat(id) => self.side_chats.get(id).map(|tab| {
+                RightSurface::SideChat(id) => self.chat.side_chats.get(id).map(|tab| {
                     let title = tab
                         .state
                         .read(cx)
@@ -4443,14 +4658,16 @@ impl Shell {
                     (*surface, title.into(), false, None)
                 }),
                 RightSurface::Subagent(id) => self
+                    .chat
                     .subagent_tabs
                     .get(id)
                     .map(|tab| (*surface, tab.title.clone(), false, None)),
                 RightSurface::Simulator(id) => self
+                    .chat
                     .simulators
                     .get(id)
                     .map(|_| (*surface, SharedString::from("Simulator"), false, None)),
-                RightSurface::Browser(id) => self.browsers.get(id).map(|browser| {
+                RightSurface::Browser(id) => self.chat.browsers.get(id).map(|browser| {
                     let browser = browser.read(cx);
                     (
                         *surface,
@@ -4459,6 +4676,7 @@ impl Shell {
                         browser.page.url.clone().map(Into::into),
                     )
                 }),
+                RightSurface::PullRequestList => Some((*surface, "PRs".into(), false, None)),
                 RightSurface::PullRequest(id) => self
                     .chat_pull_request_title(*id, cx)
                     .map(|(title, detail)| (*surface, title, false, Some(detail))),
@@ -4484,16 +4702,17 @@ impl Shell {
             return;
         };
         let current = crate::files::client::FilesRequestContext::for_chat(
-            self.state.read(cx),
+            self.source().read(cx),
             &self.panel_key(cx),
         );
-        if current.as_ref() != Some(&origin.context) || !matches!(self.route, Route::Chat) {
+        if current.as_ref() != Some(&origin.context) || !matches!(self.chrome.route, Route::Chat) {
             return;
         }
         let valid = self
+            .chat
             .files
             .values()
-            .chain(self.file_surfaces.values())
+            .chain(self.chat.file_surfaces.values())
             .any(|files| {
                 files.entity_id() == origin.surface_id && files.read(cx).accepts_origin(origin, cx)
             });
@@ -4512,7 +4731,7 @@ impl Shell {
         cx: &App,
     ) -> Option<WorkspacePathDrag> {
         let path = match surface {
-            RightSurface::File(id) => self.file_surface_paths.get(&id)?.clone(),
+            RightSurface::File(id) => self.chat.file_surface_paths.get(&id)?.clone(),
             RightSurface::Picker
             | RightSurface::Desktop
             | RightSurface::Files
@@ -4522,14 +4741,20 @@ impl Shell {
             | RightSurface::Subagent(_)
             | RightSurface::Simulator(_)
             | RightSurface::Browser(_)
-            | RightSurface::PullRequest(_) => {
+            | RightSurface::PullRequest(_)
+            | RightSurface::PullRequestList => {
                 return None;
             }
         };
         let RightSurface::File(id) = surface else {
             return None;
         };
-        let origin = self.file_surfaces.get(&id)?.read(cx).interaction_origin(cx);
+        let origin = self
+            .chat
+            .file_surfaces
+            .get(&id)?
+            .read(cx)
+            .interaction_origin(cx);
         Some(WorkspacePathDrag::new(path, false).with_origin(
             origin,
             crate::files::WorkspacePathSource::FileTab,
@@ -4540,7 +4765,7 @@ impl Shell {
     /// Drag-reorder a surface tab within this chat's strip.
     fn reorder_right_tabs(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         let key = self.panel_key(cx);
-        if let Some(tabs) = self.right_tabs.get_mut(&key)
+        if let Some(tabs) = self.chat.right_tabs.get_mut(&key)
             && from < tabs.len()
             && to < tabs.len()
             && from != to
@@ -4554,7 +4779,7 @@ impl Shell {
     /// Track the hovered drop slot mid-drag (the terminal drawer's
     /// `update_drag_over`, ported: epoch bumps restart the slide tween).
     fn update_right_tab_drag_over(&mut self, from: usize, over: usize, cx: &mut Context<Self>) {
-        match &mut self.right_tab_drag {
+        match &mut self.chat.right_tab_drag {
             Some(drag) if drag.over != over => {
                 drag.prev_over = drag.over;
                 drag.over = over;
@@ -4563,7 +4788,7 @@ impl Shell {
             }
             Some(_) => {}
             None => {
-                self.right_tab_drag = Some(RightTabDragState {
+                self.chat.right_tab_drag = Some(RightTabDragState {
                     from,
                     over,
                     epoch: 0,
@@ -4578,7 +4803,7 @@ impl Shell {
     /// exists, else the most recently visited live tab, else the picker.
     /// Terminal keys go stale when their tab closes/exits — never render a dead surface.
     fn resolved_right_active(&self, cx: &App) -> RightSurface {
-        let picked = self.panels.get(&self.panel_key(cx)).right_active;
+        let picked = self.chat.panels.get(&self.panel_key(cx)).right_active;
         let rows = self.right_surface_rows(cx);
         let exists = match picked {
             RightSurface::Picker => true,
@@ -4587,7 +4812,7 @@ impl Shell {
         if exists {
             picked
         } else {
-            self.panels.right_surface_fallback(
+            self.chat.panels.right_surface_fallback(
                 &self.panel_key(cx),
                 rows.iter().map(|(surface, _, _, _)| *surface),
             )
@@ -4599,9 +4824,14 @@ impl Shell {
     fn suspend_file_images(&mut self, cx: &mut Context<Self>) {
         let on_screen = self
             .active_main_file(cx)
-            .and_then(|id| self.file_surfaces.get(&id))
+            .and_then(|id| self.chat.file_surfaces.get(&id))
             .map(|file| file.entity_id());
-        for files in self.files.values().chain(self.file_surfaces.values()) {
+        for files in self
+            .chat
+            .files
+            .values()
+            .chain(self.chat.file_surfaces.values())
+        {
             if Some(files.entity_id()) != on_screen {
                 files.update(cx, |files, cx| files.suspend_images(cx));
             }
@@ -4612,44 +4842,28 @@ impl Shell {
     /// its close mask lands, while the window fit hides it, or off the chat
     /// route. Once per hide, so a quick reversal never unloads the frame.
     fn suspend_hidden_right_images(&mut self, cx: &mut Context<Self>) {
-        let painting = matches!(self.route, Route::Chat)
+        let painting = matches!(self.chrome.route, Route::Chat)
             && ((self.horizontal_fit().right
-                && (self.right_pane_open(cx) || self.tween_active(self.right_tween)))
+                && (self.right_pane_open(cx) || self.tween_active(self.chat.right_tween)))
                 || self.fit_exit_width(1).is_some());
         if painting {
-            self.right_images_suspended = false;
-        } else if !self.right_images_suspended {
+            self.chat.right_images_suspended = false;
+        } else if !self.chat.right_images_suspended {
             self.suspend_file_images(cx);
-            self.right_images_suspended = true;
+            self.chat.right_images_suspended = true;
         }
     }
+}
 
-    /// Whether the focused chat is a Zapper coordinator, whose right side is
-    /// the Zapper panel.
-    fn zapper_hosts_surfaces(&self, cx: &App) -> bool {
-        matches!(self.route, Route::Chat) && self.selected_zapper(cx).is_some()
-    }
+impl Shell {}
 
-    /// The Zapper panel page that hosts `surface` in a coordinator chat:
-    /// its subagents and diffs open as tabs in the panel's own strip, beside
-    /// Overview and the issues, instead of in the surface host.
-    fn zapper_page_for(&self, surface: RightSurface, cx: &App) -> Option<zapper_panel::ZapperPage> {
-        if !self.zapper_hosts_surfaces(cx) {
-            return None;
-        }
-        match surface {
-            RightSurface::Subagent(id) => Some(zapper_panel::ZapperPage::Subagent(id)),
-            RightSurface::Diff(id) => Some(zapper_panel::ZapperPage::Diff(id)),
-            _ => None,
-        }
-    }
-
+impl ChatSurface {
     /// Add a new surface to this chat's strip and show it. Every opener (a
     /// subagent chip, a workflow agent, a diff) goes through here.
     fn add_right_tab(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
         if self.zapper_page_for(surface, cx).is_none() {
             let key = self.panel_key(cx);
-            self.right_tabs.entry(key).or_default().push(surface);
+            self.chat.right_tabs.entry(key).or_default().push(surface);
         }
         self.show_right_surface(surface, cx);
     }
@@ -4659,7 +4873,7 @@ impl Shell {
     fn show_right_surface(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
         if let Some(page) = self.zapper_page_for(surface, cx) {
             if let RightSurface::Subagent(id) = surface
-                && let Some(tab) = self.subagent_tabs.get(&id)
+                && let Some(tab) = self.chat.subagent_tabs.get(&id)
             {
                 let (doc_id, state) = (tab.doc_id.clone(), tab.state.clone());
                 state.update(cx, |state, cx| state.focus_subagent_sync(&doc_id, cx));
@@ -4678,25 +4892,29 @@ impl Shell {
         match *page {
             zapper_panel::ZapperPage::Subagent(id) => {
                 let surface = RightSurface::Subagent(id);
-                if !self.right_tabs.values().any(|tabs| tabs.contains(&surface))
-                    && let Some(tab) = self.subagent_tabs.remove(&id)
+                if !self
+                    .chat
+                    .right_tabs
+                    .values()
+                    .any(|tabs| tabs.contains(&surface))
+                    && let Some(tab) = self.chat.subagent_tabs.remove(&id)
                 {
                     tab.state
                         .update(cx, |s, _| s.unwatch_subagent_doc(&tab.doc_id));
                 }
             }
             zapper_panel::ZapperPage::Diff(id) => {
-                self.diffs.remove(&id);
-                self.diff_subs.remove(&id);
+                self.chat.diffs.remove(&id);
+                self.chat.diff_subs.remove(&id);
             }
             _ => {}
         }
     }
 
     fn set_right_active(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
-        self.pending_panel_choice = None;
+        self.chat.pending_panel_choice = None;
         if let RightSurface::Subagent(id) = surface
-            && let Some(tab) = self.subagent_tabs.get(&id)
+            && let Some(tab) = self.chat.subagent_tabs.get(&id)
         {
             let (doc_id, state) = (tab.doc_id.clone(), tab.state.clone());
             state.update(cx, |state, cx| state.focus_subagent_sync(&doc_id, cx));
@@ -4713,7 +4931,9 @@ impl Shell {
                 RightSurface::Terminal(_) => Surface::Terminal,
                 RightSurface::Subagent(_) => Surface::Subagent,
                 RightSurface::SideChat(_) => Surface::SideChat,
-                RightSurface::PullRequest(_) => Surface::PullRequest,
+                RightSurface::PullRequest(_) | RightSurface::PullRequestList => {
+                    Surface::PullRequest
+                }
                 RightSurface::Files => Surface::Files,
             };
             self.desktop_event(
@@ -4725,20 +4945,21 @@ impl Shell {
             self.suspend_file_images(cx);
         }
         let key = self.panel_key(cx);
-        self.panels.update(&key, |p| p.right_active = surface);
+        self.chat.panels.update(&key, |p| p.right_active = surface);
         match surface {
             RightSurface::File(id) => {
-                if let Some(file) = self.file_surfaces.get(&id).cloned() {
+                if let Some(file) = self.chat.file_surfaces.get(&id).cloned() {
                     file.update(cx, |file, cx| file.ensure_loaded(cx));
-                    if let Some(path) = self.file_surface_paths.get(&id).cloned() {
+                    if let Some(path) = self.chat.file_surface_paths.get(&id).cloned() {
                         let chat_id = file.read(cx).chat_id().to_owned();
-                        self.note_recent_file(&chat_id, &path);
+                        self.note_recent_file(&chat_id, &path, cx);
                     }
                 }
             }
             RightSurface::Terminal(tab) => {
                 let panel = self.right_terminal_panel(cx);
-                self.composer
+                self.chat
+                    .composer()
                     .update(cx, |composer, _| composer.focus_pending = false);
                 panel.update(cx, |panel, cx| {
                     panel.select_tab_by_key(tab, cx);
@@ -4746,14 +4967,14 @@ impl Shell {
                 });
             }
             RightSurface::Diff(id) => {
-                if let Some(changes) = self.diffs.get(&id).cloned() {
+                if let Some(changes) = self.chat.diffs.get(&id).cloned() {
                     changes.update(cx, |changes, cx| changes.ensure_content(cx));
                 }
             }
             // The tab's feed (watch or snapshot) runs from open to close —
             // activation needs no revalidation.
             RightSurface::SideChat(id) => {
-                if let Some(tab) = self.side_chats.get(&id) {
+                if let Some(tab) = self.chat.side_chats.get(&id) {
                     tab.composer.update(cx, |composer, cx| {
                         composer.focus_pending = true;
                         cx.notify();
@@ -4761,14 +4982,15 @@ impl Shell {
                 }
             }
             RightSurface::Files => {
-                if let Some(files) = self.files.get(&key).cloned() {
+                if let Some(files) = self.chat.files.get(&key).cloned() {
                     files.update(cx, |files, cx| files.ensure_loaded(cx));
                 }
             }
             RightSurface::Simulator(_)
             | RightSurface::Subagent(_)
             | RightSurface::Browser(_)
-            | RightSurface::PullRequest(_) => {}
+            | RightSurface::PullRequest(_)
+            | RightSurface::PullRequestList => {}
             RightSurface::Picker | RightSurface::Desktop => {}
         }
         self.sync_explorer_selection(cx);
@@ -4782,13 +5004,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if let RightSurface::Browser(id) = surface {
-            if let Some(browser) = self.browsers.get(&id).cloned() {
+            if let Some(browser) = self.chat.browsers.get(&id).cloned() {
                 browser.update(cx, |browser, cx| browser.focus_address(window, cx));
             }
             return;
         }
         let files = match surface {
-            RightSurface::File(id) => self.file_surfaces.get(&id).cloned(),
+            RightSurface::File(id) => self.chat.file_surfaces.get(&id).cloned(),
             _ => None,
         };
         if let Some(files) = files {
@@ -4797,7 +5019,9 @@ impl Shell {
             });
         }
     }
+}
 
+impl Shell {
     fn set_files_word_wrap(
         &mut self,
         word_wrap: bool,
@@ -4808,7 +5032,12 @@ impl Shell {
         if let Some(page) = self.files_settings_page.clone() {
             page.update(cx, |page, cx| page.set_word_wrap(word_wrap, cx));
         }
-        let surfaces = self.file_surfaces.values().cloned().collect::<Vec<_>>();
+        let surfaces = self
+            .chat(cx)
+            .file_surfaces
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         for surface in surfaces {
             surface.update(cx, |surface, cx| {
                 surface.set_word_wrap(word_wrap, window, cx)
@@ -4817,16 +5046,19 @@ impl Shell {
         self.schedule_save(cx);
         cx.notify();
     }
+}
 
+impl ChatSurface {
     /// Push a new code size into every open file surface. Called by the
     /// Appearance settings page, which owns the control. The typography
     /// global is the canonical store and persists on its own; this only
     /// propagates the change to already-open surfaces.
     pub(crate) fn set_code_font_size(&mut self, code_font_size: f32, cx: &mut Context<Self>) {
         let surfaces = self
+            .chat
             .files
             .values()
-            .chain(self.file_surfaces.values())
+            .chain(self.chat.file_surfaces.values())
             .cloned()
             .collect::<Vec<_>>();
         for surface in surfaces {
@@ -4838,14 +5070,17 @@ impl Shell {
     }
 
     fn set_files_show_all(&mut self, show_all_files: bool, cx: &mut Context<Self>) {
-        self.settings.files_show_all = show_all_files;
-        if let Some(page) = self.files_settings_page.clone() {
-            page.update(cx, |page, cx| page.set_show_all_files(show_all_files, cx));
-        }
+        self.update_settings(cx, move |settings| settings.files_show_all = show_all_files);
+        self.defer_root(cx, move |shell, cx| {
+            if let Some(page) = shell.files_settings_page.clone() {
+                page.update(cx, |page, cx| page.set_show_all_files(show_all_files, cx));
+            }
+        });
         let surfaces = self
+            .chat
             .file_surfaces
             .values()
-            .chain(self.files.values())
+            .chain(self.chat.files.values())
             .cloned()
             .collect::<Vec<_>>();
         for surface in surfaces {
@@ -4853,7 +5088,6 @@ impl Shell {
                 surface.set_show_all_files(show_all_files, cx)
             });
         }
-        self.schedule_save(cx);
         cx.notify();
     }
 
@@ -4879,13 +5113,16 @@ impl Shell {
     /// Whether `chat_id` is a side chat open among the current conversation's
     /// right-pane tabs.
     fn side_chat_open_here(&self, chat_id: &str, cx: &App) -> bool {
-        self.right_tabs
+        self.chat
+            .right_tabs
             .get(&self.panel_key(cx))
             .is_some_and(|tabs| {
                 tabs.iter().any(|tab| match tab {
-                    RightSurface::SideChat(id) => self.side_chats.get(id).is_some_and(|side| {
-                        side.state.read(cx).selected_chat.as_deref() == Some(chat_id)
-                    }),
+                    RightSurface::SideChat(id) => {
+                        self.chat.side_chats.get(id).is_some_and(|side| {
+                            side.state.read(cx).selected_chat.as_deref() == Some(chat_id)
+                        })
+                    }
                     _ => false,
                 })
             })
@@ -4903,14 +5140,14 @@ impl Shell {
         };
         // A cloud chat's selection lives in its own conversation state; the
         // shell's state has no chat selected while one is open.
-        let from_main = !self.active_chat.is_empty()
-            && source == self.active_chat
+        let from_main = !self.chat.active_chat.is_empty()
+            && source == self.chat.active_chat
             && self
                 .conversation_state(cx)
                 .read(cx)
                 .selected_chat
                 .as_deref()
-                == Some(self.active_chat.as_str());
+                == Some(self.chat.active_chat.as_str());
         if !from_main && !self.side_chat_open_here(&source, cx) {
             return LinkOutcome::Rejected;
         }
@@ -4966,30 +5203,45 @@ impl Shell {
 
     fn sync_browser_profile(&mut self, cx: &mut Context<Self>) {
         let browser_profile = {
-            let state = self.state.read(cx);
-            crate::browser::profile::BrowserProfile::for_workspace(
-                &self.data_dir,
-                state.workspace_scope,
-                state.auth.as_ref(),
-                state.local_device_id.as_deref(),
-            )
+            let state = self.source().read(cx);
+            if state.has_workspace_runtime_host() && state.cloud_account.is_none() {
+                // Await the General account receipt before selecting any
+                // persistent cookie jar during foreground bootstrap.
+                None
+            } else if state.has_workspace_runtime_host() && state.cloud_user_id().is_some() {
+                state.cloud_organization_id().and_then(|_| {
+                    crate::browser::profile::BrowserProfile::for_runtime_profile(
+                        &self.data_dir,
+                        state.engine().and_then(|engine| engine.profile_id()),
+                    )
+                })
+            } else {
+                crate::browser::profile::BrowserProfile::for_workspace(
+                    &self.data_dir,
+                    state.workspace_scope,
+                    state.auth.as_ref(),
+                    state.local_device_id.as_deref(),
+                )
+            }
         };
-        if browser_profile != self.browser_profile {
-            for browser in self.browsers.values() {
+        if browser_profile != self.chat.browser_profile {
+            for browser in self.chat.browsers.values() {
                 browser.update(cx, |browser, cx| browser.close(cx));
             }
-            self.browsers.clear();
-            self.browser_subs.clear();
-            self.browser_context = browser_profile
+            self.chat.browsers.clear();
+            self.chat.browser_subs.clear();
+            self.chat.browser_context = browser_profile
                 .clone()
                 .map(crate::browser::BrowserContext::for_profile)
                 .unwrap_or_default();
-            self.pull_request_cache = Default::default();
-            self.pull_requests_page = None;
-            self.reset_pull_request_pane();
+            self.defer_root(cx, |shell, _| {
+                shell.pull_request_cache = Default::default();
+                shell.pull_requests_page = None;
+            });
+            self.reset_pull_request_pane(cx);
             // Their tabs read as closed; rows skip a missing surface.
-            self.chat_pull_requests.clear();
-            self.browser_profile = browser_profile;
+            self.chat.chat_pull_requests.clear();
+            self.chat.browser_profile = browser_profile;
         }
     }
 
@@ -4997,6 +5249,7 @@ impl Shell {
     fn add_simulator_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.panel_key(cx);
         if let Some(surface) = self
+            .chat
             .right_tabs
             .get(&key)
             .and_then(|tabs| {
@@ -5008,7 +5261,7 @@ impl Shell {
             self.set_right_active(surface, cx);
             return;
         }
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
         let Some(engine) = state.engine().cloned() else {
             return;
         };
@@ -5016,12 +5269,13 @@ impl Shell {
             return;
         };
         let (chat_id, host_id) = (chat.id.clone(), chat.device_id.clone());
-        self.simulator_seq += 1;
-        let id = self.simulator_seq;
+        self.chat.simulator_seq += 1;
+        let id = self.chat.simulator_seq;
         let pane =
             cx.new(|cx| crate::simulator::SimulatorPane::new(engine, chat_id, host_id, window, cx));
-        self.simulators.insert(id, pane);
-        self.right_tabs
+        self.chat.simulators.insert(id, pane);
+        self.chat
+            .right_tabs
             .entry(key)
             .or_default()
             .push(RightSurface::Simulator(id));
@@ -5035,24 +5289,29 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_chat.is_empty() {
+        if self.chat.active_chat.is_empty() {
             return;
         }
         self.sync_browser_profile(cx);
         let key = self.panel_key(cx);
         let remote = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             state.selected_chat_row().is_some_and(|chat| {
                 Some(chat.device_id.as_str()) != state.local_device_id.as_deref()
             })
         };
-        self.browser_seq += 1;
-        let id = self.browser_seq;
+        self.chat.browser_seq += 1;
+        let id = self.chat.browser_seq;
         let browser = cx.new(|cx| {
-            crate::browser::BrowserSurface::new(self.browser_context.clone(), remote, window, cx)
+            crate::browser::BrowserSurface::new(
+                self.chat.browser_context.clone(),
+                remote,
+                window,
+                cx,
+            )
         });
-        if let Some(handle) = self.state.read(cx).engine().cloned() {
-            let chat_id = self.active_chat.clone();
+        if let Some(handle) = self.source().read(cx).engine().cloned() {
+            let chat_id = self.chat.active_chat.clone();
             browser.update(cx, |browser, cx| {
                 browser.watch_previews(handle, chat_id, cx)
             });
@@ -5073,7 +5332,7 @@ impl Shell {
                     if this.panel_key(cx) == owner
                         && this.resolved_right_active(cx) == RightSurface::Browser(id)
                     {
-                        let composer = this.composer.clone();
+                        let composer = this.chat.composer().clone();
                         let details = details.clone();
                         let draft_key = composer.read(cx).current_key.clone();
                         cx.defer(move |cx| {
@@ -5085,7 +5344,7 @@ impl Shell {
                 }
                 crate::browser::BrowserEvent::AnnotationRemoved(id) => {
                     if this.panel_key(cx) == owner {
-                        let composer = this.composer.clone();
+                        let composer = this.chat.composer().clone();
                         let draft_key = composer.read(cx).current_key.clone();
                         let id = id.clone();
                         cx.defer(move |cx| {
@@ -5100,9 +5359,10 @@ impl Shell {
                 }
             }
         });
-        self.browsers.insert(id, browser.clone());
-        self.browser_subs.insert(id, sub);
-        self.right_tabs
+        self.chat.browsers.insert(id, browser.clone());
+        self.chat.browser_subs.insert(id, sub);
+        self.chat
+            .right_tabs
             .entry(key)
             .or_default()
             .push(RightSurface::Browser(id));
@@ -5116,16 +5376,9 @@ impl Shell {
         });
     }
 
-    /// A right-pane diff tab with its own scope/base selection.
-    #[cfg(test)]
-    fn add_diff_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let changes = cx.new(|cx| Changes::new(self.state.clone(), cx));
-        self.register_diff_surface(changes, window, cx);
-    }
-
     /// Open or focus a session-owned editor tab. The explorer is independent.
     fn add_file_surface(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let owner = (self.active_chat.clone(), self.conversation_state(cx));
+        let owner = (self.chat.active_chat.clone(), self.conversation_state(cx));
         self.add_file_surface_at(owner, path, None, window, cx);
     }
 
@@ -5139,13 +5392,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let stale = self
+            .chat
             .file_surface_keys
             .iter()
             // Match the tab's owning chat, not its panel: conversation tabs
             // share their thread's panel key, so a cloud chat's tabs sit
             // under its `cloud-panel:` key rather than the session id.
             .filter(|((_, owner, _), _)| owner == chat)
-            .filter_map(|(_, id)| self.file_surfaces.get(id).cloned())
+            .filter_map(|(_, id)| self.chat.file_surfaces.get(id).cloned())
             .filter(|file| {
                 let current = file.read(cx).state();
                 current != state && current.read(cx).hosted_on_cloud_computer
@@ -5159,10 +5413,11 @@ impl Shell {
     /// The chat and state a transcript link resolves in: the main chat's, or
     /// an open side chat's own (its chat row may not reach the main list yet).
     fn link_owner(&self, chat_id: &str, cx: &App) -> Option<(String, Entity<AppState>)> {
-        if chat_id == self.active_chat {
+        if chat_id == self.chat.active_chat {
             return Some((chat_id.to_owned(), self.conversation_state(cx)));
         }
-        self.side_chats
+        self.chat
+            .side_chats
             .values()
             .find(|side| side.state.read(cx).selected_chat.as_deref() == Some(chat_id))
             .map(|side| (chat_id.to_owned(), side.state.clone()))
@@ -5178,7 +5433,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_chat.is_empty() || owner.0.is_empty() {
+        if self.chat.active_chat.is_empty() || owner.0.is_empty() {
             return;
         }
         let (owner_chat, owner_state) = owner;
@@ -5186,16 +5441,16 @@ impl Shell {
         // pane keeps the tree.
         let panel_key = self.panel_key(cx);
         let lookup = (panel_key.clone(), owner_chat.clone(), path.clone());
-        if let Some(id) = self.file_surface_keys.get(&lookup).copied() {
+        if let Some(id) = self.chat.file_surface_keys.get(&lookup).copied() {
             // A cloud chat reopened since this tab opened has a new state.
             if owner_state.read(cx).hosted_on_cloud_computer
-                && let Some(file) = self.file_surfaces.get(&id).cloned()
+                && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
             {
                 file.update(cx, |file, cx| file.rebind_state(owner_state.clone(), cx));
             }
             self.push_main_file_tab(&panel_key, id, cx);
             if let Some((line, column)) = location
-                && let Some(file) = self.file_surfaces.get(&id).cloned()
+                && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
             {
                 file.update(cx, |file, cx| file.navigate_to_line(line, column, cx));
             }
@@ -5203,18 +5458,18 @@ impl Shell {
             return;
         }
 
-        self.file_surface_seq += 1;
-        let id = self.file_surface_seq;
+        self.chat.file_surface_seq += 1;
+        let id = self.chat.file_surface_seq;
         let file = cx.new(|cx| {
             FilesSurface::new_editor(
                 owner_state.clone(),
                 owner_chat.clone(),
                 path.clone(),
-                self.settings.files_autosave_enabled,
-                self.settings.files_autosave_delay_ms,
+                self.chrome.settings.files_autosave_enabled,
+                self.chrome.settings.files_autosave_delay_ms,
                 crate::typography::code_font_size(cx),
-                self.settings.files_word_wrap,
-                self.settings.files_show_all,
+                self.chrome.settings.files_word_wrap,
+                self.chrome.settings.files_show_all,
                 cx,
             )
         });
@@ -5223,6 +5478,9 @@ impl Shell {
             &file,
             window,
             move |this: &mut Self, source, event, window, cx| {
+                if !source.read(cx).profile_matches(cx) {
+                    return;
+                }
                 if matches!(event, FilesEvent::OpenFile(_) | FilesEvent::RevealFile(_))
                     && !this.accepts_file_navigation(&event_panel_key, &source, cx)
                     && !(this.active_main_file(cx) == Some(id)
@@ -5233,9 +5491,10 @@ impl Shell {
                 match event {
                     FilesEvent::HoldMutation { origin, paths } => {
                         let surfaces = this
+                            .chat
                             .files
                             .values()
-                            .chain(this.file_surfaces.values())
+                            .chain(this.chat.file_surfaces.values())
                             .filter(|s| s.read(cx).shares_workspace(origin))
                             .cloned()
                             .collect::<Vec<_>>();
@@ -5254,7 +5513,7 @@ impl Shell {
                                 crate::files::WorkspacePathSource::Tree,
                                 None,
                             );
-                        let composer = this.composer.clone();
+                        let composer = this.chat.composer().clone();
                         this.attach_workspace_drag(&payload, &composer, window, cx);
                     }
                     FilesEvent::Mutate(intent) => {
@@ -5273,7 +5532,7 @@ impl Shell {
                     }
                     FilesEvent::RevealFile(path) => {
                         this.add_files_surface(window, cx);
-                        if let Some(files) = this.files.get(&this.panel_key(cx)).cloned() {
+                        if let Some(files) = this.chat.files.get(&this.panel_key(cx)).cloned() {
                             files.update(cx, |files, cx| {
                                 files.reveal_file_explicit(path.clone(), cx)
                             });
@@ -5308,13 +5567,13 @@ impl Shell {
                 }
             },
         );
-        self.file_surfaces.insert(id, file);
-        self.file_surface_paths.insert(id, path);
-        self.file_surface_keys.insert(lookup, id);
-        self.file_surface_subs.insert(id, sub);
+        self.chat.file_surfaces.insert(id, file);
+        self.chat.file_surface_paths.insert(id, path);
+        self.chat.file_surface_keys.insert(lookup, id);
+        self.chat.file_surface_subs.insert(id, sub);
         self.push_main_file_tab(&panel_key, id, cx);
         if let Some((line, column)) = location
-            && let Some(file) = self.file_surfaces.get(&id).cloned()
+            && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
         {
             file.update(cx, |file, cx| file.navigate_to_line(line, column, cx));
         }
@@ -5338,7 +5597,7 @@ impl Shell {
         let owner_state = self
             .link_owner(chat_id, cx)
             .map(|(_, state)| state)
-            .unwrap_or_else(|| self.state.clone());
+            .unwrap_or_else(|| self.source().client(cx));
         let roots = owner_state.read(cx).file_link_roots(chat_id);
         let root_refs: Vec<&str> = roots.iter().map(|root| root.root.as_str()).collect();
         use crate::workspace_links::FileLinkResolution;
@@ -5391,23 +5650,27 @@ impl Shell {
         new_path: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.file_surface_paths.get(&id).map(String::as_str) != Some(old_path) {
+        if self.chat.file_surface_paths.get(&id).map(String::as_str) != Some(old_path) {
             return;
         }
-        self.file_surface_paths.insert(id, new_path.to_string());
+        self.chat
+            .file_surface_paths
+            .insert(id, new_path.to_string());
         let Some(owner) = self
+            .chat
             .file_surfaces
             .get(&id)
             .map(|file| file.read(cx).chat_id().to_owned())
         else {
             return;
         };
-        self.file_surface_keys.remove(&(
+        self.chat.file_surface_keys.remove(&(
             panel_key.to_string(),
             owner.clone(),
             old_path.to_string(),
         ));
-        self.file_surface_keys
+        self.chat
+            .file_surface_keys
             .entry((panel_key.to_string(), owner, new_path.to_string()))
             .or_insert(id);
         cx.notify();
@@ -5416,7 +5679,7 @@ impl Shell {
     /// The dedicated History surface. Keeping it as its own tab preserves its
     /// graph/search state while Diff tabs retain their ordinary scope picker.
     fn add_history_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let history = cx.new(|cx| Changes::for_history(self.state.clone(), cx));
+        let history = cx.new(|cx| Changes::for_history(self.source().client(cx), cx));
         self.register_diff_surface(history, window, cx);
     }
 
@@ -5438,8 +5701,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> u64 {
-        self.diff_seq += 1;
-        let id = self.diff_seq;
+        self.chat.diff_seq += 1;
+        let id = self.chat.diff_seq;
         let sub =
             cx.subscribe_in(
                 &changes,
@@ -5454,16 +5717,16 @@ impl Shell {
                         this.add_file_surface(path.clone(), window, cx);
                     }
                     ChangesEvent::DiscardWorkingTree(request) => {
-                        if this.discard_working_tree_task.is_none() {
-                            this.discard_working_tree =
+                        if this.chat.discard_working_tree_task.is_none() {
+                            this.chat.discard_working_tree =
                                 Some(DiscardWorkingTreeFlow::Confirm(request.clone()));
                             cx.notify();
                         }
                     }
                 },
             );
-        self.diffs.insert(id, changes);
-        self.diff_subs.insert(id, sub);
+        self.chat.diffs.insert(id, changes);
+        self.chat.diff_subs.insert(id, sub);
         id
     }
 
@@ -5471,8 +5734,9 @@ impl Shell {
     /// opens a fresh embedded terminal tab.
     fn add_terminal_surface(&mut self, cx: &mut Context<Self>) {
         if self
-            .cloud_conversation
-            .as_ref()
+            .chat
+            .front
+            .cloud()
             .is_some_and(|view| !view.read(cx).ready(cx))
         {
             return;
@@ -5484,7 +5748,8 @@ impl Shell {
         });
         if let Some(tab) = opened {
             let key = self.panel_key(cx);
-            self.right_tabs
+            self.chat
+                .right_tabs
                 .entry(key)
                 .or_default()
                 .push(RightSurface::Terminal(tab));
@@ -5536,7 +5801,7 @@ impl Shell {
             // A reply's Fork menu: a new tab in this thread, or a new thread.
             TranscriptEvent::ForkChat { chat_id, target } => {
                 let source = self
-                    .state
+                    .source()
                     .read(cx)
                     .chats
                     .iter()
@@ -5557,7 +5822,8 @@ impl Shell {
                 self.run_ui_block_plugin_action(action.clone(), cx)
             }
             // A cloud chat's own conversation answers its not-sent line.
-            TranscriptEvent::RetryNotSent
+            TranscriptEvent::LoadEarlierHistory
+            | TranscriptEvent::RetryNotSent
             | TranscriptEvent::RemoveNotSent
             | TranscriptEvent::FocusRefusedDraft => {}
         }
@@ -5572,7 +5838,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         use zuse_viewport::ui_block::PluginAction;
-        let plugins = settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+        let plugins = settings::plugins::PluginsCard::shared(self.source().client(cx), cx);
         match action {
             PluginAction::SignIn => plugins.update(cx, |plugins, cx| plugins.sign_in_from_chat(cx)),
             PluginAction::Connect { plugin_id } | PluginAction::AddAccount { plugin_id } => {
@@ -5640,10 +5906,10 @@ impl Shell {
                 cx.notify();
             });
         });
-        self.subagent_seq += 1;
-        let id = self.subagent_seq;
+        self.chat.subagent_seq += 1;
+        let id = self.chat.subagent_seq;
         let view = cx.new(|cx| Transcript::for_doc(tab_state.clone(), doc_id.clone(), live, cx));
-        let links = Self::session_links(Some(self.active_chat.clone()), cx);
+        let links = Self::session_links(Some(self.chat.active_chat.clone()), cx);
         view.update(cx, |view, _| view.set_workspace_link_handler(links));
         let events = cx.subscribe(&view, Self::on_transcript_event);
         // Workflows are a Claude Code feature.
@@ -5655,7 +5921,7 @@ impl Shell {
                 zuse_protocol::HarnessId::ClaudeCode,
                 crate::pickers::chat_provider,
             );
-        self.subagent_tabs.insert(
+        self.chat.subagent_tabs.insert(
             id,
             SubagentTab {
                 doc_id,
@@ -5677,6 +5943,7 @@ impl Shell {
     /// select a surface the visible strip doesn't list.
     fn focus_open_subagent_tab(&mut self, doc_id: &str, cx: &mut Context<Self>) -> bool {
         let Some(id) = self
+            .chat
             .subagent_tabs
             .iter()
             .find_map(|(&id, tab)| (tab.doc_id == doc_id).then_some(id))
@@ -5690,16 +5957,17 @@ impl Shell {
         }
         let key = self.panel_key(cx);
         if !self
+            .chat
             .right_tabs
             .get(&key)
             .is_some_and(|tabs| tabs.contains(&surface))
         {
-            for (other, tabs) in self.right_tabs.iter_mut() {
+            for (other, tabs) in self.chat.right_tabs.iter_mut() {
                 if *other != key {
                     tabs.retain(|s| *s != surface);
                 }
             }
-            self.right_tabs.entry(key).or_default().push(surface);
+            self.chat.right_tabs.entry(key).or_default().push(surface);
         }
         self.show_right_surface(surface, cx);
         true
@@ -5717,7 +5985,7 @@ impl Shell {
         frozen: bool,
         cx: &mut Context<Self>,
     ) {
-        let state = self.state.clone();
+        let state = self.source().client(cx);
         self.add_subagent_surface_in(state, chat_id, doc_id, title, frozen, cx);
     }
 
@@ -5736,8 +6004,8 @@ impl Shell {
         if self.focus_open_subagent_tab(&doc_id, cx) {
             return;
         }
-        self.subagent_seq += 1;
-        let id = self.subagent_seq;
+        self.chat.subagent_seq += 1;
+        let id = self.chat.subagent_seq;
         let harness = state
             .read(cx)
             .chats
@@ -5745,7 +6013,7 @@ impl Shell {
             .find(|chat| chat.id == chat_id)
             .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
             .or_else(|| {
-                self.side_chats.values().find_map(|tab| {
+                self.chat.side_chats.values().find_map(|tab| {
                     tab.state
                         .read(cx)
                         .selected_chat_row()
@@ -5755,7 +6023,8 @@ impl Shell {
             })
             .or_else(|| {
                 // Nested spawn chips identify their parent subagent doc.
-                self.subagent_tabs
+                self.chat
+                    .subagent_tabs
                     .values()
                     .find(|tab| tab.doc_id == chat_id)
                     .and_then(|tab| tab.harness)
@@ -5764,7 +6033,7 @@ impl Shell {
         // a frozen one reads top-down.
         let transcript =
             cx.new(|cx| Transcript::for_doc(state.clone(), doc_id.clone(), !frozen, cx));
-        let links = Self::session_links(Some(self.active_chat.clone()), cx);
+        let links = Self::session_links(Some(self.chat.active_chat.clone()), cx);
         transcript.update(cx, |transcript, _| {
             transcript.set_workspace_link_handler(links)
         });
@@ -5775,7 +6044,7 @@ impl Shell {
             state.update(cx, |s, cx| s.watch_subagent_doc(doc_id.clone(), cx));
             None
         };
-        self.subagent_tabs.insert(
+        self.chat.subagent_tabs.insert(
             id,
             SubagentTab {
                 doc_id,
@@ -5898,44 +6167,51 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let was_active = self.resolved_right_active(cx) == surface;
-        let restore_focus = was_active && self.navigation_focus.in_right(window, cx);
-        self.navigation_focus
-            .remember(&self.shortcut_focus, window, cx);
+        let restore_focus = was_active && self.chrome.navigation_focus.in_right(window, cx);
+        if self
+            .chrome
+            .shortcut_focus
+            .as_ref()
+            .is_some_and(|focus| focus.contains_focused(window, cx))
+        {
+            let right = self.chrome.navigation_focus.in_right(window, cx);
+            self.set_right_was_focused(right, cx);
+        }
         let key = self.panel_key(cx);
         // File editors live in the main area; their close asks there.
         if let RightSurface::File(id) = surface {
             self.close_main_tab(main_tabs::MainTab::File(id), cx);
             return;
         }
-        if let Some(tabs) = self.right_tabs.get_mut(&key) {
+        if let Some(tabs) = self.chat.right_tabs.get_mut(&key) {
             tabs.retain(|s| *s != surface);
         }
         match surface {
             RightSurface::Desktop => {
-                self.desktop_panel.choices.remove(&key);
+                self.chat.desktop_panel.choices.remove(&key);
                 self.disconnect_desktop(cx);
             }
             RightSurface::File(_) => {}
             RightSurface::Simulator(id) => {
-                if let Some(pane) = self.simulators.remove(&id) {
+                if let Some(pane) = self.chat.simulators.remove(&id) {
                     pane.update(cx, |pane, cx| pane.close(cx));
                 }
             }
             RightSurface::Browser(id) => {
-                if let Some(browser) = self.browsers.remove(&id) {
+                if let Some(browser) = self.chat.browsers.remove(&id) {
                     browser.update(cx, |browser, cx| browser.close(cx));
                 }
-                self.browser_subs.remove(&id);
+                self.chat.browser_subs.remove(&id);
             }
             RightSurface::Diff(id) => {
                 // Dropping the entity tears down its diff watch.
-                self.diffs.remove(&id);
-                self.diff_subs.remove(&id);
+                self.chat.diffs.remove(&id);
+                self.chat.diff_subs.remove(&id);
             }
             RightSurface::PullRequest(id) => {
                 // A comment being posted outlives its view; see
                 // `PullRequestCache::submissions`.
-                self.chat_pull_requests.remove(&id);
+                self.chat.chat_pull_requests.remove(&id);
             }
             RightSurface::Terminal(tab) => {
                 let panel = self.right_terminal_panel(cx);
@@ -5945,35 +6221,40 @@ impl Shell {
                 // An unsent draft outlives the tab: the side chat stays
                 // loaded, detached, and reopening it restores the draft. An
                 // unsaved side chat has no row to reopen it from.
-                if self.side_chats.get(&id).is_none_or(|side| {
+                if self.chat.side_chats.get(&id).is_none_or(|side| {
                     side.state.read(cx).side_chat_unsaved() || !side.composer.read(cx).has_draft(cx)
                 }) {
-                    self.side_chats.remove(&id);
+                    self.chat.side_chats.remove(&id);
                 }
             }
             RightSurface::Subagent(id) => {
                 // Unwatch drops the watch task — that cancels the engine-side
                 // watch and unpins the subagent doc from the engine LRU.
-                if let Some(tab) = self.subagent_tabs.remove(&id) {
+                if let Some(tab) = self.chat.subagent_tabs.remove(&id) {
                     tab.state
                         .update(cx, |s, _| s.unwatch_subagent_doc(&tab.doc_id));
                 }
             }
             // The tree keeps its expansion and scroll for the next open.
             RightSurface::Files => {
-                if let Some(files) = self.files.get(&key).cloned() {
+                if let Some(files) = self.chat.files.get(&key).cloned() {
                     files.update(cx, |files, cx| files.suspend_tree_interactions(cx));
                 }
             }
-            RightSurface::Picker => {}
+            RightSurface::Picker | RightSurface::PullRequestList => {}
         }
         self.close_empty_right_pane(&key, cx);
-        self.panels.forget_right_surface(&key, surface);
-        let fallback = self.panels.right_surface_fallback(
+        self.chat.panels.forget_right_surface(&key, surface);
+        let fallback = self.chat.panels.right_surface_fallback(
             &key,
-            self.right_tabs.get(&key).into_iter().flatten().copied(),
+            self.chat
+                .right_tabs
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .copied(),
         );
-        self.panels.update(&key, |p| {
+        self.chat.panels.update(&key, |p| {
             if p.right_active == surface {
                 p.right_active = fallback;
             }
@@ -5991,51 +6272,43 @@ impl Shell {
         panel_key: &str,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_file_closes.contains(&surface) {
+        if self.chat.pending_file_closes.contains(&surface) {
             self.complete_file_close(surface, panel_key, cx);
         } else {
-            if self.pending_exit.is_some() {
-                self.reveal_unsaved_file(cx);
+            if self.chrome.pending_exit {
+                self.defer_root(cx, |shell, cx| shell.reveal_unsaved_file(cx));
             }
             cx.notify();
         }
     }
 
     fn cancel_file_close(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
-        self.pending_file_closes.remove(&surface);
-        self.pending_exit = None;
+        self.chat.pending_file_closes.remove(&surface);
+        self.defer_root(cx, |shell, _| shell.pending_exit = None);
         cx.notify();
     }
 
     pub(crate) fn cloud_pause_can_close(&self, cx: &App) -> bool {
-        !self.cloud_pause_has_unsaved_work(cx) && !self.composer.read(cx).cloud_has_draft(cx)
+        !self.cloud_pause_has_unsaved_work(cx) && !self.chat.composer().read(cx).cloud_has_draft(cx)
     }
 
     pub(crate) fn cloud_pause_has_unsaved_work(&self, cx: &App) -> bool {
         !self.all_file_edits_flushed(cx)
             || self
+                .chat
                 .side_chats
                 .values()
                 .any(|side| side.composer.read(cx).unsent_input_key(cx).is_some())
     }
+}
 
+impl Shell {
     pub fn prepare_window_close(&mut self, cx: &mut Context<Self>) -> bool {
-        for (index, workspace) in self.remote_workspaces.iter().enumerate() {
-            if !workspace
-                .shell
-                .update(cx, |shell, cx| shell.prepare_window_close(cx))
-            {
-                self.active_remote_workspace = Some(index);
-                cx.notify();
-                return false;
-            }
-        }
         let ready = self.prepare_exit(PendingExit::CloseWindow, cx);
         if ready && !self.flush_computers(cx) {
             return false;
         }
         if !ready {
-            self.active_remote_workspace = None;
             cx.notify();
         }
         ready
@@ -6051,11 +6324,6 @@ impl Shell {
     /// closes — the same cascade browsers use. The native traffic-light close
     /// deliberately skips this rung: it always closes the window.
     pub fn close_active_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(index) = self.active_remote_workspace {
-            return self.remote_workspaces[index]
-                .shell
-                .update(cx, |shell, cx| shell.close_active_surface(window, cx));
-        }
         // The Pull requests route's pane holds pull request tabs instead.
         if matches!(self.route, Route::PullRequests) {
             return self.close_active_pull_request_tab(cx);
@@ -6094,29 +6362,23 @@ impl Shell {
     }
 
     pub fn prepare_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        for (index, workspace) in self.remote_workspaces.iter().enumerate() {
-            if !workspace
-                .shell
-                .update(cx, |shell, cx| shell.prepare_quit(cx))
-            {
-                self.active_remote_workspace = Some(index);
-                cx.notify();
-                return false;
-            }
-        }
         let ready = self.prepare_exit(PendingExit::Quit, cx);
         if ready && !self.flush_computers(cx) {
             return false;
         }
         if !ready {
-            self.active_remote_workspace = None;
             cx.notify();
         }
         ready
     }
 
     fn prepare_exit(&mut self, action: PendingExit, cx: &mut Context<Self>) -> bool {
-        let surfaces = self.file_surfaces.values().cloned().collect::<Vec<_>>();
+        let surfaces = self
+            .chat(cx)
+            .file_surfaces
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
         if surfaces
             .iter()
             .all(|surface| !surface.read(cx).has_unsaved_changes())
@@ -6141,10 +6403,12 @@ impl Shell {
 
     fn reveal_unsaved_file(&mut self, cx: &mut Context<Self>) {
         let editors = self
+            .chat(cx)
             .file_surface_keys
             .iter()
             .filter_map(|((key, _, _), id)| {
-                self.file_surfaces
+                self.chat(cx)
+                    .file_surfaces
                     .get(id)
                     .filter(|files| files.read(cx).has_unsaved_changes())
                     .map(|_| (key.clone(), RightSurface::File(*id)))
@@ -6155,28 +6419,31 @@ impl Shell {
         if let Some((key, RightSurface::File(id))) = dirty.into_iter().next() {
             // Its tab stands in for the conversation of the chat it belongs to.
             self.select_main_file_tab(&key, id, cx);
-            if let Some(index) = self.cloud_tabs.conversations().iter().position(|view| {
-                let target = &view.read(cx).target;
-                key == format!(
-                    "cloud-panel:{}:{}:{}",
-                    target.subject,
-                    target.organization.as_deref().unwrap_or_default(),
-                    target.workspace
-                )
-            }) {
-                self.select_cloud_tab(index, cx);
+            if let Some(view) = self
+                .chat(cx)
+                .cloud_tabs
+                .conversations()
+                .iter()
+                .find(|view| key == front_conversation::cloud_panel_key(&view.read(cx).target))
+            {
+                self.select_cloud_view(view.clone(), cx);
             } else {
                 self.apply_nav(NavEntry::Chat(key), cx);
             }
         }
     }
+}
 
+impl ChatSurface {
     fn all_file_edits_flushed(&self, cx: &App) -> bool {
-        self.file_surfaces
+        self.chat
+            .file_surfaces
             .values()
             .all(|surface| !surface.read(cx).has_unsaved_changes())
     }
+}
 
+impl ChatSurface {
     /// Drop a file editor once it may close. File editors are main-area
     /// tabs: closing one never touches the right pane.
     fn complete_file_close(
@@ -6188,27 +6455,27 @@ impl Shell {
         let RightSurface::File(id) = surface else {
             return;
         };
-        self.file_surfaces.remove(&id);
-        self.file_surface_paths.remove(&id);
-        self.file_surface_subs.remove(&id);
-        self.file_surface_keys.retain(|_, value| *value != id);
-        self.pending_file_closes.remove(&surface);
+        self.chat.file_surfaces.remove(&id);
+        self.chat.file_surface_paths.remove(&id);
+        self.chat.file_surface_subs.remove(&id);
+        self.chat.file_surface_keys.retain(|_, value| *value != id);
+        self.chat.pending_file_closes.remove(&surface);
         self.forget_main_file_tab(id, cx);
         cx.notify();
     }
 
     fn terminal_panel(&mut self, cx: &mut Context<Self>) -> Entity<TerminalPanel> {
-        if let Some(terminal) = &self.terminal {
+        if let Some(terminal) = self.chat.terminal() {
             return terminal.clone();
         }
-        let terminal = cx.new(|cx| TerminalPanel::new(self.state.clone(), cx));
-        self.terminal = Some(terminal.clone());
+        let terminal = cx.new(|cx| TerminalPanel::new(self.source().client(cx), cx));
+        *self.chat.terminal_slot() = Some(terminal.clone());
         terminal
     }
 
     fn terminal_target(&self, cx: &App) -> f32 {
         if self.terminal_open(cx) {
-            self.settings.terminal_height
+            self.chrome.settings.terminal_height
         } else {
             0.0
         }
@@ -6220,7 +6487,7 @@ impl Shell {
     fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Cloud tools belong to the task's right sidebar, never the local
         // controller's bottom terminal. Reuse its existing terminal tab.
-        if let Some(conversation) = &self.cloud_conversation {
+        if let Some(conversation) = self.chat.front.cloud() {
             if !conversation.read(cx).ready(cx) {
                 self.add_panel_choice(panel_menu::PanelChoice::Terminal, window, cx);
                 return;
@@ -6242,14 +6509,15 @@ impl Shell {
             }
             return;
         }
-        let from = self.terminal_geometry.get().height;
+        let from = self.chat.terminal_geometry.get().height;
         let key = self.panel_key(cx);
-        let open = self.panels.toggle_terminal(&key);
-        self.terminal_tween = Some(WidthTween::new(from, self.terminal_target(cx)));
+        let open = self.chat.panels.toggle_terminal(&key);
+        self.chat.terminal_tween = Some(WidthTween::new(from, self.terminal_target(cx)));
         let panel = self.terminal_panel(cx);
         panel.update(cx, |panel, cx| panel.set_open(open, cx));
         if open {
-            self.composer
+            self.chat
+                .composer()
                 .update(cx, |composer, _| composer.focus_pending = false);
             panel.update(cx, |panel, cx| panel.request_focus(cx));
             // Opening lands keyboard focus IN the shell — typing goes straight
@@ -6264,34 +6532,37 @@ impl Shell {
             // hand focus to the composer. (Cmd+J is a pure toggle — a second
             // press closes even while the terminal is focused, as in zuse's
             // `useHotkey(toggleShortcut, ... setOpenScoped(!open))`.)
-            window.focus(&self.composer.focus_handle(cx), cx);
+            window.focus(&self.chat.composer().focus_handle(cx), cx);
         }
-        self.terminal_tween_task = Some(cx.spawn(async move |this, cx| {
+        self.chat.terminal_tween_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(RESIZE.total().mul_f32(motion::speed_scale()) + Duration::from_millis(30))
                 .await;
             this.update(cx, |shell, cx| {
-                shell.terminal_tween = None;
+                shell.chat.terminal_tween = None;
                 cx.notify();
             })
             .ok();
         }));
         cx.notify();
     }
+}
 
+impl Shell {
     fn on_terminal_drag(
         &mut self,
         event: &gpui::DragMoveEvent<TerminalResize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((anchor_y, anchor_h)) = self.terminal_drag_anchor else {
+        let Some((anchor_y, anchor_h)) = self.chat(cx).terminal_drag_anchor else {
             return;
         };
         let dy = anchor_y - f32::from(event.event.position.y);
         let viewport_h = f32::from(window.viewport_size().height);
         let requested = anchor_h + dy;
         let max = self
+            .chat(cx)
             .terminal_geometry
             .get()
             .limit
@@ -6301,7 +6572,9 @@ impl Shell {
         self.pane_resize_dragging = Some(PaneResizeKind::Terminal);
         self.pane_resize_active =
             (requested > min && requested < max).then_some(PaneResizeKind::Terminal);
-        self.terminal_tween = None; // live drag tracks the pointer
+        // A live drag tracks the pointer.
+        self.chat_surface
+            .update(cx, |chat, _| chat.chat.terminal_tween = None);
         self.schedule_save(cx);
         cx.notify();
     }
@@ -6328,7 +6601,7 @@ impl Shell {
         self.sidebar_resize_edge = sample.edge;
         self.schedule_save(cx);
         if was_collapsed {
-            self.record_panel_open(AuxiliaryPanel::Sidebar, &self.panel_key(cx));
+            self.record_panel_open(AuxiliaryPanel::Sidebar, &self.panel_key(cx), cx);
         }
         cx.notify();
     }
@@ -6347,7 +6620,7 @@ impl Shell {
         let pointer_x = f32::from(event.event.position.x);
         let sidebar_left = f32::from(event.bounds.left());
         let inside_sidebar =
-            pointer_x >= sidebar_left && pointer_x <= sidebar_left + self.sidebar_now();
+            pointer_x >= sidebar_left && pointer_x <= sidebar_left + self.sidebar_now(cx);
         if !inside_window || !inside_sidebar {
             if let Some(transfer) = self.sidebar_session_transfer.as_mut() {
                 transfer.preview = None;
@@ -6356,7 +6629,7 @@ impl Shell {
         }
     }
 
-    fn finish_pane_resize(&mut self, kind: PaneResizeKind) {
+    fn finish_pane_resize(&mut self, kind: PaneResizeKind, cx: &mut App) {
         if self.pane_resize_active == Some(kind) {
             self.pane_resize_active = None;
         }
@@ -6365,8 +6638,12 @@ impl Shell {
         }
         match kind {
             PaneResizeKind::Sidebar => self.sidebar_resize_edge = None,
-            PaneResizeKind::Terminal => self.terminal_drag_anchor = None,
-            PaneResizeKind::Right => self.right_resize_edge = None,
+            PaneResizeKind::Terminal => self
+                .chat_surface
+                .update(cx, |chat, _| chat.chat.terminal_drag_anchor = None),
+            PaneResizeKind::Right => self
+                .chat_surface
+                .update(cx, |chat, _| chat.chat.right_resize_edge = None),
             PaneResizeKind::PullRequests => self.pull_request_pane.resize_edge = None,
         }
     }
@@ -6386,7 +6663,7 @@ impl Shell {
                 width,
                 RIGHT_PANE_MIN,
                 max,
-                self.right_resize_edge,
+                self.chat(cx).right_resize_edge,
                 self.reduced_motion,
             )
         } else {
@@ -6399,15 +6676,22 @@ impl Shell {
         self.settings.right_pane_width = sample.width;
         self.pane_resize_dragging = Some(PaneResizeKind::Right);
         if sample.starts_bounce {
-            self.right_edge_bounce = sample.edge.map(|edge| self.resize_edge_bounce(edge));
+            let value = sample.edge.map(|edge| self.resize_edge_bounce(edge));
+            self.chat_surface
+                .update(cx, |chat, _| chat.chat.right_edge_bounce = value);
         } else if sample.edge.is_none() {
-            self.right_edge_bounce = None;
+            self.chat_surface
+                .update(cx, |chat, _| chat.chat.right_edge_bounce = None);
         }
         self.pane_resize_active = sample.edge.is_none().then_some(PaneResizeKind::Right);
-        self.right_resize_edge = sample.edge;
-        self.right_tween = None;
-        self.right_content_tween = None;
-        self.main_takeover_tween = None;
+        self.chat_surface
+            .update(cx, |chat, _| chat.chat.right_resize_edge = sample.edge);
+        self.chat_surface
+            .update(cx, |chat, _| chat.chat.right_tween = None);
+        self.chat_surface
+            .update(cx, |chat, _| chat.chat.right_content_tween = None);
+        self.chat_surface
+            .update(cx, |chat, _| chat.chat.main_takeover_tween = None);
         self.schedule_save(cx);
         cx.notify();
     }
@@ -6471,6 +6755,7 @@ impl Shell {
             Route::Settings(section) => (
                 Screen::Settings,
                 Some(match section.canonical() {
+                    SettingsSection::Workspace => SettingsPage::Workspace,
                     SettingsSection::Cloud => SettingsPage::Cloud,
                     SettingsSection::CloudRepositories => SettingsPage::CloudRepositories,
                     SettingsSection::CloudEnvironments => SettingsPage::CloudEnvironments,
@@ -6489,6 +6774,10 @@ impl Shell {
                     SettingsSection::Appearance => SettingsPage::Appearance,
                     SettingsSection::Files => SettingsPage::Files,
                     SettingsSection::Notifications => SettingsPage::Notifications,
+                    // Counted with General until analytics has its own name
+                    // for this page.
+                    SettingsSection::Bedtime => SettingsPage::General,
+                    SettingsSection::PullRequests => SettingsPage::PullRequests,
                     SettingsSection::Voice => SettingsPage::Voice,
                     SettingsSection::Shortcuts => SettingsPage::Shortcuts,
                     SettingsSection::General => SettingsPage::General,
@@ -6503,13 +6792,19 @@ impl Shell {
     }
 
     fn set_route(&mut self, route: Route, cx: &mut Context<Self>) {
-        self.activate_sidebar_computer(cx);
         if let Some(page) = self.computer_use_page.clone() {
             page.update(cx, |page, cx| {
                 page.set_visible(route == Route::Settings(SettingsSection::ComputerUse), cx)
             });
         }
+
         self.record_route(route, cx);
+        if route == Route::Settings(SettingsSection::Workspace)
+            && self.route != route
+            && let Some(card) = &self.workspace_card
+        {
+            card.update(cx, |card, cx| card.refresh_workspace_settings(cx));
+        }
         // Your computers refreshes only while it is the page on screen.
         if let Some(page) = self.cloud_computers_page.clone() {
             let shown = route == Route::Settings(SettingsSection::CloudComputers);
@@ -6562,7 +6857,7 @@ impl Shell {
         }
         // Back on the chat: a cloud turn that finished meanwhile is seen.
         if matches!(self.route, Route::Chat)
-            && let Some(view) = self.cloud_conversation.clone()
+            && let Some(view) = self.chat(cx).front.cloud().cloned()
         {
             self.mark_cloud_conversation_seen(&view, cx);
         }
@@ -6608,25 +6903,33 @@ impl Shell {
         crate::toast::show(cx, kind, message);
     }
 
-    fn show_archive_error(&mut self, chat_id: String, message: String, cx: &mut Context<Self>) {
+    fn show_archive_error(
+        &mut self,
+        computer: String,
+        chat_id: String,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
         self.sidebar_notice = Some(message.clone().into());
         let shell = cx.weak_entity();
         crate::toast::error_with_action(
             cx,
+            Some("Couldn’t archive session"),
             message,
             chat_id.clone(),
             "Force delete…",
             move |_, cx| {
                 let _ = shell.update(cx, |this, cx| {
                     if !this.deleting_chat
-                        && this
-                            .state
-                            .read(cx)
-                            .chats
-                            .iter()
-                            .any(|chat| chat.id == chat_id)
+                        && this.row_computer(&computer, cx).is_some_and(|on| {
+                            on.source
+                                .read(cx)
+                                .chats
+                                .iter()
+                                .any(|chat| chat.id == chat_id)
+                        })
                     {
-                        this.delete_confirm = Some(chat_id.clone());
+                        this.delete_confirm = Some((computer.clone(), chat_id.clone()));
                         cx.notify();
                     }
                 });
@@ -6637,12 +6940,13 @@ impl Shell {
     /// The Copy submenu's card: what can be copied for this chat.
     fn render_chat_copy_submenu(
         &mut self,
+        on: &RowComputer,
         chat_id: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chat = self
-            .state
+        let chat = on
+            .source
             .read(cx)
             .chats
             .iter()
@@ -6679,27 +6983,47 @@ impl Shell {
             .flex_col()
             .gap(px(2.0))
             .when(has_path, |menu| {
-                menu.child(item("chat-copy-path", "Path".into()).on_click(
-                    cx.listener(move |this, _, _, cx| this.copy_chat_path(&path_chat_id, cx)),
-                ))
+                menu.child(item("chat-copy-path", "Path".into()).on_click(cx.listener({
+                    let computer = on.key.clone();
+                    move |this, _, _, cx| {
+                        this.on_row_computer(&computer, cx, |this, on, cx| {
+                            this.copy_chat_path(on, &path_chat_id, cx)
+                        })
+                    }
+                })))
             })
             .child(
-                item("chat-copy-zuse", "Zuse conversation link".into()).on_click(cx.listener(
-                    move |this, _, _, cx| this.copy_zuse_conversation_link(&zuse_id, cx),
-                )),
+                item("chat-copy-zuse", "Zuse conversation link".into()).on_click(cx.listener({
+                    let computer = on.key.clone();
+                    move |this, _, _, cx| {
+                        this.on_row_computer(&computer, cx, |this, on, cx| {
+                            this.copy_zuse_conversation_link(on, &zuse_id, cx)
+                        })
+                    }
+                })),
             )
             .when_some(harness_link, |menu, link| {
                 menu.child(
-                    item("chat-copy-harness", link.label.into()).on_click(cx.listener(
-                        move |this, _, _, cx| this.copy_harness_conversation_link(&harness_id, cx),
-                    )),
+                    item("chat-copy-harness", link.label.into()).on_click(cx.listener({
+                        let computer = on.key.clone();
+                        move |this, _, _, cx| {
+                            this.on_row_computer(&computer, cx, |this, on, cx| {
+                                this.copy_harness_conversation_link(on, &harness_id, cx)
+                            })
+                        }
+                    })),
                 )
             })
             .when(session_id, |menu| {
                 menu.child(
-                    item("chat-copy-session", "Harness session ID".into()).on_click(cx.listener(
-                        move |this, _, _, cx| this.copy_harness_session_id(&session_chat_id, cx),
-                    )),
+                    item("chat-copy-session", "Harness session ID".into()).on_click(cx.listener({
+                        let computer = on.key.clone();
+                        move |this, _, _, cx| {
+                            this.on_row_computer(&computer, cx, |this, on, cx| {
+                                this.copy_harness_session_id(on, &session_chat_id, cx)
+                            })
+                        }
+                    })),
                 )
             })
             .child(
@@ -6716,10 +7040,15 @@ impl Shell {
             .into_any_element()
     }
 
-    fn copy_zuse_conversation_link(&mut self, chat_id: &str, cx: &mut Context<Self>) {
+    fn copy_zuse_conversation_link(
+        &mut self,
+        on: &RowComputer,
+        chat_id: &str,
+        cx: &mut Context<Self>,
+    ) {
         let link = {
-            let state = self.state.read(cx);
-            let workspace = if chat_id.starts_with(CLOUD_ROW_PREFIX) {
+            let state = on.source.read(cx);
+            let workspace = if RowId::parse(chat_id).is_cloud() {
                 state.cloud_user_id().map(|account| {
                     crate::links::cloud_workspace_locator(account, state.cloud_organization_id())
                 })
@@ -6750,9 +7079,14 @@ impl Shell {
         cx.notify();
     }
 
-    fn copy_harness_conversation_link(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let link = self
-            .state
+    fn copy_harness_conversation_link(
+        &mut self,
+        on: &RowComputer,
+        chat_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let link = on
+            .source
             .read(cx)
             .chats
             .iter()
@@ -6770,9 +7104,9 @@ impl Shell {
         cx.notify();
     }
 
-    fn copy_harness_session_id(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let id = self
-            .state
+    fn copy_harness_session_id(&mut self, on: &RowComputer, chat_id: &str, cx: &mut Context<Self>) {
+        let id = on
+            .source
             .read(cx)
             .chats
             .iter()
@@ -6790,9 +7124,9 @@ impl Shell {
         cx.notify();
     }
 
-    fn copy_chat_path(&mut self, chat_id: &str, cx: &mut Context<Self>) {
-        let path = self
-            .state
+    fn copy_chat_path(&mut self, on: &RowComputer, chat_id: &str, cx: &mut Context<Self>) {
+        let path = on
+            .source
             .read(cx)
             .chats
             .iter()
@@ -6850,7 +7184,12 @@ impl Shell {
         // Plugins or Remote access in a local-only build; the Cloud computer
         // group without a subscription) lands on Billing or General instead
         // of an unreachable tab.
-        let section = section.reopenable(self.state.read(cx).cloud_access());
+        let access = self.state.read(cx).cloud_access();
+        let section = if self.workspace_setup_reachable(section, access) {
+            section
+        } else {
+            section.reopenable(access)
+        };
         self.command_palette = None;
         if section == SettingsSection::Devices {
             if let Some(page) = &self.devices_page {
@@ -6866,6 +7205,8 @@ impl Shell {
         if !matches!(self.route, Route::Settings(_)) {
             self.settings_focus_pending = true;
             self.settings_return_route = self.route;
+            // Settings open on the computer of the chat in front.
+            self.reset_settings_target(cx);
         }
         self.set_route(Route::Settings(section), cx);
         self.remember_settings_section(section, cx);
@@ -6902,9 +7243,6 @@ impl Shell {
     /// first: the account menu, a sync prompt, then the routed page's dialog
     /// or login flow. Returns whether one did; only then does Settings stay.
     fn dismiss_settings_escape_surface(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.sync_flow.has_visible_overlay() {
-            return true;
-        }
         if self.user_menu.is_open() {
             self.close_user_menu(cx);
             return true;
@@ -6934,6 +7272,10 @@ impl Shell {
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             SettingsSection::Archived => self
                 .archived_page
+                .as_ref()
+                .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
+            SettingsSection::PullRequests => self
+                .pr_settings_page
                 .as_ref()
                 .is_some_and(|page| page.update(cx, |page, cx| page.dismiss_on_escape(cx))),
             _ => false,
@@ -7039,13 +7381,30 @@ impl Shell {
     fn apply_nav(&mut self, entry: NavEntry, cx: &mut Context<Self>) {
         self.suspend_file_images(cx);
         match entry {
+            NavEntry::ComputerChat(chat) => {
+                self.set_route(Route::Chat, cx);
+                self.open_computer_chat(
+                    sidebar_model::ComputerRow {
+                        computer: chat.computer,
+                        row: RowId::Chat(chat.chat),
+                    },
+                    cx,
+                );
+            }
             NavEntry::Chat(chat_id) => {
+                // This computer's chat takes the main pane back.
+                self.with_chat(cx, |chat, cx| chat.show_local(cx));
+                // The stack already points here, so the front's push dedups.
+                self.show_front(
+                    if chat_id.is_empty() {
+                        front_conversation::Front::Canvas
+                    } else {
+                        front_conversation::Front::Chat(chat_id)
+                    },
+                    cx,
+                );
                 self.set_route(Route::Chat, cx);
                 self.focus_composer(cx);
-                let target = (!chat_id.is_empty()).then_some(chat_id);
-                if self.state.read(cx).selected_chat != target {
-                    self.state.update(cx, |s, cx| s.select_chat(target, cx));
-                }
             }
             NavEntry::PullRequests => {
                 self.enter_pull_requests_route(cx);
@@ -7100,6 +7459,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if Self::settings_live_on_computer(section)
+            && let Some(note) = self.render_settings_scope_note(section, window, cx)
+        {
+            return note;
+        }
         match section {
             SettingsSection::ComputerUse => {
                 let page = self
@@ -7111,6 +7475,26 @@ impl Shell {
                     .clone();
                 page.update(cx, |page, cx| page.set_visible(true, cx));
                 page.into_any_element()
+            }
+            SettingsSection::Workspace => {
+                let Some(card) = self.workspace_card.clone() else {
+                    return Empty.into_any_element();
+                };
+                let theme = Theme::of(cx).for_settings_surface();
+                div()
+                    .id("workspace-settings")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .child(
+                        settings::widgets::settings_page_column(window)
+                            .child(settings::widgets::section_title(
+                                &theme,
+                                "Workspace",
+                                "Members, roles and settings for the workspace you're in.",
+                            ))
+                            .child(settings::widgets::section_stack().child(card)),
+                    )
+                    .into_any_element()
             }
             SettingsSection::Defaults => {
                 if self.defaults_page.is_none() {
@@ -7126,7 +7510,9 @@ impl Shell {
             }
 
             SettingsSection::Plugins => {
-                let card = settings::plugins::PluginsCard::shared(self.state.clone(), cx);
+                // Rendered inside the shell, so it builds the selector itself.
+                let picker = self.render_settings_computer_picker(section, cx);
+                let card = self.computer_plugins_card(cx);
                 let theme = Theme::of(cx).for_settings_surface();
                 div()
                     .id("plugins-settings")
@@ -7134,10 +7520,13 @@ impl Shell {
                     .overflow_y_scroll()
                     .child(
                         settings::widgets::settings_page_column(window)
-                            .child(settings::widgets::section_title(
+                            .child(settings::widgets::section_title_full(
                                 &theme,
                                 "Plugins & MCP",
+                                None,
                                 "Turn plugins and MCP servers on or off for your agents, or import the ones already on this computer.",
+                                None,
+                                picker,
                             ))
                             .child(settings::widgets::section_stack().child(card)),
                     )
@@ -7187,35 +7576,13 @@ impl Shell {
                 if self.devices_page.is_none() {
                     self.devices_page = Some(self.create_devices_page(cx));
                 }
-                let storage = self.workspace_storage_properties(cx);
-                if let Some(page) = &self.devices_page {
-                    page.update(cx, |page, cx| page.set_workspace_storage(storage, cx));
-                }
                 match &self.devices_page {
                     Some(page) => page.clone().into_any_element(),
                     None => Empty.into_any_element(),
                 }
             }
-            SettingsSection::Harnesses => {
-                if self.harnesses_page.is_none() {
-                    let state = self.state.clone();
-                    self.harnesses_page = Some(cx.new(|cx| HarnessesPage::new(state, cx)));
-                }
-                match &self.harnesses_page {
-                    Some(page) => page.clone().into_any_element(),
-                    None => Empty.into_any_element(),
-                }
-            }
-            SettingsSection::Agents => {
-                if self.accounts_page.is_none() {
-                    let state = self.state.clone();
-                    self.accounts_page = Some(cx.new(|cx| AccountsPage::new(state, cx)));
-                }
-                match &self.accounts_page {
-                    Some(page) => page.clone().into_any_element(),
-                    None => Empty.into_any_element(),
-                }
-            }
+            SettingsSection::Harnesses => self.computer_harnesses_page(cx),
+            SettingsSection::Agents => self.computer_accounts_page(cx),
             SettingsSection::Appearance => {
                 self.ensure_appearance_page(cx);
                 match &self.appearance_page {
@@ -7240,9 +7607,14 @@ impl Shell {
                         |this: &mut Shell, _, event: &FilesSettingsEvent, window, cx| match *event {
                             FilesSettingsEvent::AutosaveChanged(autosave_enabled) => {
                                 this.settings.files_autosave_enabled = autosave_enabled;
-                                for surface in
-                                    this.files.values().chain(this.file_surfaces.values())
-                                {
+                                let surfaces = this
+                                    .chat(cx)
+                                    .files
+                                    .values()
+                                    .chain(this.chat(cx).file_surfaces.values())
+                                    .cloned()
+                                    .collect::<Vec<_>>();
+                                for surface in surfaces {
                                     surface.update(cx, |surface, cx| {
                                         surface.set_autosave_enabled(autosave_enabled, cx)
                                     });
@@ -7252,9 +7624,14 @@ impl Shell {
                             }
                             FilesSettingsEvent::AutosaveDelayChanged(autosave_delay_ms) => {
                                 this.settings.files_autosave_delay_ms = autosave_delay_ms;
-                                for surface in
-                                    this.files.values().chain(this.file_surfaces.values())
-                                {
+                                let surfaces = this
+                                    .chat(cx)
+                                    .files
+                                    .values()
+                                    .chain(this.chat(cx).file_surfaces.values())
+                                    .cloned()
+                                    .collect::<Vec<_>>();
+                                for surface in surfaces {
                                     surface.update(cx, |surface, cx| {
                                         surface.set_autosave_delay_ms(autosave_delay_ms, cx)
                                     });
@@ -7324,6 +7701,43 @@ impl Shell {
                     }
                     None => Empty.into_any_element(),
                 }
+            }
+            SettingsSection::Bedtime => self
+                .bedtime_page
+                .get_or_insert_with(|| cx.new(settings::bedtime::BedtimePage::new))
+                .clone()
+                .into_any_element(),
+            SettingsSection::PullRequests => {
+                let page = match &self.pr_settings_page {
+                    Some(page) => page.clone(),
+                    None => {
+                        let state = self.state.clone();
+                        let current = self.settings.pull_requests.clone();
+                        let page = cx.new(|cx| {
+                            settings::pull_requests::PullRequestsPage::new(state, current, cx)
+                        });
+                        cx.subscribe(
+                            &page,
+                            |this: &mut Shell,
+                             _,
+                             event: &settings::pull_requests::PullRequestsEvent,
+                             cx| {
+                                let settings::pull_requests::PullRequestsEvent::Changed(next) =
+                                    event;
+                                this.settings.pull_requests = next.clone();
+                                this.schedule_save(cx);
+                                cx.notify();
+                            },
+                        )
+                        .detach();
+                        self.pr_settings_page = Some(page.clone());
+                        page
+                    }
+                };
+                page.update(cx, |page, cx| {
+                    page.sync_settings(&self.settings.pull_requests, cx)
+                });
+                page.into_any_element()
             }
             SettingsSection::Voice => {
                 let card = crate::dictation::card(cx);
@@ -7404,24 +7818,15 @@ impl Shell {
                     None => Empty.into_any_element(),
                 }
             }
-            SettingsSection::Archived => {
-                if self.archived_page.is_none() {
-                    let state = self.state.clone();
-                    self.archived_page = Some(cx.new(|cx| ArchivedPage::new(state, cx)));
-                }
-                match &self.archived_page {
-                    Some(page) => page.clone().into_any_element(),
-                    None => Empty.into_any_element(),
-                }
-            }
+            SettingsSection::Archived => self.computer_archived_page(cx),
         }
     }
 
     // ---- sidebar mutations ----
 
     /// Fire a Mutate op; failures surface in the sidebar notice strip.
-    fn mutate(&mut self, params: serde_json::Value, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+    fn mutate(&mut self, on: &RowComputer, params: serde_json::Value, cx: &mut Context<Self>) {
+        let Some(engine) = on.source.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
@@ -7439,14 +7844,13 @@ impl Shell {
 
     /// Start editing `chat_id`'s title in place on its row: the sidebar's
     /// session row, or — for a side chat — its conversation tab.
-    fn open_rename_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        self.activate_sidebar_computer(cx);
+    fn open_rename_chat(&mut self, on: &RowComputer, chat_id: String, cx: &mut Context<Self>) {
         self.close_chat_menu(cx);
         if self.chat_rename.is_some() {
             self.finish_rename_chat(true, cx);
         }
-        let Some((current, parent, archived)) = self
-            .state
+        let Some((current, parent, archived)) = on
+            .source
             .read(cx)
             .chats
             .iter()
@@ -7470,12 +7874,12 @@ impl Shell {
             ChatRenameSurface::Sidebar
         };
         let revealed = match surface {
-            ChatRenameSurface::Sidebar => self.reveal_sidebar_chat(&chat_id, cx),
+            ChatRenameSurface::Sidebar => self.reveal_sidebar_chat(on, &chat_id, cx),
             // The titlebar lists the open chat's live side chats as tabs.
             ChatRenameSurface::Tab => {
                 !archived
                     && matches!(self.route, Route::Chat)
-                    && parent.as_deref() == Some(self.active_chat.as_str())
+                    && parent.as_deref() == Some(self.chat(cx).active_chat.as_str())
             }
         };
         if !revealed {
@@ -7508,12 +7912,15 @@ impl Shell {
         // A pending composer refocus (the first click of the double-click
         // opened the chat, or a side chat's tab) must not steal the field
         // before it is typed in.
-        for composer in
-            std::iter::once(&self.composer).chain(self.side_chats.values().map(|tab| &tab.composer))
-        {
+        let composers = std::iter::once(self.chat(cx).composer())
+            .chain(self.chat(cx).side_chats.values().map(|tab| &tab.composer))
+            .cloned()
+            .collect::<Vec<_>>();
+        for composer in composers {
             composer.update(cx, |composer, _| composer.focus_pending = false);
         }
         self.chat_rename = Some(ChatRename {
+            computer: on.key.clone(),
             chat_id,
             surface,
             input,
@@ -7549,8 +7956,12 @@ impl Shell {
             return;
         };
         let title = rename.input.read(cx).text().trim().to_string();
-        let unchanged = self
-            .state
+        let Some(on) = &self.row_computer(&rename.computer, cx) else {
+            cx.notify();
+            return;
+        };
+        let unchanged = on
+            .source
             .read(cx)
             .chats
             .iter()
@@ -7558,6 +7969,7 @@ impl Shell {
             .is_none_or(|c| c.title.as_deref() == Some(title.as_str()));
         if commit && !title.is_empty() && !unchanged {
             self.mutate(
+                on,
                 serde_json::json!({ "op": "renameChat", "chatId": rename.chat_id, "title": title }),
                 cx,
             );
@@ -7608,8 +8020,8 @@ impl Shell {
             .map(|rename| rename.input.clone())
     }
 
-    fn archive_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        self.set_chat_archived(chat_id, true, cx);
+    fn archive_chat(&mut self, on: &RowComputer, chat_id: String, cx: &mut Context<Self>) {
+        self.set_chat_archived(on, chat_id, true, cx);
     }
 
     /// Move the row hover (wash + archive pill) onto or off `row_id` to match a
@@ -7638,7 +8050,7 @@ impl Shell {
     /// account catalog, not the local chat list; checking them against local
     /// chats dropped their hover on every render, so they never showed the
     /// Archive control.
-    fn forget_unlisted_chat_hover(&mut self, cx: &App) {
+    fn forget_unlisted_chat_hover(&mut self, on: &RowComputer, cx: &App) {
         let Some(chat_id) = self
             .chat_status_hover
             .as_deref()
@@ -7646,10 +8058,11 @@ impl Shell {
         else {
             return;
         };
-        let state = self.state.read(cx);
-        let listed = match chat_id.strip_prefix(CLOUD_ROW_PREFIX) {
-            Some(workspace) => state.cloud_sidebar_workspace(workspace).is_some(),
-            None => state
+        let state = on.source.read(cx);
+        let listed = match RowId::parse(chat_id) {
+            RowId::Cloud(workspace) => state.cloud_sidebar_workspace(&workspace, cx).is_some(),
+            RowId::Launch(_) => false,
+            RowId::Chat(_) => state
                 .chats
                 .iter()
                 .any(|chat| chat.id == chat_id && !chat.archived),
@@ -7659,13 +8072,13 @@ impl Shell {
         }
     }
 
-    fn reconcile_sidebar_pins(&mut self, cx: &mut Context<Self>) {
-        self.discard_stale_sidebar_pin_writes(cx);
-        self.migrate_sidebar_sections(cx);
-        let Some(profile_key) = self.active_sidebar_pin_profile_key(cx) else {
+    fn reconcile_sidebar_pins(&mut self, on: &RowComputer, cx: &mut Context<Self>) {
+        self.discard_stale_sidebar_pin_writes(on, cx);
+        self.migrate_sidebar_sections(on, cx);
+        let Some(profile_key) = self.active_sidebar_pin_profile_key(on, cx) else {
             return;
         };
-        let state = self.state.read(cx);
+        let state = on.source.read(cx);
         if state.workspace_scope == Some(WorkspaceScope::Local) {
             if !state.chats_synced {
                 return;
@@ -7684,8 +8097,8 @@ impl Shell {
         // Remote pins come exclusively from per-pin registry records.
     }
 
-    fn active_sidebar_pin_profile_key(&self, cx: &App) -> Option<String> {
-        let state = self.state.read(cx);
+    fn active_sidebar_pin_profile_key(&self, on: &RowComputer, cx: &App) -> Option<String> {
+        let state = on.source.read(cx);
         let key = sidebar_pin_profile_key(
             state.workspace_scope,
             state.auth.as_ref(),
@@ -7693,7 +8106,7 @@ impl Shell {
         )?;
         // Local profiles on different computers can have the same chat ids;
         // their pins and drag payloads must stay scoped to their computer.
-        if self.sidebar_owner.is_some() && state.workspace_scope == Some(WorkspaceScope::Local) {
+        if !on.is_local() && state.workspace_scope == Some(WorkspaceScope::Local) {
             Some(format!(
                 "{key}:computer:{}",
                 state.local_device_id.as_deref()?
@@ -7703,9 +8116,9 @@ impl Shell {
         }
     }
 
-    fn active_sidebar_pins(&self, cx: &App) -> Vec<String> {
-        let mut pins = self.raw_sidebar_pins(cx);
-        let sections = self.active_sidebar_sections(cx);
+    fn active_sidebar_pins(&self, on: &RowComputer, cx: &App) -> Vec<String> {
+        let mut pins = self.raw_sidebar_pins(on, cx);
+        let sections = self.active_sidebar_sections(on, cx);
         pins.retain(|id| {
             !sections
                 .iter()
@@ -7714,14 +8127,14 @@ impl Shell {
         pins
     }
 
-    fn raw_sidebar_pins(&self, cx: &App) -> Vec<String> {
-        if let Some(pins) = self.optimistic_sidebar_pins(cx) {
+    fn raw_sidebar_pins(&self, on: &RowComputer, cx: &App) -> Vec<String> {
+        if let Some(pins) = self.optimistic_sidebar_pins(on, cx) {
             return pins;
         }
-        let state = self.state.read(cx);
+        let state = on.source.read(cx);
         match state.workspace_scope {
             Some(WorkspaceScope::Local) => self
-                .active_sidebar_pin_profile_key(cx)
+                .active_sidebar_pin_profile_key(on, cx)
                 .map(|key| self.settings.sidebar_pins(&key).to_vec())
                 .unwrap_or_default(),
             Some(WorkspaceScope::Synced | WorkspaceScope::Development) => {
@@ -7731,23 +8144,29 @@ impl Shell {
         }
     }
 
-    fn sidebar_pins_for_profile(&self, profile_key: &str, cx: &App) -> Vec<String> {
-        if self.active_sidebar_pin_profile_key(cx).as_deref() != Some(profile_key) {
+    fn sidebar_pins_for_profile(
+        &self,
+        on: &RowComputer,
+        profile_key: &str,
+        cx: &App,
+    ) -> Vec<String> {
+        if self.active_sidebar_pin_profile_key(on, cx).as_deref() != Some(profile_key) {
             return Vec::new();
         }
-        self.active_sidebar_pins(cx)
+        self.active_sidebar_pins(on, cx)
     }
 
     fn validate_sidebar_pin_change(
         &mut self,
+        on: &RowComputer,
         profile_key: &str,
         pins: &[String],
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.active_sidebar_pin_profile_key(cx).as_deref() != Some(profile_key) {
+        if self.active_sidebar_pin_profile_key(on, cx).as_deref() != Some(profile_key) {
             return false;
         }
-        let state = self.state.read(cx);
+        let state = on.source.read(cx);
         let remote = matches!(
             state.workspace_scope,
             Some(WorkspaceScope::Synced | WorkspaceScope::Development)
@@ -7755,7 +8174,7 @@ impl Shell {
         let result = if remote && !state.sidebar_preferences.can_edit() {
             Err("Pins are still syncing")
         } else {
-            let current = self.active_sidebar_pins(cx);
+            let current = self.active_sidebar_pins(on, cx);
             zuse_protocol::validate_sidebar_pin_update(&current, pins)
         };
         if let Err(message) = result {
@@ -7768,18 +8187,19 @@ impl Shell {
 
     fn apply_sidebar_pin_change(
         &mut self,
+        on: &RowComputer,
         profile_key: String,
         change: zuse_protocol::SidebarPinChange,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut pinned_session_ids = self.raw_sidebar_pins(cx);
+        let mut pinned_session_ids = self.raw_sidebar_pins(on, cx);
         change.project(&mut pinned_session_ids);
-        if !self.validate_sidebar_pin_change(&profile_key, &pinned_session_ids, cx)
-            || self.raw_sidebar_pins(cx) == pinned_session_ids
+        if !self.validate_sidebar_pin_change(on, &profile_key, &pinned_session_ids, cx)
+            || self.raw_sidebar_pins(on, cx) == pinned_session_ids
         {
             return false;
         }
-        match self.state.read(cx).workspace_scope {
+        match on.source.read(cx).workspace_scope {
             Some(WorkspaceScope::Local) => {
                 if pinned_session_ids.is_empty() {
                     self.settings
@@ -7793,22 +8213,28 @@ impl Shell {
                 self.schedule_save(cx);
             }
             Some(WorkspaceScope::Synced | WorkspaceScope::Development) => {
-                return self.queue_sidebar_pin_write(profile_key, change, cx);
+                return self.queue_sidebar_pin_write(on, profile_key, change, cx);
             }
             None => return false,
         }
         true
     }
 
-    fn set_chat_pinned(&mut self, chat_id: String, pinned: bool, cx: &mut Context<Self>) {
+    fn set_chat_pinned(
+        &mut self,
+        on: &RowComputer,
+        chat_id: String,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.close_chat_menu(cx);
         self.cancel_pinned_session_drag(cx);
-        let Some(profile_key) = self.active_sidebar_pin_profile_key(cx) else {
+        let Some(profile_key) = self.active_sidebar_pin_profile_key(on, cx) else {
             return;
         };
-        if !chat_id.starts_with(CLOUD_ROW_PREFIX)
-            && !self
-                .state
+        if !RowId::parse(&chat_id).is_cloud()
+            && !on
+                .source
                 .read(cx)
                 .chats
                 .iter()
@@ -7816,12 +8242,12 @@ impl Shell {
         {
             return;
         }
-        let pins = self.active_sidebar_pins(cx);
+        let pins = self.active_sidebar_pins(on, cx);
         if pins.contains(&chat_id) == pinned {
             return;
         }
-        if pinned && self.raw_sidebar_pins(cx).contains(&chat_id) {
-            self.assign_sidebar_section(&chat_id, None, cx);
+        if pinned && self.raw_sidebar_pins(on, cx).contains(&chat_id) {
+            self.assign_sidebar_section(on, &chat_id, None, cx);
             cx.notify();
             return;
         }
@@ -7836,8 +8262,9 @@ impl Shell {
                 session_id: chat_id.clone(),
             }
         };
-        if self.apply_sidebar_pin_change(profile_key, change, cx) {
+        if self.apply_sidebar_pin_change(on, profile_key, change, cx) {
             self.remember_sidebar_change(
+                on,
                 sidebar_undo::Change::Pin {
                     chat: chat_id.clone(),
                     before: !pinned,
@@ -7860,8 +8287,8 @@ impl Shell {
                 },
                 cx,
             );
-            if pinned && self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
-                self.assign_sidebar_section(&chat_id, None, cx);
+            if pinned && on.source.read(cx).workspace_scope == Some(WorkspaceScope::Local) {
+                self.assign_sidebar_section(on, &chat_id, None, cx);
             }
         }
         cx.notify();
@@ -7879,18 +8306,19 @@ impl Shell {
         else {
             return;
         };
-        self.archive_chat(chat_id, cx);
+        self.archive_chat(&self.own_rows(), chat_id, cx);
     }
 
     pub(super) fn set_chat_archived(
         &mut self,
+        on: &RowComputer,
         chat_id: String,
         archived: bool,
         cx: &mut Context<Self>,
     ) {
         // Cloud task rows archive through the account control plane; they
         // are restored from Settings → Archived, never from the sidebar.
-        if chat_id.starts_with(CLOUD_ROW_PREFIX) {
+        if RowId::parse(&chat_id).is_cloud() {
             if archived {
                 self.archive_cloud_sidebar_row(&chat_id, cx);
             }
@@ -7903,14 +8331,15 @@ impl Shell {
         if archived {
             motion::set_hover(&format!("chat-{chat_id}-hover"), false, true);
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = on.source.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
         };
-        let before = self.state.read(cx).chat_is_archived(&chat_id);
+        let before = on.source.read(cx).chat_is_archived(&chat_id);
         if before != archived {
             self.remember_sidebar_change(
+                on,
                 sidebar_undo::Change::Archive {
                     chat: chat_id.clone(),
                     before,
@@ -7924,16 +8353,17 @@ impl Shell {
                 cx,
             );
         }
-        let start = self.state.update(cx, |state, cx| {
+        let start = on.source.update(cx, |state, cx| {
             let start = state.begin_chat_archive(&chat_id, archived);
             cx.notify();
             start
         });
-        if let Some(request_id) = start {
-            let state = self.state.clone();
+        if let Some(mut write) = start {
+            let state = on.source.client(cx);
+            let computer = on.key.clone();
             cx.spawn(async move |this, cx| {
-                let mut archived = archived;
                 loop {
+                    let archived = write.archived;
                     let result = engine.client().call(methods::MUTATE,
                         serde_json::json!({ "op": "setChatArchived", "chatId": chat_id, "archived": archived }),
                     ).await;
@@ -7941,17 +8371,17 @@ impl Shell {
                         if !state.engine().is_some_and(|current| current.same_connection(&engine)) {
                             return None;
                         }
-                        let next = state.finish_chat_archive(&chat_id, request_id, archived, result.is_ok());
+                        let next = state.finish_chat_archive(&chat_id, write, result.is_ok());
                         cx.notify();
                         next
                     });
                     if let Err(error) = result {
                         let _ = this.update(cx, |shell, cx| {
-                            if !shell.state.read(cx).engine().is_some_and(|current| current.same_connection(&engine)) {
+                            if !state.read(cx).engine().is_some_and(|current| current.same_connection(&engine)) {
                                 return;
                             }
                             if archived {
-                                shell.show_archive_error(chat_id.clone(), format!("{error}"), cx);
+                                shell.show_archive_error(computer.clone(), chat_id.clone(), format!("{error}"), cx);
                             } else {
                                 shell.show_notice(crate::toast::ToastKind::Error, format!("{error}"), cx);
                             }
@@ -7959,7 +8389,7 @@ impl Shell {
                         });
                     }
                     match next {
-                        Some(next) => archived = next,
+                        Some(next) => write = next,
                         _ => break,
                     }
                 }
@@ -7976,11 +8406,15 @@ impl Shell {
         if self.navigate_computer_chat(true, Some(slot), cx) {
             return;
         }
-        let Some(chat_id) = self.sidebar_visible_order(cx).into_iter().nth(slot) else {
+        let Some(row) = self
+            .sidebar_visible_order(&self.own_rows(), cx)
+            .into_iter()
+            .nth(slot)
+        else {
             return;
         };
         // Same path a click on that row takes.
-        self.open_chat(chat_id, cx);
+        self.open_sidebar_row(row, cx);
     }
 
     /// Whether an overlay that owns the keyboard is up — the add-space
@@ -7999,18 +8433,29 @@ impl Shell {
             || self.section_menu.is_some()
             || self.add_space.is_some()
             || self.snooze_dialog.is_some()
-            || self.composer.read(cx).pickers().read(cx).is_open()
+            || self
+                .chat(cx)
+                .composer()
+                .read(cx)
+                .pickers()
+                .read(cx)
+                .is_open()
             || self.open_side_chat_pickers(cx).is_some()
     }
+}
 
+impl ChatSurface {
     /// The pickers of a side chat whose picker popover is open.
     fn open_side_chat_pickers(&self, cx: &App) -> Option<Entity<crate::pickers::Pickers>> {
-        self.side_chats
+        self.chat
+            .side_chats
             .values()
             .map(|side| side.composer.read(cx).pickers().clone())
             .find(|pickers| pickers.read(cx).is_open())
     }
+}
 
+impl Shell {
     /// Track held modifiers for sidebar jump hints and the queue's submit hint.
     /// Only a visibility change repaints; modifier traffic is otherwise constant.
     fn on_modifiers_changed(&mut self, event: &ModifiersChangedEvent, cx: &mut Context<Self>) {
@@ -8032,28 +8477,12 @@ impl Shell {
         let queue_shortcut_revealed = matches!(self.route, Route::Chat)
             && !self.overlay_owns_keyboard(cx)
             && modifier_send_hint_visible(primary, mods.alt, mods.shift);
-        self.composer.update(cx, |composer, cx| {
+        self.chat(cx).composer().clone().update(cx, |composer, cx| {
             composer.set_queue_shortcut_revealed(queue_shortcut_revealed, cx)
         });
     }
 
     pub(super) fn set_jump_hints(&mut self, visible: bool, cx: &mut Context<Self>) {
-        if let Some(owner) = self.sidebar_owner.clone() {
-            cx.defer(move |cx| {
-                let _ = owner.update(cx, |owner, cx| owner.set_jump_hints(visible, cx));
-            });
-            return;
-        }
-        if !self.remote_workspaces.is_empty() && self.computer_jump_hints != visible {
-            self.computer_jump_hints = visible;
-            for workspace in &self.remote_workspaces {
-                workspace.shell.update(cx, |shell, cx| {
-                    shell.jump_hints = visible;
-                    cx.notify();
-                });
-            }
-            cx.notify();
-        }
         if self.jump_hints != visible {
             self.jump_hints = visible;
             cx.notify();
@@ -8061,17 +8490,25 @@ impl Shell {
     }
 
     fn delete_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        self.delete_chat_on(self.state.clone(), chat_id, cx);
+    }
+
+    /// Delete chat `chat_id` on the computer whose state is `state`; its
+    /// own failures come back as notices.
+    fn delete_chat_on(&mut self, state: Entity<AppState>, chat_id: String, cx: &mut Context<Self>) {
         if self.deleting_chat {
             return;
         }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = state.read(cx).engine().cloned() else {
             self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             cx.notify();
             return;
         };
         // Take a Zapper thread off its Zapper first, so the Zapper stops
         // counting it and sending it work.
-        if let Some(zapper) = self.zapper_of_thread(&chat_id, cx) {
+        if state == self.state
+            && let Some(zapper) = self.zapper_of_thread(&chat_id, cx)
+        {
             self.send_zapper_command(
                 zapper.id.clone(),
                 Some(zapper.revision),
@@ -8082,8 +8519,7 @@ impl Shell {
                 cx,
             );
         }
-        let owner = self
-            .state
+        let owner = state
             .read(cx)
             .chats
             .iter()
@@ -8114,8 +8550,7 @@ impl Shell {
             };
             let _ = this.update(cx, |this, cx| {
                 this.deleting_chat = false;
-                if !this
-                    .state
+                if !state
                     .read(cx)
                     .engine()
                     .is_some_and(|current| current.same_connection(&engine))
@@ -8124,7 +8559,7 @@ impl Shell {
                     return;
                 }
                 match result {
-                    Ok(_) => this.finish_delete_chat(chat_id, cx),
+                    Ok(_) => this.finish_delete_chat(&state, chat_id, cx),
                     Err(error) => {
                         this.show_notice(crate::toast::ToastKind::Error, format!("{error}"), cx)
                     }
@@ -8136,52 +8571,78 @@ impl Shell {
         cx.notify();
     }
 
-    fn finish_delete_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        if let Some(player) = self.computers.remove(&chat_id) {
+    fn finish_delete_chat(
+        &mut self,
+        state: &Entity<AppState>,
+        chat_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(player) = self.desktop_players.remove(&chat_id) {
             player
                 .pane
                 .update(cx, |pane, cx| pane.set_active(false, cx));
         }
+
         self.cloud_delete_commands.remove(&chat_id);
-        if self.delete_confirm.as_deref() == Some(chat_id.as_str()) {
+        if self.delete_confirm.as_ref().map(|(_, chat)| chat) == Some(&chat_id) {
             self.delete_confirm = None;
         }
-        if let Some(tabs) = self.right_tabs.get(&chat_id) {
+        // Its panels are keyed under the computer in front; another
+        // computer's chat that is not in front has none open.
+        let in_front = self.front_source(cx).client(cx) == *state;
+        let panel_key = self.panel_cache_key(&chat_id, cx);
+        let chat_tabs = in_front
+            .then(|| self.chat(cx).right_tabs.get(&panel_key).cloned())
+            .flatten();
+        if let Some(tabs) = chat_tabs {
             for surface in tabs {
                 if let RightSurface::Browser(id) = surface {
-                    if let Some(browser) = self.browsers.remove(id) {
+                    let browser = self.chat_surface.update(cx, |chat, _| {
+                        chat.chat.browser_subs.remove(&id);
+                        chat.chat.browsers.remove(&id)
+                    });
+                    if let Some(browser) = browser {
                         browser.update(cx, |browser, cx| browser.close(cx));
                     }
-                    self.browser_subs.remove(id);
                 }
                 if let RightSurface::Simulator(id) = surface {
-                    if let Some(pane) = self.simulators.remove(id) {
+                    let pane = self
+                        .chat_surface
+                        .update(cx, |chat, _| chat.chat.simulators.remove(&id));
+                    if let Some(pane) = pane {
                         pane.update(cx, |pane, cx| pane.close(cx));
                     }
                 }
                 if let RightSurface::PullRequest(id) = surface {
-                    self.chat_pull_requests.remove(id);
+                    self.chat_surface
+                        .update(cx, |chat, _| chat.chat.chat_pull_requests.remove(&id));
                 }
             }
         }
-        if self.state.read(cx).selected_chat.as_deref() == Some(chat_id.as_str()) {
-            self.state.update(cx, |s, cx| s.select_chat(None, cx));
+        if state.read(cx).selected_chat.as_deref() == Some(chat_id.as_str()) {
+            state.update(cx, |s, cx| s.select_chat(None, cx));
         }
-        self.composer
-            .update(cx, |composer, cx| composer.purge_chat(&chat_id, cx));
+        let composers = self.chat_surface.read(cx).computer_composers();
+        for (_, composer) in composers {
+            if composer.read(cx).state_entity() == *state {
+                composer.update(cx, |composer, cx| composer.purge_chat(&chat_id, cx));
+            }
+        }
         cx.notify();
     }
+}
 
+impl ChatSurface {
     fn confirm_discard_working_tree(&mut self, cx: &mut Context<Self>) {
-        if self.discard_working_tree_task.is_some() {
+        if self.chat.discard_working_tree_task.is_some() {
             return;
         }
-        let Some(DiscardWorkingTreeFlow::Confirm(request)) = self.discard_working_tree.clone()
+        let Some(DiscardWorkingTreeFlow::Confirm(request)) = self.chat.discard_working_tree.clone()
         else {
             return;
         };
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.discard_working_tree = Some(DiscardWorkingTreeFlow::Failed(
+        let Some(engine) = self.source().read(cx).engine().cloned() else {
+            self.chat.discard_working_tree = Some(DiscardWorkingTreeFlow::Failed(
                 "Engine is not connected.".into(),
             ));
             cx.notify();
@@ -8204,8 +8665,8 @@ impl Shell {
 
         // Dismiss the confirmation immediately. The task remains retained so
         // repeat clicks cannot issue a second destructive request.
-        self.discard_working_tree = None;
-        self.discard_working_tree_task = Some(cx.spawn(async move |this, cx| {
+        self.chat.discard_working_tree = None;
+        self.chat.discard_working_tree_task = Some(cx.spawn(async move |this, cx| {
             let result = engine
                 .client()
                 .call(
@@ -8214,8 +8675,8 @@ impl Shell {
                 )
                 .await;
             this.update(cx, |shell, cx| {
-                shell.discard_working_tree_task = None;
-                shell.discard_working_tree = match result {
+                shell.chat.discard_working_tree_task = None;
+                shell.chat.discard_working_tree = match result {
                     Ok(_) => None,
                     Err(error) => Some(DiscardWorkingTreeFlow::Failed(format!("{error}").into())),
                 };
@@ -8225,181 +8686,19 @@ impl Shell {
         }));
         cx.notify();
     }
+}
 
-    fn request_sign_out(&mut self, cx: &mut Context<Self>) {
-        self.close_user_menu(cx);
-        if self.state.read(cx).workspace_scope != Some(WorkspaceScope::Synced) {
-            return;
-        }
-        self.sync_flow = SyncFlow::SignOutConfirm;
-        cx.notify();
-    }
-
-    fn confirm_sign_out(&mut self, cx: &mut Context<Self>) {
-        self.start_local_runtime_transition(true, cx);
-    }
-
-    fn start_local_runtime_transition(&mut self, sign_out: bool, cx: &mut Context<Self>) {
+impl Shell {
+    /// Without the runtime host, a workspace change stops the running engine
+    /// and boots the newly selected workspace's runtime in its place.
+    fn start_local_runtime_transition(&mut self, cx: &mut Context<Self>) {
         if self.runtime_change_task.is_some() {
             return;
         }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.runtime_change_error = Some("Engine not connected".into());
-            self.sync_flow = SyncFlow::SignedOutRestartRequired;
-            cx.notify();
+            self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             return;
         };
-        self.sync_flow = SyncFlow::SigningOut;
-        self.runtime_change_error = None;
-        let ipc_port = self.boot.ipc_port;
-        let data_dir = self.data_dir.clone();
-        let shutdown_dir = data_dir.clone();
-        let transition = Tokio::spawn(cx, async move {
-            if sign_out {
-                engine
-                    .client()
-                    .call(methods::SIGN_OUT, serde_json::json!({}))
-                    .await
-                    .map_err(|error| format!("Sign out failed: {error}"))?;
-            }
-            stop_synced_runtime(engine, ipc_port, &shutdown_dir).await
-        });
-        let state = self.state.clone();
-        let boot = self.boot.clone();
-        self.runtime_change_task = Some(cx.spawn(async move |this, cx| {
-            let result = match transition.await {
-                Ok(result) => result,
-                Err(error) => Err(error.to_string()),
-            };
-            this.update(cx, |shell, cx| {
-                shell.runtime_change_task = None;
-                match result {
-                    Ok(()) => {
-                        shell.sync_flow = SyncFlow::Idle;
-                        shell.runtime_change_error = None;
-                        shell.org = None;
-                        // An explicit sign-out returns to the workspace. The
-                        // boot-time fallback from a signed-out synced runtime
-                        // keeps an open Settings page (and `ZUSE_OPEN_ROUTE`).
-                        if sign_out {
-                            shell.set_route(Route::Chat, cx);
-                        }
-                        shell.space_boot_applied = false;
-                        state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
-                        AppState::bootstrap(state.clone(), boot, cx);
-                    }
-                    Err(error) => {
-                        shell.sync_flow = SyncFlow::SignedOutRestartRequired;
-                        shell.runtime_change_error = Some(error.into());
-                        cx.notify();
-                    }
-                }
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
-    fn cancel_auth_setup(&mut self, cx: &mut Context<Self>) {
-        let local = self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local);
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            return;
-        };
-        let pending_auth = self.auth_task.take();
-        let pending_org = self.org.as_mut().and_then(|org| org.task.take());
-        if local {
-            self.sync_flow = SyncFlow::Canceling;
-        }
-        self.auth_task = Some(cx.spawn(async move |this, cx| {
-            // Do not race SignOut against an exchange or organization write
-            // that can still persist a session after credentials were cleared.
-            if let Some(task) = pending_auth {
-                task.await;
-            }
-            if let Some(task) = pending_org {
-                task.await;
-            }
-            let result = engine
-                .client()
-                .call(methods::SIGN_OUT, serde_json::json!({}))
-                .await;
-            this.update(cx, |shell, cx| {
-                match result {
-                    Ok(_) => {
-                        shell.org = None;
-                        if local {
-                            shell.sync_flow = SyncFlow::Idle;
-                        }
-                    }
-                    Err(err) => {
-                        if local {
-                            shell.sync_flow = SyncFlow::Enabling;
-                        }
-                        shell.show_notice(
-                            crate::toast::ToastKind::Error,
-                            format!("Could not cancel sign-in: {err}"),
-                            cx,
-                        );
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
-    fn postpone_sync_restart(&mut self, cx: &mut Context<Self>) {
-        match self.sync_flow {
-            SyncFlow::RestartPending { .. } => {
-                self.sync_flow = SyncFlow::RestartPending { notice_open: false };
-            }
-            SyncFlow::SwitchOffer { .. } => {
-                self.sync_flow = SyncFlow::SwitchOffer { notice_open: false };
-            }
-            SyncFlow::ImportFailed { .. } => {
-                self.sync_flow = SyncFlow::ImportFailed { notice_open: false };
-            }
-            _ => return,
-        }
-        cx.notify();
-    }
-
-    fn reopen_sync_notice(&mut self, cx: &mut Context<Self>) {
-        self.close_user_menu(cx);
-        match self.sync_flow {
-            SyncFlow::RestartPending { .. } => {
-                self.sync_flow = SyncFlow::RestartPending { notice_open: true };
-            }
-            SyncFlow::SwitchOffer { .. } => {
-                self.sync_flow = SyncFlow::SwitchOffer { notice_open: true };
-            }
-            SyncFlow::ImportFailed { .. } => {
-                self.sync_flow = SyncFlow::ImportFailed { notice_open: true };
-            }
-            _ => return,
-        }
-        cx.notify();
-    }
-
-    /// The wizard's choice step chose a path: stop the local runtime, boot the
-    /// synced one in-place (mirror of the sign-out transition), then let
-    /// [`Self::drive_sync_switch`] run the import once the runtime is ready.
-    /// Failure falls back to the quit-and-reopen dialog — the local profile is
-    /// untouched, so the old path is always a safe exit.
-    fn start_synced_switch(&mut self, import: bool, cx: &mut Context<Self>) {
-        if self.runtime_change_task.is_some() {
-            return;
-        }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.runtime_change_error = Some("Engine not connected".into());
-            self.sync_flow = SyncFlow::RestartPending { notice_open: true };
-            cx.notify();
-            return;
-        };
-        self.sync_flow = SyncFlow::Switching { import };
-        self.runtime_change_error = None;
-        self.import_current = None;
         let ipc_port = self.boot.ipc_port;
         let data_dir = self.data_dir.clone();
         let transition = Tokio::spawn(cx, async move {
@@ -8416,19 +8715,16 @@ impl Shell {
                 shell.runtime_change_task = None;
                 match result {
                     Ok(()) => {
-                        // Keep `Switching { import }`: the state observer sees
-                        // the replacement runtime reach Ready and advances the
-                        // wizard from there.
-                        shell.org = None;
-                        shell.set_route(Route::Chat, cx);
                         shell.space_boot_applied = false;
                         state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
                         AppState::bootstrap(state.clone(), boot, cx);
                     }
                     Err(error) => {
-                        shell.sync_flow = SyncFlow::RestartPending { notice_open: true };
-                        shell.runtime_change_error = Some(error.into());
-                        cx.notify();
+                        shell.show_notice(
+                            crate::toast::ToastKind::Error,
+                            format!("Could not switch workspaces: {error}"),
+                            cx,
+                        );
                     }
                 }
             })
@@ -8437,161 +8733,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// Advance the in-place switch when the replacement runtime lands: Ready +
-    /// Synced starts the import stream (or finishes immediately when the user
-    /// chose a fresh start); a runtime that comes back non-synced fell out of
-    /// the swap — surface the quit fallback rather than pretend.
-    fn drive_sync_switch(&mut self, cx: &mut Context<Self>) {
-        let SyncFlow::Switching { import } = self.sync_flow else {
-            return;
-        };
-        if self.runtime_change_task.is_some() {
-            return; // still stopping the local runtime
-        }
-        let (ready, scope) = {
-            let state = self.state.read(cx);
-            (
-                matches!(state.connection, ConnectionStatus::Ready),
-                state.workspace_scope,
-            )
-        };
-        if !ready {
-            if let ConnectionStatus::Failed(error) = &self.state.read(cx).connection {
-                self.sync_flow = SyncFlow::RestartPending { notice_open: true };
-                self.runtime_change_error = Some(error.clone().into());
-                cx.notify();
-            }
-            return;
-        }
-        match scope {
-            Some(WorkspaceScope::Synced) => {
-                if import {
-                    self.spawn_local_import(cx);
-                } else {
-                    self.sync_flow = SyncFlow::Idle;
-                    cx.notify();
-                }
-            }
-            Some(_) => {
-                self.sync_flow = SyncFlow::RestartPending { notice_open: true };
-                self.runtime_change_error =
-                    Some("The synced workspace did not come up — restart to finish.".into());
-                cx.notify();
-            }
-            None => {}
-        }
-    }
-
-    /// Subscribe to the engine's one-time import stream and mirror its
-    /// progress into the wizard.
-    fn spawn_local_import(&mut self, cx: &mut Context<Self>) {
-        if self.import_task.is_some() {
-            return;
-        }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.sync_flow = SyncFlow::RestartPending { notice_open: true };
-            self.runtime_change_error = Some("Engine not connected".into());
-            cx.notify();
-            return;
-        };
-        self.sync_flow = SyncFlow::Importing { done: 0, total: 0 };
-        self.runtime_change_error = None;
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
-        let stream = Tokio::spawn(cx, async move {
-            let mut items = engine
-                .client()
-                .subscribe(methods::IMPORT_LOCAL_WORKSPACE, serde_json::json!({}))
-                .await
-                .map_err(|error| error.to_string())?;
-            while let Some(item) = items.recv().await {
-                let _ = tx.send(item);
-            }
-            Ok::<(), String>(())
-        });
-        self.import_task = Some(cx.spawn(async move |this, cx| {
-            loop {
-                let item = rx.recv().await;
-                let ended = item.is_none();
-                this.update(cx, |shell, cx| {
-                    if let Some(item) = &item {
-                        shell.apply_import_event(item, cx);
-                    }
-                    if ended {
-                        shell.import_task = None;
-                        shell.import_current = None;
-                        // A stream that died before its summary is a failure —
-                        // offer the in-place retry (idempotent).
-                        if matches!(shell.sync_flow, SyncFlow::Importing { .. }) {
-                            shell.sync_flow = SyncFlow::ImportFailed { notice_open: true };
-                            shell.runtime_change_error =
-                                Some("The import stream ended before it finished.".into());
-                        }
-                        cx.notify();
-                    }
-                })
-                .ok();
-                if ended {
-                    break;
-                }
-            }
-            if let Ok(Err(error)) = stream.await {
-                this.update(cx, |shell, cx| {
-                    shell.import_task = None;
-                    if matches!(shell.sync_flow, SyncFlow::Importing { .. }) {
-                        shell.sync_flow = SyncFlow::ImportFailed { notice_open: true };
-                        shell.runtime_change_error = Some(error.into());
-                        cx.notify();
-                    }
-                })
-                .ok();
-            }
-        }));
-        cx.notify();
-    }
-
-    fn apply_import_event(&mut self, item: &serde_json::Value, cx: &mut Context<Self>) {
-        match item.get("kind").and_then(|k| k.as_str()) {
-            Some("start") => {
-                let total = item.get("chats").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                self.sync_flow = SyncFlow::Importing { done: 0, total };
-            }
-            Some("chat") => {
-                let index = item.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                let total = item.get("total").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                self.import_current = item
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .map(|t| SharedString::from(t.to_string()));
-                self.sync_flow = SyncFlow::Importing { done: index, total };
-            }
-            Some("summary") => {
-                self.import_current = None;
-                // A summary with errors is a FAILED import, however normally
-                // the stream ended — never present a partial migration as
-                // complete (the engine keeps collecting per-item failures
-                // precisely so this can be surfaced).
-                match import_summary_outcome(item) {
-                    Ok((imported, skipped)) => {
-                        self.sync_flow = SyncFlow::ImportDone { imported, skipped };
-                    }
-                    Err(message) => {
-                        self.sync_flow = SyncFlow::ImportFailed { notice_open: true };
-                        self.runtime_change_error = Some(message.into());
-                    }
-                }
-            }
-            _ => return,
-        }
-        cx.notify();
-    }
-
     fn quit_for_runtime_change(&mut self, cx: &mut Context<Self>) {
         if !self.prepare_exit(PendingExit::RuntimeChange, cx) {
             return;
         }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
-            self.runtime_change_error = Some("Engine not connected".into());
-            cx.notify();
+            self.show_notice(crate::toast::ToastKind::Error, "Engine not connected", cx);
             return;
         };
         if engine.mode() == EngineMode::InProcess {
@@ -8602,7 +8749,6 @@ impl Shell {
             return;
         }
 
-        self.runtime_change_error = None;
         let ipc_port = self.boot.ipc_port;
         let data_dir = self.data_dir.clone();
         let shutdown = Tokio::spawn(cx, async move {
@@ -8627,170 +8773,15 @@ impl Shell {
                         }
                     },
                     Err(err) => {
-                        shell.runtime_change_error = Some(format!(
-                            "Could not stop the remote engine: {err}. Run `zuse daemon stop`, then quit and reopen Zuse."
-                        ).into());
-                        cx.notify();
+                        shell.show_notice(
+                            crate::toast::ToastKind::Error,
+                            format!(
+                                "Could not stop the remote engine: {err}. Run `zuse daemon stop`, then quit and reopen Zuse."
+                            ),
+                            cx,
+                        );
                     }
                 }
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
-    fn start_sign_in(&mut self, cx: &mut Context<Self>) {
-        let scope = self.state.read(cx).workspace_scope;
-        if scope == Some(WorkspaceScope::Development) {
-            return;
-        }
-        self.close_user_menu(cx);
-        if scope == Some(WorkspaceScope::Local) {
-            self.sync_flow = SyncFlow::Enabling;
-        }
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            return;
-        };
-        self.auth_task = Some(cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(methods::SIGN_IN, serde_json::json!({}))
-                .await;
-            this.update(cx, |shell, cx| match result {
-                Ok(value) => {
-                    if let Some(url) = value.get("url").and_then(|u| u.as_str()) {
-                        cx.open_url(url);
-                    }
-                    cx.notify();
-                }
-                Err(err) => {
-                    if scope == Some(WorkspaceScope::Local) && shell.sync_flow == SyncFlow::Enabling
-                    {
-                        shell.sync_flow = SyncFlow::Idle;
-                    }
-                    shell.show_notice(
-                        crate::toast::ToastKind::Error,
-                        format!("Sign in failed: {err}"),
-                        cx,
-                    );
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
-    // ---- org gate ----
-
-    fn ensure_org_ui(&mut self, cx: &mut Context<Self>) {
-        if self.org.is_some() {
-            return;
-        }
-        let name_input = cx.new(|cx| {
-            ComposerInput::new("Workspace name", cx).with_accessibility_role(gpui::Role::TextInput)
-        });
-        let events = cx.subscribe(&name_input, |this: &mut Shell, _, event, cx| {
-            if matches!(event, ComposerInputEvent::Submitted) {
-                this.create_org(cx);
-            }
-        });
-        self.org = Some(OrgGateUi {
-            name_input,
-            orgs: Loadable::Idle,
-            submitting: false,
-            error: None,
-            task: None,
-            _events: events,
-        });
-        self.load_orgs(cx);
-    }
-
-    fn load_orgs(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            return;
-        };
-        let Some(org) = self.org.as_mut() else { return };
-        org.orgs = Loadable::Loading;
-        org.task = Some(cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(methods::LIST_ORGS, serde_json::json!({}))
-                .await;
-            this.update(cx, |shell, cx| {
-                if let Some(org) = shell.org.as_mut() {
-                    org.orgs = match result {
-                        Ok(value) => Loadable::Ready(sort_memberships(parse_orgs(&value))),
-                        Err(err) => Loadable::Error(err.to_string()),
-                    };
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
-    fn create_org(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            return;
-        };
-        let Some(org) = self.org.as_mut() else { return };
-        if org.submitting {
-            return;
-        }
-        let name = org.name_input.read(cx).text().trim().to_string();
-        if !org_name_valid(&name) {
-            org.error = Some("Enter a workspace name".into());
-            cx.notify();
-            return;
-        }
-        org.submitting = true;
-        org.error = None;
-        org.task = Some(cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(methods::CREATE_ORG, serde_json::json!({ "name": name }))
-                .await;
-            this.update(cx, |shell, cx| {
-                if let Some(org) = shell.org.as_mut() {
-                    org.submitting = false;
-                    if let Err(err) = result {
-                        org.error = Some(format!("{err}").into());
-                    }
-                    // Success: the AuthStatus stream flips to SignedIn and the
-                    // gate falls away on its own.
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
-        cx.notify();
-    }
-
-    fn select_org(&mut self, organization_id: String, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
-            return;
-        };
-        let Some(org) = self.org.as_mut() else { return };
-        org.submitting = true;
-        org.error = None;
-        org.task = Some(cx.spawn(async move |this, cx| {
-            let result = engine
-                .client()
-                .call(
-                    methods::SELECT_ORG,
-                    serde_json::json!({ "organizationId": organization_id }),
-                )
-                .await;
-            this.update(cx, |shell, cx| {
-                if let Some(org) = shell.org.as_mut() {
-                    org.submitting = false;
-                    if let Err(err) = result {
-                        org.error = Some(format!("{err}").into());
-                    }
-                }
-                cx.notify();
             })
             .ok();
         }));
@@ -8799,107 +8790,16 @@ impl Shell {
 
     // ---- render pieces ----
 
-    fn motion_time(&self) -> std::time::Instant {
-        #[cfg(test)]
-        if let Some(now) = self.test_time {
-            return now;
-        }
-        std::time::Instant::now()
-    }
-
-    fn panel_tween(&self, from: f32, to: f32) -> WidthTween {
-        WidthTween {
-            started: self.render_time.unwrap_or_else(|| self.motion_time()),
-            ..WidthTween::panel(from, to)
-        }
-    }
-
-    /// Edge feedback shares the panel frame clock, including synthetic test
-    /// frames that can advance independently of rendering wall time.
-    fn resize_edge_bounce(&self, edge: motion::ResizeEdge) -> motion::ResizeEdgeBounce {
-        motion::ResizeEdgeBounce {
-            edge,
-            started: self.render_time.unwrap_or_else(|| self.motion_time()),
-        }
-    }
-
-    fn tween_elapsed(&self, started: std::time::Instant) -> Duration {
-        self.render_time
-            .unwrap_or_else(|| self.motion_time())
-            .saturating_duration_since(started)
-    }
-
-    /// Evaluate a width tween at the frame time (see [`WidthTween`]).
-    /// Mid-flight: lerp on the tween's curve, flagging `motion_active` so
-    /// render schedules the next frame. Finished, stale, absent, or under
-    /// reduced motion: exactly `target`. Honors `ZUSE_MOTION_SCALE`.
-    fn eval_tween(&self, tween: Option<WidthTween>, target: f32) -> f32 {
-        let Some(WidthTween {
-            from,
-            to,
-            started,
-            duration,
-            curve,
-        }) = tween
-        else {
-            return target;
-        };
-        if self.reduced_motion {
-            return target;
-        }
-        let raw = self.tween_elapsed(started).as_secs_f32() / duration.as_secs_f32();
-        if raw >= 1.0 {
-            return target;
-        }
-        self.motion_active.set(true);
-        motion::lerp(from, to, curve.eval(raw))
-    }
-
-    /// [`Self::eval_tween`] heading for `target` as it is this frame, not
-    /// the endpoint the tween saw when it started. A column's target follows
-    /// its neighbours while they move; easing toward it lands there instead
-    /// of snapping to it as the tween ends.
-    fn ease_toward(&self, tween: Option<WidthTween>, target: f32) -> f32 {
-        self.eval_tween(
-            tween.map(|tween| WidthTween {
-                to: target,
-                ..tween
-            }),
-            target,
-        )
-    }
-
-    fn eval_resize_edge_bounce(
-        &self,
-        bounce: Option<motion::ResizeEdgeBounce>,
-        enabled: bool,
-    ) -> f32 {
-        let Some(bounce) = bounce else {
-            return 0.0;
-        };
-        if self.reduced_motion || !enabled {
-            return 0.0;
-        }
-        let total =
-            Duration::from_millis(motion::RESIZE_EDGE_BOUNCE_MS).mul_f32(motion::speed_scale());
-        let raw = self.tween_elapsed(bounce.started).as_secs_f32() / total.as_secs_f32();
-        if raw >= 1.0 {
-            return 0.0;
-        }
-        self.motion_active.set(true);
-        motion::resize_bounce_offset(bounce.edge, raw)
-    }
-
-    pub(super) fn sidebar_now(&self) -> f32 {
-        let fit = self.horizontal_fit();
+    pub(super) fn sidebar_now(&self, cx: &App) -> f32 {
+        let fit = self.horizontal_fit(cx);
         if !fit.sidebar {
-            return self.fit_exit_width(0).unwrap_or(0.0);
+            return self.sidebar_exit_width().unwrap_or(0.0);
         }
         let limit = self.sidebar_tween_limit(fit.sidebar_limit);
         // The edge bounce applies past the limit so the drag cue at the
         // maximum width stays visible.
         (self
-            .ease_toward(self.sidebar_tween, self.sidebar_target())
+            .ease_toward(self.sidebar_tween, self.sidebar_target(cx))
             .min(limit)
             + self.eval_resize_edge_bounce(
                 self.sidebar_edge_bounce,
@@ -8907,32 +8807,22 @@ impl Shell {
             ))
         .max(0.0)
     }
+}
 
+impl ChatSurface {
     /// The surface host's eased width within `max`, plus its edge bounce,
     /// which may cross `max` like the sidebar's.
     fn right_now(&self, max: f32, cx: &App) -> f32 {
-        self.ease_toward(self.right_tween, self.right_target(cx))
+        self.ease_toward(self.chat.right_tween, self.right_target(cx))
             .min(max)
             + self.eval_resize_edge_bounce(
-                self.right_edge_bounce,
-                self.right_pane_open(cx) && !self.right_pane_expanded,
+                self.chat.right_edge_bounce,
+                self.right_pane_open(cx) && !self.chat.right_pane_expanded,
             )
     }
+}
 
-    fn tween_active(&self, tween: Option<WidthTween>) -> bool {
-        tween.is_some_and(|tween| {
-            !self.reduced_motion && self.tween_elapsed(tween.started) < tween.duration
-        })
-    }
-
-    fn active_tween_endpoints(&self, tween: Option<WidthTween>) -> Option<(f32, f32)> {
-        tween
-            .filter(|transition| {
-                !self.reduced_motion && self.tween_elapsed(transition.started) < transition.duration
-            })
-            .map(|transition| (transition.from, transition.to))
-    }
-
+impl ChatSurface {
     /// Right-anchored variant for the changes pane. The outer width follows the
     /// existing shell tween, while descendants retain the larger endpoint's
     /// geometry throughout the transition. This mirrors the sidebar's stable
@@ -8965,7 +8855,9 @@ impl Shell {
             )
             .into_any_element()
     }
+}
 
+impl Shell {
     /// The animated spacer clearing the macOS traffic lights ahead of a
     /// titlebar control cluster. Fullscreen toggles tween the cluster start
     /// over 200ms ease-out ([`RESIZE`]; reduced motion snaps).
@@ -9003,7 +8895,7 @@ impl Shell {
 
     /// The session titlebar, or on the Pull requests route the bar carrying
     /// the pull request pane's tabs.
-    fn render_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_title_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // The Plugins page has no tabs: a bare strip that still drags.
         if matches!(self.route, Route::Plugins) {
             return self
@@ -9019,7 +8911,7 @@ impl Shell {
                 .into_any_element();
         }
         if !matches!(self.route, Route::PullRequests) {
-            return self.render_session_title_bar(cx);
+            return self.render_session_title_bar(window, cx);
         }
         self.render_pull_request_title_bar(cx)
     }
@@ -9225,8 +9117,8 @@ impl Shell {
     /// sliding and fading with it as it collapses; it never crosses back
     /// over the control cluster on a narrow sidebar.
     fn render_sidebar_options_titlebar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sidebar = self.sidebar_now();
-        let reveal = (sidebar / self.sidebar_content_width().max(1.0)).clamp(0.0, 1.0);
+        let sidebar = self.sidebar_now(cx);
+        let reveal = (sidebar / self.sidebar_content_width(cx).max(1.0)).clamp(0.0, 1.0);
         if reveal <= 0.01 {
             return None;
         }
@@ -9275,7 +9167,7 @@ impl Shell {
     /// titlebar `+` fades in only as the sidebar collapses.
     pub(super) fn titlebar_plus_alpha(&self, cx: &App) -> f32 {
         let sidebar_reveal =
-            (self.sidebar_now() / self.sidebar_content_width().max(1.0)).clamp(0.0, 1.0);
+            (self.sidebar_now(cx) / self.sidebar_content_width(cx).max(1.0)).clamp(0.0, 1.0);
         titlebar_new_session_alpha(&self.route, self.has_conversation(cx)) * (1.0 - sidebar_reveal)
     }
 
@@ -9614,9 +9506,9 @@ impl Shell {
         // activity/glyph personality independently of the selected variant.
         let inner = self.sidebar_pane.clone().cached(
             gpui::StyleRefinement::default()
-                .w(px(
-                    (self.sidebar_content_width() - self.workspace_gutter()).max(0.)
-                ))
+                .w(px((self.sidebar_content_width(cx)
+                    - self.workspace_gutter())
+                .max(0.)))
                 .h_full()
                 .flex_none(),
         );
@@ -9630,10 +9522,10 @@ impl Shell {
             .h_full()
             .flex_none()
             .overflow_hidden()
-            .w(px(self.sidebar_now()))
+            .w(px(self.sidebar_now(cx)))
             .flex()
             .flex_col()
-            .pl(px(if self.sidebar_now() > 0.5 {
+            .pl(px(if self.sidebar_now(cx) > 0.5 {
                 self.workspace_gutter()
             } else {
                 0.
@@ -9710,6 +9602,9 @@ impl Shell {
         };
         settings::widgets::set_sidebar_width(sidebar_width, cx);
         let nav = self.render_settings_nav(section, &theme, window, cx);
+        // Settings that live on a computer say which one they edit, at the
+        // end of each page's title line.
+        self.publish_settings_computer_picker(cx);
         let outlet = self.settings_outlet(section, window, cx);
         let back = div()
             .id("settings-back")
@@ -9842,9 +9737,12 @@ impl Shell {
             SettingsSection::Appearance => icons::DITHER_PEN,
             SettingsSection::Files => icons::DITHER_FOLDER,
             SettingsSection::Notifications => icons::DITHER_BELL,
+            SettingsSection::Bedtime => icons::MOON,
+            SettingsSection::PullRequests => icons::DITHER_BRANCH,
             SettingsSection::Voice => icons::DITHER_MIC,
             SettingsSection::Shortcuts => icons::DITHER_KEYBOARD,
             SettingsSection::General => icons::DITHER_GEAR,
+            SettingsSection::Workspace => icons::DITHER_GEAR,
             SettingsSection::Appshots => icons::DITHER_DOCUMENT,
             SettingsSection::ComputerUse => icons::DITHER_MONITOR,
             SettingsSection::Archived => icons::DITHER_ARCHIVE,
@@ -9993,6 +9891,7 @@ impl Shell {
     #[allow(clippy::too_many_arguments)]
     fn render_chat_row(
         &self,
+        on: &RowComputer,
         id: String,
         title: SharedString,
         time_ago: SharedString,
@@ -10025,9 +9924,16 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // The Zuse agent's chats wear their model's maker.
+        let model = on
+            .source
+            .read(cx)
+            .chats
+            .iter()
+            .find(|chat| chat.id == id)
+            .and_then(|chat| chat.config.as_ref()?.model.clone());
         // The Plugins page owns the main area, so no chat reads as current.
         let selected = selected
-            && self.sidebar_is_active
             && !matches!(
                 self.route,
                 Route::Plugins
@@ -10036,6 +9942,10 @@ impl Shell {
                     | Route::Usage
                     | Route::Zapper
             );
+        #[cfg(test)]
+        if selected && search_query.is_none() {
+            selected_rows::note(&on.key, &id);
+        }
         // Cards show an activity mark or the elapsed time in the top-right
         // corner. Row hover offers Archive and More in that same corner.
         // Compact rows keep their leading status and trailing controls.
@@ -10063,38 +9973,43 @@ impl Shell {
         } else {
             spaces::SIDEBAR_PROJECT_AVATAR_SIZE
         };
-        let state = self.state.read(cx);
+        let state = on.source.read(cx);
         let chat = state.chats.iter().find(|chat| chat.id == id);
         let pr_error = chat
             .and_then(|chat| state.change_request_error_for_chat(chat))
             .map(str::to_owned);
         let pr_device = chat.map(|chat| chat.device_id.clone());
-        let diff_stat = chat
-            .filter(|_| sidebar)
-            .and_then(|chat| state.diff_stat_for_chat(chat));
-        // A connected shell calls its own engine local. The sidebar describes
-        // location relative to the computer displaying the shared list.
+        let diff_stat = sidebar.then(|| self.linked_pr_diff_stat(&id, cx)).flatten();
+        // The sidebar describes location relative to this computer: every
+        // chat of another computer runs elsewhere.
         let remote = chat.is_some_and(|chat| {
-            self.sidebar_owner.is_some()
-                || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
+            !on.is_local() || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
         });
+        // In a list naming several computers, an offline one's rows say so.
+        let computer_offline = on.name.is_some()
+            && matches!(
+                crate::computers::Health::of(state),
+                crate::computers::Health::Offline
+                    | crate::computers::Health::Blocked(_)
+                    | crate::computers::Health::Asleep
+            );
         // A cloud task row opens its account conversation. Pending launches
         // have no workspace yet, and organization tasks have no restore list.
-        let cloud = id.starts_with(CLOUD_ROW_PREFIX);
-        let pending_cloud = id
-            .strip_prefix(CLOUD_ROW_PREFIX)
-            .is_some_and(|workspace| workspace.starts_with(cloud_sidebar::PENDING_LAUNCH_PREFIX));
+        let row = RowId::parse(&id);
+        let cloud = row.is_cloud();
+        let pending_cloud = matches!(row, RowId::Launch(_));
         let cloud_locked = cloud && (pending_cloud || state.cloud_organization_id().is_some());
         // The cloud mark is green only while the computer is up. Prefer
         // an open conversation's live state, then the state in the account list.
         // A setup chat can change the account's machine image: a quiet mark.
-        let setup_chat = sidebar
-            && id
-                .strip_prefix(CLOUD_ROW_PREFIX)
-                .and_then(|workspace| state.cloud_sidebar_workspace(workspace))
-                .is_some_and(zuse_protocol::machine_setup::is_setup_workspace);
-        let cloud_online = id
-            .strip_prefix(CLOUD_ROW_PREFIX)
+        let cloud_row = row
+            .workspace()
+            .and_then(|workspace| state.cloud_sidebar_workspace(workspace, cx));
+        let setup_chat =
+            sidebar && cloud_row.is_some_and(zuse_protocol::machine_setup::is_setup_workspace);
+        let sharing = cloud_row.and_then(zuse_viewport::chat_sharing::row_sharing);
+        let cloud_online = row
+            .workspace()
             .is_some_and(|workspace| self.cloud_row_online(workspace, cx));
         let reading_thread = selected
             && matches!(self.route, Route::Chat)
@@ -10115,7 +10030,7 @@ impl Shell {
         // pending pill tells the truth instead of faking a spinner.
         let (queued, undelivered, awaiting) = {
             let now = Utc::now();
-            let state = self.state.read(cx);
+            let state = on.source.read(cx);
             (
                 state.send_queued(&id, now),
                 state.send_undelivered(&id, now),
@@ -10359,6 +10274,7 @@ impl Shell {
         // stays the selector.
         let corner: AnyElement = {
             let archive_id = id.clone();
+            let archive_computer = on.key.clone();
             div()
                 .id(SharedString::from(format!("{row_id}-corner")))
                 .debug_selector({
@@ -10397,7 +10313,10 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.chat_hover_resync = true;
-                            this.set_chat_archived(archive_id.clone(), !archived, cx);
+                            let id = archive_id.clone();
+                            this.on_row_computer(&archive_computer, cx, |this, on, cx| {
+                                this.set_chat_archived(on, id, !archived, cx)
+                            });
                         }))
                         // Above the pill: below it the chip would cover the next row.
                         .tip_above(if archived {
@@ -10416,7 +10335,9 @@ impl Shell {
         // titles turn strong once selected or unread.
         let subline = theme.text_muted;
         let select_id = id.clone();
+        let select_computer = on.key.clone();
         let menu_id = id.clone();
+        let menu_computer = on.key.clone();
         let search_query_none = search_query.is_none();
         let rename_input = (search_query_none && !preview && !cloud)
             .then(|| self.rename_input_for(&id, ChatRenameSurface::Sidebar))
@@ -10506,17 +10427,16 @@ impl Shell {
                 })
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    if cloud {
-                        this.open_cloud_sidebar_row(&select_id, cx);
-                        return;
-                    }
-                    // The palette's copy of the row only opens; the sidebar's
-                    // double-click edits the title in place.
-                    if event.click_count() >= 2 && search_query_none {
-                        this.open_rename_chat(select_id.clone(), cx);
-                    } else {
-                        this.open_chat(select_id.clone(), cx);
-                    }
+                    let id = select_id.clone();
+                    this.on_row_computer(&select_computer, cx, |this, on, cx| {
+                        // The palette's copy of the row only opens; the
+                        // sidebar's double-click edits the title in place.
+                        if !cloud && event.click_count() >= 2 && search_query_none {
+                            this.open_rename_chat(on, id, cx);
+                        } else {
+                            this.open_row(on, RowId::parse(&id), cx);
+                        }
+                    });
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -10524,8 +10444,11 @@ impl Shell {
                         if cloud_locked {
                             return;
                         }
-                        this.activate_sidebar_computer(cx);
+                        let Some(on) = this.row_computer(&menu_computer, cx) else {
+                            return;
+                        };
                         this.chat_menu.open(ChatMenuState {
+                            computer: on.key,
                             tab: None,
                             chat_id: menu_id.clone(),
                             position: event.position,
@@ -10601,7 +10524,7 @@ impl Shell {
             });
         // Resting on a sidebar row opens its details card beside it.
         let row = if sidebar && !preview && rename_input.is_none() {
-            self.with_chat_peek(row, id.clone(), status_label, time_ago.clone(), cx)
+            self.with_chat_peek(on, row, id.clone(), status_label, time_ago.clone(), cx)
         } else {
             row
         };
@@ -10616,8 +10539,9 @@ impl Shell {
             let show_legend = compact_jump_label.is_some();
             let hover_actions =
                 !show_legend && (corner_hovered || row_hovered || menu_target) && !pending_cloud;
-            let row_actions = hover_actions
-                .then(|| self.render_sidebar_row_actions(&id, archived, menu_target, theme, cx));
+            let row_actions = hover_actions.then(|| {
+                self.render_sidebar_row_actions(on, &id, archived, menu_target, theme, cx)
+            });
             let text_hint = compact_jump_label
                 .as_ref()
                 .is_some_and(|label| label.chars().count() > 3);
@@ -10775,7 +10699,7 @@ impl Shell {
                 })
                 .when(
                     self.sidebar_activity()
-                        && self.active_sidebar_pins(cx).contains(&id)
+                        && self.active_sidebar_pins(on, cx).contains(&id)
                         && !hover_actions
                         && !show_legend,
                     |el| {
@@ -10875,7 +10799,9 @@ impl Shell {
                         harness
                             .clone()
                             .filter(|_| !cloud && !two_line)
-                            .map(crate::pickers::harness_brand_icon)
+                            .map(|harness| {
+                                crate::pickers::agent_brand_icon(harness, model.as_deref())
+                            })
                             .map(|(path, tint)| {
                                 div()
                                     .size(px(avatar_size))
@@ -10979,6 +10905,15 @@ impl Shell {
                     .tip_above(SETUP_CHAT_TIP)
                     .child(icon(icons::DITHER_GEAR).size(px(size)).text_color(faint))
             });
+            // A cloud chat shared inside the workspace wears a small people mark.
+            let shared_mark = sharing.map(|sharing| {
+                div()
+                    .id(SharedString::from(format!("{row_id}-shared")))
+                    .aria_label(sharing.tooltip.clone())
+                    .flex_none()
+                    .child(icon(icons::TOOL_AGENT).size(px(12.0)).text_color(faint))
+                    .tip(sharing.tooltip)
+            });
             let title_line = div()
                 .w_full()
                 .min_w_0()
@@ -10996,6 +10931,7 @@ impl Shell {
                         .gap(px(3.0))
                         .children(setup_mark)
                         .children(title_cloud)
+                        .children(shared_mark)
                         .child(trailing),
                 );
             let body = if two_line {
@@ -11020,10 +10956,13 @@ impl Shell {
                             .items_center()
                             .gap(px(6.0))
                             .children(repo_avatar)
+                            .children(computer_offline.then(|| offline_dot(&row_id, theme)))
                             .child(sidebar_faded_label(
                                 format!("chat-device-{content_id}").into(),
                                 true,
-                                div().child(space_name),
+                                div()
+                                    .when(computer_offline, |label| label.opacity(0.6))
+                                    .child(space_name),
                             )),
                     )
                     .children(change_request.clone().map(|summary| {
@@ -11054,7 +10993,8 @@ impl Shell {
                                 .children(meta_cloud)
                                 .children(harness.map(|harness| {
                                     let name = crate::pickers::harness_display_name(harness);
-                                    let (path, _) = crate::pickers::harness_brand_icon(harness);
+                                    let (path, _) =
+                                        crate::pickers::agent_brand_icon(harness, model.as_deref());
                                     div()
                                         .id(SharedString::from(format!("{row_id}-agent")))
                                         .debug_selector({
@@ -11110,10 +11050,12 @@ impl Shell {
                             .flex_row()
                             .items_center()
                             .gap(px(Theme::SPACE_SM))
+                            .children(computer_offline.then(|| offline_dot(&row_id, theme)))
                             .child(sidebar_faded_label(
                                 format!("chat-device-{content_id}").into(),
                                 true,
                                 div()
+                                    .when(computer_offline, |label| label.opacity(0.6))
                                     .text_size(crate::typography::text_xs())
                                     .line_height(px(14.0))
                                     .text_color(subline)
@@ -11141,7 +11083,9 @@ impl Shell {
                         }))
                         .children(compact_status)
                         .when_some(
-                            harness.map(crate::pickers::harness_brand_icon),
+                            harness.map(|harness| {
+                                crate::pickers::agent_brand_icon(harness, model.as_deref())
+                            }),
                             |el, (path, tint)| {
                                 el.child(icons::brand_icon(
                                     path,
@@ -11206,6 +11150,7 @@ impl Shell {
                                 .as_ref()
                                 .is_some_and(|label| label.chars().count() > 3);
                             let archive_id = id.clone();
+                            let archive_computer = on.key.clone();
                             el.children(change_request.clone().map(|summary| {
                                 if preview {
                                     crate::change_requests::pull_request_badge_preview(
@@ -11264,10 +11209,15 @@ impl Shell {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 this.chat_hover_resync = true;
-                                                this.set_chat_archived(
-                                                    archive_id.clone(),
-                                                    !archived,
+                                                let id = archive_id.clone();
+                                                this.on_row_computer(
+                                                    &archive_computer,
                                                     cx,
+                                                    |this, on, cx| {
+                                                        this.set_chat_archived(
+                                                            on, id, !archived, cx,
+                                                        )
+                                                    },
                                                 );
                                             }))
                                             .tip_above(if archived {
@@ -11365,6 +11315,7 @@ impl Shell {
     }
 
     fn render_pinned_session_group(
+        computer: String,
         items: Vec<AnyElement>,
         extra_gap: f32,
         cx: &mut Context<Self>,
@@ -11408,8 +11359,14 @@ impl Shell {
                         }
                     }
                     if payload.visible_ids.contains(&payload.chat_id)
-                        && let Some(over) =
-                            spaces::row_drop_index(rel_y, &this.sidebar_pinned_heights, false)
+                        && let Some(over) = spaces::row_drop_index(
+                            rel_y,
+                            &this
+                                .rows_ref(&payload.computer)
+                                .map(|rows| rows.pinned_heights.clone())
+                                .unwrap_or_default(),
+                            false,
+                        )
                     {
                         this.update_pinned_session_drag(&payload, over, cx);
                     }
@@ -11433,11 +11390,15 @@ impl Shell {
                                     .position(|center| window.mouse_position().y < *center)
                                     .unwrap_or(count)
                             });
-                        this.finish_sidebar_session_transfer(
-                            payload,
-                            SidebarSessionDrop::Pinned(index),
-                            cx,
-                        );
+                        match this.row_computer(&computer, cx) {
+                            Some(on) => this.finish_sidebar_session_transfer(
+                                &on,
+                                payload,
+                                SidebarSessionDrop::Pinned(index),
+                                cx,
+                            ),
+                            None => this.cancel_sidebar_session_transfer(cx),
+                        }
                     } else {
                         this.cancel_sidebar_session_transfer(cx);
                     }
@@ -11544,15 +11505,16 @@ impl Shell {
 
     fn render_sidebar_session_items(
         &mut self,
+        on: &RowComputer,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> SidebarSessionItems {
-        self.forget_unlisted_chat_hover(cx);
+        self.forget_unlisted_chat_hover(on, cx);
 
         // Keyed rows: (stable key, estimated height, element) — the key + height
         // list drives the §1.6 resort FLIP diff below (attention-bucket
         // promotions glide; cleared rows just go).
-        let session_rows = self.render_active_rows(theme, cx);
+        let session_rows = self.render_active_rows(on, theme, cx);
         let moving_row = session_rows
             .moving_row
             .map(|(row, height)| self.render_moving_sidebar_session(row, height, theme));
@@ -11605,40 +11567,40 @@ impl Shell {
             }
             order.push((key.clone(), *height));
         }
-        if self.pinned_session_drag.is_none()
-            && self.sidebar_session_transfer.is_none()
-            && self.sidebar_prev_order != order
-        {
-            let key_order_changed = sidebar_key_order_changed(&self.sidebar_prev_order, &order);
-            if !self.sidebar_prev_order.is_empty() {
+        let dragging =
+            self.pinned_session_drag.is_some() || self.sidebar_session_transfer.is_some();
+        let rows = self.rows_of(&on.key);
+        if !dragging && rows.prev_order != order {
+            let key_order_changed = sidebar_key_order_changed(&rows.prev_order, &order);
+            if !rows.prev_order.is_empty() {
                 // A disclosure already animates its own body height. Applying
                 // FLIP offsets when only keyed heights change double-counts
                 // that movement, leaving gaps and momentary overlaps between
                 // the first group and the groups that follow.
                 let offsets = if key_order_changed {
-                    resort_offsets(&self.sidebar_prev_order, &order, SIDEBAR_LIST_GAP)
+                    resort_offsets(&rows.prev_order, &order, SIDEBAR_LIST_GAP)
                 } else {
                     std::collections::HashMap::new()
                 };
-                let prev_keys: std::collections::HashSet<&str> = self
-                    .sidebar_prev_order
-                    .iter()
-                    .map(|(k, _)| k.as_str())
-                    .collect();
+                let prev_keys: std::collections::HashSet<&str> =
+                    rows.prev_order.iter().map(|(k, _)| k.as_str()).collect();
                 let new_keys: std::collections::HashSet<String> = order
                     .iter()
                     .filter(|(k, _)| !prev_keys.contains(k.as_str()))
                     .map(|(k, _)| k.clone())
                     .collect();
                 if key_order_changed && (!offsets.is_empty() || !new_keys.is_empty()) {
-                    self.resort_epoch += 1;
-                    self.sidebar_resort = offsets;
-                    self.sidebar_new_keys = new_keys;
+                    rows.resort_epoch += 1;
+                    rows.resort = offsets;
+                    rows.new_keys = new_keys;
                 }
             }
-            self.sidebar_prev_order = order;
+            rows.prev_order = order;
         }
-        let epoch = self.resort_epoch;
+        let epoch = rows.resort_epoch;
+        let resort = rows.resort.clone();
+        let fresh_keys = rows.new_keys.clone();
+        let pinned_heights = rows.pinned_heights.clone();
         let pinned_drag = self
             .pinned_session_drag
             .as_ref()
@@ -11660,19 +11622,9 @@ impl Shell {
                         return element;
                     }
                     let start = crate::terminal::panel::slide_offset(ix, from, prev_over)
-                        * (self
-                            .sidebar_pinned_heights
-                            .get(from)
-                            .copied()
-                            .unwrap_or(61.0)
-                            + SIDEBAR_LIST_GAP);
+                        * (pinned_heights.get(from).copied().unwrap_or(61.0) + SIDEBAR_LIST_GAP);
                     let target = crate::terminal::panel::slide_offset(ix, from, over)
-                        * (self
-                            .sidebar_pinned_heights
-                            .get(from)
-                            .copied()
-                            .unwrap_or(61.0)
-                            + SIDEBAR_LIST_GAP);
+                        * (pinned_heights.get(from).copied().unwrap_or(61.0) + SIDEBAR_LIST_GAP);
                     if self.reduced_motion {
                         return div()
                             .relative()
@@ -11695,7 +11647,7 @@ impl Shell {
                 if self.sidebar_session_transfer.is_some() {
                     return element;
                 }
-                if let Some(dy) = self.sidebar_resort.get(&key).copied() {
+                if let Some(dy) = resort.get(&key).copied() {
                     let id = SharedString::from(format!("resort-{epoch}-{key}"));
                     div()
                         .child(element)
@@ -11703,7 +11655,7 @@ impl Shell {
                             el.relative().top(px(dy * (1.0 - t)))
                         })
                         .into_any_element()
-                } else if self.sidebar_new_keys.contains(&key) {
+                } else if fresh_keys.contains(&key) {
                     let id = SharedString::from(format!("row-in-{epoch}-{key}"));
                     motion::fade_quick(id, div().child(element)).into_any_element()
                 } else {
@@ -11717,8 +11669,9 @@ impl Shell {
             let mut custom_items = pinned_items.split_off(pinned_count);
             let regular_items = custom_items.split_off(custom_count);
             let regular_empty = regular_items.is_empty();
-            let pinned_group = show_pinned_section
-                .then(|| self.render_pinned_section(pinned_items, pinned_body_height, theme, cx));
+            let pinned_group = show_pinned_section.then(|| {
+                self.render_pinned_section(on, pinned_items, pinned_body_height, theme, cx)
+            });
             div()
                 .id("sidebar-active-sessions")
                 .flex()
@@ -11775,15 +11728,19 @@ impl Shell {
                                         }
                                     },
                                 ))
-                                .on_drop::<SidebarSessionDrag>(cx.listener(
-                                    |this, payload, _, cx| {
-                                        this.finish_sidebar_session_transfer(
-                                            payload,
-                                            SidebarSessionDrop::Regular,
-                                            cx,
-                                        );
-                                    },
-                                ))
+                                .on_drop::<SidebarSessionDrag>({
+                                    let computer = on.key.clone();
+                                    cx.listener(move |this, payload, _, cx| {
+                                        this.on_row_computer(&computer, cx, |this, on, cx| {
+                                            this.finish_sidebar_session_transfer(
+                                                on,
+                                                payload,
+                                                SidebarSessionDrop::Regular,
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                })
                                 .flex()
                                 .flex_col()
                                 .gap(px(SIDEBAR_LIST_GAP))
@@ -11842,13 +11799,13 @@ impl Shell {
     }
 
     fn render_chat_sidebar(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if !self.remote_workspaces.is_empty() {
+        if !self.computers.remote().is_empty() {
             return self.render_multi_computer_sidebar(theme, cx);
         }
         let SidebarSessionItems {
             list: active_list,
             moving_row,
-        } = self.render_sidebar_session_items(theme, cx);
+        } = self.render_sidebar_session_items(&self.own_rows(), theme, cx);
         // Marks where the single list ends, so its preview grows or shrinks
         // until "Show more" sits just above the footer.
         let fit_probe = (self.settings.sidebar_organization == SidebarOrganization::InOneList
@@ -11945,9 +11902,9 @@ impl Shell {
         let whats_new_card = self.render_whats_new_card(theme, cx);
 
         div()
-            .w(px(
-                (self.sidebar_content_width() - self.workspace_gutter()).max(0.)
-            ))
+            .w(px((self.sidebar_content_width(cx)
+                - self.workspace_gutter())
+            .max(0.)))
             .h_full()
             .flex()
             .flex_col()
@@ -11969,7 +11926,7 @@ impl Shell {
             .child(
                 div()
                     .px(px(8.))
-                    .h(px(36.))
+                    .min_h(px(36.))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -12351,15 +12308,26 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().absolute().child(crate::loaders::upload_progress_arc(
+                    .child(crate::loaders::upload_progress_arc(
                         percent,
                         24.0,
                         theme.accent.opacity(0.2),
                         theme.accent,
-                    )))
+                    ))
                     .child(
                         div()
-                            .text_size(px(8.0))
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(4.0))
+                            .line_height(px(6.0))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![(
+                                "tnum".into(),
+                                1,
+                            )])))
                             .text_color(theme.accent)
                             .child(format!("{percent}%")),
                     )
@@ -12766,6 +12734,8 @@ impl Shell {
         update: Option<AnyElement>,
         settings: AnyElement,
     ) -> AnyElement {
+        // Workspace switcher, usage and agents (inside the controls), then
+        // update status and settings, all on one row.
         div()
             .w_full()
             .min_w_0()
@@ -12787,20 +12757,12 @@ impl Shell {
     /// with the workspace's initial and its name. It opens the account menu
     /// (sync, sign out, updates) below it.
     fn render_workspace_switcher(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let (user_line, menu_identity) = {
-            let state = self.state.read(cx);
-            let (line, identity) =
-                sidebar_account_identity(state.workspace_scope, self.sync_flow, state.auth_user());
-            // A local workspace is the user's own: "Personal" names it, while
-            // the footer says where it is stored.
-            let line = if state.auth_user().is_some()
-                && matches!(state.workspace_scope, Some(WorkspaceScope::Synced) | None)
-            {
-                line
-            } else {
-                SharedString::from("Personal")
-            };
-            (line, identity)
+        // Every workspace on this computer is the user's own: "Personal"
+        // names it, while the menu shows who is signed in.
+        let user_line = SharedString::from("Personal");
+        let menu_identity: SharedString = match self.state.read(cx).auth_user() {
+            Some(user) => user.email.clone().into(),
+            None => "Not signed in".into(),
         };
         self.render_user_menu(user_line, menu_identity, theme, cx)
     }
@@ -12814,7 +12776,6 @@ impl Shell {
     ) -> AnyElement {
         let theme = &theme.for_popup();
         let open = self.user_menu.is_open();
-        let action = account_menu_action(self.state.read(cx).workspace_scope, self.sync_flow);
         // The profile pill hugs avatar + name (shrinking so long names fade
         // out); the gap between it and the settings button is not interactive.
         let initial: SharedString = user_line
@@ -12904,7 +12865,7 @@ impl Shell {
             let closing = self.user_menu.closing_since();
 
             let menu = popover::popover_card(theme)
-                .w(px(self.sidebar_content_width() - 2.0 * Theme::SPACE_SM))
+                .w(px(self.sidebar_content_width(cx) - 2.0 * Theme::SPACE_SM))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.close_user_menu(cx);
                 }))
@@ -12921,59 +12882,6 @@ impl Shell {
                         .truncate()
                         .child(menu_identity),
                 )
-                .when_some(action, |menu, action| {
-                    let row = match action {
-                        AccountMenuAction::EnableSync => {
-                            popover::menu_row(theme, false, "user-menu-enable-sync")
-                                .id("user-menu-enable-sync")
-                                .on_click(cx.listener(|this, _, _, cx| this.start_sign_in(cx)))
-                                .child(
-                                    icon(icons::GLOBAL)
-                                        .size(px(16.0))
-                                        .text_color(theme.text_muted),
-                                )
-                                .child(SharedString::from("Enable sync"))
-                                .into_any_element()
-                        }
-                        AccountMenuAction::SyncInProgress => {
-                            popover::menu_row(theme, false, "user-menu-sync-progress")
-                                .id("user-menu-sync-progress")
-                                .opacity(0.6)
-                                .child(
-                                    icon(icons::GLOBAL)
-                                        .size(px(16.0))
-                                        .text_color(theme.text_muted),
-                                )
-                                .child(SharedString::from("Sync setup in progress"))
-                                .into_any_element()
-                        }
-                        AccountMenuAction::RestartPending => {
-                            popover::menu_row(theme, false, "user-menu-sync-restart")
-                                .id("user-menu-sync-restart")
-                                .on_click(cx.listener(|this, _, _, cx| this.reopen_sync_notice(cx)))
-                                .child(
-                                    icon(icons::RESTART)
-                                        .size(px(16.0))
-                                        .text_color(theme.text_muted),
-                                )
-                                .child(SharedString::from("Finish sync setup"))
-                                .into_any_element()
-                        }
-                        AccountMenuAction::SignOut => {
-                            popover::menu_row(theme, false, "user-menu-signout")
-                                .id("user-menu-signout")
-                                .on_click(cx.listener(|this, _, _, cx| this.request_sign_out(cx)))
-                                .child(
-                                    icon(icons::LOGOUT_2)
-                                        .size(px(16.0))
-                                        .text_color(theme.text_muted),
-                                )
-                                .child(SharedString::from("Sign out"))
-                                .into_any_element()
-                        }
-                    };
-                    menu.child(row)
-                })
                 // macOS keeps "Check for Updates…" in the app menu under
                 // About; elsewhere there is no app menu, so it lives here.
                 .when(!cfg!(target_os = "macos"), |menu| {
@@ -13062,356 +12970,9 @@ impl Shell {
             )
             .into_any_element()
     }
+}
 
-    fn render_sync_overlay(
-        &mut self,
-        viewport: gpui::Size<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let theme = Theme::of(cx).for_popup();
-        let needs_org = matches!(
-            self.state.read(cx).auth.as_ref(),
-            Some(AuthState::NeedsOrganization { .. })
-        );
-        let remote_engine = self
-            .state
-            .read(cx)
-            .engine()
-            .is_some_and(|engine| matches!(engine.mode(), EngineMode::Remote { .. }));
-        let runtime_change_label = if self.runtime_change_task.is_some() {
-            "Stopping engine…"
-        } else if remote_engine {
-            "Stop daemon and quit"
-        } else {
-            "Quit Zuse"
-        };
-
-        if self.sync_flow == SyncFlow::Enabling && needs_org {
-            return Some(self.render_org_gate(cx));
-        }
-
-        let signed_in_email: Option<SharedString> = match self.state.read(cx).auth.as_ref() {
-            Some(AuthState::SignedIn { user, .. }) => Some(SharedString::from(user.email.clone())),
-            _ => None,
-        };
-        // Spaces count as local work too: a projects-only profile must get
-        // the import choice, not a bare "Switch now".
-        let (local_chats, local_spaces) = {
-            let state = self.state.read(cx);
-            (state.chats.len(), state.spaces.len())
-        };
-        let work_phrase = local_work_phrase(local_chats, local_spaces);
-
-        let card = match self.sync_flow {
-            SyncFlow::Enabling => popover::dialog_card(&theme)
-                .child(popover::dialog_title(&theme, "Enable sync"))
-                .child(
-                    div().mt(px(6.0)).child(popover::dialog_body(
-                        &theme,
-                        "Finish signing in in your browser. Zuse will keep using this local workspace until you quit and reopen.",
-                    )),
-                )
-                .child(
-                    popover::dialog_footer(&theme)
-                        .child(
-                            popover::btn_ghost(&theme, &tr(cx, msg::common::cancel), "sync-enable-cancel")
-                                .id("sync-enable-cancel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel_auth_setup(cx)
-                                })),
-                        )
-                        .child(
-                            popover::btn_primary(&theme, "Open browser again")
-                                .id("sync-enable-open-browser")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_sign_in(cx)
-                                })),
-                        ),
-                )
-                .into_any_element(),
-            SyncFlow::Canceling => popover::dialog_card(&theme)
-                .child(popover::dialog_title(&theme, "Canceling sync setup…"))
-                .child(
-                    div().mt(px(6.0)).child(popover::dialog_body(
-                        &theme,
-                        "Removing the partial sign-in before returning to your local workspace.",
-                    )),
-                )
-                .into_any_element(),
-            // ── in-place switch wizard ────────────────────────────────────
-            SyncFlow::SwitchOffer { notice_open: true } => {
-                let has_local_work = work_phrase.is_some();
-                let body: SharedString = match (&signed_in_email, &work_phrase) {
-                    (Some(email), Some(phrase)) => format!(
-                        "You're signed in as {email}. Bring {phrase} from this device into your synced workspace, or start it fresh."
-                    )
-                    .into(),
-                    (Some(email), None) => format!(
-                        "You're signed in as {email}. Zuse can switch to your synced workspace now."
-                    )
-                    .into(),
-                    (None, Some(phrase)) => format!(
-                        "Bring {phrase} from this device into your synced workspace, or start it fresh."
-                    )
-                    .into(),
-                    (None, None) => "Zuse can switch to your synced workspace now.".into(),
-                };
-                let mut actions = popover::dialog_footer(&theme)
-                    .child(
-                        popover::btn_ghost(&theme, &tr(cx, msg::native::later), "sync-switch-later")
-                            .id("sync-switch-later")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.postpone_sync_restart(cx)
-                            })),
-                    );
-                if has_local_work {
-                    actions = actions
-                        .child(
-                            popover::btn_ghost(&theme, &tr(cx, msg::native::start_fresh), "sync-switch-fresh")
-                                .id("sync-switch-fresh")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_synced_switch(false, cx)
-                                })),
-                        )
-                        .child(
-                            popover::btn_primary(&theme, "Bring my work")
-                                .id("sync-switch-import")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_synced_switch(true, cx)
-                                })),
-                        );
-                } else {
-                    actions = actions.child(
-                        popover::btn_primary(&theme, "Switch now")
-                            .id("sync-switch-now")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.start_synced_switch(false, cx)
-                            })),
-                    );
-                }
-                popover::dialog_card(&theme)
-                    .child(popover::dialog_title(&theme, "Sync is ready"))
-                    .child(div().mt(px(6.0)).child(popover::dialog_body(&theme, body)))
-                    .child(actions)
-                    .into_any_element()
-            }
-            SyncFlow::Switching { import } => popover::dialog_card(&theme)
-                .child(popover::dialog_title(
-                    &theme,
-                    "Switching to your synced workspace…",
-                ))
-                .child(div().mt(px(6.0)).child(popover::dialog_body(
-                    &theme,
-                    if import {
-                        "Handing the engine over to your account. Your local sessions come along next."
-                    } else {
-                        "Handing the engine over to your account."
-                    },
-                )))
-                .into_any_element(),
-            SyncFlow::Importing { done, total } => {
-                let fraction = if total == 0 {
-                    0.0
-                } else {
-                    (done as f32 / total as f32).clamp(0.0, 1.0)
-                };
-                let label: SharedString = if total == 0 {
-                    "Looking for local sessions…".into()
-                } else {
-                    format!("Importing session {} of {total}", (done + 1).min(total)).into()
-                };
-                let mut card = popover::dialog_card(&theme)
-                    .child(popover::dialog_title(&theme, "Bringing your work over"))
-                    .child(
-                        div()
-                            .mt(px(6.0))
-                            .child(popover::dialog_body(&theme, label)),
-                    );
-                if let Some(current) = self.import_current.clone() {
-                    card = card.child(
-                        div()
-                            .mt(px(4.0))
-                            .text_size(crate::typography::text_xs())
-                            .line_height(px(17.0))
-                            .text_color(theme.text_muted)
-                            .overflow_hidden()
-                            .child(current),
-                    );
-                }
-                card.child(
-                    // Determinate progress: a hairline track with an accent fill.
-                    div()
-                        .mt(px(14.0))
-                        .h(px(4.0))
-                        .w_full()
-                        .rounded(px(2.0))
-                        .bg(theme.border)
-                        .child(
-                            div()
-                                .h_full()
-                                .rounded(px(2.0))
-                                .bg(theme.accent_strong)
-                                .w(gpui::relative(fraction.max(0.04))),
-                        ),
-                )
-                .into_any_element()
-            }
-            SyncFlow::ImportDone { imported, skipped } => {
-                let body: SharedString = match (imported, skipped) {
-                    (0, 0) => "Your synced workspace is ready.".into(),
-                    (n, 0) => format!(
-                        "{n} session{} moved into your synced workspace.",
-                        if n == 1 { "" } else { "s" },
-                    )
-                    .into(),
-                    (n, s) => format!(
-                        "{n} session{} imported, {s} already present.",
-                        if n == 1 { "" } else { "s" },
-                    )
-                    .into(),
-                };
-                popover::dialog_card(&theme)
-                    .child(popover::dialog_title(&theme, "You're all set"))
-                    .child(div().mt(px(6.0)).child(popover::dialog_body(&theme, body)))
-                    .child(
-                        popover::dialog_footer(&theme)
-                            .child(
-                                popover::btn_primary(&theme, "Continue")
-                                    .id("sync-switch-done")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sync_flow = SyncFlow::Idle;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            SyncFlow::ImportFailed { notice_open: true } => popover::dialog_card(&theme)
-                .child(popover::dialog_title(&theme, "Import didn't finish"))
-                .child(div().mt(px(6.0)).child(popover::dialog_body(
-                    &theme,
-                    "Anything already imported is kept; retrying only copies what's missing.",
-                )))
-                .when_some(self.runtime_change_error.clone(), |card, error| {
-                    card.child(
-                        div()
-                            .mt(px(10.0))
-                            .text_size(crate::typography::text_xs())
-                            .line_height(px(17.0))
-                            .text_color(theme.danger)
-                            .child(error),
-                    )
-                })
-                .child(
-                    popover::dialog_footer(&theme)
-                        .child(
-                            popover::btn_ghost(&theme, &tr(cx, msg::native::later), "import-failed-dismiss")
-                                .id("import-failed-dismiss")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.postpone_sync_restart(cx)
-                                })),
-                        )
-                        .child(
-                            popover::btn_primary(&theme, "Retry import")
-                                .id("import-failed-retry")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.spawn_local_import(cx)
-                                })),
-                        ),
-                )
-                .into_any_element(),
-            SyncFlow::RestartPending { notice_open: true } => popover::dialog_card(&theme)
-                .child(popover::dialog_title(
-                    &theme,
-                    "Sync needs a restart",
-                ))
-                .child(
-                    div().mt(px(6.0)).child(popover::dialog_body(
-                        &theme,
-                        if remote_engine {
-                            "Zuse is using a background daemon. Stop it and quit Zuse, then reopen to start the synced workspace. Existing local sessions stay on this device and will not be uploaded."
-                        } else {
-                            "Quit and reopen Zuse to start the synced workspace. Existing local sessions stay on this device and will not be uploaded."
-                        },
-                    )),
-                )
-                .when_some(self.runtime_change_error.clone(), |card, error| {
-                    card.child(
-                        div()
-                            .mt(px(10.0))
-                            .text_size(crate::typography::text_xs())
-                            .line_height(px(17.0))
-                            .text_color(theme.danger)
-                            .child(error),
-                    )
-                })
-                .child(
-                    popover::dialog_footer(&theme)
-                        .child(
-                            popover::btn_ghost(&theme, &tr(cx, msg::native::later), "sync-restart-later")
-                                .id("sync-restart-later")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.postpone_sync_restart(cx)
-                                })),
-                        )
-                        .child(
-                            popover::btn_primary(&theme, runtime_change_label)
-                                .id("sync-restart-quit")
-                                .when(self.runtime_change_task.is_some(), |button| {
-                                    button.opacity(0.6)
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.quit_for_runtime_change(cx)
-                                })),
-                        ),
-                )
-                .into_any_element(),
-            SyncFlow::SignOutConfirm => popover::dialog_card(&theme)
-                .child(popover::dialog_title(&theme, "Sign out?"))
-                .child(
-                    div().mt(px(6.0)).child(popover::dialog_body(
-                        &theme,
-                        "Zuse will remove your credentials, close the synced workspace, and continue in local mode.",
-                    )),
-                )
-                .child(
-                    popover::dialog_footer(&theme)
-                        .child(
-                            popover::btn_ghost(&theme, &tr(cx, msg::common::cancel), "signout-cancel")
-                                .id("signout-cancel")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sync_flow = SyncFlow::Idle;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            popover::btn_danger(&theme, "Sign out")
-                                .id("signout-confirm")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.confirm_sign_out(cx)
-                                })),
-                        ),
-                )
-                .into_any_element(),
-            SyncFlow::SigningOut => popover::dialog_card(&theme)
-                .child(popover::dialog_title(&theme, "Signing out…"))
-                .child(
-                    div().mt(px(6.0)).child(popover::dialog_body(
-                        &theme,
-                        "Removing account credentials and closing the synced workspace.",
-                    )),
-                )
-                .into_any_element(),
-            SyncFlow::Idle
-            | SyncFlow::SwitchOffer { notice_open: false }
-            | SyncFlow::ImportFailed { notice_open: false }
-            | SyncFlow::RestartPending { notice_open: false }
-            | SyncFlow::SignedOutRestartRequired => return None,
-        };
-
-        Some(popover::modal("sync-lifecycle-dialog", viewport, card))
-    }
-
+impl ChatSurface {
     fn active_changes(&self, cx: &App) -> Option<Entity<Changes>> {
         if !self.right_pane_shown(cx) {
             return None;
@@ -13419,9 +12980,11 @@ impl Shell {
         let RightSurface::Diff(id) = self.resolved_right_active(cx) else {
             return None;
         };
-        self.diffs.get(&id).cloned()
+        self.chat.diffs.get(&id).cloned()
     }
+}
 
+impl Shell {
     /// Resolve shell-owned Escape surfaces in capture phase, before focused
     /// descendants such as an integrated terminal can consume the key.
     fn capture_escape_surface(&mut self, cx: &mut Context<Self>) -> bool {
@@ -13444,8 +13007,7 @@ impl Shell {
             self.close_chat_menu(cx);
             return true;
         }
-        if self.sync_flow.has_visible_overlay()
-            || self.delete_space_confirm.is_some()
+        if self.delete_space_confirm.is_some()
             || self.chat_menu.get().is_some()
             || self.space_menu.get().is_some()
             || self.user_menu.get().is_some()
@@ -13476,8 +13038,9 @@ impl Shell {
             cx.notify();
             return true;
         }
-        if self.discard_working_tree.is_some() {
-            self.discard_working_tree = None;
+        if self.chat(cx).discard_working_tree.is_some() {
+            self.chat_surface
+                .update(cx, |chat, _| chat.chat.discard_working_tree = None);
             cx.notify();
             return true;
         }
@@ -13504,23 +13067,19 @@ impl Shell {
             return true;
         }
 
-        if self.right_plus.is_open() {
+        if self.chat(cx).right_plus.is_open() {
             self.close_right_plus(cx);
             return true;
         }
-        if self.open_in.menu.is_open() {
+        if self.chat(cx).open_in.menu.is_open() {
             self.close_open_in(cx);
             return true;
         }
-        if self.branch_menu.menu.is_open() {
+        if self.chat(cx).branch_menu.menu.is_open() {
             self.close_branch_menu(cx);
             return true;
         }
-        if self.right_plus.get().is_some() {
-            return true;
-        }
-        if self.conversation_history.is_open() {
-            self.close_conversation_history(cx);
+        if self.chat(cx).right_plus.get().is_some() {
             return true;
         }
         if matches!(self.route, Route::Zapper) || self.zapper_editor_open(cx) {
@@ -13550,7 +13109,7 @@ impl Shell {
         }
         // The cloud computer menu and the app menu over it take their keys
         // before the composer sees them.
-        if let Some(conversation) = self.cloud_conversation.clone()
+        if let Some(conversation) = self.chat(cx).front.cloud().cloned()
             && conversation.update(cx, |view, cx| view.computer_menu_key(event, cx))
         {
             cx.stop_propagation();
@@ -13568,8 +13127,10 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if event.keystroke.key == "escape" && self.transcript.read(cx).find_open() {
-            self.transcript
+        if event.keystroke.key == "escape" && self.chat(cx).transcript().read(cx).find_open() {
+            self.chat(cx)
+                .transcript()
+                .clone()
                 .update(cx, |transcript, cx| transcript.close_find(cx));
             cx.stop_propagation();
             return;
@@ -13590,7 +13151,7 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if let Some((project, _)) = self.space_menu.as_open().cloned() {
+        if let Some((computer, project, _)) = self.space_menu.as_open().cloned() {
             match event.keystroke.key.as_str() {
                 "escape" => self.close_space_menu(cx),
                 "up" => self.space_menu_active = (self.space_menu_active + 4) % 5,
@@ -13598,13 +13159,24 @@ impl Shell {
                 "home" => self.space_menu_active = 0,
                 "end" => self.space_menu_active = 4,
                 "enter" | "space" => match self.space_menu_active {
-                    0 => self.open_rename_space(project, cx),
-                    1 => self.open_project_archives(project, window, cx),
-                    2 => self.open_usage(Some(project), true, cx),
-                    3 => self.open_automations(project, cx),
+                    0 => {
+                        if let Some(on) = self.row_computer(&computer, cx) {
+                            self.open_rename_space(&on, project, cx);
+                        }
+                    }
+                    1 => {
+                        if let Some(on) = self.row_computer(&computer, cx) {
+                            self.open_project_archives(&on, project, window, cx);
+                        }
+                    }
+                    2 if computer == crate::computers::LOCAL => {
+                        self.open_usage(Some(project), true, cx)
+                    }
+                    3 if computer == crate::computers::LOCAL => self.open_automations(project, cx),
+                    2 | 3 => {}
                     _ => {
                         self.close_space_menu(cx);
-                        self.delete_space_confirm = Some(project);
+                        self.delete_space_confirm = Some((computer, project));
                     }
                 },
                 _ => return,
@@ -13687,6 +13259,7 @@ impl Shell {
         // Escape targets the conversation that owns the focused composer: a
         // side chat's when its composer has focus, the main one otherwise.
         let (state, composer) = self
+            .chat(cx)
             .side_chats
             .values()
             .find(|tab| {
@@ -13696,7 +13269,7 @@ impl Shell {
                     .contains_focused(window, cx)
             })
             .map(|tab| (tab.state.clone(), tab.composer.clone()))
-            .unwrap_or_else(|| (self.state.clone(), self.composer.clone()));
+            .unwrap_or_else(|| (self.state.clone(), self.chat(cx).composer().clone()));
         let selected_chat = state.read(cx).selected_chat.clone();
         let indicator = selected_chat
             .as_deref()
@@ -13741,18 +13314,21 @@ impl Shell {
         overlays.extend(self.render_zapper_dialog(viewport, window, cx));
         overlays.extend(self.render_zapper_overlays(viewport, cx));
 
-        if let Some(menu_state) = self.chat_menu.get().cloned() {
+        if let Some(menu_state) = self.chat_menu.get().cloned()
+            && let Some(on) = self.row_computer(&menu_state.computer, cx)
+        {
+            let on = &on;
             let chat_id = menu_state.chat_id;
             let position = menu_state.position;
             let chat_menu_closing = self.chat_menu.closing_since();
             let is_side_chat = matches!(menu_state.tab, Some((_, RightSurface::SideChat(_))))
-                || self
-                    .state
+                || on
+                    .source
                     .read(cx)
                     .chats
                     .iter()
                     .any(|chat| chat.id == chat_id && chat.parent_chat_id.is_some());
-            let is_pinned = self.active_sidebar_pins(cx).contains(&chat_id);
+            let is_pinned = self.active_sidebar_pins(on, cx).contains(&chat_id);
             // A Zapper thread lives under its Zapper, so it has no pin, and
             // archiving goes through the Zapper so it stops sending work.
             let thread_zapper = self.zapper_of_thread(&chat_id, cx);
@@ -13760,6 +13336,10 @@ impl Shell {
             let pin_id = chat_id.clone();
             let archive_id = chat_id.clone();
             let delete_id = chat_id.clone();
+            let rename_computer = on.key.clone();
+            let pin_computer = on.key.clone();
+            let archive_computer = on.key.clone();
+            let delete_computer = on.key.clone();
             let menu = popover::popover_card(&theme)
                 .w(px(if menu_state.sidebar_actions {
                     thread_actions::SIDEBAR_ACTIONS_MENU_WIDTH
@@ -13785,10 +13365,10 @@ impl Shell {
             let menu = if chat_id.is_empty() {
                 menu
             } else if menu_state.page == ChatMenuPage::Snooze {
-                menu.children(self.render_attention_choices(&chat_id, true, &theme, cx))
+                menu.children(self.render_attention_choices(on, &chat_id, true, &theme, cx))
             } else if menu_state.sidebar_actions {
-                menu.children(self.render_sidebar_thread_actions(&chat_id, &theme, cx))
-            } else if chat_id.starts_with(CLOUD_ROW_PREFIX) {
+                menu.children(self.render_sidebar_thread_actions(on, &chat_id, &theme, cx))
+            } else if RowId::parse(&chat_id).is_cloud() {
                 // Cloud tasks archive through the account control plane;
                 // deleting one stays in its Computer menu.
                 let archive =
@@ -13809,7 +13389,10 @@ impl Shell {
                     popover::menu_row(&theme, false, format!("chat-menu-rename-{chat_id}"))
                         .id("chat-menu-rename")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_rename_chat(rename_id.clone(), cx)
+                            let id = rename_id.clone();
+                            this.on_row_computer(&rename_computer, cx, |this, on, cx| {
+                                this.open_rename_chat(on, id, cx)
+                            })
                         }))
                         .child(icon(icons::PEN).size(px(16.0)).text_color(theme.text_muted))
                         .child(SharedString::from("Rename"));
@@ -13820,7 +13403,10 @@ impl Shell {
                     let pin = popover::menu_row(&theme, false, format!("chat-menu-pin-{chat_id}"))
                         .id("chat-menu-pin")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_chat_pinned(pin_id.clone(), !is_pinned, cx)
+                            let id = pin_id.clone();
+                            this.on_row_computer(&pin_computer, cx, |this, on, cx| {
+                                this.set_chat_pinned(on, id, !is_pinned, cx)
+                            })
                         }))
                         .child(icon(icons::PIN).size(px(16.0)).text_color(theme.text_muted))
                         .child(SharedString::from(if is_pinned { "Unpin" } else { "Pin" }));
@@ -13834,7 +13420,14 @@ impl Shell {
                                         this.close_chat_menu(cx);
                                         this.archive_zapper_thread(zapper, archive_id.clone(), cx);
                                     }
-                                    None => this.archive_chat(archive_id.clone(), cx),
+                                    None => {
+                                        let id = archive_id.clone();
+                                        this.on_row_computer(
+                                            &archive_computer,
+                                            cx,
+                                            |this, on, cx| this.archive_chat(on, id, cx),
+                                        )
+                                    }
                                 })
                             })
                             .child(
@@ -13843,7 +13436,8 @@ impl Shell {
                                     .text_color(theme.text_muted),
                             )
                             .child(SharedString::from("Archive"));
-                    let copy = self.render_chat_copy_trigger(&chat_id, copy_open, &theme, cx);
+                    let copy = self.render_chat_copy_trigger(on, &chat_id, copy_open, &theme, cx);
+                    self.slack_links.set_computer(&on.key);
                     let slack = self.render_slack_trigger(
                         slack_link::SubmenuHost::Chat,
                         &chat_id,
@@ -13866,7 +13460,8 @@ impl Shell {
                         .text_color(theme.danger)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.close_chat_menu(cx);
-                            this.delete_confirm = Some(delete_id.clone());
+                            this.delete_confirm =
+                                Some((delete_computer.clone(), delete_id.clone()));
                             cx.notify();
                         }))
                         .child(
@@ -13942,26 +13537,37 @@ impl Shell {
 
         overlays.extend(self.render_cloud_thread_rename(viewport, cx));
         overlays.extend(self.render_snooze_dialog(viewport, cx));
+        // The cloud computer's confirmations (restart, recreate, delete).
+        if let Some(conversation) = self.chat(cx).front.cloud().cloned() {
+            overlays.extend(
+                conversation.update(cx, |view, cx| view.render_computer_dialog(viewport, cx)),
+            );
+        }
 
-        if let Some(chat_id) = self.delete_confirm.clone() {
-            let workspace = chat_id.strip_prefix(CLOUD_ROW_PREFIX);
+        if let Some((computer, chat_id)) = self.delete_confirm.clone()
+            && let Some(on) = self.row_computer(&computer, cx)
+        {
+            let row = RowId::parse(&chat_id);
+            let workspace = row.workspace();
             let title = transcript::single_line(
-                &self
-                    .state
+                &on.source
                     .read(cx)
                     .chats
                     .iter()
                     .find(|c| c.id == chat_id)
                     .and_then(|c| c.title.clone())
                     .or_else(|| {
-                        let row = self.state.read(cx).cloud_sidebar_workspace(workspace?)?;
+                        let row = self
+                            .state
+                            .read(cx)
+                            .cloud_sidebar_workspace(workspace?, cx)?;
                         row["title"].as_str().map(str::to_owned)
                     })
                     .unwrap_or_else(|| "New session".into()),
             );
             let cloud = workspace.is_some()
-                || self
-                    .state
+                || on
+                    .source
                     .read(cx)
                     .engine()
                     .is_some_and(|engine| engine.cloud_target().is_some());
@@ -13999,10 +13605,16 @@ impl Shell {
                                 .id("delete-chat-confirm")
                                 .opacity(if self.deleting_chat { 0.5 } else { 1. })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(workspace) = chat_id.strip_prefix(CLOUD_ROW_PREFIX) {
+                                    if let Some(workspace) = RowId::parse(&chat_id).workspace() {
                                         this.delete_cloud_sidebar_thread(workspace, cx);
-                                    } else {
+                                    } else if on.is_local() {
                                         this.delete_chat(chat_id.clone(), cx);
+                                    } else {
+                                        // Another computer deletes it; its
+                                        // own failures come back as notices.
+                                        this.delete_confirm = None;
+                                        this.delete_chat_on(on.source.client(cx), chat_id.clone(), cx);
+                                        cx.notify();
                                     }
                                 })),
                         ),
@@ -14011,7 +13623,7 @@ impl Shell {
             overlays.push(popover::modal("delete-chat-dialog", viewport, card));
         }
 
-        if let Some(flow) = self.discard_working_tree.clone() {
+        if let Some(flow) = self.chat(cx).discard_working_tree.clone() {
             let card = match flow {
                 DiscardWorkingTreeFlow::Confirm(_) => {
                     popover::dialog_card(&theme)
@@ -14033,7 +13645,7 @@ impl Shell {
                                     )
                                     .id("discard-working-tree-cancel")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.discard_working_tree = None;
+                                        this.chat_surface.update(cx, |chat, _| chat.chat.discard_working_tree = None);
                                         cx.notify();
                                     })),
                                 )
@@ -14055,7 +13667,7 @@ impl Shell {
                             popover::btn_primary(&theme, "Close")
                                 .id("discard-working-tree-error-close")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.discard_working_tree = None;
+                                    this.chat_surface.update(cx, |chat, _| chat.chat.discard_working_tree = None);
                                     cx.notify();
                                 })),
                         ),
@@ -14069,9 +13681,6 @@ impl Shell {
             ));
         }
 
-        if let Some(sync) = self.render_sync_overlay(viewport, cx) {
-            overlays.push(sync);
-        }
         if let Some(update) = self.render_update_prompt(viewport, cx) {
             overlays.push(update);
         }
@@ -14093,118 +13702,51 @@ impl Shell {
     where
         T: 'static,
     {
-        let theme = Theme::of(cx);
         let fade_key = format!("pane-resize-{id}");
-        let hover_highlight = motion::hover_blend(
-            &fade_key,
-            theme.border_strong.opacity(0.0),
-            theme.border_strong,
-        );
-        let active = self.pane_resize_active == Some(kind);
-        let constrained = self.pane_resize_dragging == Some(kind) && !active;
-        let highlight = if constrained {
-            theme.border_strong.opacity(0.0)
-        } else if active {
-            theme.border_strong
-        } else {
-            hover_highlight
-        };
-        let clear = highlight.opacity(0.0);
         let release_key = fade_key.clone();
         let release_out_key = fade_key.clone();
-        div()
-            .id(id)
-            .absolute()
-            .top(px(PANE_RESIZE_HITBOX_TOP))
-            .bottom_0()
-            .w(px(PANE_RESIZE_HITBOX_HALF_WIDTH * 2.0))
-            .flex_none()
-            .occlude()
-            .cursor_col_resize()
-            .on_hover(motion::hover_listener(fade_key))
-            // Codex-style seam feedback: the existing 1px panel border stays
-            // visible at rest; hover adds a stronger center highlight that
-            // fades back into that border toward both ends.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(PANE_RESIZE_HITBOX_HALF_WIDTH))
-                    .w(px(1.0))
-                    .flex()
-                    .flex_col()
-                    .child(div().flex_1().bg(gpui::linear_gradient(
-                        180.0,
-                        gpui::linear_color_stop(clear, 0.0),
-                        gpui::linear_color_stop(highlight, 1.0),
-                    )))
-                    .child(div().flex_1().bg(gpui::linear_gradient(
-                        180.0,
-                        gpui::linear_color_stop(highlight, 0.0),
-                        gpui::linear_color_stop(clear, 1.0),
-                    ))),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.pane_resize_dragging = Some(kind);
-                    this.pane_resize_active = Some(kind);
+        pane_resize_handle(
+            id,
+            marker,
+            (
+                self.pane_resize_active == Some(kind),
+                self.pane_resize_dragging == Some(kind),
+            ),
+            cx,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.pane_resize_dragging = Some(kind);
+                this.pane_resize_active = Some(kind);
+                cx.notify();
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                if event.click_count == 2 {
+                    reset(this, cx);
+                    this.schedule_save(cx);
                     cx.notify();
-                }),
-            )
-            .on_drag(marker(), |_, _point: Point<gpui::Pixels>, _, cx| {
-                cx.stop_propagation();
-                cx.new(|_| DragGhost)
-            })
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
-                    if event.click_count == 2 {
-                        reset(this, cx);
-                        this.schedule_save(cx);
-                        cx.notify();
-                    }
-                    this.finish_pane_resize(kind);
-                    motion::set_hover(&release_key, false, this.reduced_motion);
-                    window.refresh();
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, _| {
-                    this.finish_pane_resize(kind);
-                    motion::set_hover(&release_out_key, false, this.reduced_motion);
-                    window.refresh();
-                }),
-            )
+                }
+                this.finish_pane_resize(kind, cx);
+                motion::set_hover(&release_key, false, this.reduced_motion);
+                window.refresh();
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                this.finish_pane_resize(kind, cx);
+                motion::set_hover(&release_out_key, false, this.reduced_motion);
+                window.refresh();
+            }),
+        )
     }
 
-    fn render_main(
-        &mut self,
-        window: &mut Window,
-        main_content_width: f32,
-        transcript_width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // The start canvas fills the column. Conversation tabs belong to the
-        // titlebar once a chat exists, rather than a strip above the artwork.
-        self.render_main_content(window, main_content_width, transcript_width, cx)
-    }
-
-    fn render_main_content(
-        &mut self,
-        window: &mut Window,
-        main_content_width: f32,
-        transcript_width: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme_owned = Theme::of(cx).clone();
-        let theme = &theme_owned;
-        let (border, text, faint) = (theme.border, theme.text, theme.text_faint);
-        // Cloud setup is offered to Cloud subscribers.
-        let cloud_subscribed = self.state.read(cx).cloud_access().subscribed();
-
+    /// The window's own page in the main column: everything but a chat.
+    fn render_route_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.route, Route::Zapper) {
             return self.render_zapper_page(window, cx);
         }
@@ -14213,6 +13755,14 @@ impl Shell {
             if self.pull_requests_page.is_none() {
                 self.pull_requests_page =
                     Some(cx.new(|cx| PullRequestsPage::new(self.state.clone(), cx)));
+            }
+            // The header clears the titlebar's controls only while the
+            // sidebar is closed and they sit over the page's top edge.
+            let open_limit = self.horizontal_fit(cx).sidebar_limit.max(1.0);
+            let closed = 1.0 - (self.sidebar_now(cx) / open_limit).clamp(0.0, 1.0);
+            let inset = crate::pull_requests::PR_HEADER_TOP * closed;
+            if let Some(page) = self.pull_requests_page.as_ref() {
+                page.update(cx, |page, cx| page.set_header_inset(inset, cx));
             }
             let outlet = self
                 .pull_requests_page
@@ -14263,13 +13813,32 @@ impl Shell {
                 .into_any_element();
         }
 
-        if let Some(conversation) = self.cloud_conversation.clone() {
+        Empty.into_any_element()
+    }
+}
+
+impl ChatSurface {
+    /// The chat column: the cloud chat in front, a Zapper thread's
+    /// placeholder, or the conversation with its composer and terminal.
+    fn render_chat_main(
+        &mut self,
+        window: &mut Window,
+        main_content_width: f32,
+        transcript_width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme_owned = Theme::of(cx).clone();
+        let theme = &theme_owned;
+        let (border, text, faint) = (theme.border, theme.text, theme.text_faint);
+        // Cloud setup is offered to Cloud subscribers.
+        let cloud_subscribed = self.source().read(cx).cloud_access().subscribed();
+        if let Some(conversation) = self.chat.front.cloud().cloned() {
             // The environment summary toggle works for cloud chats too.
             let reveal = self.session_info_reveal(true);
             let card = self.render_cloud_session_info(
                 &conversation,
                 reveal,
-                self.viewport_height - Theme::TITLEBAR_HEIGHT - 160.0,
+                self.chrome.viewport_height - Theme::TITLEBAR_HEIGHT - 160.0,
                 cx,
             );
             // Dropped files and dragged workspace paths attach to the cloud
@@ -14291,15 +13860,20 @@ impl Shell {
             return self.render_thread_placeholder(placeholder, cx);
         }
         let _ = (text, border);
-        let has_selection = self.state.read(cx).selected_chat.is_some();
-        let has_spaces = !self.state.read(cx).spaces.is_empty()
-            || !self.state.read(cx).cloud_sidebar_projects().is_empty();
-        let cloud_starting = !has_selection && self.composer.read(cx).cloud_launch_pending(cx);
-        let has_appshots = !self.composer.read(cx).staged_appshots().is_empty();
-        let no_project = self.state.read(cx).no_project;
+        let has_selection = self.source().read(cx).selected_chat.is_some();
+        let has_spaces = !self.source().read(cx).spaces.is_empty()
+            || !self.source().read(cx).cloud_sidebar_projects(cx).is_empty();
+        let cloud_starting =
+            !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
+        let has_appshots = !self.chat.composer().read(cx).staged_appshots().is_empty();
+        let no_project = self.source().read(cx).no_project;
+        let show_composer = has_spaces || no_project || has_appshots;
+        let sleeping_without_composer = (!show_composer)
+            .then(|| crate::composer::tray::sleeping_computer_row(&self.source().client(cx), cx))
+            .flatten();
         let transcript_geometry_ready = bottom_stack_measurement_matches(
-            self.bottom_stack_has_composer.get(),
-            (has_spaces || no_project || has_appshots) && has_selection,
+            self.chat.bottom_stack_has_composer.get(),
+            show_composer && has_selection,
         );
         let ui_settings = settings::current(cx);
         let new_thread_background_setting = ui_settings.new_thread_composer_background;
@@ -14309,7 +13883,10 @@ impl Shell {
             .as_ref()
             .map(|background| background.adjustment)
             .unwrap_or_default();
-        let frame_time = self.render_time.unwrap_or_else(std::time::Instant::now);
+        let frame_time = self
+            .chrome
+            .render_time
+            .unwrap_or_else(std::time::Instant::now);
         // Prewarm even in an established thread. Decode/effect work is not
         // contingent on a hero measurement or a navigation gesture.
         let artwork = new_thread_background_setting
@@ -14331,12 +13908,12 @@ impl Shell {
                 .map(|background| std::path::Path::new(&background.path)),
             new_thread_background_adjustment,
             new_thread_background_setting.is_some(),
-            self.reduced_motion,
+            self.chrome.reduced_motion,
             frame_time,
         );
-        let dock_frame = self.composer_dock.borrow_mut().tick(
+        let dock_frame = self.chat.composer_dock.borrow_mut().tick(
             has_selection || cloud_starting,
-            self.reduced_motion,
+            self.chrome.reduced_motion,
             frame_time,
         );
         let sample_artwork = |raster: &Option<
@@ -14345,25 +13922,26 @@ impl Shell {
             raster.as_ref().map_or_else(Default::default, |raster| {
                 crate::new_thread_background_mask::animation_frame(
                     &raster.image,
-                    !self.reduced_motion,
+                    !self.chrome.reduced_motion,
                     frame_time,
                 )
             })
         };
         let previous_frame = sample_artwork(&artwork_frame.previous);
         let current_frame = sample_artwork(&artwork_frame.current);
+        let hero = NewThreadHero::inside_card(
+            self.chrome.viewport_width,
+            self.chrome.viewport_height,
+            self.sidebar_now(),
+            self.workspace_gutter(),
+            canvas_squircle(theme),
+        );
         // The heading uses the same prepared layers and animation frames as
         // the painter, including the plain fallback and visible crossfade.
         let hero_ink = artwork_frame
             .backdrop_is_dark(
-                gpui::Bounds::new(
-                    gpui::point(px(self.sidebar_now()), px(0.0)),
-                    gpui::size(
-                        px((self.viewport_width - self.sidebar_now()).max(1.0)),
-                        px(new_thread_background_height(self.viewport_height)),
-                    ),
-                ),
-                self.composer.read(cx).surface_bounds().get(),
+                hero.bounds(self.sidebar_now()),
+                self.chat.composer().read(cx).surface_bounds().get(),
                 wallpaper_look,
                 theme.bg,
                 new_thread_background_opacity(theme.is_frost())
@@ -14384,59 +13962,61 @@ impl Shell {
         if dock_frame.active {
             self.motion_active.set(true);
         }
-        self.composer
+        self.chat
+            .composer()
+            .clone()
             .update(cx, |composer, cx| composer.set_dock_frame(dock_frame, cx));
         // The session card floats over the transcript once opened.
         let session_reveal = self.session_info_reveal(has_selection);
         // Panel open/close glides the composer width; a window resize or a
         // seam drag is direct manipulation, so the width tracks the pointer.
         // The Zapper panel leaves a narrow column; keep the composer off its edges.
-        let zapper_coordinator = self.state.read(cx).selected_chat_is_zapper_coordinator();
-        let direct_width =
-            self.reduced_motion || self.viewport_resized || self.pane_resize_dragging.is_some();
-        let composer_width = self.composer_dock.borrow_mut().layout_width(
+        let zapper_coordinator = self.source().read(cx).selected_chat_is_zapper_coordinator();
+        let direct_width = self.chrome.reduced_motion
+            || self.chrome.viewport_resized
+            || self.chrome.pane_resize_dragging.is_some();
+        let composer_width = self.chat.composer_dock.borrow_mut().layout_width(
             composer_target_width(
                 main_content_width
                     - if (has_selection && !zapper_coordinator) || cloud_starting {
                         0.
                     } else {
-                        2. * if self.viewport_width <= 800. {
+                        2. * if self.chrome.viewport_width <= 800. {
                             16.
                         } else {
                             24.
                         }
                     },
-                if cloud_starting {
-                    zuse_viewport::composer_style::CONVERSATION_WIDTH
-                } else {
-                    ui_settings.transcript_width
-                },
+                // A starting cloud chat already sits at the width the conversation will have.
+                // A wider card here would glide down to it once the conversation opens.
+                ui_settings.transcript_width,
                 has_selection || cloud_starting,
             ),
             direct_width,
             frame_time,
         );
-        self.composer.update(cx, |composer, cx| {
+        self.chat.composer().clone().update(cx, |composer, cx| {
             composer.set_available_width(composer_width, cx)
         });
         let terminal_geometry =
             std::rc::Rc::new(std::cell::Cell::new(crate::terminal::dock::Geometry::new(
-                self.eval_tween(self.terminal_tween, self.terminal_target(cx)),
-                self.settings.terminal_height,
-                (self.viewport_height * TERMINAL_MAX_VH).min(
-                    (self.viewport_height - Theme::TITLEBAR_HEIGHT - Theme::STATUS_STRIP_HEIGHT)
+                self.eval_tween(self.chat.terminal_tween, self.terminal_target(cx)),
+                self.chrome.settings.terminal_height,
+                (self.chrome.viewport_height * TERMINAL_MAX_VH).min(
+                    (self.chrome.viewport_height
+                        - Theme::TITLEBAR_HEIGHT
+                        - Theme::STATUS_STRIP_HEIGHT)
                         .max(0.0),
                 ),
             )));
-        let term_h = self.terminal_geometry.get().height;
+        let term_h = self.chat.terminal_geometry.get().height;
         let new_thread_background_layer =
             (!cloud_starting && (!has_selection || dock_frame.active)).then(|| {
                 if artwork_frame.active && wallpaper_look.opacity > 0 && dock_frame.dissolve() < 1.0
                 {
                     window.request_animation_frame();
                 }
-                let width = (self.viewport_width - self.sidebar_now()).max(0.0);
-                let bounds = self.composer.read(cx).surface_bounds();
+                let bounds = self.chat.composer().read(cx).surface_bounds();
                 let opacity = new_thread_background_opacity(theme.is_frost());
                 let has_artwork = artwork_frame.current.is_some();
                 div()
@@ -14446,8 +14026,7 @@ impl Shell {
                         artwork_frame.previous.map(|raster| raster.image.clone()),
                         previous_frame,
                         artwork_frame.previous_adjustment,
-                        self.viewport_height,
-                        width,
+                        hero,
                         bounds.clone(),
                         dock_frame.dissolve(),
                         (1.0 - artwork_frame.mix) * opacity,
@@ -14457,8 +14036,7 @@ impl Shell {
                         artwork_frame.current.map(|raster| raster.image.clone()),
                         current_frame,
                         artwork_frame.current_adjustment,
-                        self.viewport_height,
-                        width,
+                        hero,
                         bounds,
                         dock_frame.dissolve(),
                         artwork_frame.mix * opacity,
@@ -14467,7 +14045,7 @@ impl Shell {
                     // Without artwork, invaders march across a dim band
                     // under the titlebar; it leaves with the canvas on send.
                     .when(
-                        !has_artwork && self.viewport_height >= NEW_THREAD_ARCADE_MIN_WINDOW,
+                        !has_artwork && self.chrome.viewport_height >= NEW_THREAD_ARCADE_MIN_WINDOW,
                         |layer| {
                             layer.child(
                                 div()
@@ -14496,7 +14074,9 @@ impl Shell {
         let departing_transcript =
             departing_transcript(has_selection, cloud_starting, dock_frame.transcript());
         if !has_selection && !departing_transcript {
-            self.transcript
+            self.chat
+                .transcript()
+                .clone()
                 .update(cx, |transcript, cx| transcript.finish_route_exit(cx));
         }
         let outlet: AnyElement = if has_selection || departing_transcript {
@@ -14515,7 +14095,7 @@ impl Shell {
                         } else {
                             0.0
                         })
-                        .child(self.transcript.clone()),
+                        .child(self.chat.transcript().clone()),
                 )
                 // A departing transcript is visual history, not an active
                 // interaction surface bound to the newly blank route.
@@ -14525,6 +14105,8 @@ impl Shell {
                 .into_any_element()
         } else if cloud_starting {
             self.render_cloud_launch_outlet(cx)
+        } else if sleeping_without_composer.is_some() {
+            div().size_full().into_any_element()
         } else if !has_spaces && !no_project {
             // Onboarding (first boot / after the destructive wipe): no folders
             // to work in yet — one clear affordance.
@@ -14595,7 +14177,7 @@ impl Shell {
                                 .hover(|view| view.text_color(theme.text))
                                 .child(tr(cx, msg::chat::start_without_project))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state
+                                    this.source()
                                         .update(cx, |state, cx| state.select_space(None, cx));
                                     this.focus_composer(cx);
                                 })),
@@ -14603,7 +14185,7 @@ impl Shell {
                 ))
                 .into_any_element()
         } else {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             let project = state
                 .cloud_project
                 .as_ref()
@@ -14622,7 +14204,8 @@ impl Shell {
                 .justify_center()
                 .gap(px(12.))
                 .pb(px(self
-                    .composer
+                    .chat
+                    .composer()
                     .read(cx)
                     .surface_bounds()
                     .get()
@@ -14639,7 +14222,7 @@ impl Shell {
                         .text_color(hero_ink.map_or(theme.text_strong, |ink| ink.0))
                         .child(
                             if self
-                                .state
+                                .source()
                                 .read(cx)
                                 .cloud_project
                                 .as_ref()
@@ -14668,7 +14251,7 @@ impl Shell {
                             .hover(move |d| d.text_color(hero_ink.map_or(theme.text, |ink| ink.0)))
                             .child(tr(cx, msg::chat::start_without_project))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let pickers = this.composer.read(cx).pickers().clone();
+                                let pickers = this.chat.composer().read(cx).pickers().clone();
                                 pickers.update(cx, |pickers, cx| pickers.start_without_project(cx));
                                 this.focus_composer(cx);
                             })),
@@ -14680,18 +14263,25 @@ impl Shell {
         let status = self.render_status_strip(composer_width, cx);
         let session_card = self.render_session_info(
             session_reveal,
-            self.viewport_height - Theme::TITLEBAR_HEIGHT - self.bottom_stack.get() - 24.0,
+            self.chrome.viewport_height
+                - Theme::TITLEBAR_HEIGHT
+                - self.chat.bottom_stack.get()
+                - 24.0,
             cx,
         );
-        self.chat_dropzone("chat-dropzone", self.composer.clone(), cx)
+        self.chat_dropzone("chat-dropzone", self.chat.composer().clone(), cx)
             .debug_selector(|| "chat-dropzone".into())
-            .track_focus(&self.navigation_focus.main)
+            .track_focus(&self.chrome.navigation_focus.main)
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.capture_navigation_focus(false, false, window, cx);
             }))
             .on_key_down(|event, _, cx| navigation_focus::copy_transcript_selection(event, cx))
             .on_action(cx.listener(|this, _: &crate::composer::Copy, window, cx| {
-                navigation_focus::copy_transcript_action(&this.navigation_focus.main, window, cx);
+                navigation_focus::copy_transcript_action(
+                    &this.chrome.navigation_focus.main,
+                    window,
+                    cx,
+                );
             }))
             .relative()
             .flex_1()
@@ -14724,7 +14314,7 @@ impl Shell {
                     // tween the dock animates with; `stack_h` below is only
                     // the chrome that still overlaps the transcript (status
                     // strip + composer).
-                    let stack_h = (self.bottom_stack.get() - term_h).max(0.0);
+                    let stack_h = (self.chat.bottom_stack.get() - term_h).max(0.0);
                     // Opaque from the composer PILL's top (the reserved
                     // status strip above it is empty air), zero at the
                     // underlay's bottom edge.
@@ -14736,7 +14326,7 @@ impl Shell {
                             if has_selection || departing_transcript {
                                 // The transcript fades its scrolling content;
                                 // its find bar retains normal clipping and stacking.
-                                self.transcript.update(cx, |transcript, cx| {
+                                self.chat.transcript().clone().update(cx, |transcript, cx| {
                                     transcript.set_chrome_fade_bottom(bottom_band, cx);
                                 });
                                 div().size_full().child(outlet).into_any_element()
@@ -14747,7 +14337,7 @@ impl Shell {
                                     true,
                                     div().size_full().child(outlet),
                                 )
-                                .inset_top(Theme::TITLEBAR_HEIGHT)
+                                .inset_top(Theme::SESSION_TITLEBAR_HEIGHT)
                                 .band_bottom(bottom_band)
                                 .into_any_element()
                             },
@@ -14764,10 +14354,10 @@ impl Shell {
             // pointer + wheel events over it fall through to the list below.
             .child(div().flex_1().min_h_0())
             .child({
-                let measured = self.bottom_stack.clone();
-                let measured_has_composer = self.bottom_stack_has_composer.clone();
-                let contains_composer = (has_spaces || no_project || has_appshots) && has_selection;
-                let composer = self.composer.clone();
+                let measured = self.chat.bottom_stack.clone();
+                let measured_has_composer = self.chat.bottom_stack_has_composer.clone();
+                let contains_composer = show_composer && has_selection;
+                let composer = self.chat.composer().clone();
                 div()
                     .flex_none()
                     .relative()
@@ -14795,9 +14385,21 @@ impl Shell {
                     .children(self.render_voice_composer_orb(composer_width, cx))
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
-                    .children(self.render_offline_device_notice(composer_width, cx))
-                    .when(has_spaces || no_project || has_appshots, |el| {
-                        let composer_opacity = self.composer_dock.borrow().opacity();
+                    .children(self.render_handoff_seam(composer_width, cx))
+                    .children(sleeping_without_composer.map(|row| {
+                        div()
+                            .w(px(composer_width))
+                            .max_w(px(420.))
+                            .mx_auto()
+                            .mb(px(16.))
+                            .rounded_lg()
+                            .bg(theme.surface_raised)
+                            .border_1()
+                            .border_color(theme.hairline(0.1))
+                            .child(row.render(theme, true))
+                    }))
+                    .when(show_composer, |el| {
+                        let composer_opacity = self.chat.composer_dock.borrow().opacity();
                         el.child(
                             crate::composer_dock::docked_composer(
                                 div()
@@ -14813,15 +14415,15 @@ impl Shell {
                                     }))
                                     .opacity(composer_opacity)
                                     .mx_auto()
-                                    .child(self.composer.clone())
+                                    .child(self.chat.composer().clone())
                                     .children(if has_selection {
                                         self.render_jump_to_bottom(cx)
                                     } else {
                                         None
                                     }),
-                                self.composer_dock.clone(),
-                                self.viewport_height - self.workspace_gutter(),
-                                self.reduced_motion,
+                                self.chat.composer_dock.clone(),
+                                self.chrome.viewport_height - self.workspace_gutter(),
+                                self.chrome.reduced_motion,
                                 frame_time,
                             )
                             .floating_clearance(16.)
@@ -14830,51 +14432,28 @@ impl Shell {
                     })
                     .child(self.render_terminal_container(terminal_geometry, window, cx))
             })
-            .child(Self::mention_drop_overlay(theme))
+            .child(ChatSurface::mention_drop_overlay(theme))
             .into_any_element()
     }
+}
 
-    fn render_offline_device_notice(&self, composer_width: f32, cx: &App) -> Option<AnyElement> {
-        let state = self.state.read(cx);
-        if !state.remote_reconnecting {
-            return None;
-        }
-        let theme = Theme::of(cx);
-        Some(
-            div()
-                .id("offline-device-notice")
-                .role(gpui::Role::Status)
-                .w(px(composer_width))
-                .mx_auto()
-                .px(px(12.))
-                .py(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(crate::typography::text_sm())
-                .text_color(theme.text_muted)
-                .child(icon(icons::WIFI_OFF).size(px(14.)))
-                .child("Device offline · Showing cached chat. Reconnecting…")
-                .into_any_element(),
-        )
-    }
-
+impl ChatSurface {
     /// A chat's machine image build card and draft bar, above the composer.
     fn render_machine_setup_bar(
         &mut self,
         composer_width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let proposals = self.transcript.read(cx).machine_setup_proposals();
+        let proposals = self.chat.transcript().read(cx).machine_setup_proposals();
         if proposals.is_empty() {
             return None;
         }
-        if self.machine_setup_watch.is_none() {
+        if self.chat.machine_setup_watch.is_none() {
             let cards =
-                crate::machine_setup_cards::MachineSetupCards::shared(self.state.clone(), cx);
-            self.machine_setup_watch = Some(cx.observe(&cards, |_, _, cx| cx.notify()));
+                crate::machine_setup_cards::MachineSetupCards::shared(self.source().client(cx), cx);
+            self.chat.machine_setup_watch = Some(cx.observe(&cards, |_, _, cx| cx.notify()));
         }
-        let composer = self.composer.downgrade();
+        let composer = self.chat.composer().downgrade();
         let fix: crate::machine_setup_cards::FixSender =
             std::rc::Rc::new(move |text, _window, cx| {
                 if let Some(composer) = composer.upgrade() {
@@ -14898,7 +14477,7 @@ impl Shell {
     /// composer's measured dock transform and paints after it, outside the
     /// transcript fade.
     fn render_jump_to_bottom(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.transcript.read(cx).jump_button_shown() {
+        if !self.chat.transcript().read(cx).jump_button_shown() {
             return None;
         }
         Some(
@@ -14912,7 +14491,12 @@ impl Shell {
                 .right(px(10.0))
                 .flex()
                 .justify_center()
-                .child(self.jump_pill("jump-to-bottom", "jump-pill", self.transcript.clone(), cx))
+                .child(self.jump_pill(
+                    "jump-to-bottom",
+                    "jump-pill",
+                    self.chat.transcript().clone(),
+                    cx,
+                ))
                 .into_any_element(),
         )
     }
@@ -14938,7 +14522,7 @@ impl Shell {
             theme.surface_raised
         };
         let streaming = {
-            let state = self.state.read(cx);
+            let state = self.source().read(cx);
             state.selected_chat.as_deref().is_some_and(|chat| {
                 state.indicator_for(chat, Utc::now()) == crate::state::Indicator::Working
             })
@@ -15007,26 +14591,27 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let target = self.terminal_target(cx);
-        let tween = self.terminal_tween;
+        let tween = self.chat.terminal_tween;
         if target <= 0.0 && tween.is_none() {
-            self.terminal_geometry
+            self.chat
+                .terminal_geometry
                 .set(crate::terminal::dock::Geometry::default());
             return gpui::Empty.into_any_element();
         }
         // Defensive: an open flag needs its entity (and set_open) even if
         // toggle_terminal never created one.
-        if self.terminal_open(cx) && self.terminal.is_none() {
+        if self.terminal_open(cx) && self.chat.terminal().is_none() {
             let panel = self.terminal_panel(cx);
             panel.update(cx, |panel, cx| panel.set_open(true, cx));
         }
-        let Some(panel) = self.terminal.clone() else {
+        let Some(panel) = self.chat.terminal().cloned() else {
             return gpui::Empty.into_any_element();
         };
         // The dock spans the main column's bottom: when the sidebar is fully
         // closed the column IS the window's left edge (and likewise the right
         // edge when the right pane is closed) — the panel's fill then carries
         // the CSD window's bottom corners.
-        let window_corner = Self::window_corner_radius(window) > 0.0;
+        let window_corner = Shell::window_corner_radius(window) > 0.0;
         {
             let bl = window_corner && self.sidebar_now() < 0.5;
             let br = window_corner && !self.right_pane_open(cx);
@@ -15039,9 +14624,9 @@ impl Shell {
             Theme::of(cx).border_strong.opacity(0.0),
             Theme::of(cx).border_strong,
         );
-        let terminal_active = self.pane_resize_active == Some(PaneResizeKind::Terminal);
+        let terminal_active = self.chrome.pane_resize_active == Some(PaneResizeKind::Terminal);
         let terminal_constrained =
-            self.pane_resize_dragging == Some(PaneResizeKind::Terminal) && !terminal_active;
+            self.chrome.pane_resize_dragging == Some(PaneResizeKind::Terminal) && !terminal_active;
         let handle_highlight = if terminal_constrained {
             Theme::of(cx).border_strong.opacity(0.0)
         } else if terminal_active {
@@ -15068,12 +14653,18 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.terminal_drag_anchor = Some((
+                    this.chat.terminal_drag_anchor = Some((
                         f32::from(event.position.y),
-                        this.terminal_geometry.get().height,
+                        this.chat.terminal_geometry.get().height,
                     ));
-                    this.pane_resize_dragging = Some(PaneResizeKind::Terminal);
-                    this.pane_resize_active = Some(PaneResizeKind::Terminal);
+                    // A listener: the window is not updating now.
+                    this.root
+                        .update(cx, |shell, cx| {
+                            shell.pane_resize_dragging = Some(PaneResizeKind::Terminal);
+                            shell.pane_resize_active = Some(PaneResizeKind::Terminal);
+                            cx.notify();
+                        })
+                        .ok();
                     cx.notify();
                 }),
             )
@@ -15085,20 +14676,21 @@ impl Shell {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
                     if event.click_count == 2 {
-                        this.settings.terminal_height = TERMINAL_DEFAULT_HEIGHT;
-                        this.schedule_save(cx);
+                        this.update_settings(cx, |settings| {
+                            settings.terminal_height = TERMINAL_DEFAULT_HEIGHT
+                        });
                         cx.notify();
                     }
-                    this.finish_pane_resize(PaneResizeKind::Terminal);
-                    motion::set_hover(handle_key, false, this.reduced_motion);
+                    this.finish_pane_resize(PaneResizeKind::Terminal, cx);
+                    motion::set_hover(handle_key, false, this.chrome.reduced_motion);
                     window.refresh();
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, window, _| {
-                    this.finish_pane_resize(PaneResizeKind::Terminal);
-                    motion::set_hover(handle_key, false, this.reduced_motion);
+                cx.listener(|this, _, window, cx| {
+                    this.finish_pane_resize(PaneResizeKind::Terminal, cx);
+                    motion::set_hover(handle_key, false, this.chrome.reduced_motion);
                     window.refresh();
                 }),
             );
@@ -15108,26 +14700,30 @@ impl Shell {
         // FLOATS over the panel's top edge (painted after, so it wins hit
         // testing) instead of stacking above it — stacked, its hitbox would read as
         // dead air between the seam and the tab bar (user report).
-        crate::terminal::dock::terminal(geometry, self.terminal_geometry.clone(), move |geometry| {
-            let inner = div()
-                .h(px(geometry.content_height))
-                .w_full()
-                .relative()
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0().child(panel))
-                .child(handle.absolute().top_0().left_0().right_0());
+        crate::terminal::dock::terminal(
+            geometry,
+            self.chat.terminal_geometry.clone(),
+            move |geometry| {
+                let inner = div()
+                    .h(px(geometry.content_height))
+                    .w_full()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(panel))
+                    .child(handle.absolute().top_0().left_0().right_0());
 
-            div()
-                .w_full()
-                .flex_none()
-                .overflow_hidden()
-                .when(geometry.height > 0.0, |el| el.border_t_1())
-                .border_color(border)
-                .h(px(geometry.height))
-                .child(inner)
-                .into_any_element()
-        })
+                div()
+                    .w_full()
+                    .flex_none()
+                    .overflow_hidden()
+                    .when(geometry.height > 0.0, |el| el.border_t_1())
+                    .border_color(border)
+                    .h(px(geometry.height))
+                    .child(inner)
+                    .into_any_element()
+            },
+        )
         .into_any_element()
     }
 
@@ -15137,7 +14733,7 @@ impl Shell {
     fn render_status_strip(&mut self, composer_width: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let now = Utc::now();
-        let state = self.state.read(cx);
+        let state = self.source().read(cx);
 
         // Keep notices aligned with the current composer width, including
         // the route glide. The inner gutter sits just inside the pill edge.
@@ -15170,7 +14766,7 @@ impl Shell {
         let elapsed_secs = started
             .map(|t| now.signed_duration_since(t).num_seconds().max(0))
             .unwrap_or(0);
-        let sending = self.composer.read(cx).is_sending();
+        let sending = self.chat.composer().read(cx).is_sending();
 
         // Unused here since the Working loader moved into the transcript
         // (its trailer computes its own elapsed).
@@ -15183,6 +14779,15 @@ impl Shell {
             // No label: the QuestionPanel right below IS the awaiting-input
             // surface — a strip caption above it was redundant (user request).
             Indicator::AwaitingInput => strip.into_any_element(),
+            Indicator::Errored
+                if crate::composer::tray::latest_transcript_error(&state.transcript)
+                    .is_some_and(|(_, message)| {
+                        crate::composer::tray::classify_provider_error(&message)
+                            == crate::composer::tray::ProviderErrorKind::UsageLimit
+                    }) =>
+            {
+                strip.into_any_element()
+            }
             Indicator::Errored => strip
                 .text_color(theme.danger)
                 .child(SharedString::from("Run failed"))
@@ -15220,7 +14825,7 @@ impl Shell {
         let theme = Theme::of(cx).clone();
         Some(match surface {
             RightSurface::Diff(id) => {
-                let changes = self.diffs.get(&id).cloned()?;
+                let changes = self.chat.diffs.get(&id).cloned()?;
                 // Idempotent — also covers a persisted-open pane on boot.
                 changes.update(cx, |changes, cx| changes.ensure_content(cx));
                 // The diff options (scope dropdown, ref selector,
@@ -15237,7 +14842,7 @@ impl Shell {
                     .into_any_element()
             }
             RightSurface::Subagent(id) => {
-                let transcript = self.subagent_tabs.get(&id)?.transcript.clone();
+                let transcript = self.chat.subagent_tabs.get(&id)?.transcript.clone();
                 // The pane hosts its own jump pill: the conversation
                 // overlay's is bound to the PRIMARY transcript, and this
                 // one anchors to the pane (no composer stack to clear).
@@ -15274,14 +14879,14 @@ impl Shell {
     fn render_right_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let exiting = self.fit_exit_width(1).is_some();
         let visible = self.horizontal_fit().right || exiting;
-        let showing =
-            visible && (self.right_pane_open(cx) || self.tween_active(self.right_tween) || exiting);
+        let showing = visible
+            && (self.right_pane_open(cx) || self.tween_active(self.chat.right_tween) || exiting);
         // Only the tree on screen keeps its git status watch.
         let shown_tree = (showing
             && self.right_pane_open(cx)
             && self.resolved_right_active(cx) == RightSurface::Files)
             .then(|| self.panel_key(cx));
-        for (key, files) in &self.files {
+        for (key, files) in &self.chat.files {
             if shown_tree.as_ref() != Some(key) {
                 files.update(cx, |files, _| files.release_git_status());
             }
@@ -15309,7 +14914,7 @@ impl Shell {
                     None => self.render_surface_picker(cx),
                 },
                 RightSurface::File(id) => {
-                    if let Some(file) = self.file_surfaces.get(&id).cloned() {
+                    if let Some(file) = self.chat.file_surfaces.get(&id).cloned() {
                         // Keep the last file frame behind the closing mask. Loading
                         // while closing would reactivate suspended image resources.
                         if self.right_pane_open(cx) {
@@ -15324,12 +14929,14 @@ impl Shell {
                     .render_surface_body(surface, cx)
                     .unwrap_or_else(|| self.render_surface_picker(cx)),
                 RightSurface::Simulator(id) => self
+                    .chat
                     .simulators
                     .get(&id)
                     .cloned()
                     .map(|pane| pane.into_any_element())
                     .unwrap_or_else(|| self.render_surface_picker(cx)),
                 RightSurface::Browser(id) => self
+                    .chat
                     .browsers
                     .get(&id)
                     .cloned()
@@ -15339,9 +14946,9 @@ impl Shell {
                     let panel = self.right_terminal_panel(cx);
                     // Keep the embedded panel's own active tab aligned with
                     // the resolved surface (fallbacks can move it).
-                    let resize_suspended = self.tween_active(self.right_tween)
-                        || self.tween_active(self.files_tween)
-                        || self.tween_active(self.sidebar_tween);
+                    let resize_suspended = self.tween_active(self.chat.right_tween)
+                        || self.tween_active(self.chat.files_tween)
+                        || self.tween_active(self.chrome.sidebar_tween);
                     panel.update(cx, |panel, cx| {
                         panel.set_resize_suspended(resize_suspended);
                         panel.select_tab_by_key(tab, cx);
@@ -15349,6 +14956,7 @@ impl Shell {
                     panel.into_any_element()
                 }
                 RightSurface::SideChat(id) => self.render_side_chat(id, cx),
+                RightSurface::PullRequestList => self.render_chat_pull_request_list(cx),
                 RightSurface::PullRequest(id) => self
                     .render_chat_pull_request(id, cx)
                     .unwrap_or_else(|| self.render_surface_picker(cx)),
@@ -15368,13 +14976,17 @@ impl Shell {
         let panel = div()
             .id("right-pane-focus")
             .debug_selector(|| "right-pane".into())
-            .track_focus(&self.navigation_focus.right)
+            .track_focus(&self.chrome.navigation_focus.right)
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.capture_navigation_focus(true, false, window, cx);
             }))
             .on_key_down(|event, _, cx| navigation_focus::copy_transcript_selection(event, cx))
             .on_action(cx.listener(|this, _: &crate::composer::Copy, window, cx| {
-                navigation_focus::copy_transcript_action(&this.navigation_focus.right, window, cx);
+                navigation_focus::copy_transcript_action(
+                    &this.chrome.navigation_focus.right,
+                    window,
+                    cx,
+                );
             }))
             .size_full()
             .flex()
@@ -15382,21 +14994,21 @@ impl Shell {
             // In takeover the panel's left edge IS the sidebar seam, which
             // already carries the sidebar tone's right hairline — a second
             // border there doubled up (user report).
-            .when(inset, Self::inset_pane_card)
-            .when(!inset && !self.right_pane_expanded, |el| {
+            .when(inset, Shell::inset_pane_card)
+            .when(!inset && !self.chat.right_pane_expanded, |el| {
                 el.border_l_1().border_color(theme.border)
             })
             // With the explorer undocked the panel's right edge IS the
             // window's right edge: it carries the CSD window's rounded corners
             // directly (gpui cannot clip children rounded — each full-bleed
-            // layer rounds itself; see [`Self::window_corner_radius`]). Docked,
+            // layer rounds itself; see [`Shell::window_corner_radius`]). Docked,
             // the explorer column is the rightmost layer and rounds instead.
             .when(
                 !inset
-                    && Self::window_corner_radius(window) > 0.0
+                    && Shell::window_corner_radius(window) > 0.0
                     && self.files_visible_width(cx) <= 0.0,
                 |el| {
-                    let corner = Self::window_corner_radius(window);
+                    let corner = Shell::window_corner_radius(window);
                     el.rounded_tr(px(corner)).rounded_br(px(corner))
                 },
             )
@@ -15406,13 +15018,13 @@ impl Shell {
             // row; the panel's own chrome starts below it.
             .when(
                 !matches!(self.resolved_right_active(cx), RightSurface::SideChat(_)),
-                |el| el.pt(px(Theme::TITLEBAR_HEIGHT - gutter)),
+                |el| el.pt(px(Theme::SESSION_TITLEBAR_HEIGHT - gutter)),
             )
             .child(content);
         let target = self.right_target(cx);
         let edge_offset = self.eval_resize_edge_bounce(
-            self.right_edge_bounce,
-            self.right_pane_open(cx) && !self.right_pane_expanded,
+            self.chat.right_edge_bounce,
+            self.right_pane_open(cx) && !self.chat.right_pane_expanded,
         );
         self.right_pane_container(
             target,
@@ -15421,99 +15033,19 @@ impl Shell {
             div()
                 .h_full()
                 .relative()
-                .when(inset, |el| Self::inset_pane_frame(el, gutter))
+                .when(inset, |el| Shell::inset_pane_frame(el, gutter))
                 .child(panel)
                 .into_any_element(),
         )
     }
+}
 
-    fn render_signed_out_restart(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = Theme::of(cx).clone();
-        let runtime_change_label = if self.runtime_change_task.is_some() {
-            "Stopping engine…"
-        } else {
-            "Retry local mode"
-        };
-        let card = div()
-            .w(px(380.0))
-            .px(px(32.0))
-            .py(px(40.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card)
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .items_center()
-            .text_center()
-            .child(
-                icon(icons::ZUSE_LOGO)
-                    .w(px(31.4))
-                    .h(px(36.0))
-                    .text_color(theme.text),
-            )
-            .child(
-                div()
-                    .mt(px(24.0))
-                    .text_size(crate::typography::text_xl())
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.text_strong)
-                    .child(SharedString::from("Signed out")),
-            )
-            .child(
-                div()
-                    .mt(px(6.0))
-                    .mb(px(24.0))
-                    .text_size(crate::typography::text_sm())
-                    .line_height(px(19.0))
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(
-                        "Zuse removed your credentials but could not finish closing the previous synced workspace. Retry before continuing in local mode.",
-                    )),
-            )
-            .when_some(self.runtime_change_error.clone(), |card, error| {
-                card.child(
-                    div()
-                        .mb(px(16.0))
-                        .text_size(crate::typography::text_xs())
-                        .line_height(px(17.0))
-                        .text_color(theme.danger)
-                        .child(error),
-                )
-            })
-            .child(
-                popover::btn_primary(&theme, runtime_change_label)
-                    .id("signed-out-quit")
-                    .when(self.runtime_change_task.is_some(), |button| {
-                        button.opacity(0.6)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.start_local_runtime_transition(false, cx)
-                    })),
-            );
+impl Shell {}
 
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(theme.bg)
-            .child(grid_backdrop(&theme))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(motion::fade_in("signed-out-restart", card)),
-            )
-            .into_any_element()
-    }
-
+impl ChatSurface {
     fn close_right_plus(&mut self, cx: &mut Context<Self>) {
-        if self.right_plus.begin_close() {
-            popover::reap_popup(cx, |shell: &mut Self| &mut shell.right_plus);
+        if self.chat.right_plus.begin_close() {
+            popover::reap_popup(cx, |shell: &mut Self| &mut shell.chat.right_plus);
         }
         cx.notify();
     }
@@ -15521,20 +15053,53 @@ impl Shell {
     /// The titlebar strip over the right pane: one chip per surface tab
     /// (icon · title · ✕) plus the `+` menu — the right-pane tab bar,
     /// living in the top row; the diff options moved into the pane below.
-    pub(crate) fn render_right_tab_strip(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::surface_chrome::{
-            TAB_CHIP_HEIGHT as CHIP_H, TAB_CHIP_SLOT as CHIP_SLOT, TAB_CHIP_WIDTH as CHIP_W,
-        };
+    fn render_right_tab_strip(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        use crate::surface_chrome::{CONTROL_GAP, TAB_CHIP_HEIGHT};
 
         let theme = Theme::of(cx).clone();
         // Heal drag state if the pointer was released outside the strip.
-        if self.right_tab_drag.is_some() && !cx.has_active_drag() {
-            self.right_tab_drag = None;
+        if self.chat.right_tab_drag.is_some() && !cx.has_active_drag() {
+            self.chat.right_tab_drag = None;
         }
         let rows = self.right_surface_rows(cx);
-        let count = rows.len();
         let active = self.resolved_right_active(cx);
+        if self.chat.right_tab_revealed != Some(active)
+            && let Some(ix) = rows.iter().position(|(surface, ..)| *surface == active)
+        {
+            self.chat.right_tab_revealed = Some(active);
+            // The last tab brings the `+` (the strip's final child) along,
+            // so a new tab opens fully in view beside it.
+            let target = if ix + 1 == rows.len() { rows.len() } else { ix };
+            self.chat.right_tab_scroll.scroll_to_item(target);
+        }
+        // Measure at the selected weight so switching tabs never moves them.
+        let font = gpui::Font {
+            family: theme.font_sans.clone(),
+            weight: gpui::FontWeight::MEDIUM,
+            fallbacks: Some(zuse_viewport::language_fonts::fallbacks(
+                crate::localization::localizer(cx).locale(),
+            )),
+            ..Default::default()
+        };
+        // A resting tab ends with its title; hovered (outside a drag) or
+        // unsaved, it grows to show the close button or dot.
+        let hovered = self
+            .chat
+            .right_tab_hovered
+            .filter(|_| self.chat.right_tab_drag.is_none());
+        let widths: Vec<_> = rows
+            .iter()
+            .map(|(surface, title, dirty, _)| {
+                crate::surface_chrome::fitted_tab_chip_width(
+                    title,
+                    font.clone(),
+                    *dirty || hovered == Some(*surface),
+                    window,
+                )
+            })
+            .collect();
         let drag = self
+            .chat
             .right_tab_drag
             .as_ref()
             .map(|d| (d.from, d.over, d.epoch, d.prev_over));
@@ -15543,20 +15108,21 @@ impl Shell {
         // the scroller (id + overflow_x_scroll + track_scroll), wrapped in a
         // relative min_w_0 region below; drop math runs in CONTENT
         // coordinates (viewport-relative x plus the scrolled-off width).
-        let scroll_for_drag = self.right_tab_scroll.clone();
+        let scroll_for_drag = self.chat.right_tab_scroll.clone();
+        let widths_for_drag = widths.clone();
         let mut strip = div()
             .id("right-surface-strip")
-            .track_focus(&self.navigation_focus.tabs)
+            .track_focus(&self.chrome.navigation_focus.tabs)
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                 this.capture_navigation_focus(true, true, window, cx);
             }))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(CONTROL_GAP))
             .min_w_0()
             .overflow_x_scroll()
-            .track_scroll(&self.right_tab_scroll)
+            .track_scroll(&self.chat.right_tab_scroll)
             // Windows caption hit-testing includes the scroll-only hitboxes
             // behind each chip. Stop at the scroller so the titlebar cannot
             // claim tab clicks, while wheel events still reach this scroller.
@@ -15571,43 +15137,53 @@ impl Shell {
                     let rel_x = f32::from(event.event.position.x)
                         - f32::from(event.bounds.left())
                         - f32::from(scroll_for_drag.offset().x);
-                    let over = crate::terminal::panel::drop_index(rel_x, CHIP_SLOT, count);
+                    let over = right_tab_drop_index(rel_x, &widths_for_drag);
                     this.update_right_tab_drag_over(from, over, cx);
                 },
             ))
             .on_drop::<RightTabDrag>(cx.listener(move |this, payload: &RightTabDrag, _, cx| {
                 if payload.panel_key != this.panel_key(cx) {
-                    this.right_tab_drag = None;
+                    this.chat.right_tab_drag = None;
                     cx.notify();
                     return;
                 }
                 let to = this
+                    .chat
                     .right_tab_drag
                     .as_ref()
                     .map(|d| d.over)
                     .unwrap_or(payload.from);
-                this.right_tab_drag = None;
+                this.chat.right_tab_drag = None;
                 this.reorder_right_tabs(payload.from, to, cx);
             }));
-        for (ix, (surface, title, dirty, detail)) in rows.into_iter().enumerate() {
+        for (ix, ((surface, title, dirty, detail), width)) in
+            rows.into_iter().zip(widths.iter().copied()).enumerate()
+        {
             let is_active = surface == active;
             let file_identity_path = detail.as_ref().cloned().unwrap_or_else(|| title.clone());
             let harness_icon = match surface {
-                RightSurface::SideChat(id) => self.side_chats.get(&id).and_then(|tab| {
-                    tab.state
-                        .read(cx)
-                        .selected_chat_row()
-                        .and_then(|chat| chat.config.as_ref().map(crate::pickers::chat_provider))
+                RightSurface::SideChat(id) => self.chat.side_chats.get(&id).and_then(|tab| {
+                    tab.state.read(cx).selected_chat_row().and_then(|chat| {
+                        chat.config.as_ref().map(|c| {
+                            crate::pickers::agent_brand_icon(
+                                crate::pickers::chat_provider(c),
+                                c.model.as_deref(),
+                            )
+                        })
+                    })
                 }),
-                RightSurface::Subagent(id) => {
-                    self.subagent_tabs.get(&id).and_then(|tab| tab.harness)
-                }
+                RightSurface::Subagent(id) => self
+                    .chat
+                    .subagent_tabs
+                    .get(&id)
+                    .and_then(|tab| tab.harness)
+                    .map(crate::pickers::harness_brand_icon),
                 _ => None,
-            }
-            .map(crate::pickers::harness_brand_icon);
+            };
             let icon_path = match surface {
                 RightSurface::File(_) => icons::DOCUMENT,
                 RightSurface::Diff(id) => self
+                    .chat
                     .diffs
                     .get(&id)
                     .map(|changes| {
@@ -15623,7 +15199,7 @@ impl Shell {
                 RightSurface::Terminal(_) => icons::TERMINAL,
                 RightSurface::Simulator(_) => icons::SMARTPHONE,
                 RightSurface::Browser(_) => icons::GLOBE,
-                RightSurface::PullRequest(_) => icons::PULL_REQUEST,
+                RightSurface::PullRequest(_) | RightSurface::PullRequestList => icons::PULL_REQUEST,
                 RightSurface::Files => icons::FOLDER,
                 RightSurface::Desktop => icons::MONITOR,
                 RightSurface::Picker => icons::PLUS,
@@ -15632,13 +15208,14 @@ impl Shell {
             // mini spinner; subagent liveness follows the doc's streaming tail.
             let browser_favicon = match surface {
                 RightSurface::Browser(id) => self
+                    .chat
                     .browsers
                     .get(&id)
                     .and_then(|b| b.read(cx).favicon.clone()),
                 _ => None,
             };
             let subagent_running = match surface {
-                RightSurface::SideChat(id) => self.side_chats.get(&id).is_some_and(|tab| {
+                RightSurface::SideChat(id) => self.chat.side_chats.get(&id).is_some_and(|tab| {
                     let state = tab.state.read(cx);
                     state
                         .selected_chat
@@ -15646,12 +15223,13 @@ impl Shell {
                         .is_some_and(|id| state.indicator_for(id, Utc::now()) == Indicator::Working)
                 }),
                 RightSurface::Browser(id) => self
+                    .chat
                     .browsers
                     .get(&id)
                     .is_some_and(|b| b.read(cx).page.loading),
                 RightSurface::PullRequest(id) => self.chat_pull_request_loading(id, cx),
-                RightSurface::Subagent(id) => self.subagent_tabs.get(&id).is_some_and(|tab| {
-                    self.state
+                RightSurface::Subagent(id) => self.chat.subagent_tabs.get(&id).is_some_and(|tab| {
+                    self.source()
                         .read(cx)
                         .sub_transcript(&tab.doc_id)
                         .last()
@@ -15680,6 +15258,7 @@ impl Shell {
                 gpui::img(favicon).size(px(12.0)).into_any_element()
             } else if let RightSurface::PullRequest(id) = surface {
                 let (glyph, color) = self
+                    .chat
                     .chat_pull_requests
                     .get(&id)
                     .map(|tab| tab.page.read(cx).lifecycle_icon(&theme))
@@ -15717,6 +15296,8 @@ impl Shell {
                     title,
                     dirty,
                     leading,
+                    leading_yields_on_hover: false,
+                    hovered: false,
                 },
                 &theme,
                 cx.listener(move |this, _, window, cx| {
@@ -15724,6 +15305,20 @@ impl Shell {
                 }),
                 cx,
             )
+            .w(px(width))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let next = if *hovered {
+                    Some(surface)
+                } else if this.chat.right_tab_hovered == Some(surface) {
+                    None
+                } else {
+                    return;
+                };
+                if this.chat.right_tab_hovered != next {
+                    this.chat.right_tab_hovered = next;
+                    cx.notify();
+                }
+            }))
             .aria_label(accessible_label)
             .when_some(detail, |chip, detail| {
                 chip.anchored_tooltip(crate::tooltip::Placement::Below, move |_, cx| {
@@ -15743,20 +15338,25 @@ impl Shell {
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                     let chat_id = match surface {
                         RightSurface::SideChat(id) => this
+                            .chat
                             .side_chats
                             .get(&id)
                             .and_then(|tab| tab.state.read(cx).selected_chat.clone())
                             .unwrap_or_default(),
                         _ => String::new(),
                     };
-                    this.chat_menu.open(ChatMenuState {
+                    let menu = ChatMenuState {
+                        computer: this.computer_key(),
                         chat_id,
                         tab: Some((this.panel_key(cx), surface)),
                         position: event.position,
                         page: ChatMenuPage::Root,
                         sidebar_actions: false,
+                    };
+                    this.defer_root(cx, move |shell, cx| {
+                        shell.chat_menu.open(menu);
+                        cx.notify();
                     });
-                    cx.notify();
                 }),
             )
             // Middle-click closes, like every tab strip.
@@ -15789,30 +15389,31 @@ impl Shell {
             .on_drop::<RightTabDrag>(cx.listener(
                 move |this, payload: &RightTabDrag, _, cx| {
                     if payload.panel_key != this.panel_key(cx) {
-                        this.right_tab_drag = None;
+                        this.chat.right_tab_drag = None;
                         cx.notify();
                         return;
                     }
                     let to = this
+                        .chat
                         .right_tab_drag
                         .as_ref()
                         .map(|d| d.over)
                         .unwrap_or(payload.from);
-                    this.right_tab_drag = None;
+                    this.chat.right_tab_drag = None;
                     this.reorder_right_tabs(payload.from, to, cx);
                 },
             ));
 
-            // Sliding transform while a sibling drags over (the terminal
-            // drawer's exact recipe): animate 150ms between committed
-            // offsets; the dragged tab leaves an invisible spacer — the
-            // ghost carries it.
+            // Siblings slide by the dragged tab's slot width. The dragged
+            // tab leaves a same-width spacer under the floating ghost.
             let wrapped: AnyElement = match drag {
                 Some((from, over, epoch, prev_over)) if ix != from => {
-                    let target = crate::terminal::panel::slide_offset(ix, from, over) * CHIP_SLOT;
-                    let start =
-                        crate::terminal::panel::slide_offset(ix, from, prev_over) * CHIP_SLOT;
+                    let slot = widths.get(from).map_or(0.0, |width| width + CONTROL_GAP);
+                    let target = crate::terminal::panel::slide_offset(ix, from, over) * slot;
+                    let start = crate::terminal::panel::slide_offset(ix, from, prev_over) * slot;
                     div()
+                        .w(px(width))
+                        .flex_none()
                         .relative()
                         .child(chip.with_animation(
                             ("right-tab-slide", (ix as u64) | ((epoch as u64) << 32)),
@@ -15822,8 +15423,8 @@ impl Shell {
                         .into_any_element()
                 }
                 Some((from, ..)) if ix == from => div()
-                    .w(px(CHIP_W))
-                    .h(px(CHIP_H))
+                    .w(px(width))
+                    .h(px(TAB_CHIP_HEIGHT))
                     .flex_none()
                     .into_any_element(),
                 _ => chip.into_any_element(),
@@ -15832,7 +15433,7 @@ impl Shell {
         }
         // The `+` — a small menu offering the available surfaces; mirrors
         // the picker cards.
-        let plus_open = self.right_plus.get().is_some();
+        let plus_open = self.chat.right_plus.get().is_some();
         let plus_fade = "right-surface-add-fade";
         let mut plus = div()
             .id("right-surface-add")
@@ -15854,15 +15455,16 @@ impl Shell {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, _| {
                     window.prevent_default();
-                    this.right_plus.note_trigger_press();
+                    this.chat.right_plus.note_trigger_press();
                 }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                if this.right_plus.take_press_was_open() {
+                if this.chat.right_plus.take_press_was_open() {
                     this.close_right_plus(cx);
                 } else {
-                    this.right_plus.open(());
+                    this.chat.right_plus_pr_picker = None;
+                    this.chat.right_plus.open(());
                     cx.notify();
                 }
             }))
@@ -15877,7 +15479,7 @@ impl Shell {
                     .text_color(theme.text_muted),
             );
         if plus_open {
-            let closing = self.right_plus.closing_since();
+            let closing = self.chat.right_plus.closing_since();
             let menu = self.render_right_plus_menu(&theme, cx).into_any_element();
             // Align the menu's left edge with the trigger so it opens into
             // the surface pane instead of covering the conversation.
@@ -15888,7 +15490,7 @@ impl Shell {
             ));
         }
         strip = strip.child(plus);
-        crate::surface_chrome::tab_strip_region(strip, &self.right_tab_scroll, &theme)
+        crate::surface_chrome::tab_strip_region(strip, &self.chat.right_tab_scroll)
     }
 
     /// Toggle the changes-panel takeover (the header's expand button): the
@@ -15905,26 +15507,26 @@ impl Shell {
         // seam, not the previous destination.
         let from = self.right_visible_width(cx);
         let content_from = self.right_content_width(self.right_target(cx));
-        self.right_edge_bounce = None;
-        self.right_resize_edge = None;
-        self.finish_pane_resize(PaneResizeKind::Right);
+        self.chat.right_edge_bounce = None;
+        self.chat.right_resize_edge = None;
+        self.finish_pane_resize(PaneResizeKind::Right, cx);
         let sidebar_now = self.sidebar_now();
         let from_main = self.main_content_width(self.main_target_width(from, cx), cx);
-        self.right_pane_expanded = !self.right_pane_expanded;
-        self.panels.update(&self.panel_key(cx), |p| {
-            p.right_expanded = self.right_pane_expanded
+        self.chat.right_pane_expanded = !self.chat.right_pane_expanded;
+        self.chat.panels.update(&self.panel_key(cx), |p| {
+            p.right_expanded = self.chat.right_pane_expanded
         });
         let to = self.right_target(cx);
         let right_transition = self.panel_tween(from, to);
-        self.right_tween = Some(right_transition);
-        self.right_content_tween = Some(WidthTween {
+        self.chat.right_tween = Some(right_transition);
+        self.chat.right_content_tween = Some(WidthTween {
             from: content_from,
             ..right_transition
         });
-        self.main_takeover_tween = Some(WidthTween {
+        self.chat.main_takeover_tween = Some(WidthTween {
             from: from_main,
             to: conversation_width(
-                self.viewport_width - self.files_reserved_width(cx),
+                self.chrome.viewport_width - self.files_reserved_width(cx),
                 sidebar_now,
                 to,
             ),
@@ -15932,7 +15534,9 @@ impl Shell {
         });
         cx.notify();
     }
+}
 
+impl Shell {
     fn render_gate_card(&mut self, phase: &GatePhase, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
         let content: AnyElement = match phase {
@@ -15952,6 +15556,7 @@ impl Shell {
                 .child(
                     div()
                         .id("retry-engine")
+                        .debug_selector(|| "retry-engine".into())
                         .px(px(12.0))
                         .py(px(6.0))
                         .rounded(px(8.0))
@@ -15965,62 +15570,20 @@ impl Shell {
                         .child(SharedString::from("Retry")),
                 )
                 .into_any_element(),
-            // Login card (zuse App.tsx Gate): centered card on the grid —
-            // logo, "Log in to Zuse", copy, full-width white Log in button.
+            // Only an engine from an older version still asks for its own
+            // sign-in or organization; this computer signs in from Settings.
             _ => div()
-                .w(px(360.0))
-                .px(px(32.0))
-                .py(px(40.0))
-                .rounded(px(12.0))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface_card)
-                .shadow_lg()
                 .flex()
                 .flex_col()
                 .items_center()
-                .text_center()
-                .child(
-                    icon(icons::ZUSE_LOGO)
-                        .w(px(31.4))
-                        .h(px(36.0))
-                        .text_color(theme.text),
-                )
+                .gap(px(Theme::SPACE_MD))
                 .child(
                     div()
-                        .mt(px(24.0))
-                        .text_size(crate::typography::text_xl())
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(theme.text_strong)
-                        .child(SharedString::from("Log in to Zuse")),
-                )
-                .child(
-                    div()
-                        .mt(px(6.0))
-                        .mb(px(24.0))
-                        .text_size(crate::typography::text_sm())
-                        .line_height(px(19.0))
+                        .text_size(crate::typography::text_md())
                         .text_color(theme.text_muted)
                         .child(SharedString::from(
-                            "This opens your browser to finish logging in — you'll come right back.",
+                            "This engine is from an older version of Zuse. Quit and reopen Zuse to update it.",
                         )),
-                )
-                .child(
-                    div()
-                        .id("sign-in")
-                        .w_full()
-                        .h(px(36.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.0))
-                        .map(|el| popover::dither_key(el, &theme, popover::DitherKey::Primary, 6.0))
-                        .text_size(crate::typography::text_md())
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.9))
-                        .on_click(cx.listener(|this, _, _, cx| this.start_sign_in(cx)))
-                        .child(SharedString::from("Log in")),
                 )
                 .into_any_element(),
         };
@@ -16041,239 +15604,11 @@ impl Shell {
                     // 0.5s entrance instead of mutating one animated element.
                     .child(motion::fade_in(
                         match phase {
-                            GatePhase::SignIn => "gate-card-signin",
-                            _ => "gate-card-failed",
+                            GatePhase::Failed(_) => "gate-card-failed",
+                            _ => "gate-card-update",
                         },
                         div().child(content),
                     )),
-            )
-            .into_any_element()
-    }
-
-    /// Organization onboarding used by the synced gate and, for a local
-    /// runtime, only after the user explicitly starts the sync opt-in.
-    fn render_org_gate(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.ensure_org_ui(cx);
-        let theme = Theme::of(cx).clone();
-        let local_setup = self.state.read(cx).workspace_scope == Some(WorkspaceScope::Local);
-        let Some(org) = self.org.as_ref() else {
-            return Empty.into_any_element();
-        };
-        let submitting = org.submitting;
-        let error = org.error.clone();
-        let name_input = org.name_input.clone();
-        let orgs = org.orgs.clone();
-
-        let email: Option<SharedString> = self
-            .state
-            .read(cx)
-            .auth_user()
-            .map(|u| u.email.clone().into());
-
-        let memberships: AnyElement =
-            match &orgs {
-                Loadable::Idle | Loadable::Loading => div()
-                    .mt(px(24.0))
-                    .child(popover::skeleton_rows(
-                        "org-skeleton",
-                        &theme,
-                        2,
-                        cx.entity_id(),
-                        cx,
-                    ))
-                    .into_any_element(),
-                Loadable::Error(message) => div()
-                    .mt(px(24.0))
-                    .child(
-                        popover::error_row(&theme, message).child(
-                            div()
-                                .id("orgs-retry")
-                                .px(px(Theme::SPACE_SM))
-                                .py(px(3.0))
-                                .rounded(px(Theme::CONTROL_RADIUS))
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_color(theme.text)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.glass_hover()))
-                                .on_click(cx.listener(|this, _, _, cx| this.load_orgs(cx)))
-                                .child(SharedString::from("Retry")),
-                        ),
-                    )
-                    .into_any_element(),
-                Loadable::Ready(rows) if rows.is_empty() => Empty.into_any_element(),
-                Loadable::Ready(rows) => div()
-                    .mt(px(24.0))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .pb(px(8.0))
-                            .text_size(crate::typography::text_xs())
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_muted.opacity(0.6))
-                            .child(SharedString::from(
-                                "Or continue in a workspace you belong to",
-                            )),
-                    )
-                    .child(div().flex().flex_col().gap(px(4.0)).children(
-                        rows.iter().enumerate().map(|(ix, row)| {
-                            let org_id = row.organization_id.clone();
-                            div()
-                                .id(("org-row", ix))
-                                .px(px(12.0))
-                                .py(px(8.0))
-                                .rounded(px(8.0))
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.bg)
-                                .text_size(crate::typography::text_sm())
-                                .text_color(theme.text)
-                                .when(submitting, |el| el.opacity(0.5))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(crate::theme::wash(0.11)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_org(org_id.clone(), cx);
-                                }))
-                                .child(SharedString::from(row.name.clone()))
-                        }),
-                    ))
-                    .into_any_element(),
-            };
-
-        // zuse App.tsx OrgGate: w-400 card on the grid — logo, headline,
-        // explainer (+ signed-in email), name form with a white Create button,
-        // then existing memberships and the account escape hatch.
-        let blurb: SharedString = match email {
-            Some(email) => format!(
-                "Zuse is organized around workspaces — create one for yourself or your team. Signed in as {email}."
-            )
-            .into(),
-            None => {
-                "Zuse is organized around workspaces — create one for yourself or your team."
-                    .into()
-            }
-        };
-        let card = div()
-            .w(px(400.0))
-            .px(px(32.0))
-            .py(px(36.0))
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.surface_card)
-            .shadow_lg()
-            .flex()
-            .flex_col()
-            .child(
-                icon(icons::ZUSE_LOGO)
-                    .w(px(24.4))
-                    .h(px(28.0))
-                    .text_color(theme.text),
-            )
-            .child(
-                div()
-                    .mt(px(20.0))
-                    .text_size(crate::typography::text_xl())
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.text_strong)
-                    .child(SharedString::from("Create your workspace")),
-            )
-            .child(
-                div()
-                    .mt(px(6.0))
-                    .mb(px(24.0))
-                    .text_size(crate::typography::text_sm())
-                    .line_height(px(19.0))
-                    .text_color(theme.text_muted)
-                    .child(blurb),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(36.0))
-                            .flex()
-                            .items_center()
-                            .px(px(12.0))
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.bg)
-                            .text_size(crate::typography::text_sm())
-                            .child(name_input),
-                    )
-                    .child(
-                        div()
-                            .id("create-org")
-                            .h(px(36.0))
-                            .px(px(16.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.0))
-                            .map(|el| {
-                                popover::dither_key(el, &theme, popover::DitherKey::Primary, 6.0)
-                            })
-                            .text_size(crate::typography::text_md())
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .when(submitting, |el| el.opacity(0.5))
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
-                            .on_click(cx.listener(|this, _, _, cx| this.create_org(cx)))
-                            .child(SharedString::from(if submitting {
-                                "Creating…"
-                            } else {
-                                "Create"
-                            })),
-                    ),
-            )
-            .child(memberships)
-            .when_some(error, |el, message| {
-                el.child(
-                    div()
-                        .mt(px(16.0))
-                        .text_size(crate::typography::text_xs())
-                        .line_height(px(17.0))
-                        .text_color(theme.danger_muted.opacity(0.9)) // red-300
-                        .child(message),
-                )
-            })
-            .child(
-                div().mt(px(24.0)).flex().flex_row().child(
-                    div()
-                        .id("org-signout")
-                        .text_size(crate::typography::text_xs())
-                        .text_color(theme.text_muted.opacity(0.6))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme.text))
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_auth_setup(cx)))
-                        .child(SharedString::from(if local_setup {
-                            "Cancel sync setup"
-                        } else {
-                            "Use a different account"
-                        })),
-                ),
-            );
-
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(theme.bg)
-            .child(grid_backdrop(&theme))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(motion::fade_in("org-gate-card", card)),
             )
             .into_any_element()
     }
@@ -16627,26 +15962,345 @@ fn header_icon_button_base(
         .child(glyph)
 }
 
+/// The frame clock panel motion runs on, shared by the window and each chat
+/// area: both lay out against the same frame time and motion setting.
+trait MotionClock {
+    fn frame_time(&self) -> Option<std::time::Instant>;
+    fn motion_reduced(&self) -> bool;
+    fn motion_flag(&self) -> &std::cell::Cell<bool>;
+    #[cfg(test)]
+    fn fixed_time(&self) -> Option<std::time::Instant>;
+
+    fn motion_time(&self) -> std::time::Instant {
+        #[cfg(test)]
+        if let Some(now) = self.fixed_time() {
+            return now;
+        }
+        std::time::Instant::now()
+    }
+
+    fn panel_tween(&self, from: f32, to: f32) -> WidthTween {
+        WidthTween {
+            started: self.frame_time().unwrap_or_else(|| self.motion_time()),
+            ..WidthTween::panel(from, to)
+        }
+    }
+
+    /// Edge feedback shares the panel frame clock, including synthetic test
+    /// frames that can advance independently of rendering wall time.
+    fn resize_edge_bounce(&self, edge: motion::ResizeEdge) -> motion::ResizeEdgeBounce {
+        motion::ResizeEdgeBounce {
+            edge,
+            started: self.frame_time().unwrap_or_else(|| self.motion_time()),
+        }
+    }
+
+    fn tween_elapsed(&self, started: std::time::Instant) -> Duration {
+        self.frame_time()
+            .unwrap_or_else(|| self.motion_time())
+            .saturating_duration_since(started)
+    }
+
+    /// Evaluate a width tween at the frame time (see [`WidthTween`]).
+    /// Mid-flight: lerp on the tween's curve, flagging `motion_active` so
+    /// render schedules the next frame. Finished, stale, absent, or under
+    /// reduced motion: exactly `target`. Honors `ZUSE_MOTION_SCALE`.
+    fn eval_tween(&self, tween: Option<WidthTween>, target: f32) -> f32 {
+        let Some(WidthTween {
+            from,
+            to,
+            started,
+            duration,
+            curve,
+        }) = tween
+        else {
+            return target;
+        };
+        if self.motion_reduced() {
+            return target;
+        }
+        let raw = self.tween_elapsed(started).as_secs_f32() / duration.as_secs_f32();
+        if raw >= 1.0 {
+            return target;
+        }
+        self.motion_flag().set(true);
+        motion::lerp(from, to, curve.eval(raw))
+    }
+
+    /// [`Self::eval_tween`] heading for `target` as it is this frame, not
+    /// the endpoint the tween saw when it started. A column's target follows
+    /// its neighbours while they move; easing toward it lands there instead
+    /// of snapping to it as the tween ends.
+    fn ease_toward(&self, tween: Option<WidthTween>, target: f32) -> f32 {
+        self.eval_tween(
+            tween.map(|tween| WidthTween {
+                to: target,
+                ..tween
+            }),
+            target,
+        )
+    }
+
+    fn eval_resize_edge_bounce(
+        &self,
+        bounce: Option<motion::ResizeEdgeBounce>,
+        enabled: bool,
+    ) -> f32 {
+        let Some(bounce) = bounce else {
+            return 0.0;
+        };
+        if self.motion_reduced() || !enabled {
+            return 0.0;
+        }
+        let total =
+            Duration::from_millis(motion::RESIZE_EDGE_BOUNCE_MS).mul_f32(motion::speed_scale());
+        let raw = self.tween_elapsed(bounce.started).as_secs_f32() / total.as_secs_f32();
+        if raw >= 1.0 {
+            return 0.0;
+        }
+        self.motion_flag().set(true);
+        motion::resize_bounce_offset(bounce.edge, raw)
+    }
+
+    fn tween_active(&self, tween: Option<WidthTween>) -> bool {
+        tween.is_some_and(|tween| {
+            !self.motion_reduced() && self.tween_elapsed(tween.started) < tween.duration
+        })
+    }
+
+    fn active_tween_endpoints(&self, tween: Option<WidthTween>) -> Option<(f32, f32)> {
+        tween
+            .filter(|transition| {
+                !self.motion_reduced()
+                    && self.tween_elapsed(transition.started) < transition.duration
+            })
+            .map(|transition| (transition.from, transition.to))
+    }
+}
+
+impl Shell {
+    /// This computer's chat area as it is now.
+    fn chat<'a>(&self, cx: &'a App) -> &'a ChatArea {
+        &self.chat_surface.read(cx).chat
+    }
+}
+
+impl MotionClock for Shell {
+    fn frame_time(&self) -> Option<std::time::Instant> {
+        self.render_time
+    }
+    fn motion_reduced(&self) -> bool {
+        self.reduced_motion
+    }
+    fn motion_flag(&self) -> &std::cell::Cell<bool> {
+        &self.motion_active
+    }
+    #[cfg(test)]
+    fn fixed_time(&self) -> Option<std::time::Instant> {
+        self.test_time
+    }
+}
+
+impl MotionClock for ChatSurface {
+    fn frame_time(&self) -> Option<std::time::Instant> {
+        self.chrome.render_time
+    }
+    fn motion_reduced(&self) -> bool {
+        self.chrome.reduced_motion
+    }
+    fn motion_flag(&self) -> &std::cell::Cell<bool> {
+        &self.motion_active
+    }
+    #[cfg(test)]
+    fn fixed_time(&self) -> Option<std::time::Instant> {
+        self.chrome.test_time
+    }
+}
+
+/// A pane's resize seam: a transparent hit target over the pane border that
+/// highlights on hover and while it drags. Its owner adds the press and
+/// release listeners.
+fn pane_resize_handle<T: 'static>(
+    id: &'static str,
+    marker: fn() -> T,
+    (active, dragging): (bool, bool),
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = Theme::of(cx);
+    let fade_key = format!("pane-resize-{id}");
+    let hover_highlight = motion::hover_blend(
+        &fade_key,
+        theme.border_strong.opacity(0.0),
+        theme.border_strong,
+    );
+    let constrained = dragging && !active;
+    let highlight = if constrained {
+        theme.border_strong.opacity(0.0)
+    } else if active {
+        theme.border_strong
+    } else {
+        hover_highlight
+    };
+    let clear = highlight.opacity(0.0);
+    div()
+        .id(id)
+        .absolute()
+        .top(px(PANE_RESIZE_HITBOX_TOP))
+        .bottom_0()
+        .w(px(PANE_RESIZE_HITBOX_HALF_WIDTH * 2.0))
+        .flex_none()
+        .occlude()
+        .cursor_col_resize()
+        .on_hover(motion::hover_listener(fade_key))
+        // Codex-style seam feedback: the existing 1px panel border stays
+        // visible at rest; hover adds a stronger center highlight that
+        // fades back into that border toward both ends.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(PANE_RESIZE_HITBOX_HALF_WIDTH))
+                .w(px(1.0))
+                .flex()
+                .flex_col()
+                .child(div().flex_1().bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(clear, 0.0),
+                    gpui::linear_color_stop(highlight, 1.0),
+                )))
+                .child(div().flex_1().bg(gpui::linear_gradient(
+                    180.0,
+                    gpui::linear_color_stop(highlight, 0.0),
+                    gpui::linear_color_stop(clear, 1.0),
+                ))),
+        )
+        .on_drag(marker(), |_, _point: Point<gpui::Pixels>, _, cx| {
+            cx.stop_propagation();
+            cx.new(|_| DragGhost)
+        })
+}
+
+impl Shell {
+    /// The whole window while the bedtime lock is on: only the lock screen and
+    /// the window's own caption controls. Nothing of the app is rendered, so
+    /// none of its controls or shortcut handlers can be reached.
+    fn render_bedtime_lock(
+        &mut self,
+        locked: crate::bedtime::Locked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let lock = match &self.bedtime_lock {
+            Some(lock) => lock.clone(),
+            None => {
+                let lock = cx.new(|cx| crate::bedtime::lock_screen::LockScreen::new(locked, cx));
+                cx.subscribe(
+                    &lock,
+                    |_: &mut Shell, _, event: &crate::bedtime::lock_screen::LockScreenEvent, cx| {
+                        match event {
+                            crate::bedtime::lock_screen::LockScreenEvent::ExitPreview => {
+                                crate::bedtime::set_preview(false, cx)
+                            }
+                        }
+                    },
+                )
+                .detach();
+                self.bedtime_lock = Some(lock.clone());
+                lock
+            }
+        };
+        let working = {
+            let state = self.state.read(cx);
+            let now = Utc::now();
+            state
+                .chats
+                .iter()
+                .filter(|chat| {
+                    !chat.archived && state.indicator_for(&chat.id, now) == Indicator::Working
+                })
+                .count()
+        };
+        lock.update(cx, |lock, cx| lock.set_locked(locked, working, window, cx));
+        self.render_time = None;
+        let font = Theme::of(cx).font_sans.clone();
+        let root = div()
+            .id("bedtime-root")
+            .relative()
+            .size_full()
+            .bg(gpui::rgb(0x050505))
+            .font(gpui::Font {
+                family: font,
+                fallbacks: Some(zuse_viewport::language_fonts::fallbacks(
+                    crate::localization::localizer(cx).locale(),
+                )),
+                ..Default::default()
+            })
+            .text_size(crate::typography::text_base())
+            .when(Self::linux_window_floating(window), |el| {
+                el.rounded(px(LINUX_WINDOW_CORNER_RADIUS)).overflow_hidden()
+            })
+            .child(lock);
+        let root = if cfg!(target_os = "macos") {
+            root
+        } else {
+            root.child(
+                self.titlebar_drag_region(
+                    "bedtime-titlebar-drag",
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(Theme::TITLEBAR_HEIGHT)),
+                    cx,
+                ),
+            )
+        };
+        root.children(crate::toast::render_toaster(window, cx))
+            .children(self.render_windows_caption_controls(window, cx))
+            .children(self.render_linux_caption_controls(window, cx))
+            .children(Self::render_linux_resize_borders(window))
+            .into_any_element()
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_workspace_identity(window, cx);
         self.pull_settings(cx);
         self.restore_computers(cx);
         self.reconcile_computer_identities(cx);
         self.sync_computer_choices(cx);
         self.persist_computers(cx);
-        if let Some(index) = self.active_remote_workspace {
-            let remote = self.remote_workspaces[index].shell.clone();
-            return remote.into_any_element();
-        }
+        self.computers.note_health(cx);
+        // The chat area lays out against this frame's chrome.
+        self.sync_chat_chrome(cx);
+        #[cfg(debug_assertions)]
+        one_shell_per_window::check(window.window_handle().window_id(), &cx.weak_entity());
         self.sync_cloud_tab_scope(cx);
         self.watch_computer_activity(cx);
+        // A local chat handed off elsewhere takes no messages here; read
+        // once where the chat in front moved.
+        let local_chat = {
+            let state = self.state.read(cx);
+            state
+                .selected_chat_row()
+                .filter(|chat| state.local_device_id.as_deref() == Some(chat.device_id.as_str()))
+                .map(|chat| chat.id.clone())
+        };
+        if let Some(chat) = local_chat {
+            self.read_chat_move(&chat, cx);
+        }
+        self.read_chat_moves(cx);
+
         // Every repaint (state frame, input, or the clock firing) reschedules
         // the next clock-driven one; the sidebar and transcript follow this
         // view's notifications.
         let simulator_active = matches!(self.route, Route::Chat) && self.right_pane_shown(cx);
         let selected = self.resolved_right_active(cx);
         let computer_key = self.panel_key(cx);
-        for (key, player) in &self.computers {
+        for (key, player) in &self.desktop_players {
             player.pane.update(cx, |pane, cx| {
                 pane.set_active(
                     matches!(self.route, Route::Chat)
@@ -16657,10 +16311,10 @@ impl Render for Shell {
                 )
             });
         }
-        for (id, pane) in &self.simulators {
+        for (id, pane) in self.chat(cx).simulators.clone() {
             pane.update(cx, |pane, cx| {
                 pane.set_active(
-                    simulator_active && selected == RightSurface::Simulator(*id),
+                    simulator_active && selected == RightSurface::Simulator(id),
                     cx,
                 )
             });
@@ -16668,12 +16322,12 @@ impl Render for Shell {
         self.sync_desktop_panel(simulator_active && selected == RightSurface::Desktop, cx);
         let source_control_active = window.is_window_active();
         let active_review = self.active_main_diff(cx);
-        for (id, changes) in &self.diffs {
+        for (id, changes) in self.chat(cx).diffs.clone() {
             changes.update(cx, |changes, cx| {
                 changes.set_git_active(
                     source_control_active
-                        && (active_review == Some(*id)
-                            || (simulator_active && selected == RightSurface::Diff(*id))),
+                        && (active_review == Some(id)
+                            || (simulator_active && selected == RightSurface::Diff(id))),
                     cx,
                 )
             });
@@ -16687,10 +16341,20 @@ impl Render for Shell {
         }
         let now = Utc::now();
         let wake = shell_clock_wake(self.state.read(cx), now);
+        // Bedtime starts and ends exactly on time, not at the next repaint.
+        let wake = crate::bedtime::next_change(cx).map_or(wake, |change| wake.min(change));
         self.clock
             .arm(wake, now, |shell: &mut Shell| &mut shell.clock, cx);
+        if let Some(message) = crate::bedtime::take_heads_up(cx) {
+            crate::toast::info(cx, message);
+        }
+        if let Some(locked) = crate::bedtime::locked(cx) {
+            return self.render_bedtime_lock(locked, window, cx);
+        }
+        self.bedtime_lock = None;
         let active_files_key = self.panel_key(cx);
         let hidden_explorers = self
+            .chat(cx)
             .files
             .iter()
             .filter(|(key, _)| {
@@ -16706,13 +16370,18 @@ impl Render for Shell {
         self.navigation_focus
             .remember(&self.shortcut_focus, window, cx);
         self.finish_pending_panel_choice(window, cx);
-        if let Some(path) = self.pending_chip_file.take()
-            && !self.active_chat.is_empty()
+        if let Some(path) = self
+            .chat_surface
+            .update(cx, |chat, _| chat.chat.pending_chip_file.take())
+            && !self.chat(cx).active_chat.is_empty()
         {
-            let chat = self.active_chat.clone();
+            let chat = self.chat(cx).active_chat.clone();
             self.open_workspace_file_link(&chat, &path, window, cx);
         }
-        if let Some(command) = self.pending_workspace_command.take() {
+        if let Some(command) = self
+            .chat_surface
+            .update(cx, |chat, _| chat.chat.pending_workspace_command.take())
+        {
             use crate::composer::WorkspaceCommand;
             match command {
                 WorkspaceCommand::Model => self
@@ -16727,17 +16396,17 @@ impl Render for Shell {
                 WorkspaceCommand::ComputerUse => {
                     self.open_settings(SettingsSection::ComputerUse, cx)
                 }
-                WorkspaceCommand::Diff if !self.active_chat.is_empty() => {
+                WorkspaceCommand::Diff if !self.chat(cx).active_chat.is_empty() => {
                     self.open_review_tab(window, cx)
                 }
-                WorkspaceCommand::Files if !self.active_chat.is_empty() => {
+                WorkspaceCommand::Files if !self.chat(cx).active_chat.is_empty() => {
                     self.add_files_surface(window, cx)
                 }
-                WorkspaceCommand::Terminal if !self.active_chat.is_empty() => {
+                WorkspaceCommand::Terminal if !self.chat(cx).active_chat.is_empty() => {
                     self.add_terminal_surface(cx)
                 }
-                WorkspaceCommand::Rename if !self.active_chat.is_empty() => {
-                    self.open_rename_chat(self.active_chat.clone(), cx)
+                WorkspaceCommand::Rename if !self.chat(cx).active_chat.is_empty() => {
+                    self.open_rename_chat(&self.own_rows(), self.chat(cx).active_chat.clone(), cx)
                 }
                 WorkspaceCommand::Stop => self
                     .conversation_composer(cx)
@@ -16786,12 +16455,6 @@ impl Render for Shell {
         // The shell frost sits over native desktop blur on macOS and Windows.
         // Content surfaces add their own backgrounds over this shared tint.
         let (frost, text, font) = (theme.glass(), theme.text, theme.font_sans.clone());
-        let (workspace_scope, auth) = {
-            let state = self.state.read(cx);
-            (state.workspace_scope, state.auth.clone())
-        };
-        self.sync_flow = sync_flow_after_auth(self.sync_flow, workspace_scope, auth.as_ref());
-        let restart_required = self.sync_flow == SyncFlow::SignedOutRestartRequired;
         let gate = self
             .debug_gate
             .clone()
@@ -16801,22 +16464,32 @@ impl Render for Shell {
         // Manual tween drive bookkeeping for this pass (see [`WidthTween`]).
         self.reduced_motion = motion::reduced_motion(cx);
         self.motion_active.set(false);
-        self.track_horizontal_fit(cx);
+        self.track_sidebar_fit(cx);
+        self.with_chat(cx, |chat, cx| chat.track_horizontal_fit(cx));
         self.suspend_hidden_right_images(cx);
         // After the fit tracking, which starts a fit exit this frame.
         let browser_active = matches!(gate, GatePhase::Ready)
-            && !restart_required
             && matches!(self.route, Route::Chat)
             // A pane the fit evicts keeps painting while it slides out.
-            && (self.horizontal_fit().right || self.fit_exit_width(1).is_some())
-            && (self.right_pane_open(cx) || self.tween_active(self.right_tween));
+            && (self.horizontal_fit(cx).right
+                || self.chat_surface.read(cx).fit_exit_width(1).is_some())
+            && (self.right_pane_open(cx) || self.tween_active(self.chat(cx).right_tween));
         // Native clipping follows the animated GPUI mask. Drags only transfer
         // pointer ownership; the browser continues rendering and reflowing.
         let browser_dragging = cx.has_active_drag();
+        if !matches!(gate, GatePhase::Ready)
+            || !matches!(self.route, Route::Chat)
+            || self.chat(cx).front.cloud().is_some()
+        {
+            self.chat(cx)
+                .transcript()
+                .clone()
+                .update(cx, |transcript, _| transcript.release_html_visuals());
+        }
         #[cfg(target_os = "macos")]
         let browser_resize_inset = if self.right_pane_open(cx)
-            && !self.right_pane_expanded
-            && !self.tween_active(self.right_tween)
+            && !self.chat(cx).right_pane_expanded
+            && !self.tween_active(self.chat(cx).right_tween)
         {
             // The browser starts inside the panel's one-point left border.
             px(PANE_RESIZE_HITBOX_HALF_WIDTH - 1.0)
@@ -16830,9 +16503,9 @@ impl Render for Shell {
             0.0
         });
         let selected_surface = self.resolved_right_active(cx);
-        for (id, browser) in &self.browsers {
+        for (id, browser) in self.chat(cx).browsers.clone() {
             let presentation = crate::browser::model::presentation(
-                browser_active && selected_surface == RightSurface::Browser(*id),
+                browser_active && selected_surface == RightSurface::Browser(id),
                 browser_dragging,
             );
             browser.update(cx, |browser, cx| {
@@ -16902,7 +16575,7 @@ impl Render for Shell {
                     if !window.is_window_active() {
                         this.reset_command_palette_key_state();
                         this.set_jump_hints(false, cx);
-                        this.composer.update(cx, |composer, cx| {
+                        this.chat(cx).composer().clone().update(cx, |composer, cx| {
                             composer.set_queue_shortcut_revealed(false, cx)
                         });
                     }
@@ -16927,7 +16600,7 @@ impl Render for Shell {
             let target = self
                 .settings_return_focus
                 .take()
-                .unwrap_or_else(|| self.composer.focus_handle(cx));
+                .unwrap_or_else(|| self.chat(cx).composer().focus_handle(cx));
             window.on_next_frame(move |window, cx| window.focus(&target, cx));
         }
         let shortcut_focus = self.shortcut_focus.clone();
@@ -16983,7 +16656,6 @@ impl Render for Shell {
             .when(
                 matches!(self.route, Route::Chat)
                     && matches!(gate, GatePhase::Ready)
-                    && !restart_required
                     && !self.onboarding.read(cx).visible(),
                 |root| {
                     root.on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
@@ -17061,9 +16733,9 @@ impl Render for Shell {
                 if matches!(this.route, Route::Chat) {
                     let file = this
                         .active_main_file(cx)
-                        .and_then(|id| this.file_surfaces.get(&id).cloned())
+                        .and_then(|id| this.chat(cx).file_surfaces.get(&id).cloned())
                         .or_else(|| match this.resolved_right_active(cx) {
-                            RightSurface::File(id) => this.file_surfaces.get(&id).cloned(),
+                            RightSurface::File(id) => this.chat(cx).file_surfaces.get(&id).cloned(),
                             _ => None,
                         });
                     if let Some(file) = file {
@@ -17092,20 +16764,47 @@ impl Render for Shell {
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_card::SendToChat, _, cx| {
                     let text = action.0.clone();
-                    this.composer
+                    this.chat(cx)
+                        .composer()
+                        .clone()
                         .update(cx, |composer, cx| composer.send_prompt(text, cx));
                 },
             ))
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_detail::AddPullRequestContext, _, cx| {
                     this.set_route(Route::Chat, cx);
-                    stage_prompt(this.composer.clone(), action.0.clone(), None, cx);
+                    stage_prompt(this.chat(cx).composer().clone(), action.0.clone(), None, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, action: &crate::pull_request_detail::StagePullRequestContext, _, cx| {
+                    this.set_route(Route::Chat, cx);
+                    // An archived chat's footer has no chip row: the brief
+                    // goes to a fresh draft in the same project instead.
+                    let archived_project = this
+                        .state
+                        .read(cx)
+                        .selected_chat_row()
+                        .filter(|chat| chat.archived)
+                        .map(|chat| chat.space_id.clone());
+                    if let Some(project) = archived_project {
+                        this.open_new_session(project, cx);
+                    }
+                    // The chip must be on screen: the conversation rather
+                    // than a file or diff tab, and no pane taking it over.
+                    this.activate_main_tab(None, cx);
+                    if this.chat(cx).right_pane_expanded {
+                        this.toggle_right_pane_expand(cx);
+                    }
+                    let context = action.0.clone();
+                    this.conversation_composer(cx)
+                        .update(cx, |composer, cx| composer.stage_context(context, cx));
                 },
             ))
             .on_action(cx.listener(
                 |this, action: &crate::pull_request_card::SendContextToChat, _, cx| {
                     let (text, context) = (action.text.clone(), action.context.clone());
-                    this.composer.update(cx, |composer, cx| {
+                    this.chat(cx).composer().clone().update(cx, |composer, cx| {
                         composer.send_with_context(text, context, cx)
                     });
                 },
@@ -17115,7 +16814,7 @@ impl Render for Shell {
                     // From a chat (a sidebar badge, the composer's badge), the
                     // pull request opens beside the focused session, so
                     // several can be compared in one conversation.
-                    if this.chat_pull_requests_available() {
+                    if this.chat_pull_requests_available(cx) {
                         let target = this.chat_pull_request_device(action.1.clone(), cx);
                         this.open_chat_pull_request(action.0.clone(), target, window, cx);
                         return;
@@ -17181,7 +16880,7 @@ impl Render for Shell {
                     }
                     this.open_new_session(Some(action.project_id.clone()), cx);
                     stage_prompt(
-                        this.composer.clone(),
+                        this.chat(cx).composer().clone(),
                         action.prompt.clone(),
                         action.context.clone(),
                         cx,
@@ -17193,6 +16892,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NewSession, _, cx| this.open_new_session(None, cx)))
             // Native Settings menu item and the platform convention (Cmd+, on
             // macOS, Ctrl+, elsewhere) toggle the modal from any section.
+            .on_action(cx.listener(|this, _: &SwitchWorkspace, _, cx| {
+                if let Some(card) = &this.workspace_card {
+                    card.update(cx, |card, cx| card.toggle_switcher(cx));
+                }
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.toggle_settings(cx)))
             .on_action(cx.listener(|this, _: &ShowWhatsNew, _, cx| this.show_whats_new(cx)))
             .on_action(cx.listener(|this, _: &OpenDevices, _, cx| {
@@ -17234,7 +16939,7 @@ impl Render for Shell {
                     if !this.right_pane_open(cx) {
                         // The hidden editor can retain a focus handle after unmounting.
                         // Restore a mounted target so the next shortcut can reopen it.
-                        window.focus(&this.composer.focus_handle(cx), cx);
+                        window.focus(&this.chat(cx).composer().focus_handle(cx), cx);
                     }
                 }
             }))
@@ -17264,7 +16969,7 @@ impl Render for Shell {
                 // chat's — takes the digit as its model shortcut.
                 let pickers = this
                     .open_side_chat_pickers(cx)
-                    .unwrap_or_else(|| this.composer.read(cx).pickers().clone());
+                    .unwrap_or_else(|| this.chat(cx).composer().read(cx).pickers().clone());
                 let handled = pickers.update(cx, |pickers, cx| pickers.jump_model_slot(jump.0, cx));
                 if !handled && !this.overlay_owns_keyboard(cx) {
                     this.jump_to_session(jump.0, cx)
@@ -17294,12 +16999,7 @@ impl Render for Shell {
                 }
             }));
 
-        let render_gate = if restart_required {
-            GatePhase::Loading
-        } else {
-            gate.clone()
-        };
-        let root = match &render_gate {
+        let root = match &gate {
             GatePhase::Ready => 'ready: {
                 // Focus is a sync signal: on the rising edge of window
                 // activation, nudge every open room to verify liveness — a
@@ -17333,7 +17033,9 @@ impl Render for Shell {
                 // than in `on_state_changed`).
                 if self.debug_dialog.as_deref() == Some("model") {
                     self.debug_dialog = None;
-                    self.composer
+                    self.chat(cx)
+                        .composer()
+                        .clone()
                         .update(cx, |c, cx| c.open_model_menu(window, cx));
                 }
                 // MessageRail width gate: hide below 48rem of main-panel width.
@@ -17378,72 +17080,39 @@ impl Render for Shell {
                 if on_pull_requests && let Some((url, device)) = self.pending_pull_request.take() {
                     self.show_pull_request_detail(url, device, window, cx);
                 }
-                let right_target_width = if on_chat {
-                    self.right_visible_width(cx)
-                } else if on_pull_requests {
-                    self.pull_request_pane_visible_width()
-                } else {
-                    0.0
-                };
                 // The Zapper panel replaces the right pane but takes the same room.
                 let on_zapper_panel = on_chat && self.zapper_panel_on_right(cx);
-                let right_target_width = if on_zapper_panel {
-                    if self.zapper_ui.panel_hidden {
+                // The window draws the right column itself unless it is the
+                // chat's own right pane.
+                let right_override = if on_zapper_panel {
+                    Some(if self.zapper_ui.panel_hidden {
                         0.0
                     } else {
                         zappers::ZAPPER_PANEL_WIDTH
-                    }
+                    })
+                } else if on_chat {
+                    None
+                } else if on_pull_requests {
+                    Some(self.pull_request_pane_visible_width(cx))
                 } else {
-                    right_target_width
+                    Some(0.0)
                 };
-                let main_target_width = self.main_target_width(right_target_width, cx);
-                // Navigation can change either edge: Files and responsive
-                // sidebar fitting matter just as much as the right surface.
-                self.composer_dock
-                    .borrow_mut()
-                    .observe_conversation(&self.panel_key(cx));
-                let panel_handoff = self.composer_dock.borrow_mut().observe_column(
-                    self.state.read(cx).selected_chat.is_some(),
-                    (self.sidebar_now(), main_target_width),
-                    on_chat && !self.reduced_motion,
-                    self.render_time.unwrap_or_else(std::time::Instant::now),
-                );
-                if panel_handoff {
-                    self.motion_active.set(true);
-                }
-                let main_takeover = self.main_takeover_active();
-                let main_content_width = self.main_content_width(main_target_width, cx);
-                let transcript_width = self.composer_dock.borrow_mut().transcript_width(
-                    main_content_width,
-                    self.state.read(cx).selected_chat.is_some(),
-                    panel_handoff,
-                );
-                let main_width = (transcript_width - 10.0).max(0.0);
-                // Clearance excludes the terminal dock: the transcript
-                // viewport ends at the dock's top (see the underlay in
-                // `render_main`), so only the chrome above it overlaps.
-                let term_h = self.terminal_geometry.get().height;
-                let stack_h = (self.bottom_stack.get() - term_h).max(0.0);
-                let expected_has_composer = {
-                    let state = self.state.read(cx);
-                    (!state.spaces.is_empty() || state.no_project) && state.selected_chat.is_some()
+                let under_stage = self.voice_stage_underlay_opacity(cx);
+                self.chat_frame = ChatFrame {
+                    right_override,
+                    tab_row: on_chat && self.conversation_tab_row_visible(cx),
+                    under_stage,
+                    accepts_drops: on_chat && !self.onboarding.read(cx).visible(),
                 };
-                let bottom_stack_ready = bottom_stack_measurement_matches(
-                    self.bottom_stack_has_composer.get(),
-                    expected_has_composer,
-                );
-                self.transcript.update(cx, |t, cx| {
-                    t.set_rail_enabled(rail::rail_visible(main_width), cx);
-                    if bottom_stack_ready && expected_has_composer {
-                        t.set_bottom_clearance(stack_h, cx);
-                    }
-                });
+                self.sync_voice_composer_orb(cx);
+                // The chat area lays out against this frame's chrome.
+                self.sync_chat_chrome(cx);
 
                 let sidebar = self.render_sidebar(cx);
                 // A collapsed or fit-hidden sidebar has no seam: the window's
                 // own left edge sits there, and a press must resize the window
                 // rather than drag the sidebar open.
-                let sidebar_handle = (self.sidebar_now() > 0.5).then(|| {
+                let sidebar_handle = (self.sidebar_now(cx) > 0.5).then(|| {
                     self.resize_handle(
                         "sidebar-resize",
                         PaneResizeKind::Sidebar,
@@ -17452,128 +17121,55 @@ impl Render for Shell {
                         cx,
                     )
                 });
-                // A commit-diff tab stands in for the conversation.
-                let main = match matches!(self.route, Route::Chat)
-                    .then(|| self.active_main_tab(cx))
-                    .flatten()
-                {
-                    Some(main_tabs::MainTab::Diff(id)) => self.render_main_diff(id, cx),
-                    Some(main_tabs::MainTab::File(id)) => self.render_main_file(id, cx),
-                    None => self.render_main(window, main_content_width, transcript_width, cx),
-                };
-                // The Changes pane is chat-scoped chrome: the Settings route
-                // never renders it (zuse __root.tsx `!isSettings && activeChat`
-                // around the diff column) — the per-session open flags stay
-                // intact for the return trip.
-                let right_open = on_chat && !on_zapper_panel && self.right_pane_shown(cx);
-                // Takeover mode derives its width from the viewport, so a
-                // manual drag handle would fight the expanded target.
-                let right_handle = (right_open
-                    && !panel_handoff
-                    && !self.right_pane_expanded
-                    && !self.tween_active(self.right_tween))
-                .then(|| {
-                    self.resize_handle(
-                        "right-pane-resize",
-                        PaneResizeKind::Right,
-                        || RightPaneResize,
-                        |shell, cx| shell.reset_panel_widths(PaneResizeKind::Right, cx),
-                        cx,
-                    )
-                    // A forgiving transparent hit target centered on the
-                    // seam; the panel's 1px border remains the visual divider.
-                    .left(px(-PANE_RESIZE_HITBOX_HALF_WIDTH))
-                })
-                .or_else(|| {
-                    on_pull_requests
-                        .then(|| self.pull_request_pane_handle(cx))
-                        .flatten()
-                });
-                let right: AnyElement = if on_zapper_panel && self.zapper_ui.panel_hidden {
-                    Empty.into_any_element()
-                } else if on_zapper_panel {
-                    self.render_zapper_inspector(window, cx)
-                } else if on_chat {
-                    self.render_right_pane(window, cx)
-                } else if on_pull_requests {
-                    self.render_pull_request_pane(window, cx)
+                let canvas_gutter = self.workspace_gutter();
+                // On a chat the chat area lays out its main column and right
+                // pane; the window's own pages sit in the same card. No inset
+                // cards (user request): the conversation column sits flush
+                // and unbordered, the transcript directly on the frost glass.
+                let content: AnyElement = if on_chat {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.chat_surface.clone())
+                        .into_any_element()
                 } else {
-                    Empty.into_any_element()
+                    // The chat's columns still follow the window while it
+                    // shows another page, so the composer never jumps back.
+                    self.with_chat(cx, |chat, cx| chat.layout_columns(cx));
+                    let main = self.render_route_page(window, cx);
+                    let card = chat_surface::conversation_card(
+                        main,
+                        None,
+                        (
+                            canvas_gutter,
+                            self.sidebar_content_width(cx),
+                            self.chat_frame,
+                        ),
+                        cx,
+                    );
+                    chat_surface::main_column(card, canvas_gutter).into_any_element()
                 };
+                let right: Option<AnyElement> = if on_zapper_panel && self.zapper_ui.panel_hidden {
+                    Some(Empty.into_any_element())
+                } else if on_zapper_panel {
+                    Some(self.render_zapper_inspector(window, cx))
+                } else if on_pull_requests {
+                    Some(self.render_pull_request_pane(window, cx))
+                } else if on_chat {
+                    None
+                } else {
+                    Some(Empty.into_any_element())
+                };
+                let right_handle = on_pull_requests
+                    .then(|| self.pull_request_pane_handle(cx))
+                    .flatten()
+                    .map(IntoElement::into_any_element);
                 let overlays = self.render_overlays(window.viewport_size(), window, cx);
                 // Full-window voice stage: above the page chrome, below dialogs.
                 let voice_stage = self.render_voice_stage(window, cx);
-                let under_stage = self.voice_stage_underlay_opacity(cx);
                 // Copied out (not held) — `render_title_bar` needs `cx` mutable.
                 let border_color = Theme::of(cx).border;
-                // No inset cards (user request): the conversation column sits
-                // flush and unbordered, the transcript directly on the frost
-                // glass; the changes pane is a flush left-bordered glass panel
-                // (built inside `render_right_pane`).
-                let main = if main_takeover {
-                    div()
-                        .h_full()
-                        .w(px(main_content_width))
-                        .flex_none()
-                        .flex()
-                        .child(main)
-                        .into_any_element()
-                } else {
-                    main
-                };
-                // The conversation tabs sit on their own row below the top
-                // bar: the column's content moves down by the row's height
-                // (its own titlebar clearance then fades the transcript out
-                // beneath the row), and the row overlays that band.
-                let tab_row = (on_chat && self.conversation_tab_row_visible(cx))
-                    .then(|| self.render_conversation_tab_row(cx));
-                // Let the start canvas meet the window edges, including the
-                // top, while established chats keep their inset surface.
-                let canvas_gutter = if on_chat && !self.has_conversation(cx) {
-                    0.0
-                } else {
-                    self.workspace_gutter()
-                };
-                let card: AnyElement = div()
-                    .id("conversation-column")
-                    .debug_selector(|| "conversation-column".into())
-                    .flex_1()
-                    .min_w_0()
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .overflow_hidden()
-                    .opacity(under_stage)
-                    .when(canvas_gutter > 0., |view| {
-                        view.rounded(px(zuse_viewport::workspace_style::RADIUS))
-                            .bg(Theme::of(cx).panel_bg())
-                            .border_1()
-                            .border_color(crate::theme::hairline(0.05))
-                    })
-                    // Flush, the conversation still reads as its own panel:
-                    // the content tone against the translucent sidebar,
-                    // parted by one hairline.
-                    .when(canvas_gutter <= 0., |view| {
-                        view.bg(Theme::of(cx).panel_bg())
-                            .when(self.sidebar_content_width() > 0., |view| {
-                                view.border_l_1().border_color(crate::theme::hairline(0.06))
-                            })
-                    })
-                    .when(tab_row.is_some(), |column| {
-                        column.pt(px(top_bar::CONVERSATION_TAB_ROW_HEIGHT))
-                    })
-                    .child(main)
-                    .children(tab_row)
-                    .when(
-                        on_chat && !restart_required && !self.onboarding.read(cx).visible(),
-                        |column| {
-                            column.child(Self::chat_attachment_overlay(
-                                Theme::of(cx),
-                                self.workspace_gutter() > 0.,
-                            ))
-                        },
-                    )
-                    .into_any_element();
                 // The whole app page is one keyed `animate-in` entrance (zuse
                 // App.tsx `<div key={phase} className="animate-in h-full">`):
                 // arriving from the splash or any gate fades the page in; the
@@ -17591,30 +17187,12 @@ impl Render for Shell {
                         sidebar_handle
                             .map(|handle| handle.left(px(-PANE_RESIZE_HITBOX_HALF_WIDTH))),
                     );
-                // Keep the right resize target outside the pane's
-                // overflow-hidden width container. This mirrors the sidebar
-                // seam and lets the target straddle both adjacent panes.
-                // Paint it after the page so page input cannot occlude the
-                // inner half. A deferred draw would capture all native input.
-                let right_seam: AnyElement = if let Some(handle) = right_handle {
-                    div()
-                        .w(px(0.0))
-                        .h_full()
-                        .flex_none()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .child(handle)
-                        .into_any_element()
-                } else {
-                    Empty.into_any_element()
-                };
                 let show_main_chrome = self.main_chrome_visible(cx);
-                let title_bar = show_main_chrome.then(|| self.render_title_bar(cx));
+                let title_bar = show_main_chrome.then(|| self.render_title_bar(window, cx));
                 // Sidebar tone: a slightly lighter column behind the sidebar.
                 // Its width rides the same tween as the sidebar, so the tone
                 // melts away with the collapse instead of vanishing in a frame.
-                let sidebar_now = self.sidebar_now();
+                let sidebar_now = self.sidebar_now(cx);
                 let sidebar_tone = Self::sidebar_tone(sidebar_now, border_color, window);
                 // The content row spans the FULL window height — the titlebar
                 // overlays it (glass, no fill), so the transcript can scroll
@@ -17636,30 +17214,14 @@ impl Render for Shell {
                             .flex_row()
                             .child(sidebar)
                             .child(sidebar_seam)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .py(px(canvas_gutter))
-                                    .pr(px(canvas_gutter))
-                                    .child(card),
-                            )
+                            .child(content)
                             // The right pane is ONE container: the surface
                             // host column and the docked explorer column
                             // sit side by side under a shared titlebar
                             // strip; the resize seam straddles its left edge.
-                            .child(
-                                div()
-                                    .h_full()
-                                    .flex_none()
-                                    .relative()
-                                    .opacity(under_stage)
-                                    .child(div().h_full().flex().flex_row().child(right))
-                                    .child(right_seam),
-                            ),
+                            .children(right.map(|right| {
+                                chat_surface::right_column(right, right_handle, under_stage)
+                            })),
                     )
                     .child(
                         div()
@@ -17685,7 +17247,7 @@ impl Render for Shell {
                     // the cluster: the sidebar toggle and navigation stay live.
                     .children(voice_stage)
                     .when(
-                        self.workspace_gutter() == 0. || self.sidebar_now() < 1.,
+                        self.workspace_gutter() == 0. || self.sidebar_now(cx) < 1.,
                         |view| {
                             view.child(self.render_titlebar_cluster(cx))
                                 .children(self.render_sidebar_options_titlebar(cx))
@@ -17699,11 +17261,7 @@ impl Render for Shell {
                 .child(motion::fade_in("phase-app", page))
             }
             GatePhase::Loading => root, // splash overlay covers boot
-            GatePhase::OrgGate => {
-                let card = self.render_org_gate(cx);
-                root.child(card)
-            }
-            phase @ (GatePhase::Failed(_) | GatePhase::SignIn) => {
+            phase @ (GatePhase::Failed(_) | GatePhase::SignIn | GatePhase::OrgGate) => {
                 let card = self.render_gate_card(phase, cx);
                 if matches!(phase, GatePhase::Failed(_)) && self.has_offline_cloud_navigation(cx) {
                     let sidebar = self.render_offline_cloud_sidebar(cx);
@@ -17719,15 +17277,12 @@ impl Render for Shell {
                 }
             }
         };
-        let root = if restart_required {
-            let restart = self.render_signed_out_restart(cx);
-            root.child(restart)
-        } else {
-            root
+        // Devices asking to connect, then toasts, float over every phase and
+        // route, once per window.
+        let root = {
+            root.children(crate::pair_alert::render(&self.state, cx))
+                .children(crate::toast::render_toaster(window, cx))
         };
-        // Devices asking to connect, then toasts, float over every phase and route.
-        let root = root.children(crate::pair_alert::render(&self.state, cx));
-        let root = root.children(crate::toast::render_toaster(window, cx));
 
         // A manually-driven tween is mid-flight: keep frames coming (the same
         // scheduling `with_animation` would have requested). Hover color fades
@@ -17752,6 +17307,7 @@ impl Render for Shell {
         // Onboarding fills the window below the caption controls and drag strip.
         let onboarding = self.onboarding.read(cx).visible();
         let root = if onboarding {
+            self.attach_onboarding(window, cx);
             root.child(self.onboarding.clone())
         } else {
             root
@@ -17764,8 +17320,7 @@ impl Render for Shell {
         // the native `Drag` control area, on Linux the explicit
         // `start_window_move` strip (the control-area hit-test is inert
         // there); macOS drags gate windows natively.
-        let root = if (!restart_required && matches!(gate, GatePhase::Ready) && !onboarding)
-            || cfg!(target_os = "macos")
+        let root = if (matches!(gate, GatePhase::Ready) && !onboarding) || cfg!(target_os = "macos")
         {
             root
         } else {
@@ -17782,22 +17337,23 @@ impl Render for Shell {
                 ),
             )
         };
-        let root = root
-            .children(self.render_windows_caption_controls(window, cx))
-            .children(self.render_linux_caption_controls(window, cx))
-            // Last so the invisible CSD resize strips sit above every other
-            // element at the window edges.
-            .children(Self::render_linux_resize_borders(window));
+        let root = {
+            root.children(self.render_windows_caption_controls(window, cx))
+                .children(self.render_linux_caption_controls(window, cx))
+                // Last so the invisible CSD resize strips sit above every
+                // other element at the window edges.
+                .children(Self::render_linux_resize_borders(window))
+        };
         self.render_time = None;
         // A connection gate belongs to one computer, while the shared sidebar
         // must remain usable to reach every other computer.
-        if (self.sidebar_owner.is_some() || !self.remote_workspaces.is_empty())
-            && (!matches!(gate, GatePhase::Ready) || onboarding || restart_required)
+        if !self.computers.remote().is_empty() && (!matches!(gate, GatePhase::Ready) || onboarding)
         {
+            let sidebar = self.render_sidebar(cx);
             div()
                 .size_full()
                 .flex()
-                .child(self.render_sidebar(cx))
+                .child(sidebar)
                 .child(div().flex_1().min_w_0().h_full().child(root))
                 .into_any_element()
         } else {
@@ -17806,229 +17362,223 @@ impl Render for Shell {
     }
 }
 
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    pub(super) fn active_changes(&self, cx: &App) -> Option<Entity<Changes>> {
+        self.chat_surface.read(cx).active_changes(cx)
+    }
+
+    pub(super) fn add_terminal_surface(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.add_terminal_surface(cx))
+    }
+
+    pub(super) fn close_right_plus(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.close_right_plus(cx))
+    }
+
+    pub(super) fn close_right_surface(
+        &mut self,
+        surface: RightSurface,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.close_right_surface(surface, window, cx))
+    }
+
+    pub(crate) fn cloud_pause_can_close(&self, cx: &App) -> bool {
+        self.chat_surface.read(cx).cloud_pause_can_close(cx)
+    }
+
+    pub(crate) fn cloud_pause_has_unsaved_work(&self, cx: &App) -> bool {
+        self.chat_surface.read(cx).cloud_pause_has_unsaved_work(cx)
+    }
+
+    pub(super) fn confirm_discard_working_tree(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.confirm_discard_working_tree(cx))
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    pub fn fixture_open_panel(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_open_panel(route, window, cx))
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_reset_panels(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_reset_panels(cx))
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_seed_pull_request(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_seed_pull_request(cx))
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_seed_pull_request_card(
+        &mut self,
+        stage: &str,
+        flow: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| {
+            chat.fixture_seed_pull_request_card(stage, flow, cx)
+        })
+    }
+
+    #[cfg(feature = "browser-fixture")]
+    pub(super) fn fixture_seed_transcript(&mut self, follow_up: bool, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_seed_transcript(follow_up, cx))
+    }
+
+    pub(super) fn open_side_chat_pickers(
+        &self,
+        cx: &App,
+    ) -> Option<Entity<crate::pickers::Pickers>> {
+        self.chat_surface.read(cx).open_side_chat_pickers(cx)
+    }
+
+    pub(super) fn open_workspace_file_link(
+        &mut self,
+        chat_id: &str,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.with_chat(cx, |chat, cx| {
+            chat.open_workspace_file_link(chat_id, target, window, cx)
+        })
+    }
+
+    pub(super) fn release_zapper_page(
+        &mut self,
+        page: &zapper_panel::ZapperPage,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.release_zapper_page(page, cx))
+    }
+
+    pub(super) fn render_right_tab_strip(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.with_chat(cx, |chat, cx| chat.render_right_tab_strip(window, cx))
+    }
+
+    pub(super) fn render_surface_body(
+        &mut self,
+        surface: RightSurface,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.with_chat(cx, |chat, cx| chat.render_surface_body(surface, cx))
+    }
+
+    pub(super) fn resolved_right_active(&self, cx: &App) -> RightSurface {
+        self.chat_surface.read(cx).resolved_right_active(cx)
+    }
+
+    pub(super) fn right_pane_open(&self, cx: &App) -> bool {
+        self.chat_surface.read(cx).right_pane_open(cx)
+    }
+
+    pub(super) fn right_pane_shown(&self, cx: &App) -> bool {
+        self.chat_surface.read(cx).right_pane_shown(cx)
+    }
+
+    pub(super) fn right_surface_rows(
+        &self,
+        cx: &App,
+    ) -> Vec<(RightSurface, SharedString, bool, Option<SharedString>)> {
+        self.chat_surface.read(cx).right_surface_rows(cx)
+    }
+
+    pub(super) fn right_target(&self, cx: &App) -> f32 {
+        self.chat_surface.read(cx).right_target(cx)
+    }
+
+    pub(crate) fn set_code_font_size(&mut self, code_font_size: f32, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.set_code_font_size(code_font_size, cx))
+    }
+
+    pub(super) fn set_files_show_all(&mut self, show_all_files: bool, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.set_files_show_all(show_all_files, cx))
+    }
+
+    pub(super) fn set_surfaces_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.set_surfaces_open(open, cx))
+    }
+
+    pub(super) fn show_right_surface(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.show_right_surface(surface, cx))
+    }
+
+    pub(super) fn suspend_file_images(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.suspend_file_images(cx))
+    }
+
+    pub(super) fn suspend_hidden_right_images(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.suspend_hidden_right_images(cx))
+    }
+
+    pub(super) fn sync_browser_profile(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.sync_browser_profile(cx))
+    }
+
+    pub(super) fn tabs_to_close(
+        &self,
+        surface: RightSurface,
+        action: TabCloseAction,
+        cx: &App,
+    ) -> Vec<RightSurface> {
+        self.chat_surface
+            .read(cx)
+            .tabs_to_close(surface, action, cx)
+    }
+
+    pub(super) fn terminal_open(&self, cx: &App) -> bool {
+        self.chat_surface.read(cx).terminal_open(cx)
+    }
+
+    pub(super) fn toggle_right_pane_expand(&mut self, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.toggle_right_pane_expand(cx))
+    }
+
+    pub(super) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.toggle_terminal(window, cx))
+    }
+}
+
+/// The window's calls into its chat area (see `Shell::with_chat`).
+impl Shell {
+    #[cfg(test)]
+    pub(super) fn add_file_surface(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.with_chat(cx, |chat, cx| chat.add_file_surface(path, window, cx))
+    }
+
+    #[cfg(test)]
+    pub(super) fn cancel_file_close(&mut self, surface: RightSurface, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.cancel_file_close(surface, cx))
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    /// A new cloud chat's first message shows the moment it is sent: the
-    /// docked composer of a chat being created never swaps its launch
-    /// outlet for an empty departing transcript.
-    #[test]
-    fn a_cloud_chat_being_created_is_never_a_departing_transcript() {
-        assert!(super::departing_transcript(false, false, 0.5));
-        assert!(!super::departing_transcript(false, true, 1.0));
-        assert!(!super::departing_transcript(true, false, 1.0));
-        assert!(!super::departing_transcript(false, false, 0.0));
-    }
     use super::*;
 
-    pub(super) fn chat_with_path(
-        cwd: Option<&str>,
-        source: Option<(&str, &str)>,
-    ) -> zuse_protocol::Chat {
-        zuse_protocol::Chat {
-            id: "chat".into(),
-            device_id: "remote-device".into(),
-            title: None,
-            archived: false,
-            cwd: cwd.map(str::to_owned),
-            branch: None,
-            checkout_id: None,
-            source_context: source.map(|(source_cwd, repo_root)| {
-                zuse_protocol::ConversationSourceContext {
-                    checkout_id: "checkout".into(),
-                    repo_root: repo_root.into(),
-                    cwd: source_cwd.into(),
-                    branch: "main".into(),
-                    head_sha: None,
-                    observed_at: chrono::Utc::now(),
-                }
-            }),
-            config: None,
-            last_message_preview: None,
-            last_message_at: None,
-            created_at: chrono::Utc::now(),
-            harness_session_id: None,
-            harness_session_cwd: None,
-            space_id: None,
-            last_seen_at: None,
-            room_gen: None,
-            parent_chat_id: None,
-            thread_id: None,
-        }
-    }
-
     #[test]
-    fn copy_path_copies_the_chat_cwd_not_the_canonical_repo_root() {
-        let chat = chat_with_path(
-            Some("/remote/repo/packages/app"),
-            Some(("/remote/repo/packages/app", "/remote/repo")),
-        );
-        assert_eq!(chat_copy_path(&chat), Some("/remote/repo/packages/app"));
-
-        let windows = chat_with_path(
-            Some(r"C:\Users\me\repo"),
-            Some((r"C:\Users\me\repo", r"\\?\C:\Users\me\repo")),
-        );
-        assert_eq!(chat_copy_path(&windows), Some(r"C:\Users\me\repo"));
-    }
-
-    #[test]
-    fn copy_path_accepts_host_absolute_paths_from_any_os() {
-        for cwd in [
-            "/home/me/repo",
-            r"C:\Users\me\repo",
-            "D:/work/repo",
-            r"\\server\share\repo",
-        ] {
-            let chat = chat_with_path(Some(cwd), None);
-            assert_eq!(chat_copy_path(&chat), Some(cwd));
-        }
-    }
-
-    #[test]
-    fn copy_path_is_unavailable_without_an_absolute_path() {
-        for cwd in [
-            None,
-            Some(""),
-            Some("  "),
-            Some("~"),
-            Some("~/repo"),
-            Some("."),
-            Some("C:"),
-        ] {
-            let chat = chat_with_path(cwd, None);
-            assert_eq!(chat_copy_path(&chat), None);
-        }
-    }
-
-    #[test]
-    fn sidebar_sync_status_waits_for_grace_or_queued_changes() {
-        use zuse_protocol::{ChatConnectivity, ChatSyncState as S};
-
-        let mut chat = ChatConnectivity {
-            chat_id: "remote".into(),
-            sync_state: S::Local,
-            connected: false,
-            delivery_live: false,
-            pending_pushes: 0,
-        };
-        assert_eq!(chat_sync_pill_caption(&chat), None);
-
-        for state in [S::Waiting, S::Connecting, S::Offline] {
-            chat.sync_state = state;
-            chat.connected = true;
-            assert_eq!(chat_sync_pill_caption(&chat), None, "transient {state:?}");
-        }
-
-        chat.sync_state = S::Waiting;
-        chat.connected = false;
-        assert_eq!(
-            chat_sync_pill_caption(&chat),
-            Some("Sync queued — changes are saved")
-        );
-        chat.sync_state = S::Connecting;
-        assert_eq!(chat_sync_pill_caption(&chat), Some("Syncing…"));
-        chat.sync_state = S::Offline;
-        assert_eq!(
-            chat_sync_pill_caption(&chat),
-            Some("Offline — changes are saved")
-        );
-
-        // Real pending pushes remain visible even with a live room.
-        chat.connected = true;
-        chat.pending_pushes = 1;
-        chat.sync_state = S::Waiting;
-        assert_eq!(
-            chat_sync_pill_caption(&chat),
-            Some("Sync queued — changes are saved")
-        );
-        chat.sync_state = S::Connecting;
-        assert_eq!(chat_sync_pill_caption(&chat), Some("Syncing…"));
-    }
-
-    #[test]
-    fn sidebar_drag_nudges_each_edge_once_until_rearmed() {
-        let min = sidebar_drag_sample(SIDEBAR_MIN, None, false);
-        assert_eq!(min.width, SIDEBAR_MIN);
-        assert_eq!(min.edge, Some(motion::ResizeEdge::Min));
-        assert!(min.starts_bounce);
-
-        let held_min = sidebar_drag_sample(SIDEBAR_MIN - 80.0, min.edge, false);
-        assert_eq!(held_min.width, SIDEBAR_MIN);
-        assert_eq!(held_min.edge, min.edge);
-        assert!(!held_min.starts_bounce);
-
-        let inside = sidebar_drag_sample(SIDEBAR_MIN + 1.0, held_min.edge, false);
-        assert_eq!(inside.edge, None);
-        assert!(!inside.starts_bounce);
-
-        let rearmed_min = sidebar_drag_sample(SIDEBAR_MIN - 1.0, inside.edge, false);
-        assert!(rearmed_min.starts_bounce);
-
-        let max = sidebar_drag_sample(SIDEBAR_MAX, rearmed_min.edge, false);
-        assert_eq!(max.width, SIDEBAR_MAX);
-        assert_eq!(max.edge, Some(motion::ResizeEdge::Max));
-        assert!(max.starts_bounce);
-
-        let held_max = sidebar_drag_sample(SIDEBAR_MAX + 80.0, max.edge, false);
-        assert_eq!(held_max.width, SIDEBAR_MAX);
-        assert!(!held_max.starts_bounce);
-    }
-
-    #[test]
-    fn sidebar_drag_stays_exact_in_range_and_reduced_motion_never_nudges() {
-        let inside = (SIDEBAR_MIN + SIDEBAR_MAX) / 2.0;
-        let middle = sidebar_drag_sample(inside, None, false);
-        assert_eq!(middle.width, inside);
-        assert_eq!(middle.edge, None);
-        assert!(!middle.starts_bounce);
-
-        for pointer_x in [
-            SIDEBAR_MIN - 100.0,
-            SIDEBAR_MIN,
-            SIDEBAR_MAX,
-            SIDEBAR_MAX + 100.0,
-        ] {
-            let sample = sidebar_drag_sample(pointer_x, None, true);
-            assert!((SIDEBAR_MIN..=SIDEBAR_MAX).contains(&sample.width));
-            assert!(!sample.starts_bounce);
-        }
-    }
-
-    #[test]
-    fn every_default_shortcut_binds_on_this_platform() {
-        // `apply_keymap` silently falls back on an unparseable combo, so a
-        // default gpui cannot parse would ship as a dead shortcut.
-        for id in crate::settings::ShortcutId::ALL {
-            let combo = platform_combo(id.default_combo());
-            if combo.is_empty() {
-                continue;
-            }
-            assert!(
-                Keystroke::parse(&combo).is_ok(),
-                "{} default {combo:?} does not parse",
-                id.label()
-            );
-        }
-    }
-
-    #[test]
-    fn island_stays_centered_on_controls_while_expanding() {
-        let center = (Theme::TITLEBAR_HEIGHT + Theme::TITLEBAR_TOP_PAD) * 0.5;
-        for step in 0..=20 {
-            let (top, height) = titlebar_island_vertical_geometry(step as f32 / 20.0);
-            assert_eq!(top + height * 0.5, center);
-            assert!((28.0..=32.0).contains(&height));
-        }
-    }
-
-    #[test]
-    fn right_pane_ceiling_preserves_the_chat_floor() {
-        assert_eq!(right_pane_max_width(1200.0, 256.0, CHAT_PANEL_MIN), 644.0);
-        assert_eq!(1200.0 - 256.0 - 644.0, CHAT_PANEL_MIN);
-        // The chat floor wins over the right pane's preferred 360px minimum
-        // when the whole window is unusually narrow.
-        assert_eq!(right_pane_max_width(800.0, 256.0, CHAT_PANEL_MIN), 244.0);
-        assert_eq!(800.0 - 256.0 - 244.0, CHAT_PANEL_MIN);
+    fn right_tab_drop_index_uses_each_tabs_width_and_gap() {
+        let widths = [96.0, 132.0, 80.0];
+        assert_eq!(right_tab_drop_index(-5.0, &widths), 0);
+        assert_eq!(right_tab_drop_index(99.0, &widths), 0);
+        assert_eq!(right_tab_drop_index(100.0, &widths), 1);
+        assert_eq!(right_tab_drop_index(235.0, &widths), 1);
+        assert_eq!(right_tab_drop_index(236.0, &widths), 2);
+        assert_eq!(right_tab_drop_index(400.0, &widths), 2);
+        assert_eq!(right_tab_drop_index(0.0, &[]), 0);
     }
 
     #[test]
@@ -18059,2418 +17609,17 @@ mod tests {
         );
     }
 
-    /// A minute boundary.
-    fn clock_epoch() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-07-19T12:00:00Z")
-            .unwrap()
-            .to_utc()
-    }
-
-    fn clock_session(
-        chat_id: &str,
-        status: zuse_protocol::SessionStatus,
-        updated_at: DateTime<Utc>,
-    ) -> zuse_protocol::Session {
-        zuse_protocol::Session {
-            last_completed_turn_automatic: false,
-            last_completed_turn_at: None,
-            last_urgent_at: None,
-            last_completed_turn: None,
-            chat_id: chat_id.into(),
-            device_id: "remote".into(),
-            status,
-            started_at: Some(updated_at),
-            updated_at,
-            running_subagents: 0,
-            awaiting_input: None,
-            background_tasks: Vec::new(),
-            notice: None,
-        }
-    }
-
-    struct ClockProbe {
-        clock: ClockRedraw,
-    }
-
-    fn clock_probe(
-        cx: &mut gpui::TestAppContext,
-    ) -> (
-        gpui::Entity<ClockProbe>,
-        std::rc::Rc<std::cell::Cell<usize>>,
-        gpui::Subscription,
-    ) {
-        use gpui::AppContext as _;
-        let probe = cx.new(|_| ClockProbe {
-            clock: ClockRedraw::default(),
-        });
-        let redraws = std::rc::Rc::new(std::cell::Cell::new(0));
-        let counter = redraws.clone();
-        let subscription =
-            cx.update(|cx| cx.observe(&probe, move |_, _| counter.set(counter.get() + 1)));
-        (probe, redraws, subscription)
-    }
-
-    fn arm_probe(
-        cx: &mut gpui::TestAppContext,
-        probe: &gpui::Entity<ClockProbe>,
-        wake: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) {
-        probe.update(cx, |probe, cx| {
-            probe
-                .clock
-                .arm(wake, now, |probe: &mut ClockProbe| &mut probe.clock, cx)
-        });
-    }
-
-    /// Schedules the shell clock for `state` at `now` and proves the redraw
-    /// lands exactly at `expected` on the simulated clock — not a millisecond
-    /// earlier, and without any intermediate polling.
-    fn assert_redraw_at(
-        cx: &mut gpui::TestAppContext,
-        state: &AppState,
-        now: DateTime<Utc>,
-        expected: DateTime<Utc>,
-    ) {
-        let wake = shell_clock_wake(state, now);
-        assert_eq!(wake, expected);
-        let (probe, redraws, _subscription) = clock_probe(cx);
-        arm_probe(cx, &probe, wake, now);
-        let delay = (expected - now).to_std().unwrap();
-        cx.executor()
-            .advance_clock(delay - Duration::from_millis(1));
-        assert_eq!(redraws.get(), 0, "no redraw before the deadline");
-        cx.executor().advance_clock(Duration::from_millis(1));
-        assert_eq!(redraws.get(), 1, "one redraw at the deadline");
-    }
-
-    #[gpui::test]
-    fn idle_shell_sleeps_until_the_minute(cx: &mut gpui::TestAppContext) {
-        let now = clock_epoch() + chrono::TimeDelta::seconds(20);
-        let mut state = AppState::new();
-        // A failed run, a pending question and a reconnecting pill show no
-        // clock: only the relative-time minute remains.
-        state.sessions = vec![
-            clock_session("failed", zuse_protocol::SessionStatus::Errored, now),
-            clock_session("idle", zuse_protocol::SessionStatus::Idle, now),
-        ];
-        state.selected_chat = Some("failed".into());
-        state.connectivity.state = zuse_protocol::ConnectivityState::Reconnecting;
-        assert_redraw_at(
-            cx,
-            &state,
-            now,
-            clock_epoch() + chrono::TimeDelta::minutes(1),
-        );
-    }
-
-    #[gpui::test]
-    fn selected_working_chat_redraws_every_second(cx: &mut gpui::TestAppContext) {
-        let now = clock_epoch();
-        let mut state = AppState::new();
-        state.sessions = vec![clock_session(
-            "chat",
-            zuse_protocol::SessionStatus::Working,
-            now,
-        )];
-        state.selected_chat = Some("chat".into());
-        assert_redraw_at(cx, &state, now, now + chrono::TimeDelta::seconds(1));
-        // Awaiting input shows no elapsed timer; its staleness cutoff is an
-        // AppState notification, not a shell tick.
-        state.sessions[0].status = zuse_protocol::SessionStatus::AwaitingInput;
-        assert_redraw_at(cx, &state, now, now + chrono::TimeDelta::minutes(1));
-    }
-
-    #[gpui::test]
-    fn clock_redraw_keeps_the_earliest_deadline(cx: &mut gpui::TestAppContext) {
-        let now = clock_epoch();
-        let (probe, redraws, _subscription) = clock_probe(cx);
-        arm_probe(cx, &probe, now + chrono::TimeDelta::seconds(10), now);
-        // An earlier deadline replaces the pending wake; a later one does not.
-        arm_probe(cx, &probe, now + chrono::TimeDelta::seconds(5), now);
-        arm_probe(cx, &probe, now + chrono::TimeDelta::seconds(30), now);
-        cx.executor().advance_clock(Duration::from_secs(5));
-        assert_eq!(redraws.get(), 1);
-        // Fired timers are one-shot: nothing else is pending.
-        cx.executor().advance_clock(Duration::from_secs(60));
-        assert_eq!(redraws.get(), 1);
-        assert!(probe.read_with(cx, |probe, _| probe.clock.task.is_none()));
-    }
-
-    #[test]
-    fn escape_ignores_non_live_or_ineligible_views() {
-        assert_eq!(
-            resolve_shell_escape(
-                "escape",
-                true,
-                true,
-                Route::Chat,
-                Some("chat-a"),
-                Indicator::Working,
-                false,
-            ),
-            ShellEscapeOutcome::Blocked
-        );
-        for (route, selected, indicator, interrupting) in [
-            (Route::Chat, Some("chat-a"), Indicator::None, false),
-            (Route::Chat, None, Indicator::Working, false),
-            (Route::Chat, Some("chat-a"), Indicator::Working, true),
-            (
-                Route::Settings(SettingsSection::Devices),
-                Some("chat-a"),
-                Indicator::Working,
-                false,
-            ),
-        ] {
-            assert_eq!(
-                resolve_shell_escape(
-                    "escape",
-                    false,
-                    true,
-                    route,
-                    selected,
-                    indicator,
-                    interrupting,
-                ),
-                ShellEscapeOutcome::Ignored
-            );
-        }
-        assert_eq!(
-            resolve_shell_escape(
-                "enter",
-                true,
-                true,
-                Route::Chat,
-                Some("chat-a"),
-                Indicator::Working,
-                false,
-            ),
-            ShellEscapeOutcome::OtherKey
-        );
-    }
-
-    #[test]
-    fn escape_interrupt_is_opt_in() {
-        assert_eq!(
-            resolve_shell_escape(
-                "escape",
-                false,
-                false,
-                Route::Chat,
-                Some("chat-a"),
-                Indicator::Working,
-                false,
-            ),
-            ShellEscapeOutcome::Ignored
-        );
-    }
-
-    #[test]
-    fn composer_width_shares_the_maximum_only_in_established_threads() {
-        for (setting, outer) in [(560.0, 584.0), (736.0, 760.0), (1200.0, 1224.0)] {
-            assert_eq!(composer_target_width(1600.0, setting, true), outer);
-            assert_eq!(composer_target_width(1600.0, setting, false), 768.0);
-            // Narrow panes keep the composer's original gutters and usable width.
-            assert_eq!(composer_target_width(500.0, setting, true), 500.0);
-            assert_eq!(composer_target_width(500.0, setting, false), 500.0);
-            assert_eq!(composer_target_width(0.0, setting, true), 0.0);
-        }
-    }
-
-    #[test]
-    fn default_composer_width_preserves_main_resizing_and_many_attachment_rows() {
-        for panel_width in (0..=1600).step_by(8) {
-            let panel_width = panel_width as f32;
-            assert_eq!(
-                composer_target_width(panel_width, settings::TRANSCRIPT_WIDTH_DEFAULT, true),
-                panel_width.min(
-                    settings::TRANSCRIPT_WIDTH_DEFAULT + 2.0 * crate::composer::COMPOSER_OUTER_PAD
-                ),
-                "default width must preserve main's responsive layout at {panel_width}px"
-            );
-        }
-        // A narrow pane must keep main's full usable width for the image
-        // strip. Applying transcript gutters here once dropped a thumbnail per
-        // row, so 60 images grew the strip by hundreds of pixels and pushed
-        // the controls off-screen.
-        let strip_inner = |width: f32| width - 2.0 * Theme::SPACE_LG - 2.0;
-        for pane in [300.0, 420.0] {
-            for setting in [560.0, 736.0, 1200.0] {
-                let width = composer_target_width(pane, setting, true);
-                for count in [3, 60, 120] {
-                    assert_eq!(
-                        crate::composer::attachment_strip_height(count, strip_inner(width)),
-                        crate::composer::attachment_strip_height(count, strip_inner(pane)),
-                        "{count} images at a {pane}px pane with a {setting}px transcript"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn right_panel_content_keeps_the_larger_width_only_during_transition() {
-        assert_eq!(right_panel_content_width(520.0, None, None), 520.0);
-        assert_eq!(
-            right_panel_content_width(0.0, Some((520.0, 0.0)), None),
-            520.0
-        );
-        assert_eq!(
-            right_panel_content_width(760.0, Some((520.0, 760.0)), None),
-            760.0
-        );
-        assert_eq!(
-            right_panel_content_width(1064.0, Some((520.0, 1064.0)), Some(760.0)),
-            760.0
-        );
-
-        let conversation = conversation_width(1320.0, 256.0, 520.0);
-        let takeover = conversation_width(1320.0, 256.0, 1064.0);
-        assert_eq!(conversation, 544.0);
-        assert_eq!(takeover, 0.0);
-        assert_eq!(
-            stable_panel_content_width(takeover, Some((conversation, takeover))),
-            conversation
-        );
-        assert_eq!(
-            stable_panel_content_width(conversation, Some((takeover, conversation))),
-            conversation
-        );
-    }
-
-    #[tokio::test]
-    async fn remote_shutdown_waits_for_ipc_release() {
-        let dir = tempfile::tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let release = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            drop(listener);
-        });
-
-        wait_for_remote_engine_shutdown(port, dir.path(), Duration::from_secs(2))
-            .await
-            .unwrap();
-        release.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn signed_out_synced_runtime_stops_and_reboots_local() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("session.json"),
-            r#"{"refreshToken":"still-valid","user":{"id":"user_1","email":"u@example.com"},"orgId":"org_1"}"#,
-        )
-        .unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let boot = EngineBootConfig {
-            target: None,
-            data_dir: dir.path().to_path_buf(),
-            ipc_port: port,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: Some("client_test".into()),
-            default_harness: zuse_protocol::HarnessId::Mock,
-        };
-        let synced = crate::state::EngineHandle::bootstrap(boot.clone())
-            .await
-            .expect("saved session opens its synced profile");
-        assert_eq!(synced.engine_info().workspace_scope, WorkspaceScope::Synced);
-
-        synced
-            .client()
-            .call(methods::SIGN_OUT, serde_json::json!({}))
-            .await
-            .expect("sign out clears credentials");
-        stop_synced_runtime(synced, port, dir.path())
-            .await
-            .expect("synced runtime drains and releases ownership");
-
-        assert!(!dir.path().join("session.json").exists());
-        let local = crate::state::EngineHandle::bootstrap(boot)
-            .await
-            .expect("same process can continue locally");
-        assert_eq!(local.engine_info().workspace_scope, WorkspaceScope::Local);
-        local.shutdown().await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn remote_shutdown_waits_for_engine_lock_release() {
-        let dir = tempfile::tempdir().unwrap();
-        let lock = InstanceLock::acquire(dir.path()).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let lock_released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let released_by_task = lock_released.clone();
-        let release = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            drop(lock);
-            released_by_task.store(true, std::sync::atomic::Ordering::SeqCst);
-        });
-
-        wait_for_remote_engine_shutdown(port, dir.path(), Duration::from_secs(2))
-            .await
-            .unwrap();
-        assert!(lock_released.load(std::sync::atomic::Ordering::SeqCst));
-        release.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn remote_shutdown_times_out_while_ipc_remains_open() {
-        let dir = tempfile::tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-
-        let error = wait_for_remote_engine_shutdown(port, dir.path(), Duration::from_millis(100))
-            .await
-            .unwrap_err();
-
-        assert!(error.contains("did not finish stopping"));
-        drop(listener);
-    }
-
-    #[test]
-    fn account_actions_follow_the_attached_workspace_scope() {
-        assert_eq!(
-            account_menu_action(Some(WorkspaceScope::Local), SyncFlow::Idle),
-            Some(AccountMenuAction::EnableSync)
-        );
-        assert_eq!(
-            account_menu_action(Some(WorkspaceScope::Synced), SyncFlow::Idle),
-            Some(AccountMenuAction::SignOut)
-        );
-        assert_eq!(
-            account_menu_action(Some(WorkspaceScope::Development), SyncFlow::Idle),
-            None
-        );
-    }
-
-    #[test]
-    fn sidebar_footer_names_the_account_or_falls_back_to_local() {
-        let named = zuse_protocol::UserProfile {
-            id: "u".into(),
-            email: "wing@example.com".into(),
-            name: Some("Wing".into()),
-        };
-        let unnamed = zuse_protocol::UserProfile {
-            name: Some("  ".into()),
-            ..named.clone()
-        };
-        let label = |scope, user| sidebar_account_identity(scope, SyncFlow::Idle, user).0;
-        assert_eq!(label(Some(WorkspaceScope::Synced), Some(&named)), "Wing");
-        assert_eq!(
-            label(Some(WorkspaceScope::Synced), Some(&unnamed)),
-            "wing@example.com"
-        );
-        assert_eq!(label(None, None), "Local");
-        assert_eq!(label(Some(WorkspaceScope::Synced), None), "Local");
-        // Local-only storage stays "Local" even with a cached profile.
-        assert_eq!(label(Some(WorkspaceScope::Local), Some(&named)), "Local");
-    }
-
-    #[test]
-    fn local_sign_in_offers_the_in_place_switch() {
-        let signed_in = AuthState::SignedIn {
-            user: zuse_protocol::UserProfile {
-                id: "user-1".into(),
-                email: "user@example.com".into(),
-                name: None,
-            },
-            org_id: Some("org-1".into()),
-        };
-
-        assert_eq!(
-            sync_flow_after_auth(
-                SyncFlow::Enabling,
-                Some(WorkspaceScope::Local),
-                Some(&signed_in),
-            ),
-            SyncFlow::SwitchOffer { notice_open: true }
-        );
-        assert_eq!(
-            sync_flow_after_auth(
-                SyncFlow::Idle,
-                Some(WorkspaceScope::Local),
-                Some(&signed_in),
-            ),
-            SyncFlow::SwitchOffer { notice_open: true },
-            "another viewport derives the pending switch from AuthStatus"
-        );
-        assert_eq!(
-            sync_flow_after_auth(
-                SyncFlow::SwitchOffer { notice_open: false },
-                Some(WorkspaceScope::Local),
-                Some(&signed_in),
-            ),
-            SyncFlow::SwitchOffer { notice_open: false },
-            "shared auth updates do not reopen a postponed wizard"
-        );
-        assert_eq!(
-            sync_flow_after_auth(
-                SyncFlow::RestartPending { notice_open: false },
-                Some(WorkspaceScope::Local),
-                Some(&signed_in),
-            ),
-            SyncFlow::RestartPending { notice_open: false },
-            "the quit fallback survives shared auth updates too"
-        );
-        assert_eq!(
-            account_menu_action(
-                Some(WorkspaceScope::Local),
-                SyncFlow::SwitchOffer { notice_open: false },
-            ),
-            Some(AccountMenuAction::RestartPending)
-        );
-        for notice_open in [true, false] {
-            assert_eq!(
-                sync_flow_after_auth(
-                    SyncFlow::SwitchOffer { notice_open },
-                    Some(WorkspaceScope::Local),
-                    Some(&AuthState::SignedOut),
-                ),
-                SyncFlow::Idle,
-                "revoked credentials cancel the pending switch"
-            );
-        }
-    }
-
-    #[test]
-    fn import_summary_errors_are_a_failure_not_a_success() {
-        // Clean summary → done with counts.
-        let clean = serde_json::json!({
-            "kind": "summary", "importedChats": 2, "skippedChats": 1, "errors": []
-        });
-        assert_eq!(import_summary_outcome(&clean), Ok((2, 1)));
-
-        // Any error means the wizard must NOT say "all set" — partial
-        // migrations surface as an explicit failure with the first cause.
-        let partial = serde_json::json!({
-            "kind": "summary", "importedChats": 1, "skippedChats": 0,
-            "errors": ["chat c2: journal copy failed"]
-        });
-        let message = import_summary_outcome(&partial).expect_err("errors must fail");
-        assert!(message.contains("journal copy failed"), "{message}");
-        assert!(message.contains("1 imported"), "{message}");
-
-        let many = serde_json::json!({
-            "kind": "summary", "importedChats": 0, "skippedChats": 0,
-            "errors": ["a", "b", "c"]
-        });
-        let message = import_summary_outcome(&many).expect_err("errors must fail");
-        assert!(message.contains("3 failures"), "{message}");
-
-        // A summary missing the errors field entirely (older engine) is
-        // treated as clean rather than failing every import.
-        let legacy = serde_json::json!({ "kind": "summary", "importedChats": 4 });
-        assert_eq!(import_summary_outcome(&legacy), Ok((4, 0)));
-    }
-
-    #[test]
-    fn spaces_only_local_work_still_gets_the_import_offer() {
-        assert_eq!(local_work_phrase(0, 0), None, "nothing to bring");
-        assert_eq!(local_work_phrase(2, 0).as_deref(), Some("the 2 sessions"));
-        assert_eq!(
-            local_work_phrase(0, 1).as_deref(),
-            Some("the 1 project"),
-            "a projects-only profile must be offered the import, not a bare switch"
-        );
-        assert_eq!(
-            local_work_phrase(1, 2).as_deref(),
-            Some("the 1 session and 2 projects")
-        );
-    }
-
-    #[test]
-    fn dismissed_import_failure_stays_reachable_on_a_synced_runtime() {
-        let signed_in = AuthState::SignedIn {
-            user: zuse_protocol::UserProfile {
-                id: "user-1".into(),
-                email: "user@example.com".into(),
-                name: None,
-            },
-            org_id: Some("org-1".into()),
-        };
-
-        // "Later" postpones the failure notice; it must not evaporate.
-        let dismissed = SyncFlow::ImportFailed { notice_open: false };
-        assert_eq!(
-            sync_flow_after_auth(dismissed, Some(WorkspaceScope::Synced), Some(&signed_in)),
-            dismissed,
-            "a postponed import failure survives auth/scope updates"
-        );
-
-        // …and the account menu on the SYNCED runtime still exposes the
-        // re-entry point. This is the whole point: after the switch there is
-        // no local runtime left to re-derive an offer from, so this menu row
-        // is the only path back to the retry dialog.
-        assert_eq!(
-            account_menu_action(Some(WorkspaceScope::Synced), dismissed),
-            Some(AccountMenuAction::RestartPending),
-            "retry must remain reachable after dismissal"
-        );
-        assert_eq!(
-            account_menu_action(
-                Some(WorkspaceScope::Synced),
-                SyncFlow::ImportFailed { notice_open: true },
-            ),
-            Some(AccountMenuAction::RestartPending)
-        );
-
-        // Resolving the failure restores the normal synced menu.
-        assert_eq!(
-            account_menu_action(Some(WorkspaceScope::Synced), SyncFlow::Idle),
-            Some(AccountMenuAction::SignOut)
-        );
-    }
-
-    #[test]
-    fn switch_lifecycle_survives_the_runtime_replacement_window() {
-        let signed_in = AuthState::SignedIn {
-            user: zuse_protocol::UserProfile {
-                id: "user-1".into(),
-                email: "user@example.com".into(),
-                name: None,
-            },
-            org_id: Some("org-1".into()),
-        };
-        for flow in [
-            SyncFlow::Switching { import: true },
-            SyncFlow::Importing { done: 1, total: 3 },
-            SyncFlow::ImportDone {
-                imported: 3,
-                skipped: 0,
-            },
-            SyncFlow::ImportFailed { notice_open: true },
-            SyncFlow::ImportFailed { notice_open: false },
-        ] {
-            // Local (before the stop), detached (mid-replacement), and synced
-            // (replacement runtime up): the driver owns these states — auth
-            // and scope edges must never reset them.
-            assert_eq!(
-                sync_flow_after_auth(flow, Some(WorkspaceScope::Local), Some(&signed_in)),
-                flow
-            );
-            assert_eq!(sync_flow_after_auth(flow, None, None), flow);
-            assert_eq!(
-                sync_flow_after_auth(flow, Some(WorkspaceScope::Synced), Some(&signed_in)),
-                flow
-            );
-        }
-    }
-
-    #[test]
-    fn synced_sign_out_blocks_every_viewport_and_cannot_switch_accounts() {
-        let signed_in_as_another_user = AuthState::SignedIn {
-            user: zuse_protocol::UserProfile {
-                id: "user-2".into(),
-                email: "other@example.com".into(),
-                name: None,
-            },
-            org_id: Some("org-2".into()),
-        };
-
-        assert_eq!(
-            sync_flow_after_auth(
-                SyncFlow::SigningOut,
-                Some(WorkspaceScope::Synced),
-                Some(&AuthState::SignedOut),
-            ),
-            SyncFlow::SignedOutRestartRequired,
-            "the viewport that requested sign-out is blocked by AuthStatus"
-        );
-        assert_eq!(
-            sync_flow_after_auth(
-                SyncFlow::Idle,
-                Some(WorkspaceScope::Synced),
-                Some(&AuthState::SignedOut),
-            ),
-            SyncFlow::SignedOutRestartRequired,
-            "another viewport observing the same runtime is also blocked"
-        );
-        assert_eq!(
-            sync_flow_after_auth(
-                SyncFlow::SignedOutRestartRequired,
-                Some(WorkspaceScope::Synced),
-                Some(&signed_in_as_another_user),
-            ),
-            SyncFlow::SignedOutRestartRequired,
-            "new credentials cannot reopen the previous account's store"
-        );
-    }
-
-    #[test]
-    fn titlebar_spacer_selects_per_platform_and_fullscreen() {
-        // macOS, lights visible: spacer fills up to the 88px cluster start.
-        assert_eq!(titlebar_spacer_width(true, false, 10.0), 78.0);
-        assert_eq!(titlebar_spacer_width(true, false, 12.0), 76.0);
-        assert_eq!(titlebar_spacer_width(true, false, 26.0), 62.0);
-        // macOS fullscreen: the inset animates away (clamped at zero when the
-        // strip's own padding already exceeds the 12px cluster start).
-        assert_eq!(titlebar_spacer_width(true, true, 10.0), 2.0);
-        assert_eq!(titlebar_spacer_width(true, true, 26.0), 0.0);
-        // Linux / Windows: never any inset.
-        assert_eq!(titlebar_spacer_width(false, false, 10.0), 0.0);
-        assert_eq!(titlebar_spacer_width(false, true, 10.0), 0.0);
-        assert_eq!(
-            TITLEBAR_CLUSTER_PAD + titlebar_spacer_width(true, false, TITLEBAR_CLUSTER_PAD),
-            titlebar_cluster_start(false),
-            "the rendered row padding and spacer must land on the declared cluster start"
-        );
-    }
-
-    #[test]
-    fn windows_caption_controls_reserve_titlebar_space() {
-        assert_eq!(titlebar_right_padding(true, 0, 16.0), 124.0);
-        assert_eq!(titlebar_right_padding(false, 0, 16.0), 16.0);
-    }
-
-    #[test]
-    fn linux_caption_controls_reserve_titlebar_space() {
-        // 24px buttons on the cluster's 2px rhythm.
-        assert_eq!(caption_buttons_width(0), 0.0);
-        assert_eq!(caption_buttons_width(1), 24.0);
-        assert_eq!(caption_buttons_width(3), 76.0);
-        // Right-side captions (the Linux default: minimize,maximize,close):
-        // content pads past the 10px edge inset + the button row.
-        assert_eq!(titlebar_right_padding(false, 3, 16.0), 16.0 + 10.0 + 76.0);
-        // GNOME-vanilla ":close" — a single right button.
-        assert_eq!(titlebar_right_padding(false, 1, 16.0), 16.0 + 10.0 + 24.0);
-        // Left-side captions ("close:…" layouts) shift the app cluster right
-        // by the button row + one 2px gap.
-        assert_eq!(cluster_buttons_start(false, false, 0), 10.0);
-        assert_eq!(cluster_buttons_start(false, false, 1), 10.0 + 24.0 + 2.0);
-        assert_eq!(cluster_buttons_start(false, false, 3), 10.0 + 76.0 + 2.0);
-        // macOS ignores the Linux caption count entirely.
-        assert_eq!(cluster_buttons_start(true, false, 3), 88.0);
-    }
-
-    #[test]
-    fn cluster_clearance_clears_the_overlay_buttons() {
-        // Linux: buttons at 10..92; a 16px-padded header needs 84 more px to
-        // put content at 92 + 8 breathing room.
-        assert_eq!(cluster_clearance(false, false, 0, 16.0), 84.0);
-        assert_eq!(cluster_clearance(false, false, 0, 10.0), 90.0);
-        // Linux with a left-side close caption: everything shifts one slot.
-        assert_eq!(cluster_clearance(false, false, 1, 16.0), 84.0 + 26.0);
-        // macOS: buttons start at the 88px traffic-light cluster start.
-        assert_eq!(
-            cluster_clearance(true, false, 0, 16.0),
-            88.0 + CLUSTER_BUTTONS_WIDTH + 8.0 - 16.0
-        );
-        // macOS fullscreen: cluster reclaims the inset (starts at 12).
-        assert_eq!(
-            cluster_clearance(true, true, 0, 16.0),
-            12.0 + CLUSTER_BUTTONS_WIDTH + 8.0 - 16.0
-        );
-    }
-
     // ---- per-session panel flags (§1.10/1.11 parity: zuse sessionPanels) ----
-
-    #[test]
-    fn session_panels_flags_are_chat_scoped() {
-        let mut panels = SessionPanels::default();
-        // Opening the terminal in chat A opens it ONLY in chat A.
-        assert!(panels.toggle_terminal("a"));
-        assert!(panels.get("a").terminal_open);
-        assert!(!panels.get("b").terminal_open);
-        assert!(!panels.get("").terminal_open);
-        // Changes pane in B is independent of A's terminal.
-        assert!(panels.toggle_changes("b"));
-        assert!(panels.get("b").changes_open);
-        assert!(!panels.get("b").terminal_open);
-        assert!(!panels.get("a").changes_open);
-        // Switching back to A restores A's state untouched.
-        assert!(panels.get("a").terminal_open);
-        // Toggling off round-trips.
-        assert!(!panels.toggle_terminal("a"));
-        assert!(!panels.get("a").terminal_open);
-    }
-
-    #[test]
-    fn session_panels_right_history_tracks_visits_without_duplicates() {
-        let mut panels = SessionPanels::default();
-        let [a, b, c, d] = [1, 2, 3, 4].map(RightSurface::Browser);
-        for surface in [a, b, c, d, c, b, d, d] {
-            panels.update("chat", |p| p.right_active = surface);
-        }
-        assert_eq!(panels.right_tab_history["chat"], vec![a, c, b, d]);
-        panels.forget_right_surface("chat", d);
-        let next = panels.right_surface_fallback("chat", [a, b, c].into_iter());
-        assert_eq!(next, b);
-        panels.update("chat", |p| p.right_active = next);
-        panels.forget_right_surface("chat", b);
-        assert_eq!(panels.right_surface_fallback("chat", [a, c].into_iter()), c);
-        // Dragging the strip into another order cannot change recency.
-        assert_eq!(panels.right_surface_fallback("chat", [c, a].into_iter()), c);
-    }
-
-    #[test]
-    fn session_panels_right_history_is_scoped_and_skips_stale_surfaces() {
-        let mut panels = SessionPanels::default();
-        let a = RightSurface::File(1);
-        let b = RightSurface::SideChat(2);
-        let stale = RightSurface::Terminal(3);
-        for surface in [a, b, stale] {
-            panels.update("first", |p| p.right_active = surface);
-        }
-        for surface in [b, a] {
-            panels.update("second", |p| p.right_active = surface);
-        }
-        assert_eq!(
-            panels.right_surface_fallback("first", [a, b].into_iter()),
-            b
-        );
-        assert_eq!(
-            panels.right_surface_fallback("second", [a, b].into_iter()),
-            a
-        );
-        assert_eq!(panels.right_surface_fallback("new", [a, b].into_iter()), a);
-        assert_eq!(
-            panels.right_surface_fallback("first", [].into_iter()),
-            RightSurface::Picker
-        );
-        // Changing visibility or showing the picker is not a surface visit.
-        panels.update("first", |p| p.changes_open = true);
-        panels.update("first", |p| p.right_active = RightSurface::Picker);
-        assert_eq!(panels.right_tab_history["first"], vec![a, b, stale]);
-        for surface in [a, b, stale] {
-            panels.forget_right_surface("first", surface);
-        }
-        assert!(!panels.right_tab_history.contains_key("first"));
-        assert_eq!(panels.right_tab_history["second"], vec![b, a]);
-    }
-
-    #[gpui::test]
-    fn right_tabs_close_in_visit_order_across_surface_types(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, window, cx| {
-                shell.active_chat = "owner".into();
-                let mut tabs = Vec::new();
-                for _ in 0..4 {
-                    shell.add_browser_surface(None, window, cx);
-                    tabs.push(RightSurface::Browser(shell.browser_seq));
-                }
-                let [a, b, c, d] = <[_; 4]>::try_from(tabs).unwrap();
-                for surface in [c, b, d] {
-                    shell.set_right_active(surface, cx);
-                }
-                shell.reorder_right_tabs(2, 0, cx);
-                shell.close_right_surface(d, window, cx);
-                assert_eq!(shell.resolved_right_active(cx), b);
-                shell.close_right_surface(a, window, cx);
-                assert_eq!(shell.resolved_right_active(cx), b, "inactive close");
-                shell.close_right_surface(b, window, cx);
-                assert_eq!(shell.resolved_right_active(cx), c);
-
-                shell.add_browser_surface(None, window, cx);
-                let recent = RightSurface::Browser(shell.browser_seq);
-                shell.add_file_surface("README.md".into(), window, cx);
-                let file = RightSurface::File(shell.file_surface_seq);
-                shell.close_right_surface(file, window, cx);
-                assert_eq!(shell.resolved_right_active(cx), recent);
-
-                // A save may complete after switching to another session.
-                shell.add_file_surface("README.md".into(), window, cx);
-                let file = RightSurface::File(shell.file_surface_seq);
-                let owner = shell.panel_key(cx);
-                shell.active_chat = "other".into();
-                shell.add_browser_surface(None, window, cx);
-                let other = RightSurface::Browser(shell.browser_seq);
-                shell.complete_file_close(file, &owner, cx);
-                assert_eq!(shell.resolved_right_active(cx), other);
-                shell.active_chat = "owner".into();
-                assert_eq!(shell.resolved_right_active(cx), recent);
-                shell.close_right_surface(recent, window, cx);
-                shell.close_right_surface(c, window, cx);
-                assert_eq!(shell.resolved_right_active(cx), RightSurface::Picker);
-                assert!(!shell.panels.right_tab_history.contains_key(&owner));
-                assert!(!shell.right_pane_open(cx));
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn file_editors_are_distinct_surface_tabs_with_stable_titles() {
-        let mut tabs = vec![RightSurface::File(0)];
-        assert!(push_unique_right_surface(&mut tabs, RightSurface::File(1)));
-        assert!(push_unique_right_surface(&mut tabs, RightSurface::File(2)));
-        assert!(!push_unique_right_surface(&mut tabs, RightSurface::File(1)));
-        assert_eq!(workspace_file_title("src/árbol.rs"), "árbol.rs");
-    }
 
     // ---- sidebar resort FLIP diff (§1.6) ----
 
-    fn keys(list: &[(&str, f32)]) -> Vec<(String, f32)> {
-        list.iter().map(|(k, h)| (k.to_string(), *h)).collect()
-    }
-
-    #[test]
-    fn sidebar_height_change_is_not_a_reorder() {
-        let open = keys(&[("first-group", 105.0), ("second-group", 240.0)]);
-        let collapsed = keys(&[("first-group", 40.0), ("second-group", 240.0)]);
-        assert!(!sidebar_key_order_changed(&open, &collapsed));
-
-        let reordered = keys(&[("second-group", 240.0), ("first-group", 40.0)]);
-        assert!(sidebar_key_order_changed(&collapsed, &reordered));
-    }
-
-    #[test]
-    fn resort_offsets_empty_when_order_unchanged() {
-        let order = keys(&[("a", 29.0), ("b", 29.0), ("c", 45.0)]);
-        assert!(resort_offsets(&order, &order, 2.0).is_empty());
-    }
-
-    #[test]
-    fn resort_offsets_activity_moves_row_to_top() {
-        // c (bottom, y=62) jumps to top: c glides down-from-above? No — c's
-        // old y is 62, new y is 0 → starts +62 below… offset = old - new = +62,
-        // painted at +62 decaying to 0 (a glide UP into place). a and b shift
-        // down by c's height + gap (31).
-        let old = keys(&[("a", 29.0), ("b", 29.0), ("c", 29.0)]);
-        let new = keys(&[("c", 29.0), ("a", 29.0), ("b", 29.0)]);
-        let offsets = resort_offsets(&old, &new, 2.0);
-        assert_eq!(offsets.get("c"), Some(&62.0));
-        assert_eq!(offsets.get("a"), Some(&-31.0));
-        assert_eq!(offsets.get("b"), Some(&-31.0));
-    }
-
-    #[test]
-    fn resort_offsets_respect_heights_and_gap() {
-        // Tall row (45px) swaps with a short one (29px).
-        let old = keys(&[("tall", 45.0), ("short", 29.0)]);
-        let new = keys(&[("short", 29.0), ("tall", 45.0)]);
-        let offsets = resort_offsets(&old, &new, 2.0);
-        // short: old y 47 → new y 0; tall: old y 0 → new y 31.
-        assert_eq!(offsets.get("short"), Some(&47.0));
-        assert_eq!(offsets.get("tall"), Some(&-31.0));
-    }
-
-    #[test]
-    fn resort_offsets_ignore_added_and_removed_keys() {
-        let old = keys(&[("a", 29.0), ("gone", 29.0), ("b", 29.0)]);
-        let new = keys(&[("new", 29.0), ("a", 29.0), ("b", 29.0)]);
-        let offsets = resort_offsets(&old, &new, 2.0);
-        // "new" has no old position (fades in instead); "gone" just goes.
-        assert!(!offsets.contains_key("new"));
-        assert!(!offsets.contains_key("gone"));
-        // a: old 0 → new 31 (pushed down by the insert); b: 62 → 62 (gone's
-        // slot replaced by "new" of equal height — no move, no entry).
-        assert_eq!(offsets.get("a"), Some(&-31.0));
-        assert_eq!(offsets.get("b"), None);
-    }
-
     // ---- navigation history (titlebar back/forward) ----
-
-    fn chat(id: &str) -> NavEntry {
-        NavEntry::Chat(id.to_string())
-    }
-
-    #[test]
-    fn nav_push_then_back_and_forward() {
-        let mut nav = NavHistory::new(chat("a"));
-        nav.push(chat("b"));
-        nav.push(NavEntry::Settings(SettingsSection::Devices));
-        assert!(nav.can_back());
-        assert!(!nav.can_forward());
-
-        // Back walks toward the oldest entry without dropping anything.
-        assert_eq!(
-            nav.back(),
-            Some(chat("b")),
-            "back lands on the previous route"
-        );
-        assert_eq!(nav.back(), Some(chat("a")));
-        assert!(!nav.can_back());
-        assert!(nav.can_forward());
-        assert_eq!(nav.back(), None, "past the oldest entry is a no-op");
-
-        // Forward retraces the same path.
-        assert_eq!(nav.forward(), Some(chat("b")));
-        assert_eq!(
-            nav.forward(),
-            Some(NavEntry::Settings(SettingsSection::Devices))
-        );
-        assert!(!nav.can_forward());
-        assert_eq!(nav.forward(), None);
-    }
-
-    #[test]
-    fn nav_push_dedups_the_current_route() {
-        let mut nav = NavHistory::new(chat("a"));
-        nav.push(chat("a"));
-        nav.push(chat("a"));
-        assert_eq!(nav.len(), 1, "re-selecting the current route never stacks");
-        nav.push(NavEntry::Settings(SettingsSection::Harnesses));
-        nav.push(NavEntry::Settings(SettingsSection::Harnesses));
-        assert_eq!(nav.len(), 2);
-    }
-
-    #[test]
-    fn nav_push_truncates_the_forward_branch() {
-        // a → b → c, back to a, then push d: the b/c branch is gone (browser
-        // semantics — zuse's memory history PUSH truncates entries ahead).
-        let mut nav = NavHistory::new(chat("a"));
-        nav.push(chat("b"));
-        nav.push(chat("c"));
-        nav.back();
-        nav.back();
-        assert_eq!(*nav.current(), chat("a"));
-        assert!(nav.can_forward());
-        nav.push(chat("d"));
-        assert!(!nav.can_forward(), "the old branch is unreachable");
-        assert_eq!(nav.len(), 2);
-        assert_eq!(nav.back(), Some(chat("a")));
-        assert_eq!(nav.forward(), Some(chat("d")));
-    }
-
-    #[test]
-    fn nav_replace_swaps_in_place() {
-        // The boot auto-select replaces the untouched canvas entry, so Back
-        // stays disabled after landing in the last-used chat.
-        let mut nav = NavHistory::new(chat(""));
-        nav.replace(chat("boot"));
-        assert_eq!(nav.len(), 1);
-        assert_eq!(*nav.current(), chat("boot"));
-        assert!(!nav.can_back());
-    }
-
-    #[test]
-    fn nav_settings_sections_are_distinct_entries() {
-        let mut nav = NavHistory::new(chat("a"));
-        nav.push(NavEntry::Settings(SettingsSection::Devices));
-        nav.push(NavEntry::Settings(SettingsSection::Shortcuts));
-        assert_eq!(nav.len(), 3, "section changes are navigations");
-        assert_eq!(
-            nav.back(),
-            Some(NavEntry::Settings(SettingsSection::Devices))
-        );
-        assert_eq!(nav.back(), Some(chat("a")));
-    }
-
-    #[test]
-    fn sidebar_disclosure_motion_lands_exactly_on_its_target() {
-        let mut tween = SidebarDisclosureMotion::new(1, 240.0, 0.0);
-        tween.started = std::time::Instant::now() - motion::COLLAPSE.total().mul_f32(2.0);
-        assert_eq!(tween.current(), 0.0);
-        assert!(!tween.animating());
-    }
 }
 
 #[cfg(test)]
 mod exit_regressions {
     use super::*;
     use gpui::{AppContext, TestAppContext};
-
-    #[gpui::test]
-    fn new_shell_only_shows_boot_splash_while_connecting(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let boot = EngineBootConfig {
-            target: None,
-            data_dir: dir.path().into(),
-            ipc_port: 0,
-            edge_url: "http://127.0.0.1:1".into(),
-            edge_token: None,
-            org_id: None,
-            workos_client_id: None,
-            default_harness: zuse_protocol::HarnessId::Mock,
-        };
-        for (connection, expected) in [
-            (ConnectionStatus::Connecting, SplashPhase::Visible),
-            (ConnectionStatus::Ready, SplashPhase::Gone),
-            (
-                ConnectionStatus::Failed("offline".into()),
-                SplashPhase::Gone,
-            ),
-        ] {
-            let window = cx.add_window(|_, cx| {
-                let state = cx.new(|_| {
-                    let mut state = AppState::new();
-                    state.connection = connection;
-                    state
-                });
-                Shell::new(state, boot.clone(), cx)
-            });
-            window
-                .update(cx, |shell, _, _| assert_eq!(shell.splash, expected))
-                .unwrap();
-        }
-    }
-
-    #[gpui::test]
-    fn appshot_destinations_retain_last_session_and_use_new_canvas_defaults(
-        cx: &mut TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, window, cx| {
-                shell.state.update(cx, |state, cx| {
-                    state.spaces = ["a", "b"]
-                        .into_iter()
-                        .map(|id| {
-                            serde_json::from_value(serde_json::json!({
-                                "id": id, "deviceId": "local", "path": "/tmp", "gitDetected": false,
-                                "createdAt": Utc::now(),
-                            }))
-                            .unwrap()
-                        })
-                        .collect();
-                    state.chats =
-                        vec![serde_json::from_value(serde_json::json!({
-                    "id": "last", "deviceId": "local", "spaceId": "a", "archived": false,
-                    "createdAt": Utc::now(),
-                })).unwrap()];
-                    state.select_chat(Some("last".into()), cx);
-                });
-                shell.on_state_changed(&shell.state.clone(), cx);
-                shell.settings.space_filter = Some("b".into());
-                shell.open_new_session(None, cx);
-                shell.on_state_changed(&shell.state.clone(), cx);
-                assert!(shell.active_chat.is_empty());
-                shell.settings.appshot_destination =
-                    crate::appshots::AppshotDestination::LastSession;
-                shell.receive_appshot(crate::appshots::tests::shot(), window, cx);
-                assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("last"));
-                assert_eq!(shell.composer.read(cx).appshots["last"].len(), 1);
-                shell.settings.appshot_destination =
-                    crate::appshots::AppshotDestination::NewSession;
-                shell.receive_appshot(crate::appshots::tests::shot(), window, cx);
-                assert!(shell.state.read(cx).selected_chat.is_none());
-                assert_eq!(shell.state.read(cx).selected_space.as_deref(), Some("b"));
-                assert_eq!(shell.composer.read(cx).appshots[""].len(), 1);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn right_panel_opens_at_default_and_remembers_a_resized_width(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, _, cx| {
-                shell.active_chat = "preview".into();
-                shell.viewport_width = 1400.0;
-                shell.set_surfaces_open(true, cx);
-                assert_eq!(shell.right_settled_target(cx), 520.0);
-
-                // A drag updates this preference; closing and reopening the
-                // panel must not replace it with the default or an even split.
-                shell.settings.right_pane_width = 400.0;
-                shell.set_surfaces_open(false, cx);
-                shell.set_surfaces_open(true, cx);
-                assert_eq!(shell.right_settled_target(cx), 400.0);
-                shell.observe_viewport_width(1500.0, cx);
-                assert_eq!(shell.right_settled_target(cx), 400.0);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn pane_geometry_uses_one_animation_time_per_frame(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, _, cx| {
-                let duration = RESIZE.total().mul_f32(motion::speed_scale());
-                let started = std::time::Instant::now() - duration.mul_f32(2.);
-                let tween = Some(WidthTween {
-                    from: 520.,
-                    to: 0.,
-                    started,
-                    duration,
-                    curve: RESIZE.curve,
-                });
-                shell.reduced_motion = false;
-                // The frame started halfway through the transition but rendering
-                // crossed its deadline. Every region must still use that frame.
-                shell.render_time = Some(started + duration.mul_f32(0.5));
-                assert!(shell.tween_active(tween));
-                assert_eq!(shell.active_tween_endpoints(tween), Some((520., 0.)));
-                let width = shell.eval_tween(tween, 0.);
-                assert!(width > 0. && width < 520.);
-                assert_eq!(shell.eval_tween(tween, 0.), width);
-                shell.active_chat = "preview".into();
-                shell.viewport_width = 1000.;
-                shell.right_tween = tween;
-                shell.toggle_right_pane(cx);
-                assert_eq!(
-                    shell.right_tween.unwrap().from,
-                    width,
-                    "reversing must not restart from zero"
-                );
-                let files = cx.new(|cx| {
-                    FilesSurface::new(
-                        shell.state.clone(),
-                        "preview".into(),
-                        false,
-                        1000,
-                        13.0,
-                        false,
-                        false,
-                        cx,
-                    )
-                });
-                let key = shell.panel_key(cx);
-                shell.file_surfaces.insert(0, files.clone());
-                shell
-                    .right_tabs
-                    .insert(key.clone(), vec![RightSurface::File(0)]);
-                shell
-                    .panels
-                    .update(&key, |panel| panel.right_active = RightSurface::File(0));
-                assert!(files.read(cx).test_images_visible());
-                shell.toggle_right_pane(cx);
-                assert!(!shell.right_pane_open(cx));
-                assert!(shell.tween_active(shell.right_tween));
-                assert!(
-                    files.read(cx).test_images_visible(),
-                    "file content stays painted through the closing mask"
-                );
-                let frame_time = shell.render_time;
-                shell.render_time = Some(shell.right_tween.unwrap().started + duration);
-                shell.suspend_hidden_right_images(cx);
-                assert!(
-                    !files.read(cx).test_images_visible(),
-                    "image resources suspend once the close animation ends"
-                );
-                shell.render_time = frame_time;
-                shell.settings.sidebar_collapsed = true;
-                shell.sidebar_tween = tween;
-                shell.toggle_sidebar(cx);
-                assert_eq!(shell.sidebar_tween.unwrap().from, width);
-                shell.render_time = None;
-                assert!(!shell.tween_active(tween));
-                assert_eq!(shell.active_tween_endpoints(tween), None);
-                assert_eq!(shell.eval_tween(tween, 0.), 0.);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn panel_saves_preserve_settings_selected_outside_the_shell(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        for (index, effect) in settings::NewThreadBackgroundEffect::ALL
-            .into_iter()
-            .enumerate()
-        {
-            let open_links_in_zuse = index % 2 == 0;
-            let terminal_family = if open_links_in_zuse {
-                crate::typography::UiFontFamily::System
-            } else {
-                crate::typography::UiFontFamily::Geist
-            };
-            let code_family = if open_links_in_zuse {
-                crate::typography::UiFontFamily::Geist
-            } else {
-                crate::typography::UiFontFamily::System
-            };
-            let terminal_size = 15.0 + index as f32;
-            let code_size = 11.0 + index as f32;
-            let transcript_width = 736.0 + 16.0 * index as f32;
-            let geometry = Some(settings::WindowGeometry {
-                display_uuid: Some(uuid::Uuid::from_u128(7)),
-                x: 80.0 + index as f32,
-                y: 60.0,
-                width: 1100.0,
-                height: 750.0,
-            });
-            window
-                .update(cx, |shell, _, cx| {
-                    // Selection changes in Appearance, independently of the shell's
-                    // cached snapshot. Include a previously queued geometry save.
-                    shell.settings.sidebar_width = 280.0;
-                    shell.schedule_save(cx);
-                    settings::set_new_thread_background_effect(effect, cx);
-                    settings::update(settings::SavePolicy::Immediate, cx, |settings| {
-                        settings.wallpaper_folder = Some(dir.path().join("wallpapers"));
-                        settings.wallpaper_source = Some(dir.path().join("wallpapers/current.png"));
-                        settings.wallpaper_history =
-                            vec![dir.path().join("wallpapers/current.png")];
-                        settings.window_geometry = geometry;
-                        settings.open_web_links_in_zuse = open_links_in_zuse;
-                        settings.pull_request_destination =
-                            settings::PullRequestDestination::External;
-                        settings.last_pull_request_repository = Some("acme/zuse".into());
-                        settings.last_pull_request_device = Some("remote-pr-device".into());
-                        settings.terminal_font_family = terminal_family.clone();
-                        settings.terminal_font_size = terminal_size;
-                        settings.code_font_family = code_family.clone();
-                        settings.code_font_size = code_size;
-                        settings.transcript_width = transcript_width;
-                        settings.skill_completion_by_harness.insert(
-                            zuse_protocol::HarnessId::ClaudeCode,
-                            settings::SkillCompletionSettings {
-                                dollar: open_links_in_zuse,
-                                separate_from_slash: true,
-                                provider_commands: true,
-                            },
-                        );
-                    });
-                    for step in 0..3 {
-                        shell.settings.sidebar_width = 290.0 + step as f32;
-                        shell.settings.right_pane_width = 540.0 + step as f32;
-                        shell.settings.terminal_height = 300.0 + step as f32;
-                        shell.schedule_save(cx);
-                        let current = settings::current(cx);
-                        assert_eq!(
-                            current.wallpaper_history,
-                            vec![dir.path().join("wallpapers/current.png")]
-                        );
-                        assert_eq!(
-                            current.wallpaper_folder,
-                            Some(dir.path().join("wallpapers"))
-                        );
-                        assert_eq!(
-                            current.wallpaper_source,
-                            Some(dir.path().join("wallpapers/current.png"))
-                        );
-                        assert_eq!(
-                            current.last_pull_request_repository.as_deref(),
-                            Some("acme/zuse")
-                        );
-                        assert_eq!(
-                            current.last_pull_request_device.as_deref(),
-                            Some("remote-pr-device")
-                        );
-                        assert_eq!(current.window_geometry, geometry);
-                        assert_eq!(current.new_thread_background_effect, effect);
-                        assert_eq!(current.open_web_links_in_zuse, open_links_in_zuse);
-                        assert_eq!(
-                            current.pull_request_destination,
-                            settings::PullRequestDestination::External
-                        );
-                        assert_eq!(current.terminal_font_family, terminal_family);
-                        assert_eq!(current.terminal_font_size, terminal_size);
-                        assert_eq!(current.code_font_family, code_family);
-                        assert_eq!(current.code_font_size, code_size);
-                        assert_eq!(current.transcript_width, transcript_width);
-                        assert_eq!(
-                            current
-                                .skill_completion(zuse_protocol::HarnessId::ClaudeCode)
-                                .dollar,
-                            open_links_in_zuse
-                        );
-                        assert!(
-                            current
-                                .skill_completion(zuse_protocol::HarnessId::ClaudeCode)
-                                .separate_from_slash
-                        );
-                    }
-                    settings::flush(cx);
-                    let loaded = settings::UiSettings::load(dir.path());
-                    assert_eq!(
-                        loaded.last_pull_request_repository.as_deref(),
-                        Some("acme/zuse")
-                    );
-                    assert_eq!(
-                        loaded.last_pull_request_device.as_deref(),
-                        Some("remote-pr-device")
-                    );
-                    assert_eq!(loaded.window_geometry, geometry);
-                    assert_eq!(
-                        loaded.wallpaper_history,
-                        vec![dir.path().join("wallpapers/current.png")]
-                    );
-                    assert_eq!(loaded.wallpaper_folder, Some(dir.path().join("wallpapers")));
-                    assert_eq!(
-                        loaded.wallpaper_source,
-                        Some(dir.path().join("wallpapers/current.png"))
-                    );
-                    assert_eq!(loaded.new_thread_background_effect, effect);
-                    assert_eq!(loaded.open_web_links_in_zuse, open_links_in_zuse);
-                    assert_eq!(
-                        loaded.pull_request_destination,
-                        settings::PullRequestDestination::External
-                    );
-                    assert_eq!(loaded.terminal_font_family, terminal_family);
-                    assert_eq!(loaded.terminal_font_size, terminal_size);
-                    assert_eq!(loaded.code_font_family, code_family);
-                    assert_eq!(loaded.code_font_size, code_size);
-                    assert_eq!(loaded.transcript_width, transcript_width);
-                    assert_eq!(loaded.sidebar_width, 292.0);
-                    assert_eq!(loaded.right_pane_width, 542.0);
-                    assert_eq!(loaded.terminal_height, 302.0);
-                })
-                .unwrap();
-        }
-    }
-
-    #[gpui::test]
-    fn workspace_slash_commands_open_existing_zuse_surfaces(cx: &mut TestAppContext) {
-        use crate::composer::WorkspaceCommand;
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_tokio::init(cx);
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        for command in [
-            WorkspaceCommand::Settings,
-            WorkspaceCommand::New,
-            WorkspaceCommand::Resume,
-            WorkspaceCommand::Model,
-            WorkspaceCommand::Skills,
-        ] {
-            window
-                .update(cx, |shell, window, cx| {
-                    if matches!(command, WorkspaceCommand::Model) {
-                        shell.close_command_palette(window, cx);
-                    }
-                    shell.pending_workspace_command = Some(command);
-                    cx.notify();
-                })
-                .unwrap();
-            // Render through the window's arena, as production does. Calling
-            // Shell::render directly allocates modal children in the fallback
-            // arena, which does not belong to this test App's lifecycle.
-            cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear())
-                .unwrap();
-            window
-                .update(cx, |shell, _, cx| {
-                    match command {
-                        WorkspaceCommand::Settings => {
-                            assert!(matches!(shell.route, Route::Settings(_)));
-                        }
-                        WorkspaceCommand::New => {
-                            assert!(matches!(shell.route, Route::Chat));
-                            assert!(shell.state.read(cx).selected_chat.is_none());
-                        }
-                        WorkspaceCommand::Resume => assert!(shell.command_palette.is_some()),
-                        WorkspaceCommand::Model => {
-                            assert!(shell.composer.read(cx).pickers().read(cx).is_open());
-                        }
-                        WorkspaceCommand::Skills => {
-                            assert_eq!(shell.route, Route::Plugins);
-                            assert_eq!(shell.nav.current(), &NavEntry::Skills);
-                        }
-                        _ => unreachable!(),
-                    }
-                    assert!(shell.pending_workspace_command.is_none());
-                })
-                .unwrap();
-        }
-    }
-
-    #[gpui::test]
-    fn shell_saves_keep_every_setting_chosen_outside_the_shell(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, _, cx| {
-                // Voice, transcript and diff controls save straight to the
-                // store. None of them is known to the Shell.
-                settings::update(SavePolicy::Immediate, cx, |settings| {
-                    settings.dictation_enabled = true;
-                    settings.dictation_input = Some("coreaudio:usb".into());
-                    settings.codex_voice = Some("ember".into());
-                    settings.transcript_compact_mode = true;
-                    settings.code_fences_fit_content = true;
-                    settings.diff_split = true;
-                    settings.diff_wrap = true;
-                });
-                // Leaving Settings and resizing both republish the Shell's copy.
-                shell.settings.settings_section = SettingsSection::Appearance;
-                shell.settings.sidebar_width = 300.0;
-                shell.schedule_save(cx);
-                let saved = settings::current(cx);
-                assert!(saved.dictation_enabled);
-                assert_eq!(saved.dictation_input.as_deref(), Some("coreaudio:usb"));
-                assert_eq!(saved.codex_voice.as_deref(), Some("ember"));
-                assert!(saved.transcript_compact_mode);
-                assert!(saved.code_fences_fit_content);
-                assert!(saved.diff_split);
-                assert!(saved.diff_wrap);
-                assert_eq!(saved.settings_section, SettingsSection::Appearance);
-                assert_eq!(saved.sidebar_width, 300.0);
-                // An outside change to a field the Shell also holds still wins
-                // once the Shell has nothing newer of its own.
-                settings::update(SavePolicy::Immediate, cx, |settings| {
-                    settings.dictation_enabled = false;
-                    settings.codex_voice = None;
-                    settings.sidebar_width = 320.0;
-                });
-                shell.schedule_save(cx);
-                let saved = settings::current(cx);
-                assert!(!saved.dictation_enabled);
-                assert_eq!(saved.codex_voice, None);
-                assert_eq!(saved.sidebar_width, SIDEBAR_MAX);
-                assert_eq!(shell.settings.sidebar_width, SIDEBAR_MAX);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn sidebar_footer_update_status_does_not_overlap_controls(cx: &mut TestAppContext) {
-        struct FooterHost {
-            shell: Entity<Shell>,
-            width: f32,
-            status: Option<&'static str>,
-        }
-        impl Render for FooterHost {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.shell.update(cx, |shell, cx| {
-                    let update = self.status.map(|label| {
-                        div()
-                            .id("fixture-update")
-                            .debug_selector(|| "fixture-update".into())
-                            .aria_label(label)
-                            .size(px(SIDEBAR_FOOTER_BUTTON_SIZE))
-                            .flex_none()
-                            .into_any_element()
-                    });
-                    let settings = shell.render_settings_trigger(&Theme::default(), cx);
-                    div()
-                        .id("fixture-footer")
-                        .debug_selector(|| "fixture-footer".into())
-                        .w(px(self.width))
-                        .child(shell.sidebar_footer_layout(update, settings))
-                })
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| FooterHost {
-            shell: cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: zuse_protocol::HarnessId::Mock,
-                    },
-                    cx,
-                )
-            }),
-            width: 256.,
-            status: None,
-        });
-        let shell = host.read_with(cx, |host, _| host.shell.clone());
-        // Exercise both the long unavailable label and a three-digit count.
-        for available in [false, true] {
-            shell.update(cx, |shell, cx| {
-                shell.sidebar_controls.update(cx, |controls, cx| {
-                    controls.set_properties(
-                        zuse_viewport::sidebar_controls::Properties {
-                            account: Some(serde_json::json!({})),
-                            available,
-                            target: None,
-                            working: 123,
-                        },
-                        cx,
-                    );
-                });
-            });
-            for width in [SIDEBAR_MIN - 2. * Theme::SPACE_SM, 256., SIDEBAR_MAX] {
-                for status in [
-                    None,
-                    Some("Updating"),
-                    Some("Waiting"),
-                    Some("Restart"),
-                    Some("Restarting"),
-                ] {
-                    host.update(cx, |host, cx| {
-                        host.width = width;
-                        host.status = status;
-                        cx.notify();
-                    });
-                    cx.update(|window, cx| window.draw(cx).clear());
-                    let footer = cx.debug_bounds("fixture-footer").unwrap();
-                    let usage = cx.debug_bounds("sidebar-usage").unwrap();
-                    let agents = cx.debug_bounds("sidebar-working-agents").unwrap();
-                    let settings = cx.debug_bounds("settings-trigger").unwrap();
-                    assert!(usage.right() <= agents.left());
-                    assert!(agents.right() <= settings.left());
-                    assert!(settings.right() <= footer.right());
-                    if let Some(account) = cx.debug_bounds("sidebar-account") {
-                        assert!(account.right() <= usage.left());
-                    }
-                    if status.is_some() {
-                        let update = cx.debug_bounds("fixture-update").unwrap();
-                        assert!(agents.right() <= update.left());
-                        assert!(update.right() <= settings.left());
-                        assert_eq!(update.top(), settings.top(), "one footer row");
-                    }
-                }
-            }
-        }
-    }
-
-    #[gpui::test]
-    fn sidebar_settings_trigger_toggles_the_settings_route(cx: &mut TestAppContext) {
-        // Just the footer row: the full shell's settings modal would cover it.
-        struct FooterHost(Entity<Shell>);
-        impl Render for FooterHost {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.0.update(cx, |shell, cx| {
-                    div()
-                        .w(px(256.0))
-                        .child(shell.render_sidebar_footer(&Theme::default(), cx))
-                })
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            FooterHost(cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: zuse_protocol::HarnessId::Mock,
-                    },
-                    cx,
-                )
-            }))
-        });
-        let shell = host.read_with(cx, |host, _| host.0.clone());
-        for expect_open in [true, false] {
-            cx.update(|window, cx| window.draw(cx).clear());
-            assert!(cx.debug_bounds("sidebar-account").is_some());
-            let trigger = cx.debug_bounds("settings-trigger").unwrap().center();
-            cx.simulate_click(trigger, gpui::Modifiers::default());
-            shell.read_with(cx, |shell, _| {
-                if expect_open {
-                    assert!(matches!(
-                        shell.route,
-                        Route::Settings(SettingsSection::General)
-                    ));
-                } else {
-                    assert!(matches!(shell.route, Route::Chat));
-                }
-            });
-        }
-    }
-
-    /// A ready Shell with no engine, for the Pull requests route.
-    fn pull_request_shell(
-        cx: &mut TestAppContext,
-    ) -> (
-        Entity<Shell>,
-        &mut gpui::VisualTestContext,
-        tempfile::TempDir,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let data_dir = dir.path().to_path_buf();
-        let (shell, cx) = cx.add_window_view(|_, cx| {
-            let state = cx.new(|_| {
-                let mut state = AppState::new();
-                state.connection = zuse_protocol::view::ConnectionStatus::Ready;
-                state
-            });
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir,
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        shell.update(cx, |shell, _| shell.debug_gate = Some(GatePhase::Ready));
-        (shell, cx, dir)
-    }
-
-    fn open_pull_request(cx: &mut gpui::VisualTestContext, number: u32) {
-        cx.update(|window, cx| {
-            window.dispatch_action(
-                Box::new(crate::pull_request_detail::OpenPullRequest(
-                    format!("https://github.com/a/b/pull/{number}"),
-                    None,
-                )),
-                cx,
-            );
-        });
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn pull_requests_share_workspace_sidebar_and_place_navigation_before_toggle(
-        cx: &mut TestAppContext,
-    ) {
-        let (shell, cx, _dir) = pull_request_shell(cx);
-        shell.update(cx, |shell, cx| {
-            shell.reduced_motion = true;
-            shell.open_pull_requests(cx);
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("workspace-app-logo").is_some());
-        assert!(shell.read_with(cx, |shell, _| shell.workspace_gutter() > 0.));
-        assert!(cx.debug_bounds("overview-pull-requests").is_none());
-        let navigation = cx.debug_bounds("titlebar-navigation").unwrap();
-        let toggle = cx.debug_bounds("workspace-hide-sidebar").unwrap();
-        assert!(navigation.right() <= toggle.left());
-
-        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        let navigation = cx.debug_bounds("titlebar-navigation").unwrap();
-        let toggle = cx.debug_bounds("toggle-sidebar").unwrap();
-        assert!(toggle.right() <= navigation.left());
-    }
-
-    #[gpui::test]
-    fn pull_request_pane_follows_history_shortcuts_and_its_tab_menu(cx: &mut TestAppContext) {
-        let (shell, cx, _dir) = pull_request_shell(cx);
-        cx.update(|_, cx| motion::set_reduced_motion(cx, true));
-        cx.simulate_resize(gpui::size(px(1400.0), px(800.0)));
-        shell.update(cx, |shell, cx| shell.open_pull_requests(cx));
-        cx.run_until_parked();
-        for number in 1..=3 {
-            open_pull_request(cx, number);
-        }
-        let redraw = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| window.draw(cx).clear());
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear());
-        };
-        let pane = |cx: &mut gpui::VisualTestContext| {
-            shell.read_with(cx, |shell, _| {
-                (
-                    shell.pull_request_pane_open(),
-                    shell.pull_request_pane.active_index(),
-                    shell.pull_request_pane.tabs.len(),
-                )
-            })
-        };
-        let back = |cx: &mut gpui::VisualTestContext, forward: bool| {
-            shell.update(cx, |shell, cx| {
-                if forward {
-                    shell.navigate_forward(cx)
-                } else {
-                    shell.navigate_back(cx)
-                }
-            });
-            redraw(cx);
-        };
-
-        // Back steps through the pull requests viewed, then to the board
-        // alone with the tabs kept; Forward reopens the pane.
-        back(cx, false);
-        assert_eq!(pane(cx), (true, Some(1), 3));
-        back(cx, false);
-        assert_eq!(pane(cx), (true, Some(0), 3));
-        back(cx, false);
-        assert_eq!(pane(cx).0, false);
-        assert_eq!(pane(cx).2, 3);
-        back(cx, true);
-        assert_eq!(pane(cx), (true, Some(0), 3));
-
-        // Picking a tab is a step Back can undo.
-        redraw(cx);
-        let tab = cx.debug_bounds("pull-request-tab-2").unwrap();
-        cx.simulate_click(tab.center(), gpui::Modifiers::default());
-        assert_eq!(pane(cx).1, Some(2));
-        back(cx, false);
-        assert_eq!(pane(cx).1, Some(0));
-
-        // The right sidebar shortcut hides and shows the pane.
-        for open in [false, true] {
-            cx.update(|window, cx| window.dispatch_action(Box::new(ToggleChanges), cx));
-            redraw(cx);
-            assert_eq!(pane(cx).0, open);
-        }
-
-        // Next tab cycles the pane's tabs while it has focus.
-        cx.update(|window, cx| {
-            let focus = shell.read(cx).navigation_focus.right.clone();
-            window.focus(&focus, cx);
-            window.dispatch_action(Box::new(NextSession), cx);
-        });
-        redraw(cx);
-        assert_eq!(pane(cx).1, Some(1));
-
-        // ⌘W closes the active tab first.
-        shell.update_in(cx, |shell, window, cx| {
-            assert!(shell.close_active_surface(window, cx))
-        });
-        assert_eq!(pane(cx).2, 2);
-
-        // The tab menu closes the others.
-        redraw(cx);
-        let tab = cx.debug_bounds("pull-request-tab-0").unwrap();
-        cx.simulate_mouse_down(
-            tab.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
-        );
-        cx.simulate_mouse_up(
-            tab.center(),
-            gpui::MouseButton::Right,
-            gpui::Modifiers::default(),
-        );
-        redraw(cx);
-        let others = cx
-            .debug_bounds("pull-request-tab-menu-Close other tabs")
-            .unwrap();
-        cx.simulate_click(others.center(), gpui::Modifiers::default());
-        redraw(cx);
-        let urls: Vec<_> = shell.read_with(cx, |shell, _| {
-            shell
-                .pull_request_pane
-                .tabs
-                .iter()
-                .map(|tab| tab.url.clone())
-                .collect()
-        });
-        assert_eq!(urls, ["https://github.com/a/b/pull/1"]);
-    }
-
-    #[gpui::test]
-    fn pull_request_tab_cycling_keeps_focus_after_leaving_content(cx: &mut TestAppContext) {
-        let (shell, cx, _dir) = pull_request_shell(cx);
-        cx.update(|_, cx| motion::set_reduced_motion(cx, true));
-        cx.simulate_resize(gpui::size(px(1400.0), px(800.0)));
-        shell.update(cx, |shell, cx| shell.open_pull_requests(cx));
-        cx.run_until_parked();
-        open_pull_request(cx, 1);
-        open_pull_request(cx, 2);
-        cx.update(|window, cx| window.draw(cx).clear());
-
-        // Focus a descendant that is unmounted when its PR tab is hidden,
-        // rather than the pane's stable focus handle used by the other test.
-        let content = cx.debug_bounds("pr-detail-scroll").unwrap();
-        cx.simulate_click(
-            gpui::point(content.left() + px(24.0), content.top() + px(100.0)),
-            gpui::Modifiers::default(),
-        );
-        cx.update(|window, cx| {
-            let shell = shell.read(cx);
-            assert!(!shell.right_pane_open(cx), "the chat pane is closed");
-            assert!(shell.navigation_focus.in_right(window, cx));
-            assert!(!shell.navigation_focus.right.is_focused(window));
-        });
-
-        for (key, expected) in [("ctrl-tab", 0), ("ctrl-tab", 1), ("ctrl-shift-tab", 0)] {
-            cx.simulate_keystrokes(key);
-            cx.run_until_parked();
-            cx.update(|window, cx| window.draw(cx).clear());
-            cx.update(|window, cx| {
-                let shell = shell.read(cx);
-                assert!(matches!(shell.route, Route::PullRequests));
-                assert_eq!(shell.pull_request_pane.active_index(), Some(expected));
-                assert!(
-                    shell.navigation_focus.in_right(window, cx),
-                    "focus after {key}"
-                );
-            });
-        }
-
-        // History switches pages without explicit tab activation, so focus
-        // recovery must also recognize the PR pane independently of the chat.
-        let content = cx.debug_bounds("pr-detail-scroll").unwrap();
-        cx.simulate_click(
-            gpui::point(content.left() + px(24.0), content.top() + px(100.0)),
-            gpui::Modifiers::default(),
-        );
-        shell.update(cx, |shell, cx| shell.navigate_back(cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.update(|window, cx| {
-            let shell = shell.read(cx);
-            assert_eq!(shell.pull_request_pane.active_index(), Some(1));
-            assert!(shell.navigation_focus.in_right(window, cx));
-        });
-        cx.simulate_keystrokes("ctrl-shift-tab");
-        cx.run_until_parked();
-        shell.read_with(cx, |shell, _| {
-            assert!(matches!(shell.route, Route::PullRequests));
-            assert_eq!(shell.pull_request_pane.active_index(), Some(0));
-        });
-    }
-
-    #[gpui::test]
-    fn pull_request_tabs_reorder_by_dragging(cx: &mut TestAppContext) {
-        let (shell, cx, _dir) = pull_request_shell(cx);
-        cx.update(|_, cx| motion::set_reduced_motion(cx, true));
-        cx.simulate_resize(gpui::size(px(1400.0), px(800.0)));
-        shell.update(cx, |shell, cx| shell.open_pull_requests(cx));
-        cx.run_until_parked();
-        open_pull_request(cx, 1);
-        open_pull_request(cx, 2);
-        cx.update(|window, cx| window.draw(cx).clear());
-        let from = cx.debug_bounds("pull-request-tab-0").unwrap().center();
-        let to = cx.debug_bounds("pull-request-tab-1").unwrap().center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        // The first move starts the drag; the next one reports its slot.
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.update(|_, cx| assert!(cx.has_active_drag(), "tab drag never started"));
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, _| {
-            let urls: Vec<_> = shell
-                .pull_request_pane
-                .tabs
-                .iter()
-                .map(|tab| tab.url.as_str())
-                .collect();
-            assert_eq!(
-                urls,
-                [
-                    "https://github.com/a/b/pull/2",
-                    "https://github.com/a/b/pull/1"
-                ]
-            );
-            // The active pull request stays active in its new slot.
-            assert_eq!(shell.pull_request_pane.active_index(), Some(0));
-        });
-    }
-
-    #[gpui::test]
-    fn pull_request_route_uses_full_window_without_titlebar_overlap(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let (shell, cx) = cx.add_window_view(|_, cx| {
-            let state = cx.new(|_| {
-                let mut state = AppState::new();
-                state.connection = zuse_protocol::view::ConnectionStatus::Ready;
-                state
-            });
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        shell.update(cx, |shell, cx| {
-            shell.debug_gate = Some(GatePhase::Ready);
-            shell.active_chat = "chat".into();
-            shell
-                .panels
-                .update("chat", |panel| panel.changes_open = true);
-            assert!(shell.right_pane_open(cx));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("right-pane").is_some(),
-            "the chat shows its side pane"
-        );
-        shell.update(cx, |shell, cx| {
-            shell.open_pull_requests(cx);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("right-pane").is_none());
-        let board = cx.debug_bounds("pull-requests-column").unwrap();
-        assert!(
-            board.size.width > px(300.0),
-            "the board keeps the room the pane would take"
-        );
-
-        // Opening pull requests adds tabs to a pane beside the board.
-        let open = |cx: &mut gpui::VisualTestContext, number: u32| {
-            cx.update(|window, cx| {
-                window.dispatch_action(
-                    Box::new(crate::pull_request_detail::OpenPullRequest(
-                        format!("https://github.com/a/b/pull/{number}"),
-                        None,
-                    )),
-                    cx,
-                );
-            });
-            cx.run_until_parked();
-        };
-        cx.update(|_, cx| motion::set_reduced_motion(cx, true));
-        cx.simulate_resize(gpui::size(px(1400.0), px(800.0)));
-        open(cx, 1);
-        open(cx, 2);
-        open(cx, 1);
-        shell.read_with(cx, |shell, _| {
-            let tabs: Vec<_> = shell
-                .pull_request_pane
-                .tabs
-                .iter()
-                .map(|tab| tab.url.as_str())
-                .collect();
-            assert_eq!(
-                tabs,
-                [
-                    "https://github.com/a/b/pull/1",
-                    "https://github.com/a/b/pull/2"
-                ],
-                "reopening a pull request reuses its tab"
-            );
-            assert_eq!(shell.pull_request_pane.active_index(), Some(0));
-            assert!(shell.pull_request_pane_open());
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let pane = cx.debug_bounds("pull-request-pane").unwrap();
-        let board = cx.debug_bounds("pull-requests-column").unwrap();
-        assert!(
-            board.right() <= pane.left(),
-            "the board stays beside the pane"
-        );
-        assert!(pane.right() <= px(1400.0));
-        // Expand covers the board; collapsing gives it back.
-        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
-            let bounds = cx.debug_bounds(selector).unwrap();
-            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
-            cx.update(|window, cx| window.draw(cx).clear());
-        };
-        click(cx, "expand-pull-request-pane");
-        let covering = cx.debug_bounds("pull-request-pane").unwrap();
-        assert!(covering.size.width > pane.size.width);
-        assert!(covering.left() <= board.left() + px(zuse_viewport::workspace_style::GUTTER));
-        click(cx, "expand-pull-request-pane");
-        assert_eq!(cx.debug_bounds("pull-request-pane").unwrap(), pane);
-        // The toggle hides the pane and keeps its tabs.
-        click(cx, "toggle-pull-request-pane");
-        assert!(cx.debug_bounds("pull-request-pane").is_none());
-        shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.pull_request_pane.tabs.len(), 2)
-        });
-        click(cx, "toggle-pull-request-pane");
-        assert_eq!(cx.debug_bounds("pull-request-pane").unwrap(), pane);
-        // Closing the last tab collapses the pane; the board fills back in.
-        for _ in 0..2 {
-            cx.update(|window, cx| {
-                window.dispatch_action(Box::new(crate::pull_request_detail::ClosePullRequest), cx);
-            });
-            cx.run_until_parked();
-        }
-        shell.read_with(cx, |shell, _| {
-            assert!(shell.pull_request_pane.tabs.is_empty());
-            assert!(!shell.pull_request_pane_open());
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("pull-request-pane").is_none());
-
-        // The pane's tabs and the persistent controls share the titlebar even
-        // with the sidebar collapsed and the macOS traffic lights hidden.
-        cx.update(|window, cx| {
-            motion::set_reduced_motion(cx, true);
-            window.dispatch_action(
-                Box::new(crate::pull_request_detail::OpenPullRequest(
-                    "https://github.com/a/b/pull/1".into(),
-                    None,
-                )),
-                cx,
-            );
-        });
-        for width in [600.0, 1400.0] {
-            cx.simulate_resize(gpui::size(px(width), px(800.0)));
-            for collapsed in [true, false] {
-                shell.update(cx, |shell, cx| {
-                    shell.settings.sidebar_collapsed = collapsed;
-                    shell.sidebar_tween = None;
-                    cx.notify();
-                });
-                for fullscreen in [false, true] {
-                    cx.update(|window, cx| {
-                        if window.is_fullscreen() != fullscreen {
-                            window.toggle_fullscreen();
-                        }
-                        window.draw(cx).clear();
-                    });
-                    cx.run_until_parked();
-                    let tab = cx.debug_bounds("pull-request-tab-0").unwrap();
-                    // Covering the board, the tabs sit just past the cluster
-                    // like the chat pane's in takeover. The titlebar `+` only
-                    // shows while the sidebar (and its New chat row) is hidden.
-                    if let Some(new_session) = cx.debug_bounds("titlebar-new-session") {
-                        assert!(
-                            tab.left() >= new_session.right(),
-                            "PR tab overlaps New session: width={width}, collapsed={collapsed}, fullscreen={fullscreen}, tab={tab:?}, new_session={new_session:?}"
-                        );
-                    } else {
-                        assert!(
-                            !collapsed,
-                            "collapsed sidebar must keep the titlebar New session"
-                        );
-                    }
-                    let toggle = cx.debug_bounds("toggle-pull-request-pane").unwrap();
-                    assert!(toggle.left() >= tab.right() && toggle.right() <= px(width));
-                    // The pull request's own header is the pane's toolbar,
-                    // below the titlebar band.
-                    let title = cx.debug_bounds("pr-toolbar-title").unwrap();
-                    assert!(title.top() >= px(Theme::TITLEBAR_HEIGHT));
-                    let more = cx.debug_bounds("pr-more").unwrap();
-                    assert!(more.right() <= px(width));
-                }
-            }
-        }
-    }
-
-    #[gpui::test]
-    fn pull_request_handoff_stages_its_prompt_in_a_new_session(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, _, cx| {
-                let space = |id: &str, device: &str| zuse_protocol::Space {
-                    id: id.into(),
-                    device_id: device.into(),
-                    path: format!("/{id}"),
-                    name: None,
-                    git_detected: true,
-                    git_checked_at: None,
-                    checkout_id: None,
-                    repository_id: None,
-                    remote_repository: None,
-                    created_at: Utc::now(),
-                };
-                shell.state.update(cx, |state, cx| {
-                    state.local_device_id = Some("local".into());
-                    state.apply_spaces(vec![
-                        space("unrelated", "local"),
-                        space("pr-project", "remote"),
-                    ]);
-                    state.select_space(Some("unrelated".into()), cx);
-                });
-                shell.settings.space_filter = Some("unrelated".into());
-                shell.composer.update(cx, |composer, cx| {
-                    composer
-                        .input
-                        .update(cx, |input, cx| input.set_text("half-written reply", cx))
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |_, window, cx| {
-                window.dispatch_action(
-                    Box::new(crate::pull_request_detail::StartPullRequestSession {
-                        prompt: "Review pull request #7".into(),
-                        context: None,
-                        project_id: "pr-project".into(),
-                        device: "remote".into(),
-                        repository: "a/b".into(),
-                        own_chat: None,
-                    }),
-                    cx,
-                )
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                assert!(
-                    shell.state.read(cx).selected_chat.is_none(),
-                    "a new session opens"
-                );
-                assert_eq!(
-                    shell.state.read(cx).selected_space.as_deref(),
-                    Some("pr-project")
-                );
-                assert_eq!(
-                    shell.state.read(cx).effective_device_id().as_deref(),
-                    Some("remote")
-                );
-                let composer = shell.composer.read(cx);
-                assert_eq!(
-                    composer.input.read(cx).text(),
-                    "half-written reply\n\nReview pull request #7",
-                    "a draft already on the canvas stays above the prompt"
-                );
-                assert!(composer.focus_pending);
-            })
-            .unwrap();
-    }
 
     #[gpui::test]
     fn pull_request_context_appends_to_the_draft_without_sending(cx: &mut TestAppContext) {
@@ -20528,11 +17677,15 @@ mod exit_regressions {
                     state.select_space(Some("unrelated".into()), cx);
                 });
                 shell.settings.space_filter = Some("unrelated".into());
-                shell.composer.update(cx, |composer, cx| {
-                    composer
-                        .input
-                        .update(cx, |input, cx| input.set_text("half-written reply", cx))
-                });
+                shell
+                    .chat(cx)
+                    .composer()
+                    .clone()
+                    .update(cx, |composer, cx| {
+                        composer
+                            .input
+                            .update(cx, |input, cx| input.set_text("half-written reply", cx))
+                    });
             })
             .unwrap();
         cx.run_until_parked();
@@ -20561,1040 +17714,13 @@ mod exit_regressions {
                     shell.state.read(cx).chats.is_empty(),
                     "adding context never creates or sends a chat"
                 );
-                let composer = shell.composer.read(cx);
+                let composer = shell.chat(cx).composer().read(cx);
                 assert_eq!(
                     composer.input.read(cx).text(),
                     "half-written reply\n\nReview feedback snapshot",
                     "a draft already on the canvas stays above the prompt"
                 );
                 assert!(composer.focus_pending);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn opening_terminals_focuses_the_terminal_once(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        let mut drawer_window = None;
-        for embedded in [false, false, true] {
-            let panel = window
-                .update(cx, |shell, window, cx| {
-                    shell.open_chat("terminal-session".into(), cx);
-                    shell.active_chat = "terminal-session".into();
-                    let panel = if embedded {
-                        shell.add_terminal_surface(cx);
-                        shell.right_terminal.clone().unwrap()
-                    } else {
-                        shell.toggle_terminal(window, cx);
-                        shell.terminal.clone().unwrap()
-                    };
-                    assert!(!shell.composer.read(cx).focus_pending);
-                    panel
-                })
-                .unwrap();
-            let terminal_window = if !embedded && drawer_window.is_some() {
-                drawer_window.unwrap()
-            } else {
-                let handle = cx.update(|cx| {
-                    cx.open_window(gpui::WindowOptions::default(), |_, _| panel.clone())
-                        .unwrap()
-                });
-                if !embedded {
-                    drawer_window = Some(handle);
-                }
-                handle
-            };
-            cx.update_window(terminal_window.into(), |_, window, cx| {
-                window.draw(cx).clear();
-                assert!(
-                    panel.read(cx).focus_handle().is_focused(window),
-                    "embedded: {embedded}"
-                );
-                // Ordinary redraws must not steal focus from another control.
-                let other_input = cx.focus_handle();
-                window.focus(&other_input, cx);
-                window.draw(cx).clear();
-                assert!(other_input.is_focused(window));
-            })
-            .unwrap();
-            if !embedded {
-                window
-                    .update(cx, |shell, window, cx| {
-                        shell.toggle_terminal(window, cx);
-                        assert!(shell.composer.focus_handle(cx).is_focused(window));
-                    })
-                    .unwrap();
-            }
-        }
-    }
-
-    #[gpui::test]
-    fn session_navigation_focuses_composer_once(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        // Render the real composer in its own window to exercise mounting
-        // without the shell's boot/connection gate hiding the destination.
-        let composer_window = cx.update(|cx| {
-            let composer = window.read(cx).unwrap().composer.clone();
-            cx.open_window(gpui::WindowOptions::default(), |_, _| composer)
-                .unwrap()
-        });
-        for destination in ["initial", "chat", "chat", "new", "new", "back", "settings"] {
-            window
-                .update(cx, |shell, _, cx| match destination {
-                    "chat" => shell.open_chat("existing-session".into(), cx),
-                    "new" => shell.open_new_session(None, cx),
-                    "back" => shell.apply_nav(NavEntry::Chat("existing-session".into()), cx),
-                    "settings" => {
-                        shell.open_settings(SettingsSection::Devices, cx);
-                        shell.close_settings(cx);
-                    }
-                    _ => {}
-                })
-                .unwrap();
-            cx.update_window(composer_window.into(), |composer, window, cx| {
-                window.draw(cx).clear();
-                // Closing a floating settings dialog restores its origin in
-                // the shell; it must not request focus in the composer.
-                assert_eq!(
-                    composer
-                        .downcast::<Composer>()
-                        .unwrap()
-                        .focus_handle(cx)
-                        .is_focused(window),
-                    destination != "settings",
-                    "{destination}"
-                );
-                // Subsequent renders after a click-away must not reclaim it.
-                window.blur();
-                window.draw(cx).clear();
-                assert!(window.focused(cx).is_none(), "{destination}");
-            })
-            .unwrap();
-        }
-    }
-
-    #[gpui::test]
-    fn projectless_new_session_restores_opt_out_and_clears_sidebar_filter(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        crate::settings::composer::ComposerDefaults {
-            device: Some("remote".into()),
-            no_project: true,
-            ..Default::default()
-        }
-        .save(dir.path())
-        .unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
-                    state.apply_spaces(vec![zuse_protocol::Space {
-                        id: "repo".into(),
-                        device_id: "local".into(),
-                        path: "/repo".into(),
-                        name: None,
-                        git_detected: false,
-                        git_checked_at: None,
-                        checkout_id: None,
-                        repository_id: None,
-                        remote_repository: None,
-                        created_at: Utc::now(),
-                    }]);
-                    // Boot opened an existing project session after loading defaults.
-                    state.selected_chat = Some("existing-project-chat".into());
-                    state.no_project = false;
-                });
-                shell.settings.space_filter = None;
-                shell.open_new_session(None, cx);
-                assert!(shell.state.read(cx).no_project);
-                assert!(shell.state.read(cx).selected_space.is_none());
-                assert_eq!(
-                    shell.state.read(cx).effective_device_id().as_deref(),
-                    Some("remote")
-                );
-
-                // An explicit filter may select its project, but opting out again
-                // must remove that filter before the first send can hide the chat.
-                shell.set_space_filter(Some("repo".into()), cx);
-                shell
-                    .state
-                    .update(cx, |state, cx| state.select_space(None, cx));
-                shell.on_state_changed(&shell.state.clone(), cx);
-                assert!(shell.settings.space_filter.is_none());
-                assert!(shell.state.read(cx).no_project);
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn new_session_reopens_where_it_was_left_after_visiting_a_chat(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        let space = |id: &str, device: &str| zuse_protocol::Space {
-            id: id.into(),
-            device_id: device.into(),
-            path: format!("/{id}"),
-            name: None,
-            git_detected: false,
-            git_checked_at: None,
-            checkout_id: None,
-            repository_id: None,
-            remote_repository: None,
-            created_at: Utc::now(),
-        };
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, cx| {
-                    state.apply_spaces(vec![space("mine", "local"), space("other", "remote")]);
-                    state.apply_chats(vec![zuse_protocol::Chat {
-                        id: "elsewhere".into(),
-                        device_id: "remote".into(),
-                        title: None,
-                        archived: false,
-                        cwd: None,
-                        branch: None,
-                        checkout_id: None,
-                        source_context: None,
-                        config: None,
-                        last_message_preview: None,
-                        last_message_at: None,
-                        created_at: Utc::now(),
-                        harness_session_id: None,
-                        harness_session_cwd: None,
-                        parent_chat_id: None,
-                        thread_id: None,
-                        space_id: Some("other".into()),
-                        last_seen_at: None,
-                        room_gen: None,
-                    }]);
-                    state.select_space(Some("mine".into()), cx);
-                });
-                shell.settings.space_filter = None;
-                shell.open_chat("elsewhere".into(), cx);
-                assert_eq!(
-                    shell.state.read(cx).selected_space.as_deref(),
-                    Some("other")
-                );
-                shell.open_new_session(None, cx);
-                let state = shell.state.read(cx);
-                assert!(state.selected_chat.is_none());
-                assert_eq!(state.selected_space.as_deref(), Some("mine"));
-                assert_eq!(state.effective_device_id().as_deref(), Some("local"));
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn new_session_in_project_homes_the_canvas_on_that_project(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        let space = |id: &str| zuse_protocol::Space {
-            id: id.into(),
-            device_id: "local".into(),
-            path: format!("/{id}"),
-            name: None,
-            git_detected: false,
-            git_checked_at: None,
-            checkout_id: None,
-            repository_id: None,
-            remote_repository: None,
-            created_at: Utc::now(),
-        };
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, _| {
-                    state.apply_spaces(vec![space("one"), space("two")]);
-                });
-                shell.settings.space_filter = None;
-                shell.open_new_session(Some("two".into()), cx);
-                let state = shell.state.read(cx);
-                assert!(state.selected_chat.is_none());
-                assert_eq!(state.selected_space.as_deref(), Some("two"));
-
-                // The explicit project wins over a standing filter.
-                shell.settings.space_filter = Some("one".into());
-                shell.open_new_session(Some("two".into()), cx);
-                assert_eq!(shell.state.read(cx).selected_space.as_deref(), Some("two"));
-            })
-            .unwrap();
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[gpui::test]
-    fn transcript_links_open_new_tabs_and_reject_stale_sessions(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        let weak = window
-            .update(cx, |shell, window, cx| {
-                use crate::markdown::render::{
-                    LinkAction, LinkActivation, LinkOutcome, LinkTarget,
-                };
-                shell.active_chat = "first-session".into();
-                shell.state.update(cx, |state, _| {
-                    state.selected_chat = Some("first-session".into())
-                });
-                let mut activation = LinkActivation {
-                    target: LinkTarget::new("Docs", "https://example.com/docs"),
-                    action: LinkAction::Primary,
-                    source_session: Some("first-session".into()),
-                };
-                assert!(!shell.right_pane_open(cx));
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Internal
-                );
-                assert!(shell.right_pane_open(cx));
-                let first = shell.browser_seq;
-                assert_eq!(
-                    shell.browsers[&first].read(cx).page.url.as_deref(),
-                    Some("https://example.com/docs")
-                );
-                assert_eq!(
-                    shell.resolved_right_active(cx),
-                    RightSurface::Browser(first)
-                );
-                shell.activate_session_link(&activation, window, cx);
-                assert_eq!(shell.browsers.len(), 2);
-                settings::update(settings::SavePolicy::Immediate, cx, |settings| {
-                    settings.open_web_links_in_zuse = false;
-                });
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::External("https://example.com/docs".into())
-                );
-                assert_eq!(shell.browsers.len(), 2);
-                activation.action = LinkAction::Internal;
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Internal,
-                    "the explicit internal action ignores the default preference"
-                );
-                assert_eq!(shell.browsers.len(), 3);
-                activation.action = LinkAction::External;
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::External("https://example.com/docs".into())
-                );
-                assert_eq!(shell.browsers.len(), 3);
-                activation.source_session = Some("other-session".into());
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Rejected
-                );
-                activation.source_session = Some("first-session".into());
-                shell.state.update(cx, |state, _| {
-                    state.selected_chat = Some("switch-in-progress".into())
-                });
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Rejected
-                );
-                assert_eq!(shell.browsers.len(), 3);
-                shell.state.update(cx, |state, _| {
-                    state.selected_chat = Some("first-session".into())
-                });
-                shell.add_subagent_surface(
-                    "first-session".into(),
-                    "child-doc".into(),
-                    "Child".into(),
-                    true,
-                    cx,
-                );
-                let child = shell
-                    .subagent_tabs
-                    .values()
-                    .next()
-                    .unwrap()
-                    .transcript
-                    .clone();
-                let ui = child
-                    .update(cx, |transcript, cx| transcript.link_ui(cx))
-                    .unwrap();
-                assert_eq!(ui.source_session.as_deref(), Some("first-session"));
-                activation.action = LinkAction::Internal;
-                activation.source_session = ui.source_session;
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Internal
-                );
-                assert_eq!(shell.browsers.len(), 4);
-                let weak = shell.browsers[&first].downgrade();
-                shell.close_right_surface(RightSurface::Browser(first), window, cx);
-                weak
-            })
-            .unwrap();
-        cx.run_until_parked();
-        assert!(weak.upgrade().is_none());
-    }
-
-    /// Encoded destinations open the decoded path, and an absolute
-    /// destination no root owns opens through the linking chat's own file
-    /// context with its absolute path intact.
-    #[cfg(unix)]
-    #[gpui::test]
-    fn encoded_and_outside_file_links_open_in_the_linking_chats_context(cx: &mut TestAppContext) {
-        use crate::markdown::render::{LinkAction, LinkActivation, LinkOutcome, LinkTarget};
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("repo");
-        std::fs::create_dir_all(root.join("2026-09-26/Some Folder")).unwrap();
-        std::fs::write(
-            root.join("2026-09-26/Some Folder/it's here.txt"),
-            "encoded\n",
-        )
-        .unwrap();
-        let outside = dir.path().join("outside/INFORME.md");
-        std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
-        std::fs::write(&outside, "# Informe\n").unwrap();
-        cx.update(|cx| {
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, window, cx| {
-                let mut owner = super::tests::chat_with_path(Some(&root.to_string_lossy()), None);
-                owner.id = "owner".into();
-                owner.device_id = "local".into();
-                shell.active_chat = "owner".into();
-                shell.state.update(cx, |state, _| {
-                    state.local_device_id = Some("local".into());
-                    state.apply_chats(vec![owner]);
-                    state.selected_chat = Some("owner".into());
-                });
-
-                let mut activation = LinkActivation {
-                    target: LinkTarget::new("enc", "2026-09-26/Some%20Folder/it%27s%20here.txt"),
-                    action: LinkAction::Primary,
-                    source_session: Some("owner".into()),
-                };
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Internal
-                );
-                let id = shell.file_surface_seq;
-                assert_eq!(
-                    shell.file_surface_paths.get(&id).map(String::as_str),
-                    Some("2026-09-26/Some Folder/it's here.txt")
-                );
-
-                // The absolute spelling of the same file resolves in-root.
-                let absolute = format!(
-                    "{}/2026-09-26/Some%20Folder/it%27s%20here.txt",
-                    root.display()
-                );
-                activation.target = LinkTarget::new("abs", &absolute);
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Internal
-                );
-                let id = shell.file_surface_seq;
-                assert_eq!(
-                    shell.file_surface_paths.get(&id).map(String::as_str),
-                    Some("2026-09-26/Some Folder/it's here.txt")
-                );
-                assert_eq!(shell.file_surfaces[&id].read(cx).chat_id(), "owner");
-
-                // Outside every known root the absolute path still opens,
-                // through the linking chat.
-                let outside_target = outside.to_string_lossy().into_owned();
-                activation.target = LinkTarget::new("outside", &outside_target);
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Internal
-                );
-                let id = shell.file_surface_seq;
-                assert_eq!(
-                    shell.file_surface_paths.get(&id).map(String::as_str),
-                    Some(outside_target.as_str())
-                );
-                assert_eq!(shell.file_surfaces[&id].read(cx).chat_id(), "owner");
-
-                // A path under another project root on this device keeps its
-                // absolute spelling: its root-relative tail would name a
-                // different file under the linking chat's checkout.
-                let project = dir.path().join("other-project");
-                shell.state.update(cx, |state, _| {
-                    state.apply_spaces(vec![zuse_protocol::Space {
-                        id: "other".into(),
-                        device_id: "local".into(),
-                        path: project.to_string_lossy().into_owned(),
-                        name: None,
-                        git_detected: false,
-                        git_checked_at: None,
-                        checkout_id: None,
-                        repository_id: None,
-                        remote_repository: None,
-                        created_at: Utc::now(),
-                    }]);
-                });
-                let project_target = project.join("notes.md").to_string_lossy().into_owned();
-                activation.target = LinkTarget::new("project", &project_target);
-                assert_eq!(
-                    shell.activate_session_link(&activation, window, cx),
-                    LinkOutcome::Internal
-                );
-                let id = shell.file_surface_seq;
-                assert_eq!(
-                    shell.file_surface_paths.get(&id).map(String::as_str),
-                    Some(project_target.as_str())
-                );
-                assert_eq!(shell.file_surfaces[&id].read(cx).chat_id(), "owner");
-            })
-            .unwrap();
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[gpui::test]
-    fn markdown_preview_events_open_browser_from_tree_and_file_tabs(cx: &mut TestAppContext) {
-        use crate::markdown::render::{LinkAction, LinkActivation, LinkTarget};
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        let surfaces = window
-            .update(cx, |shell, window, cx| {
-                shell.active_chat = "owner".into();
-                shell
-                    .state
-                    .update(cx, |state, _| state.selected_chat = Some("owner".into()));
-                shell.add_files_surface(window, cx);
-                shell.add_file_surface("README.md".into(), window, cx);
-                [
-                    shell.files[&shell.panel_key(cx)].clone(),
-                    shell.file_surfaces[&shell.file_surface_seq].clone(),
-                ]
-            })
-            .unwrap();
-        let mut last_external_url = None;
-        for (index, surface) in surfaces.iter().enumerate() {
-            let mut activation = LinkActivation {
-                target: LinkTarget::new("Docs", &format!("https://example.com/preview/{index}")),
-                action: LinkAction::Primary,
-                source_session: Some("owner".into()),
-            };
-            surface.update(cx, |_, cx| {
-                cx.emit(FilesEvent::OpenWebLink(activation.clone()))
-            });
-            cx.run_until_parked();
-            assert_eq!(cx.opened_url(), last_external_url);
-            window
-                .update(cx, |shell, _, cx| {
-                    assert!(shell.right_pane_open(cx));
-                    assert_eq!(shell.browsers.len(), index + 1);
-                    assert_eq!(
-                        shell.resolved_right_active(cx),
-                        RightSurface::Browser(shell.browser_seq)
-                    );
-                    assert_eq!(
-                        shell.browsers[&shell.browser_seq]
-                            .read(cx)
-                            .page
-                            .url
-                            .as_deref(),
-                        Some(activation.target.original.as_str())
-                    );
-                })
-                .unwrap();
-            activation.action = LinkAction::External;
-            surface.update(cx, |_, cx| {
-                cx.emit(FilesEvent::OpenWebLink(activation.clone()))
-            });
-            cx.run_until_parked();
-            assert_eq!(
-                cx.opened_url().as_deref(),
-                Some(activation.target.original.as_str())
-            );
-            last_external_url = Some(activation.target.original.clone());
-            activation.target = LinkTarget::new("Stale", "https://example.com/stale");
-            activation.source_session = Some("stale-owner".into());
-            for action in [LinkAction::Internal, LinkAction::External] {
-                activation.action = action;
-                surface.update(cx, |_, cx| {
-                    cx.emit(FilesEvent::OpenWebLink(activation.clone()))
-                });
-                cx.run_until_parked();
-                assert_eq!(cx.opened_url(), last_external_url);
-            }
-            window
-                .update(cx, |shell, _, _| {
-                    assert_eq!(shell.browsers.len(), index + 1)
-                })
-                .unwrap();
-        }
-    }
-
-    #[gpui::test]
-    fn browser_profile_changes_clear_tabs_and_reselect_the_stable_identity(
-        cx: &mut TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, window, cx| {
-                shell.active_chat = "session".into();
-                shell.state.update(cx, |state, _| {
-                    state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
-                    state.local_device_id = Some("device-a".into());
-                });
-                // Selecting the identity happens before navigation, without requiring a render.
-                shell.add_browser_surface(None, window, cx);
-                let original = shell.browser_profile.clone().unwrap();
-                let original_cache = shell.pull_request_cache.clone();
-                shell.pull_requests_page =
-                    Some(cx.new(|cx| PullRequestsPage::new(shell.state.clone(), cx)));
-                shell.active_chat = "another-chat".into();
-                shell.add_browser_surface(None, window, cx);
-                assert_eq!(shell.browsers.len(), 2);
-                assert_eq!(shell.browser_profile.as_ref(), Some(&original));
-                assert!(std::rc::Rc::ptr_eq(
-                    &shell.pull_request_cache,
-                    &original_cache
-                ));
-                assert!(shell.pull_requests_page.is_some());
-                shell.state.update(cx, |state, _| {
-                    state.local_device_id = Some("device-b".into())
-                });
-                shell.sync_browser_profile(cx);
-                assert!(shell.browsers.is_empty());
-                assert!(shell.browser_subs.is_empty());
-                assert_ne!(shell.browser_profile.as_ref(), Some(&original));
-                assert!(!std::rc::Rc::ptr_eq(
-                    &shell.pull_request_cache,
-                    &original_cache
-                ));
-                assert!(shell.pull_requests_page.is_none());
-                shell.state.update(cx, |state, _| {
-                    state.local_device_id = Some("device-a".into())
-                });
-                shell.sync_browser_profile(cx);
-                assert_eq!(shell.browser_profile.as_ref(), Some(&original));
-                shell.add_browser_surface(None, window, cx);
-                let restored_cache = shell.pull_request_cache.clone();
-                shell.pull_requests_page =
-                    Some(cx.new(|cx| PullRequestsPage::new(shell.state.clone(), cx)));
-                shell
-                    .state
-                    .update(cx, |state, _| state.workspace_scope = None);
-                shell.sync_browser_profile(cx);
-                assert!(shell.browser_profile.is_none());
-                assert!(shell.browsers.is_empty());
-                assert!(!std::rc::Rc::ptr_eq(
-                    &shell.pull_request_cache,
-                    &restored_cache
-                ));
-                assert!(shell.pull_requests_page.is_none());
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn browser_tabs_keep_session_ownership_and_release_on_close(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        let weak = window
-            .update(cx, |shell, window, cx| {
-                // A fresh-session canvas never accumulates ownerless tabs.
-                shell.add_browser_surface(None, window, cx);
-                assert!(shell.browsers.is_empty());
-                shell.active_chat = "first-session".into();
-                shell.add_browser_surface(None, window, cx);
-                let first = shell.browser_seq;
-                let weak = shell.browsers[&first].downgrade();
-                shell.add_browser_surface(None, window, cx);
-                let second = shell.browser_seq;
-                assert_ne!(first, second);
-                assert_eq!(
-                    shell.resolved_right_active(cx),
-                    RightSurface::Browser(second)
-                );
-                shell.active_chat = "second-session".into();
-                assert!(shell.right_surface_rows(cx).is_empty());
-                shell.add_browser_surface(None, window, cx);
-                let other = shell.browser_seq;
-                shell.active_chat = "first-session".into();
-                assert_eq!(shell.right_surface_rows(cx).len(), 2);
-                assert_eq!(
-                    shell.resolved_right_active(cx),
-                    RightSurface::Browser(second)
-                );
-                // Closing a background tab preserves the selected address input.
-                let focus = window.focused(cx);
-                shell.close_right_surface(RightSurface::Browser(first), window, cx);
-                assert_eq!(window.focused(cx), focus);
-                assert_eq!(
-                    shell.resolved_right_active(cx),
-                    RightSurface::Browser(second)
-                );
-                shell.close_right_surface(RightSurface::Browser(second), window, cx);
-                assert_eq!(shell.resolved_right_active(cx), RightSurface::Picker);
-                shell.active_chat = "second-session".into();
-                assert_eq!(
-                    shell.resolved_right_active(cx),
-                    RightSurface::Browser(other)
-                );
-                shell.close_right_surface(RightSurface::Browser(other), window, cx);
-                assert!(shell.browsers.is_empty());
-                assert!(shell.browser_subs.is_empty());
-                weak
-            })
-            .unwrap();
-        cx.run_until_parked();
-        assert!(
-            weak.upgrade().is_none(),
-            "closed browser retained by callbacks"
-        );
-    }
-
-    #[gpui::test]
-    fn cmd_w_closes_the_active_right_pane_surface_before_the_window(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, window, cx| {
-                shell.active_chat = "session".into();
-                shell.toggle_right_pane(cx);
-                assert!(shell.right_pane_open(cx));
-
-                shell.add_browser_surface(None, window, cx);
-                let first = shell.browser_seq;
-                shell.add_browser_surface(None, window, cx);
-                let second = shell.browser_seq;
-                assert_eq!(
-                    shell.resolved_right_active(cx),
-                    RightSurface::Browser(second)
-                );
-
-                shell.add_browser_surface(None, window, cx);
-                let third = shell.browser_seq;
-                let middle = RightSurface::Browser(second);
-                assert_eq!(
-                    shell.tabs_to_close(middle, TabCloseAction::Left, cx),
-                    vec![RightSurface::Browser(first)]
-                );
-                assert_eq!(
-                    shell.tabs_to_close(middle, TabCloseAction::Right, cx),
-                    vec![RightSurface::Browser(third)]
-                );
-                assert_eq!(
-                    shell.tabs_to_close(middle, TabCloseAction::Others, cx),
-                    vec![RightSurface::Browser(first), RightSurface::Browser(third)]
-                );
-                assert_eq!(
-                    shell.tabs_to_close(middle, TabCloseAction::This, cx),
-                    vec![middle]
-                );
-                assert!(
-                    shell
-                        .tabs_to_close(RightSurface::Browser(first), TabCloseAction::Left, cx)
-                        .is_empty()
-                );
-                assert!(
-                    shell
-                        .tabs_to_close(RightSurface::Browser(third), TabCloseAction::Right, cx)
-                        .is_empty()
-                );
-                for tab in shell.tabs_to_close(middle, TabCloseAction::Right, cx) {
-                    shell.close_right_surface(tab, window, cx);
-                }
-                shell.set_right_active(middle, cx);
-
-                // ⌘W closes the active tab, not the window.
-                assert!(shell.close_active_surface(window, cx));
-                assert_eq!(
-                    shell.resolved_right_active(cx),
-                    RightSurface::Browser(first)
-                );
-
-                // …and again for the last tab, which also collapses the
-                // surface host (nothing left to show).
-                assert!(shell.close_active_surface(window, cx));
-                assert_eq!(shell.resolved_right_active(cx), RightSurface::Picker);
-                assert!(!shell.right_pane_open(cx));
-
-                // A closed pane falls through to the window-close rung
-                // instead of being consumed.
-                assert!(!shell.close_active_surface(window, cx));
-
-                // So does an open pane with nothing left to close.
-                shell.toggle_right_pane(cx);
-                assert!(shell.right_pane_open(cx));
-                assert!(!shell.close_active_surface(window, cx));
             })
             .unwrap();
     }
@@ -21643,10 +17769,12 @@ mod exit_regressions {
                         files.seed_pending_exit_test_document(failed);
                         files
                     });
-                    shell.file_surfaces.insert(0, files);
-                    shell
-                        .file_surface_keys
-                        .insert(("test".into(), "test".into(), "test.rs".into()), 0);
+                    shell.chat_surface.update(cx, |chat, _| {
+                        chat.chat.file_surfaces.insert(0, files);
+                        chat.chat
+                            .file_surface_keys
+                            .insert(("test".into(), "test".into(), "test.rs".into()), 0);
+                    });
                 })
                 .unwrap();
             cx.update(|cx| cx.dispatch_action(&crate::app_menus::Quit));
@@ -21656,8 +17784,11 @@ mod exit_regressions {
                     assert!(matches!(shell.pending_exit, Some(PendingExit::Quit)));
                     assert!(!shell.all_file_edits_flushed(cx));
                     shell.cancel_file_close(RightSurface::File(0), cx);
-                    assert!(shell.pending_exit.is_none());
                 })
+                .unwrap();
+            // The chat area clears the pending exit once that update ends.
+            window
+                .update(cx, |shell, _, _| assert!(shell.pending_exit.is_none()))
                 .unwrap();
             cx.update(|cx| cx.dispatch_action(&crate::app_menus::CloseWindow));
             cx.run_until_parked();
@@ -21676,8 +17807,11 @@ mod exit_regressions {
                         Some(PendingExit::InstallUpdate(_))
                     ));
                     shell.cancel_file_close(RightSurface::File(0), cx);
-                    assert!(shell.pending_exit.is_none());
                 })
+                .unwrap();
+            // The chat area clears the pending exit once that update ends.
+            window
+                .update(cx, |shell, _, _| assert!(shell.pending_exit.is_none()))
                 .unwrap();
         }
     }
@@ -21693,10 +17827,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.shortcuts_panel_open = false;
-        self.transcript.update(cx, |t, cx| t.close_find(cx));
+        self.chat(cx)
+            .transcript()
+            .clone()
+            .update(cx, |t, cx| t.close_find(cx));
         match kind {
             "find" | "find-empty" => {
-                self.transcript.update(cx, |t, cx| {
+                self.chat(cx).transcript().clone().update(cx, |t, cx| {
                     t.open_find(window, cx);
                     t.set_find_query(
                         if kind == "find" {
@@ -21710,7 +17847,9 @@ impl Shell {
             }
             "shortcuts" => self.shortcuts_panel_open = true,
             _ => self
-                .composer
+                .chat(cx)
+                .composer()
+                .clone()
                 .update(cx, |c, cx| c.fixture_editing_visual(kind, window, cx)),
         }
         cx.notify();
@@ -21719,9 +17858,13 @@ impl Shell {
     pub fn fixture_focus_mounted(&self, window: &Window, cx: &App) -> bool {
         self.shortcut_focus.contains_focused(window, cx)
     }
+}
+
+#[cfg(feature = "browser-fixture")]
+impl ChatSurface {
     pub fn fixture_browser_annotation_comments(&self, cx: &App) -> Vec<String> {
-        let composer = self.composer.read(cx);
-        self.state
+        let composer = self.chat.composer().read(cx);
+        self.source()
             .read(cx)
             .context_items(&composer.current_key)
             .iter()
@@ -21732,6 +17875,10 @@ impl Shell {
             })
             .collect()
     }
+}
+
+#[cfg(feature = "browser-fixture")]
+impl Shell {
     pub fn fixture_active_browser(
         &self,
         cx: &App,
@@ -21739,8 +17886,16 @@ impl Shell {
         let RightSurface::Browser(id) = self.resolved_right_active(cx) else {
             return None;
         };
-        self.browsers.get(&id).cloned().map(|browser| (id, browser))
+        self.chat(cx)
+            .browsers
+            .get(&id)
+            .cloned()
+            .map(|browser| (id, browser))
     }
+}
+
+#[cfg(feature = "browser-fixture")]
+impl ChatSurface {
     pub fn fixture_open_browser(
         &mut self,
         url: Option<String>,
@@ -21752,36 +17907,57 @@ impl Shell {
         // normal collapsed-sidebar layout to keep both conversation and
         // preview readable in that real window.
         if f32::from(window.viewport_size().width) < 1200.0 {
-            self.settings.sidebar_collapsed = true;
+            self.update_settings(cx, |settings| settings.sidebar_collapsed = true);
         }
         self.add_browser_surface(url, window, cx);
-        (self.browser_seq, self.browsers[&self.browser_seq].clone())
+        (
+            self.chat.browser_seq,
+            self.chat.browsers[&self.chat.browser_seq].clone(),
+        )
     }
+}
+
+#[cfg(feature = "browser-fixture")]
+impl Shell {
     pub fn fixture_select_browser(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.set_right_active(RightSurface::Browser(id), cx);
+        self.with_chat(cx, |chat, cx| {
+            chat.set_right_active(RightSurface::Browser(id), cx)
+        });
     }
+
     pub fn fixture_close_browser(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.close_right_surface(RightSurface::Browser(id), window, cx);
     }
+}
+
+#[cfg(feature = "browser-fixture")]
+impl ChatSurface {
     pub fn fixture_browser_menu(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
-            self.right_plus.open(());
+            self.chat.right_plus.open(());
             cx.notify();
         } else {
             self.close_right_plus(cx);
         }
     }
+
     pub fn fixture_browser_menu_mounted(&self) -> bool {
-        self.right_plus.get().is_some()
+        self.chat.right_plus.get().is_some()
     }
+}
+
+#[cfg(feature = "browser-fixture")]
+impl Shell {
     pub fn fixture_expand_browser(&mut self, cx: &mut Context<Self>) {
         self.toggle_right_pane_expand(cx);
     }
+
     pub fn fixture_blur_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.route = Route::Settings(SettingsSection::Devices);
         window.blur();
         cx.notify();
     }
+
     pub fn fixture_toggle_sidebar(&mut self, right: bool, cx: &mut Context<Self>) {
         if right {
             // The fixtures drive the surface host only; the explorer stays put.
@@ -21790,19 +17966,32 @@ impl Shell {
             self.toggle_sidebar(cx);
         }
     }
+
     pub fn fixture_resize_browser(&mut self, width: f32, cx: &mut Context<Self>) {
         self.settings.right_pane_width = width;
         cx.notify();
     }
+}
+
+#[cfg(feature = "browser-fixture")]
+impl ChatSurface {
     /// `main` closes Settings; `settings/<slug>` opens that page.
     /// Opens the composer's model picker (review route `main/model-picker`).
     pub fn fixture_open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pickers = self.composer.read(cx).pickers().clone();
+        let pickers = self.chat.composer().read(cx).pickers().clone();
         pickers.update(cx, |pickers, cx| {
             pickers.fixture_seed_catalog(cx);
             pickers.open_model_menu(window, cx);
         });
     }
+}
+
+#[cfg(feature = "browser-fixture")]
+impl Shell {
+    pub fn fixture_open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_chat(cx, |chat, cx| chat.fixture_open_model_picker(window, cx));
+    }
+
     /// Opens a composer menu (review routes `<page>/access-menu`,
     /// `<page>/device-menu`, `<page>/project-menu`) or Cmd+K
     /// (`<page>/palette-menu`); `new/…` starts on the new-chat canvas.
@@ -21811,7 +18000,7 @@ impl Shell {
         if route.starts_with("new/") {
             self.open_new_session(None, cx);
         }
-        let composer = self.composer.clone();
+        let composer = self.chat(cx).composer().clone();
         let pickers = composer.read(cx).pickers().clone();
         if route.ends_with("access-auto-menu") {
             // "Approve for me" selected: the chip and the menu's check. Wait
@@ -21838,25 +18027,33 @@ impl Shell {
             });
         } else if route.ends_with("palette-menu") {
             self.toggle_command_palette(window, cx);
+        } else if route.ends_with("handoff-menu") {
+            // The environment card of a local chat whose turn is running;
+            // `stopping-handoff-menu` shows the handoff stopping it,
+            // `cloud-handoff-menu` the destinations beside the card and
+            // `moved-handoff-menu` the chat after it moved to Cloud.
+            let variant = ["stopping", "cloud", "moved"]
+                .into_iter()
+                .find(|variant| route.ends_with(&format!("{variant}-handoff-menu")))
+                .unwrap_or("");
+            self.fixture_running_handoff(variant, cx);
         } else if route.ends_with("sidebar-view-menu") {
             self.open_sidebar_view_menu(window, cx);
         } else if route.ends_with("branch-menu") {
             self.fixture_open_branch_menu(cx);
-        } else if route.ends_with("tabs-history-menu") {
-            self.conversation_history.open(());
-            cx.notify();
         } else if route.ends_with("plus-menu") {
             // The right pane's `+` menu with the Files tab open and a pull
             // request on the chat's branch.
             self.fixture_open_panel("panel/files", window, cx);
             self.fixture_seed_pull_request(cx);
-            self.right_plus.open(());
+            self.chat_surface
+                .update(cx, |chat, _| chat.chat.right_plus.open(()));
             cx.notify();
         } else if route.ends_with("open-in-menu") {
             if route.starts_with("file-") {
                 self.fixture_open_panel("main/file", window, cx);
                 if let Some(id) = self.active_main_file(cx)
-                    && let Some(file) = self.file_surfaces.get(&id).cloned()
+                    && let Some(file) = self.chat(cx).file_surfaces.get(&id).cloned()
                 {
                     file.update(cx, |file, cx| file.fixture_open_file_picker(window, cx));
                 }
@@ -21869,24 +18066,29 @@ impl Shell {
             // The outline needs a wide conversation column.
             self.set_surfaces_open(false, cx);
             self.fixture_seed_transcript(true, cx);
-            self.transcript
+            self.chat(cx)
+                .transcript()
+                .clone()
                 .update(cx, |transcript, cx| transcript.fixture_open_outline(cx));
         }
     }
+}
 
+#[cfg(feature = "browser-fixture")]
+impl ChatSurface {
     /// Close what an earlier capture route left open: the pane's `+` menu,
     /// the Open in menu, and a main-area tab over the conversation.
     fn fixture_reset_panels(&mut self, cx: &mut Context<Self>) {
-        self.right_plus = popover::Popup::default();
-        self.open_in.menu = popover::Popup::default();
-        self.branch_menu.menu = popover::Popup::default();
+        self.chat.right_plus = popover::Popup::default();
+        self.chat.open_in.menu = popover::Popup::default();
+        self.chat.branch_menu.menu = popover::Popup::default();
         self.activate_main_tab(None, cx);
         cx.notify();
     }
 
     /// Give the selected chat a branch with an open pull request.
     fn fixture_seed_pull_request(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             let selected = state.selected_chat.clone();
             let Some(chat) = state
                 .chats
@@ -21929,13 +18131,14 @@ impl Shell {
             cx.notify();
         });
     }
+
     /// Right-pane and main-area tab states for review captures:
     /// `panel/launcher` (the empty pane's surface list), `panel/files` (the
     /// explorer over a synthetic tree) and `main/review` (the review in
     /// the right pane, beside a side chat's tab).
     pub fn fixture_open_panel(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.fixture_reset_panels(cx);
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             if let Some(space) = state.spaces.iter_mut().find(|space| space.id == "project") {
                 space.git_detected = true;
             }
@@ -21968,7 +18171,7 @@ impl Shell {
                     ],
                 }});
                 if let Some(id) = self.review_surface(cx)
-                    && let Some(changes) = self.diffs.get(&id).cloned()
+                    && let Some(changes) = self.chat.diffs.get(&id).cloned()
                 {
                     changes.update(cx, |changes, cx| {
                         changes.fixture_seed_diff(FIXTURE_REVIEW_PATCH, cx);
@@ -21978,7 +18181,7 @@ impl Shell {
             }
             "panel/files" => {
                 self.add_files_surface(window, cx);
-                if let Some(files) = self.files.get(&self.panel_key(cx)).cloned() {
+                if let Some(files) = self.chat.files.get(&self.panel_key(cx)).cloned() {
                     files.update(cx, |files, cx| {
                         files.fixture_seed_tree(
                             &[
@@ -22018,7 +18221,7 @@ impl Shell {
             "main/file-diff" => {
                 self.fixture_open_panel("main/file", window, cx);
                 if let Some(id) = self.active_main_file(cx)
-                    && let Some(file) = self.file_surfaces.get(&id).cloned()
+                    && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
                 {
                     let patch =
                         FIXTURE_REVIEW_PATCH.replace("src/cache.rs", "apps/desktop/src/main.rs");
@@ -22031,7 +18234,7 @@ impl Shell {
                 self.fixture_open_panel("panel/files", window, cx);
                 self.add_file_surface("apps/desktop/src/main.rs".into(), window, cx);
                 if let Some(id) = self.active_main_file(cx)
-                    && let Some(file) = self.file_surfaces.get(&id).cloned()
+                    && let Some(file) = self.chat.file_surfaces.get(&id).cloned()
                 {
                     file.update(cx, |file, cx| {
                         file.fixture_seed_document(FIXTURE_FILE_TEXT, cx)
@@ -22039,7 +18242,7 @@ impl Shell {
                 }
             }
             "main/review" => {
-                self.state.update(cx, |state, cx| {
+                self.source().update(cx, |state, cx| {
                     let Some(mut side) = state.selected_chat_row().cloned() else {
                         return;
                     };
@@ -22056,7 +18259,7 @@ impl Shell {
                 self.set_surfaces_open(false, cx);
                 self.open_review_tab(window, cx);
                 if let Some(id) = self.review_surface(cx)
-                    && let Some(changes) = self.diffs.get(&id).cloned()
+                    && let Some(changes) = self.chat.diffs.get(&id).cloned()
                 {
                     changes.update(cx, |changes, cx| {
                         changes.fixture_seed_diff(FIXTURE_REVIEW_PATCH, cx)
@@ -22066,6 +18269,10 @@ impl Shell {
             _ => {}
         }
     }
+}
+
+#[cfg(feature = "browser-fixture")]
+impl Shell {
     /// Collapse the Projects view groups of these space ids, so a review
     /// capture reaches the projects below them.
     pub fn fixture_collapse_sidebar_groups(&mut self, space_ids: &[&str], cx: &mut Context<Self>) {
@@ -22083,6 +18290,7 @@ impl Shell {
         }
         cx.notify();
     }
+
     /// `pr-<variant>` opens a synthetic pull request beside the chat:
     /// `summary`, `summary-checks`, `code`, `code-open`, or `activity`.
     pub fn fixture_open_pull_request(
@@ -22094,6 +18302,7 @@ impl Shell {
         let url = crate::pull_request_detail::fixture_seed_cache(&self.pull_request_cache);
         self.open_chat_pull_request(url.clone(), None, window, cx);
         let page = self
+            .chat(cx)
             .chat_pull_requests
             .values()
             .find(|tab| tab.url == url)
@@ -22102,6 +18311,7 @@ impl Shell {
             page.update(cx, |page, cx| page.fixture_review(variant, cx));
         }
     }
+
     pub fn fixture_review_route(&mut self, route: &str, cx: &mut Context<Self>) {
         // `<route>:<variant>` seeds fixture data (plugins, providers, the ACP
         // dialog) for pages that otherwise wait on an engine.
@@ -22143,7 +18353,7 @@ impl Shell {
         // worked conversation; `:usage-open` also pins the usage card open.
         if variant.starts_with("usage") {
             self.fixture_seed_transcript(false, cx);
-            self.composer.update(cx, |composer, cx| {
+            self.chat(cx).composer().clone().update(cx, |composer, cx| {
                 composer.fixture_seed_usage(variant == "usage-open", cx)
             });
         }
@@ -22154,11 +18364,15 @@ impl Shell {
             if route != "new-thread" {
                 self.fixture_seed_transcript(false, cx);
             }
-            self.composer
+            self.chat(cx)
+                .composer()
+                .clone()
                 .update(cx, |composer, cx| composer.fixture_seed_trays(kind, cx));
             // `tray-queue` also shows the jump-to-latest pill above the tray.
             if kind == "queue" {
-                self.transcript
+                self.chat(cx)
+                    .transcript()
+                    .clone()
                     .update(cx, |transcript, cx| transcript.fixture_show_jump_button(cx));
             }
         }
@@ -22171,7 +18385,7 @@ impl Shell {
         }
         // `<route>:draft` types a prompt so the send key is live.
         if variant == "draft" {
-            self.composer.update(cx, |composer, cx| {
+            self.chat(cx).composer().clone().update(cx, |composer, cx| {
                 composer.fixture_set_draft("Tidy the onboarding copy and add a test", cx)
             });
         }
@@ -22183,14 +18397,18 @@ impl Shell {
         if let Some(status) = variant.strip_prefix("image-generation-") {
             self.fixture_reset_panels(cx);
             self.set_surfaces_open(false, cx);
-            self.transcript.update(cx, |transcript, cx| {
-                transcript.fixture_image_generation(status, cx)
-            });
+            self.chat(cx)
+                .transcript()
+                .clone()
+                .update(cx, |transcript, cx| {
+                    transcript.fixture_image_generation(status, cx)
+                });
         }
         if variant.starts_with("transcript") {
             self.fixture_seed_transcript(variant == "transcript-outline", cx);
             if variant.starts_with("transcript-card") {
-                self.session_info_overlay = true;
+                self.chat_surface
+                    .update(cx, |chat, _| chat.chat.session_info_overlay = true);
             }
             // `:transcript-card-git` runs the chat in a worktree of a Git
             // project whose branch has a pull request, so the card lists
@@ -22236,7 +18454,9 @@ impl Shell {
             // `:transcript-card-git` also runs background work, with the
             // card's Background work section unfolded.
             if variant == "transcript-card-git" {
-                self.session_info_folded.insert("background");
+                self.chat_surface.update(cx, |chat, _| {
+                    chat.chat.session_info_folded.insert("background");
+                });
                 let now = Utc::now();
                 let task = |id: &str,
                             description: &str,
@@ -22316,15 +18536,20 @@ impl Shell {
                     "-status" => Some(summary_pull_request::PrSubmenu::Status),
                     _ => None,
                 };
-                self.fixture_seed_summary_pull_request(
-                    "https://github.com/opcodehq/zuse/pull/412",
-                    rest != "-row",
-                    submenu,
-                );
+                let menu = rest != "-row";
+                self.chat_surface.update(cx, |chat, _| {
+                    chat.fixture_seed_summary_pull_request(
+                        "https://github.com/opcodehq/zuse/pull/412",
+                        menu,
+                        submenu,
+                    )
+                });
             }
             // `:transcript-fork` opens the Fork menu on the hovered reply.
             if variant == "transcript-fork" {
-                self.transcript
+                self.chat(cx)
+                    .transcript()
+                    .clone()
                     .update(cx, |transcript, cx| transcript.fixture_fork_menu("a1", cx));
             }
             cx.notify();
@@ -22339,12 +18564,15 @@ impl Shell {
         // the `@` popover.
         if variant.starts_with("chips") {
             self.fixture_seed_link_transcript(cx);
-            self.composer.update(cx, |composer, cx| {
+            self.chat(cx).composer().clone().update(cx, |composer, cx| {
                 composer.fixture_seed_chips(variant == "chips-mention", cx)
             });
         }
     }
+}
 
+#[cfg(feature = "browser-fixture")]
+impl ChatSurface {
     /// `main:prcard-<stage>`: a conversation whose turn opened a pull
     /// request, with its card seeded at `creating`, `conflicts`, `checks`,
     /// `ready` or `merged` (the branch, its commits beside main's and the
@@ -22633,11 +18861,11 @@ impl Shell {
             .unwrap(),
         ];
         self.fixture_seed_pull_request(cx);
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             state.apply_transcript(entries);
             cx.notify();
         });
-        self.transcript.update(cx, |transcript, cx| {
+        self.chat.transcript().update(cx, |transcript, cx| {
             transcript.fixture_reload_pull_request_cards(cx)
         });
     }
@@ -22646,7 +18874,7 @@ impl Shell {
     /// Create PR.
     fn fixture_seed_create_pull_request(&mut self, cx: &mut Context<Self>) {
         self.fixture_seed_transcript(false, cx);
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             let selected = state.selected_chat.clone();
             if let Some(chat) = state
                 .chats
@@ -22665,7 +18893,10 @@ impl Shell {
             cx.notify();
         });
     }
+}
 
+#[cfg(feature = "browser-fixture")]
+impl Shell {
     fn fixture_seed_link_transcript(&mut self, cx: &mut Context<Self>) {
         let now = Utc::now().timestamp_millis();
         let entry = |id: &str, role: &str, text: &str, ago_ms: i64| {
@@ -22695,7 +18926,10 @@ impl Shell {
             cx.notify();
         });
     }
+}
 
+#[cfg(feature = "browser-fixture")]
+impl ChatSurface {
     fn fixture_seed_transcript(&mut self, follow_up: bool, cx: &mut Context<Self>) {
         let now = Utc::now().timestamp_millis();
         let tool = |id: &str, call: serde_json::Value, extra: serde_json::Value| {
@@ -22771,6 +19005,11 @@ impl Shell {
                 "a2",
                 "assistant",
                 vec![
+                    tool(
+                        "c1",
+                        serde_json::json!({"kind":"unknown","name":"Compact context"}),
+                        serde_json::json!({"output":"Context reduced from 182400 to 24100 tokens."}),
+                    ),
                     serde_json::json!({"kind":"reasoning","id":"r3","text":"Session expiry and cookie flags are independent. Two parallel audits will be faster than reading both paths myself."}),
                     tool(
                         "s1",
@@ -22798,449 +19037,13 @@ impl Shell {
                 60_000,
             ));
         }
-        self.state.update(cx, |state, cx| {
+        self.source().update(cx, |state, cx| {
             state.apply_transcript(entries);
             cx.notify();
         });
-        self.transcript.update(cx, |transcript, cx| {
+        self.chat.transcript().update(cx, |transcript, cx| {
             transcript.fixture_hover_entry("a1", cx);
         });
-    }
-}
-
-#[cfg(test)]
-mod right_tab_mouse_regressions {
-    use super::*;
-    use gpui::{AppContext, TestAppContext, VisualTestContext};
-
-    // Render the production strip and use its real Shell callbacks, without
-    // starting an engine or rendering the rest of the desktop application.
-    struct TabHost {
-        shell: Entity<Shell>,
-        _data_dir: tempfile::TempDir,
-    }
-
-    impl Render for TabHost {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.shell.update(cx, |shell, cx| {
-                let tabs = shell.render_right_tab_strip(cx);
-                shell.titlebar_drag_region(
-                    "right-tab-test-titlebar",
-                    div().w(px(400.)).h(px(40.)).child(tabs),
-                    cx,
-                )
-            })
-        }
-    }
-
-    fn setup(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let (host, cx) = cx.add_window_view(|_, cx| {
-            let shell = cx.new(|cx| {
-                let state = cx.new(|_| AppState::new());
-                let mut shell = Shell::new(
-                    state,
-                    EngineBootConfig {
-                        target: None,
-                        data_dir: dir.path().into(),
-                        ipc_port: 0,
-                        edge_url: "http://127.0.0.1:1".into(),
-                        edge_token: None,
-                        org_id: None,
-                        workos_client_id: None,
-                        default_harness: zuse_protocol::HarnessId::Mock,
-                    },
-                    cx,
-                );
-                shell.active_chat = "parent".into();
-                for id in ["first", "second"] {
-                    shell.add_subagent_surface("parent".into(), id.into(), id.into(), false, cx);
-                }
-                shell
-            });
-            TabHost {
-                shell,
-                _data_dir: dir,
-            }
-        });
-        let shell = host.read_with(cx, |host, _| host.shell.clone());
-        cx.update(|window, cx| window.draw(cx).clear());
-        (shell, cx)
-    }
-
-    #[gpui::test]
-    fn update_banner_fires_during_continuous_state_changes(cx: &mut TestAppContext) {
-        let (shell, cx) = setup(cx);
-        shell.update(cx, |shell, cx| {
-            shell.settings.notifications_enabled = false;
-            shell.state.update(cx, |state, _| {
-                state.harness_updates = vec![
-                    serde_json::from_value(serde_json::json!({
-                        "harness": "codex", "phase": "available", "latestVersion": "2.0.0",
-                        "policy": "notify", "source": "unknown", "canApply": true
-                    }))
-                    .unwrap(),
-                    serde_json::from_value(serde_json::json!({
-                        "harness": "hermes", "phase": "available",
-                        "policy": "notify", "source": "unknown", "canApply": true
-                    }))
-                    .unwrap(),
-                ];
-            });
-        });
-        for _ in 0..12 {
-            shell.update(cx, |shell, cx| {
-                shell.on_state_changed(&shell.state.clone(), cx)
-            });
-            cx.run_until_parked();
-            cx.executor().advance_clock(Duration::from_millis(100));
-        }
-        cx.run_until_parked();
-        shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.harness_update_seen.len(), 2);
-            assert!(shell.harness_update_banner_task.is_none());
-        });
-        // Rechecks and repeated versionless availability remain deduplicated.
-        for phase in [
-            zuse_protocol::HarnessUpdatePhase::Checking,
-            zuse_protocol::HarnessUpdatePhase::Available,
-        ] {
-            shell.update(cx, |shell, cx| {
-                shell
-                    .state
-                    .update(cx, |state, _| state.harness_updates[1].phase = phase);
-                shell.on_state_changed(&shell.state.clone(), cx);
-                assert!(shell.harness_update_banner_task.is_none());
-            });
-        }
-        // A confirmed current state ends the availability episode, permitting
-        // another commit-only update to notify even if the version is unchanged.
-        shell.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, _| {
-                state.harness_updates[1].phase = zuse_protocol::HarnessUpdatePhase::Current
-            });
-            shell.on_state_changed(&shell.state.clone(), cx);
-            assert_eq!(shell.harness_update_seen.len(), 1);
-            shell.state.update(cx, |state, _| {
-                state.harness_updates[1].phase = zuse_protocol::HarnessUpdatePhase::Available
-            });
-            shell.on_state_changed(&shell.state.clone(), cx);
-        });
-        cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
-        shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.harness_update_seen.len(), 2)
-        });
-    }
-
-    #[gpui::test]
-    fn subagent_close_press_does_not_start_parent_drag(cx: &mut TestAppContext) {
-        let (shell, cx) = setup(cx);
-        let close_bounds =
-            |cx: &mut VisualTestContext| cx.debug_bounds("right-surface-close-0").unwrap();
-        assert_eq!(close_bounds(cx).size.width, px(0.));
-        let tab = cx.debug_bounds("right-surface-tab-0").unwrap();
-        cx.simulate_mouse_move(tab.center(), None, gpui::Modifiers::default());
-        cx.update(|window, cx| window.draw(cx).clear());
-        let close = close_bounds(cx);
-        assert!(
-            close.size.width > px(0.),
-            "hover must reveal the close button"
-        );
-        assert_eq!(cx.debug_bounds("right-surface-tab-0").unwrap(), tab);
-        let start = close.center();
-        let end = start + gpui::point(px(6.), px(0.));
-        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.update(|_, cx| assert!(!cx.has_active_drag(), "close press started a tab drag"));
-        cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, cx| {
-            assert!(!shell.subagent_tabs.contains_key(&1));
-            assert!(shell.subagent_tabs.contains_key(&2));
-            assert_eq!(shell.resolved_right_active(cx), RightSurface::Subagent(2));
-        });
-    }
-
-    #[gpui::test]
-    fn tab_strip_scrolls_over_chips_inside_titlebar(cx: &mut TestAppContext) {
-        let (shell, cx) = setup(cx);
-        shell.update(cx, |shell, cx| {
-            for id in ["third", "fourth", "fifth", "sixth"] {
-                shell.add_subagent_surface("parent".into(), id.into(), id.into(), false, cx);
-            }
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let start = cx.debug_bounds("right-surface-tab-0").unwrap().center();
-        cx.update(|window, cx| {
-            window.dispatch_event(
-                gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-                    position: start,
-                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(-100.), px(0.))),
-                    modifiers: gpui::Modifiers::default(),
-                    touch_phase: gpui::TouchPhase::Moved,
-                }),
-                cx,
-            );
-        });
-        shell.read_with(cx, |shell, _| {
-            assert!(
-                shell.right_tab_scroll.offset().x < px(0.),
-                "tab strip did not scroll"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn subagent_tab_body_still_selects_drags_and_middle_closes(cx: &mut TestAppContext) {
-        let (shell, cx) = setup(cx);
-        let start = cx.debug_bounds("right-surface-tab-0").unwrap().center();
-        cx.simulate_click(start, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, cx| {
-            assert_eq!(shell.resolved_right_active(cx), RightSurface::Subagent(1));
-        });
-        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(
-            start + gpui::point(px(8.), px(0.)),
-            Some(MouseButton::Left),
-            gpui::Modifiers::default(),
-        );
-        cx.update(|_, cx| assert!(cx.has_active_drag(), "tab drag did not start"));
-        cx.simulate_mouse_up(start, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_down(start, MouseButton::Middle, gpui::Modifiers::default());
-        cx.simulate_mouse_up(start, MouseButton::Middle, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, _| {
-            assert!(!shell.subagent_tabs.contains_key(&1));
-            assert!(shell.subagent_tabs.contains_key(&2));
-        });
-    }
-
-    #[cfg(target_os = "windows")]
-    #[gpui::test]
-    fn subagent_tab_click_jitter_selects_without_starting_a_drag(cx: &mut TestAppContext) {
-        let (shell, cx) = setup(cx);
-        let start = cx.debug_bounds("right-surface-tab-0").unwrap().center();
-        // Sub-threshold pointer jitter (the Windows drag rectangle is 4px,
-        // matching the system SM_CXDRAG default): a jittery click must stay
-        // a click — no drag ghost, tab still activates on release.
-        let end = start + gpui::point(px(3.), px(0.));
-
-        cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.update(|_, cx| {
-            assert!(
-                !cx.has_active_drag(),
-                "ordinary Windows click jitter started a tab drag"
-            )
-        });
-        cx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::default());
-
-        shell.read_with(cx, |shell, cx| {
-            assert_eq!(shell.resolved_right_active(cx), RightSurface::Subagent(1));
-        });
-    }
-
-    /// The user-visible contract: dragging a surface tab onto another slot
-    /// reorders the strip. On Windows the chip's `on_drag` used to be gated
-    /// off entirely (`click_activation_drag_enabled`), so the drag could
-    /// never start; on every platform the drop could not land on a chip
-    /// (BlockMouse carve-out). This test is the regression lock for both.
-    #[gpui::test]
-    fn surface_tab_drag_reorders_the_strip(cx: &mut TestAppContext) {
-        let (shell, cx) = setup(cx);
-        let from = cx.debug_bounds("right-surface-tab-0").unwrap().center();
-        let to = cx.debug_bounds("right-surface-tab-1").unwrap().center();
-
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        // First move crosses the threshold and promotes the press into a
-        // drag (bubble phase). The DragMoveEvent dispatch that computes the
-        // drop slot only fires on the NEXT move (capture phase, after the
-        // drag is already active) — a real pointer always produces both.
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.update(|_, cx| {
-            assert!(cx.has_active_drag(), "surface tab drag never started");
-        });
-        cx.simulate_mouse_move(to, Some(MouseButton::Left), gpui::Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
-
-        shell.read_with(cx, |shell, cx| {
-            let key = shell.panel_key(cx);
-            let tabs = shell.right_tabs.get(&key).expect("panel has surface tabs");
-            assert_eq!(
-                tabs,
-                &vec![RightSurface::Subagent(2), RightSurface::Subagent(1)],
-                "tab drag did not reorder the strip"
-            );
-        });
-    }
-}
-
-#[cfg(test)]
-mod shortcut_focus_regressions {
-    use super::*;
-    use gpui::{AppContext, TestAppContext};
-
-    struct ShortcutHost {
-        root: FocusHandle,
-        unfocused: FocusHandle,
-        editor: FocusHandle,
-        show_editor: bool,
-        jumps: usize,
-    }
-
-    impl Render for ShortcutHost {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let root = self.root.clone();
-            let unfocused = self.unfocused.clone();
-            let preferred = self.editor.clone();
-            window.defer(cx, move |window, cx| {
-                restore_mounted_focus(&root, &preferred, &unfocused, window, cx);
-            });
-            div()
-                .size_full()
-                .track_focus(&self.root)
-                .child(div().track_focus(&self.unfocused))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                        // Exercise mouse focus handoffs, hiding a focused pane,
-                        // and clicking a control that explicitly clears focus.
-                        this.show_editor = event.position.x < px(100.0);
-                        if event.position.x < px(200.0) {
-                            window.focus(&this.editor, cx);
-                        } else {
-                            window.blur();
-                        }
-                        cx.notify();
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &JumpSession, _, _| this.jumps += 1))
-                .when(self.show_editor, |el| {
-                    el.child(div().track_focus(&self.editor))
-                })
-        }
-    }
-
-    #[gpui::test]
-    fn explicit_blur_does_not_refocus_a_mounted_input(cx: &mut TestAppContext) {
-        let host = cx.add_window(|_, cx| ShortcutHost {
-            root: cx.focus_handle(),
-            unfocused: cx.focus_handle(),
-            editor: cx.focus_handle(),
-            show_editor: true,
-            jumps: 0,
-        });
-        cx.run_until_parked();
-        cx.update_window(host.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        host.update(cx, |host, window, cx| {
-            window.focus(&host.editor, cx);
-            window.blur();
-            restore_mounted_focus(&host.root, &host.editor, &host.unfocused, window, cx);
-            assert!(host.unfocused.is_focused(window));
-            // Subsequent renders must keep the neutral shortcut focus too.
-            restore_mounted_focus(&host.root, &host.editor, &host.unfocused, window, cx);
-            assert!(host.unfocused.is_focused(window));
-        })
-        .unwrap();
-    }
-
-    #[gpui::test]
-    fn shortcuts_recover_from_retained_editor_focus(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.bind_keys([KeyBinding::new(
-                &platform_combo("mod-2"),
-                JumpSession(1),
-                None,
-            )]);
-        });
-        let host = cx.add_window(|_, cx| ShortcutHost {
-            root: cx.focus_handle(),
-            unfocused: cx.focus_handle(),
-            editor: cx.focus_handle(),
-            show_editor: true,
-            jumps: 0,
-        });
-        for show_editor in [true, false, true, false] {
-            host.update(cx, |host, window, cx| {
-                host.show_editor = show_editor;
-                // Keep the editor handle alive and focused even when hidden.
-                window.focus(&host.editor, cx);
-                cx.notify();
-            })
-            .unwrap();
-            cx.run_until_parked();
-            cx.update_window(host.into(), |_, window, cx| window.draw(cx).clear())
-                .unwrap();
-            host.update(cx, |host, window, cx| {
-                restore_mounted_focus(&host.root, &host.editor, &host.unfocused, window, cx);
-                assert!(host.root.contains_focused(window, cx));
-                assert_eq!(host.editor.is_focused(window), show_editor);
-            })
-            .unwrap();
-            cx.simulate_keystrokes(host.into(), &platform_combo("mod-2"));
-        }
-        host.update(cx, |host, window, cx| {
-            assert_eq!(host.jumps, 4);
-            window.blur();
-            restore_mounted_focus(&host.root, &host.editor, &host.unfocused, window, cx);
-            assert!(host.unfocused.is_focused(window));
-        })
-        .unwrap();
-    }
-
-    #[gpui::test]
-    fn shortcuts_work_after_mouse_focus_changes(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.bind_keys([KeyBinding::new(
-                &platform_combo("mod-2"),
-                JumpSession(1),
-                None,
-            )]);
-        });
-        let host = cx.add_window(|_, cx| ShortcutHost {
-            root: cx.focus_handle(),
-            unfocused: cx.focus_handle(),
-            editor: cx.focus_handle(),
-            show_editor: true,
-            jumps: 0,
-        });
-        for (index, x) in [50.0, 150.0, 250.0, 50.0, 150.0, 250.0]
-            .into_iter()
-            .enumerate()
-        {
-            cx.update_window(host.into(), |_, window, cx| {
-                window.draw(cx).clear();
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseDown(MouseDownEvent {
-                        position: gpui::point(px(x), px(20.0)),
-                        button: MouseButton::Left,
-                        modifiers: gpui::Modifiers::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-            // Dispatch immediately after the mouse event; no manual recovery.
-            cx.simulate_keystrokes(host.into(), &platform_combo("mod-2"));
-            host.update(cx, |host, window, cx| {
-                assert_eq!(
-                    host.jumps,
-                    index + 1,
-                    "shortcut failed after mouse click at {x}"
-                );
-                assert!(host.root.contains_focused(window, cx));
-                assert_eq!(host.editor.is_focused(window), x < 100.0);
-            })
-            .unwrap();
-        }
     }
 }
 
@@ -23254,991 +19057,34 @@ impl Shell {
             self.close_settings(cx);
         }
     }
+}
+
+#[cfg(feature = "appshots-fixture")]
+impl ChatSurface {
     pub fn fixture_appshots_composer(&self) -> Entity<Composer> {
-        self.composer.clone()
+        self.chat.composer().clone()
     }
+}
+
+#[cfg(feature = "appshots-fixture")]
+impl Shell {
     pub fn fixture_appshots_sidebar(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         self.settings.sidebar_collapsed = collapsed;
         cx.notify();
     }
+
     pub fn fixture_appshots_transcript_start(&self, cx: &mut Context<Self>) {
-        self.transcript
+        self.chat(cx)
+            .transcript()
+            .clone()
             .update(cx, |t, cx| t.fixture_appshots_start(cx));
-    }
-    pub fn fixture_transcript(&self) -> Entity<crate::transcript::Transcript> {
-        self.transcript.clone()
     }
 }
 
-#[cfg(test)]
-mod settings_modal_regressions {
-    use super::*;
-    use gpui::{AppContext, TestAppContext};
-
-    struct FocusHost {
-        background: FocusHandle,
-        start: FocusHandle,
-        first: FocusHandle,
-        last: FocusHandle,
-        end: FocusHandle,
-    }
-
-    impl Render for FocusHost {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .child(
-                    div()
-                        .id("background")
-                        .track_focus(&self.background)
-                        .tab_index(0),
-                )
-                .child(
-                    div()
-                        .id("modal")
-                        .track_focus(&self.start)
-                        .tab_group()
-                        .tab_stop(false)
-                        .child(div().id("first").track_focus(&self.first).tab_index(0))
-                        .child(div().id("last").track_focus(&self.last).tab_index(0))
-                        .child(
-                            div()
-                                .id("end")
-                                .track_focus(&self.end)
-                                .tab_index(0)
-                                .tab_stop(false),
-                        ),
-                )
-        }
-    }
-
-    #[gpui::test]
-    fn settings_tab_wraps_in_both_directions_without_entering_workspace(cx: &mut TestAppContext) {
-        let host = cx.add_window(|_, cx| FocusHost {
-            background: cx.focus_handle().tab_stop(true),
-            start: cx.focus_handle(),
-            first: cx.focus_handle().tab_stop(true),
-            last: cx.focus_handle().tab_stop(true),
-            end: cx.focus_handle(),
-        });
-        cx.update_window(host.into(), |_, window, cx| window.draw(cx).clear())
-            .unwrap();
-        host.update(cx, |host, window, cx| {
-            window.focus(&host.start, cx);
-            assert!(!host.first.is_focused(window));
-            assert!(!host.last.is_focused(window));
-            move_settings_focus(&host.start, &host.end, false, window, cx);
-            assert!(host.first.is_focused(window));
-            for reverse in [false, false, true, true, true, false] {
-                let was_first = host.first.is_focused(window);
-                move_settings_focus(&host.start, &host.end, reverse, window, cx);
-                assert!(host.start.contains_focused(window, cx));
-                assert_eq!(host.last.is_focused(window), was_first);
-                assert!(!host.background.is_focused(window));
-            }
-        })
-        .unwrap();
-    }
-
-    #[gpui::test]
-    fn settings_visits_preserve_conversation_and_navigation_history(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        cx.update(|cx| {
-            settings::init(settings::UiSettings::default(), dir.path(), cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-        let window = cx.add_window(|_, cx| {
-            let state = cx.new(|_| AppState::new());
-            Shell::new(
-                state,
-                EngineBootConfig {
-                    target: None,
-                    data_dir: dir.path().into(),
-                    ipc_port: 0,
-                    edge_url: "http://127.0.0.1:1".into(),
-                    edge_token: None,
-                    org_id: None,
-                    workos_client_id: None,
-                    default_harness: zuse_protocol::HarnessId::Mock,
-                },
-                cx,
-            )
-        });
-        window
-            .update(cx, |shell, _, cx| {
-                let history = shell.nav.current().clone();
-                let selected = shell.state.read(cx).selected_chat.clone();
-                for section in SettingsSection::ALL {
-                    shell.open_settings(section, cx);
-                    assert_eq!(
-                        shell.route,
-                        Route::Settings(section.reopenable(shell.state.read(cx).cloud_access()))
-                    );
-                    assert_eq!(shell.nav.current().clone(), history);
-                    assert_eq!(shell.state.read(cx).selected_chat, selected);
-                    shell.toggle_settings(cx);
-                    assert_eq!(shell.route, Route::Chat);
-                    assert!(!shell.settings_focus_pending);
-                    shell.toggle_settings(cx);
-                    assert_eq!(
-                        shell.route,
-                        Route::Settings(section.reopenable(shell.state.read(cx).cloud_access()))
-                    );
-                }
-                shell.open_settings(SettingsSection::Agents, cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::Harnesses));
-                shell.close_settings(cx);
-                assert_eq!(shell.route, Route::Chat);
-                assert_eq!(shell.nav.current().clone(), history);
-                assert!(shell.settings_restore_pending);
-                shell.open_pull_requests(cx);
-                shell.open_settings(SettingsSection::General, cx);
-                shell.close_settings(cx);
-                assert_eq!(shell.route, Route::PullRequests);
-                assert_eq!(shell.nav.current(), &NavEntry::PullRequests);
-            })
-            .unwrap();
-    }
-
-    fn init_settings_test(
-        saved: settings::UiSettings,
-        dir: &std::path::Path,
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(|cx| {
-            settings::init(saved, dir, cx);
-            crate::history::init(
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                Default::default(),
-                cx,
-            );
-            gpui_base::init(cx);
-            cx.set_global(Theme::default());
-            crate::app_menus::init(cx);
-        });
-    }
-
-    fn test_shell(dir: &std::path::Path, cx: &mut Context<Shell>) -> Shell {
-        let state = cx.new(|_| AppState::new());
-        Shell::new(
-            state,
-            EngineBootConfig {
-                target: None,
-                data_dir: dir.into(),
-                ipc_port: 0,
-                edge_url: "http://127.0.0.1:1".into(),
-                edge_token: None,
-                org_id: None,
-                workos_client_id: None,
-                default_harness: zuse_protocol::HarnessId::Mock,
-            },
-            cx,
-        )
-    }
-
-    #[gpui::test]
-    fn settings_back_button_excludes_window_drag_and_returns_to_app(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
-        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
-        shell.update(cx, |shell, cx| {
-            shell.debug_gate = Some(GatePhase::Ready);
-            shell.splash = SplashPhase::Gone;
-            shell.reduced_motion = true;
-            shell.open_settings(SettingsSection::General, cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        let back = cx
-            .debug_bounds("settings-back")
-            .expect("Back to app button");
-        cx.simulate_mouse_down(back.center(), MouseButton::Left, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, _| {
-            assert!(
-                !shell.titlebar_should_move,
-                "Back to app must receive input without arming the window drag strip"
-            );
-        });
-        cx.simulate_mouse_up(back.center(), MouseButton::Left, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, _| assert_eq!(shell.route, Route::Chat));
-
-        shell.update(cx, |shell, cx| {
-            shell.open_settings(SettingsSection::General, cx)
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        let empty_header = gpui::point(px(600.), back.center().y);
-        cx.simulate_mouse_down(empty_header, MouseButton::Left, gpui::Modifiers::default());
-        shell.read_with(cx, |shell, _| {
-            assert!(
-                shell.titlebar_should_move,
-                "empty header still drags the window"
-            );
-        });
-        cx.simulate_mouse_up(empty_header, MouseButton::Left, gpui::Modifiers::default());
-        cx.simulate_keystrokes("escape");
-        shell.read_with(cx, |shell, _| assert_eq!(shell.route, Route::Chat));
-    }
-
-    #[test]
-    fn remembered_sections_reopen_only_where_the_nav_can_show_them() {
-        assert_eq!(
-            SettingsSection::Shortcuts.reopenable(CloudAccess::Subscribed),
-            SettingsSection::Shortcuts
-        );
-        // The legacy Accounts alias lands on the page that absorbed it.
-        assert_eq!(
-            SettingsSection::Agents.reopenable(CloudAccess::Subscribed),
-            SettingsSection::Harnesses
-        );
-        // Appshots is hidden off-desktop, so it cannot be reopened there.
-        assert_eq!(
-            SettingsSection::Appshots.reopenable(CloudAccess::Subscribed),
-            if crate::appshots::is_desktop() {
-                SettingsSection::Appshots
-            } else {
-                SettingsSection::General
-            }
-        );
-        for section in SettingsSection::ALL {
-            assert!(
-                section
-                    .reopenable(CloudAccess::Subscribed)
-                    .visible_in_nav(CloudAccess::Subscribed),
-                "{section:?}"
-            );
-            assert_eq!(SettingsSection::from_slug(section.slug()), Some(section));
-        }
-    }
-
-    fn listed(access: CloudAccess) -> Vec<SettingsSection> {
-        SettingsSection::ALL
-            .into_iter()
-            .filter(|section| section.visible_in_nav(access))
-            .collect()
-    }
-
-    const CLOUD_GROUP: [SettingsSection; 6] = [
-        SettingsSection::Cloud,
-        SettingsSection::CloudRepositories,
-        SettingsSection::CloudEnvironments,
-        SettingsSection::CloudMachine,
-        SettingsSection::CloudAgents,
-        SettingsSection::CloudComputers,
-    ];
-
-    #[test]
-    fn cloud_settings_follow_the_account_and_its_subscription() {
-        let always = [
-            SettingsSection::General,
-            SettingsSection::Harnesses,
-            SettingsSection::Appearance,
-            SettingsSection::Usage,
-        ];
-        for access in [
-            CloudAccess::Unknown,
-            CloudAccess::SignedOut,
-            CloudAccess::Checking,
-            CloudAccess::SignedIn,
-            CloudAccess::Subscribed,
-        ] {
-            let sections = listed(access);
-            for section in always {
-                assert!(sections.contains(&section), "{access:?} {section:?}");
-            }
-            let cloud = CLOUD_GROUP.iter().filter(|s| sections.contains(s)).count();
-            assert_eq!(cloud, if access.subscribed() { 6 } else { 0 }, "{access:?}");
-            assert_eq!(
-                sections.contains(&SettingsSection::Billing),
-                access.signed_in(),
-                "{access:?}"
-            );
-        }
-        let headings = |access| -> Vec<_> {
-            listed(access)
-                .into_iter()
-                .filter_map(SettingsSection::heading)
-                .collect()
-        };
-        assert_eq!(
-            headings(CloudAccess::Subscribed),
-            ["App", "Plan & usage", "Local agents", "Cloud computer"]
-        );
-        assert_eq!(
-            headings(CloudAccess::SignedIn),
-            ["App", "Plan & usage", "Local agents"]
-        );
-        assert_eq!(
-            headings(CloudAccess::SignedOut),
-            ["App", "Plan & usage", "Local agents"]
-        );
-    }
-
-    #[test]
-    fn hidden_cloud_pages_reopen_billing_or_general_once_access_is_known() {
-        for section in CLOUD_GROUP {
-            assert_eq!(section.reopenable(CloudAccess::Subscribed), section);
-            // Not subscribed: Billing sells the subscription.
-            assert_eq!(
-                section.reopenable(CloudAccess::SignedIn),
-                SettingsSection::Billing
-            );
-            assert_eq!(
-                section.reopenable(CloudAccess::SignedOut),
-                SettingsSection::General
-            );
-            // Start-up keeps a remembered Cloud page until access is known.
-            assert_eq!(section.reopenable(CloudAccess::Unknown), section);
-            assert_eq!(section.reopenable(CloudAccess::Checking), section);
-        }
-        assert_eq!(
-            SettingsSection::Billing.reopenable(CloudAccess::SignedIn),
-            SettingsSection::Billing
-        );
-        assert_eq!(
-            SettingsSection::Billing.reopenable(CloudAccess::SignedOut),
-            SettingsSection::General
-        );
-        // Tokens remain reachable without a Cloud subscription.
-        assert_eq!(
-            SettingsSection::Usage.reopenable(CloudAccess::Subscribed),
-            SettingsSection::Usage
-        );
-        assert_eq!(
-            SettingsSection::Usage.reopenable(CloudAccess::SignedIn),
-            SettingsSection::Usage
-        );
-        assert_eq!(
-            SettingsSection::Usage.reopenable(CloudAccess::SignedOut),
-            SettingsSection::Usage
-        );
-        assert_eq!(
-            SettingsSection::Usage.reopenable(CloudAccess::Checking),
-            SettingsSection::Usage
-        );
-    }
-
-    /// A setup chat's draft row, bar or build card opens Settings → Cloud
-    /// computer → Machine in the app's own settings view.
-    #[gpui::test]
-    fn open_machine_settings_navigates_to_the_machine_page(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        let window = cx.add_window(|_, cx| test_shell(dir.path(), cx));
-        window
-            .update(cx, |shell, _, cx| {
-                shell.state.update(cx, |state, cx| {
-                    state.apply_cloud_account(
-                        serde_json::json!({"user":{"id":"owner"},"orgId":null}),
-                    );
-                    state.set_cloud_subscription_for_test(true);
-                    cx.notify();
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |_, window, cx| {
-                window.dispatch_action(Box::new(zuse_viewport::ui_block::OpenMachineSettings), cx);
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, _| {
-                assert_eq!(shell.route, Route::Settings(SettingsSection::CloudMachine));
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn ending_the_subscription_leaves_cloud_pages_without_a_restart(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        let window = cx.add_window(|_, cx| test_shell(dir.path(), cx));
-        window
-            .update(cx, |shell, _, cx| {
-                let state = shell.state.clone();
-                state.update(cx, |state, cx| {
-                    state.apply_cloud_account(
-                        serde_json::json!({"user":{"id":"owner"},"orgId":null}),
-                    );
-                    state.set_cloud_subscription_for_test(true);
-                    cx.notify();
-                });
-                shell.open_settings(SettingsSection::CloudMachine, cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::CloudMachine));
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                assert_eq!(shell.route, Route::Settings(SettingsSection::CloudMachine));
-                shell.state.update(cx, |state, cx| {
-                    state.set_cloud_subscription_for_test(false);
-                    cx.notify();
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                assert_eq!(shell.route, Route::Settings(SettingsSection::Billing));
-                // Subscribing again brings the group back; signing out
-                // leaves Billing for General.
-                shell.state.update(cx, |state, cx| {
-                    state.set_cloud_subscription_for_test(true);
-                    cx.notify();
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, cx| {
-                shell.open_settings(SettingsSection::Cloud, cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::Cloud));
-                shell.state.update(cx, |state, cx| {
-                    state.apply_cloud_account(serde_json::json!({"user":null,"orgId":null}));
-                    cx.notify();
-                });
-            })
-            .unwrap();
-        cx.run_until_parked();
-        window
-            .update(cx, |shell, _, _| {
-                assert_eq!(shell.route, Route::Settings(SettingsSection::General));
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn open_route_names_a_section_or_reopens_the_remembered_one() {
-        let remembered = SettingsSection::Notifications;
-        assert_eq!(
-            settings_open_route("settings", remembered, CloudAccess::Subscribed),
-            Some(SettingsSection::Notifications)
-        );
-        assert_eq!(
-            settings_open_route("settings", SettingsSection::Agents, CloudAccess::Subscribed),
-            Some(SettingsSection::Harnesses)
-        );
-        for (route, section) in [
-            ("settings/devices", SettingsSection::Devices),
-            ("settings/providers", SettingsSection::Harnesses),
-            ("settings/agents", SettingsSection::Harnesses),
-            ("settings/harnesses", SettingsSection::Harnesses),
-            ("settings/general", SettingsSection::General),
-            ("settings/voice", SettingsSection::Voice),
-            ("settings/conversations", SettingsSection::General),
-            ("settings/files", SettingsSection::Files),
-            ("settings/appshots", SettingsSection::Appshots),
-            ("settings/archived", SettingsSection::Archived),
-            ("settings/cloud", SettingsSection::Cloud),
-            (
-                "settings/cloud-repositories",
-                SettingsSection::CloudRepositories,
-            ),
-            ("settings/cloud-machine", SettingsSection::CloudMachine),
-            ("settings/usage", SettingsSection::Usage),
-            ("settings/billing", SettingsSection::Billing),
-        ] {
-            assert_eq!(
-                settings_open_route(route, remembered, CloudAccess::Subscribed),
-                Some(section),
-                "{route}"
-            );
-        }
-        assert_eq!(
-            settings_open_route("settings/invoices", remembered, CloudAccess::Subscribed),
-            None
-        );
-        assert_eq!(
-            settings_open_route("new", remembered, CloudAccess::Subscribed),
-            None
-        );
-    }
-
-    /// Session navigation shortcuts are not swallowed by Settings: each one
-    /// leaves the page and lands on its target, as it would from chat.
-    #[gpui::test]
-    fn navigation_shortcuts_work_from_settings(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut saved = settings::UiSettings::default();
-        saved
-            .keymap
-            .set(ShortcutId::JumpSession(0), "mod-alt-1".into());
-        let keymap = saved.keymap.clone();
-        init_settings_test(saved, dir.path(), cx);
-        cx.update(|cx| apply_keymap(cx, &keymap, ComposerSendBehavior::default()));
-        let window = cx.add_window(|_, cx| {
-            let mut shell = test_shell(dir.path(), cx);
-            shell.settings.sidebar_organization = SidebarOrganization::InOneList;
-            shell.state.update(cx, |state, _| {
-                state.workspace_scope = Some(WorkspaceScope::Local);
-                state.local_device_id = Some("local".into());
-                state.chats = ["older", "newer"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, id)| {
-                        serde_json::from_value(serde_json::json!({
-                            "id": id, "title": id, "deviceId": "local", "archived": false,
-                            "createdAt": Utc::now() - chrono::Duration::minutes(10 - ix as i64),
-                        }))
-                        .unwrap()
-                    })
-                    .collect();
-                state.selected_chat = Some("older".into());
-            });
-            shell
-        });
-        let mut press = |combo: &str| {
-            window
-                .update(cx, |shell, _, cx| {
-                    shell.open_settings(SettingsSection::Shortcuts, cx)
-                })
-                .unwrap();
-            cx.run_until_parked();
-            cx.simulate_keystrokes(window.into(), &platform_combo(combo));
-            window
-                .read_with(cx, |shell, cx| {
-                    (shell.route, shell.state.read(cx).selected_chat.clone())
-                })
-                .unwrap()
-        };
-        assert_eq!(
-            press(keymap.get(ShortcutId::JumpSession(0))),
-            (Route::Chat, Some("newer".into()))
-        );
-        assert_eq!(
-            press(&keymap.next_session),
-            (Route::Chat, Some("older".into()))
-        );
-        assert_eq!(
-            press(&keymap.prev_session),
-            (Route::Chat, Some("newer".into()))
-        );
-        assert_eq!(press(&keymap.new_session), (Route::Chat, None));
-    }
-
-    #[gpui::test]
-    fn settings_reopen_where_they_were_left(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        let window = cx.add_window(|_, cx| test_shell(dir.path(), cx));
-        window
-            .update(cx, |shell, _, cx| {
-                // Nothing remembered yet: General.
-                shell.toggle_settings(cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::General));
-                // Switching sections inside Settings is remembered.
-                shell.open_settings(SettingsSection::Shortcuts, cx);
-                assert_eq!(shell.settings.settings_section, SettingsSection::Shortcuts);
-                assert_eq!(
-                    settings::current(cx).settings_section,
-                    SettingsSection::Shortcuts
-                );
-                shell.toggle_settings(cx);
-                assert_eq!(shell.route, Route::Chat);
-                // ⌘, / the footer gear reopen it…
-                shell.toggle_settings(cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::Shortcuts));
-                shell.close_settings(cx);
-                // …as do the palette and `/settings`.
-                shell.open_last_settings(cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::Shortcuts));
-                shell.close_settings(cx);
-
-                // A link naming a section wins, and becomes the one remembered.
-                shell.open_settings(SettingsSection::Appearance, cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::Appearance));
-                shell.close_settings(cx);
-                shell.toggle_settings(cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::Appearance));
-                shell.close_settings(cx);
-
-                // Legacy aliases are remembered as the page they resolve to.
-                shell.open_settings(SettingsSection::Agents, cx);
-                assert_eq!(shell.settings.settings_section, SettingsSection::Harnesses);
-                shell.close_settings(cx);
-                shell.toggle_settings(cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::Harnesses));
-                settings::flush(cx);
-            })
-            .unwrap();
-        // It survives a restart.
-        assert_eq!(
-            settings::UiSettings::load(dir.path()).settings_section,
-            SettingsSection::Harnesses
-        );
-    }
-
-    #[gpui::test]
-    fn unknown_or_hidden_remembered_sections_reopen_general(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            settings::UiSettings::path(dir.path()),
-            r#"{"sidebarWidth": 300, "settingsSection": "invoices"}"#,
-        )
-        .unwrap();
-        let saved = settings::UiSettings::load(dir.path());
-        assert_eq!(saved.sidebar_width, 300.0);
-        init_settings_test(saved, dir.path(), cx);
-        let window = cx.add_window(|_, cx| test_shell(dir.path(), cx));
-        window
-            .update(cx, |shell, _, cx| {
-                shell.toggle_settings(cx);
-                assert_eq!(shell.route, Route::Settings(SettingsSection::General));
-                shell.close_settings(cx);
-                // A remembered section this build hides falls back as well.
-                shell.settings.settings_section = SettingsSection::Appshots;
-                shell.toggle_settings(cx);
-                assert_eq!(
-                    shell.route,
-                    Route::Settings(SettingsSection::Appshots.reopenable(CloudAccess::Subscribed))
-                );
-            })
-            .unwrap();
-    }
-
-    /// The full shell draws its sidebar as a cached view after its own
-    /// render, so the lifted row must be built and drawn within one frame.
-    /// Carried out of the sidebar it follows the pointer, and dropped on a
-    /// conversation it becomes a chat chip in that composer.
-    #[gpui::test]
-    fn a_dragged_session_leaves_the_sidebar_and_drops_as_a_chat_mention(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
-        cx.simulate_resize(gpui::size(px(1200.0), px(800.0)));
-        shell.update(cx, |shell, cx| {
-            shell.debug_gate = Some(GatePhase::Ready);
-            shell.splash = SplashPhase::Gone;
-            shell.reduced_motion = true;
-            shell.settings.sidebar_organization = SidebarOrganization::InOneList;
-            shell.state.update(cx, |state, _| {
-                state.workspace_scope = Some(WorkspaceScope::Local);
-                state.local_device_id = Some("local".into());
-                state.chats = ["older", "newer"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(ix, id)| {
-                        serde_json::from_value(serde_json::json!({
-                            "id": id, "title": format!("Chat {id}"), "deviceId": "local",
-                            "archived": false,
-                            "createdAt": Utc::now() - chrono::Duration::minutes(10 - ix as i64),
-                        }))
-                        .unwrap()
-                    })
-                    .collect();
-                state.selected_chat = Some("newer".into());
-            });
-            shell.active_chat = "newer".into();
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        let row = cx.debug_bounds("chat-older").expect("sidebar row");
-        let from = row.center();
-        cx.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
-        // Several frames of dragging, inside the sidebar and then out of it.
-        for step in 1..=6 {
-            let x = from.x + px(4.0 + 120.0 * step as f32);
-            cx.simulate_mouse_move(
-                gpui::point(x, from.y + px(40.0)),
-                Some(MouseButton::Left),
-                gpui::Modifiers::default(),
-            );
-            cx.update(|window, cx| window.draw(cx).clear());
-        }
-        // The sidebar is a cached view, whose contents tests can't query by
-        // selector; the lifted row's own window position is the check.
-        let sidebar_width = shell.read_with(cx, |shell, _| shell.settings.sidebar_width);
-        shell.read_with(cx, |shell, _| {
-            let transfer = shell
-                .sidebar_session_transfer
-                .as_ref()
-                .expect("still dragging");
-            let left = transfer.slide_x.to;
-            let expected = f32::from(transfer.pointer.x - transfer.cursor_offset.x);
-            assert!(
-                left > sidebar_width,
-                "outside the sidebar the row follows the pointer"
-            );
-            assert!((left - expected).abs() < 0.5);
-        });
-        let drop = gpui::point(from.x + px(724.0), from.y + px(40.0));
-        cx.simulate_mouse_up(drop, MouseButton::Left, gpui::Modifiers::default());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        shell.read_with(cx, |shell, cx| {
-            let text = shell.composer.read(cx).input.read(cx).text().to_owned();
-            assert!(
-                text.contains("[Chat older](zuse-chat:older)"),
-                "the drop mentions the chat: {text:?}"
-            );
-            assert!(shell.sidebar_session_transfer.is_none());
-        });
-    }
-
-    #[gpui::test]
-    fn voice_stage_opens_over_settings(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
-        shell.update(cx, |shell, cx| {
-            shell.debug_gate = Some(GatePhase::Ready);
-            shell.reduced_motion = true;
-            shell.open_settings(SettingsSection::Voice, cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        assert!(cx.debug_bounds("voice-stage").is_none());
-
-        shell.update(cx, |shell, cx| {
-            shell.voice.update(cx, |voice, _| {
-                voice.phase = zuse_protocol::voice::VoicePhase::Active
-            });
-            shell.set_voice_stage_open(true, cx);
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-        let stage = cx
-            .debug_bounds("voice-stage")
-            .expect("stage renders in Settings");
-        shell.read_with(cx, |shell, cx| {
-            assert!(matches!(shell.route, Route::Settings(_)));
-            assert!(shell.voice.read(cx).stage_open);
-            // The settings sidebar stays usable beside the stage.
-            assert_eq!(f32::from(stage.origin.x), shell.settings.sidebar_width);
-        });
-    }
-
-    #[gpui::test]
-    fn escape_in_snooze_input_closes_dialog_without_interrupting_selected_run(
-        cx: &mut TestAppContext,
-    ) {
-        // A selected chat with an engine draws the chat-usage button, which
-        // fetches its report on the app's Tokio runtime. Use a current-thread
-        // runtime: a multi-thread one finishes that fetch on a worker thread
-        // when the fake engine closes, and the deterministic scheduler rejects
-        // the wake-up from there.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let _guard = runtime.enter();
-        let (out, mut server_in) = tokio::sync::mpsc::channel::<String>(64);
-        let (_server_out, inbound) = tokio::sync::mpsc::channel::<String>(64);
-        let dir = tempfile::tempdir().unwrap();
-        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
-        let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
-        let input_focus = cx.update(|window, cx| {
-            shell.update(cx, |shell, cx| {
-                shell.debug_gate = Some(GatePhase::Ready);
-                shell.splash = SplashPhase::Gone;
-                shell.settings.escape_stops_active_agent = true;
-                shell.state.update(cx, |state, _| {
-                    state.set_test_engine(crate::state::EngineHandle::from_test_client(
-                        zuse_rpc::RpcClient::new(out, inbound),
-                    ));
-                    state.apply_chats(
-                        ["a", "b"]
-                            .map(|id| {
-                                serde_json::from_value(serde_json::json!({
-                    "id":id,"deviceId":"local","createdAt":Utc::now(),"archived":false
-                })).unwrap()
-                            })
-                            .to_vec(),
-                    );
-                    state.selected_chat = Some("a".into());
-                    state.apply_sessions(vec![serde_json::from_value(serde_json::json!({
-                    "chatId":"a","deviceId":"local","status":"working","updatedAt":Utc::now()
-                })).unwrap()]);
-                });
-                shell.open_snooze_dialog(zuse_protocol::AttentionTarget::thread("b"), window, cx);
-                window.focused(cx).expect("Snooze input must receive focus")
-            })
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.draw(cx).clear();
-            shell.read_with(cx, |shell, cx| {
-                assert!(shell.snooze_dialog.is_some());
-                assert!(input_focus.is_focused(window));
-                assert_eq!(
-                    shell.state.read(cx).indicator_for("a", Utc::now()),
-                    Indicator::Working
-                );
-            });
-        });
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        shell.read_with(cx, |shell, cx| {
-            assert!(
-                shell.snooze_dialog.is_none(),
-                "capture must close the dialog before the input bubbles Escape"
-            );
-            assert_eq!(shell.state.read(cx).selected_chat.as_deref(), Some("a"));
-            assert!(!shell.composer.read(cx).is_interrupting("a"));
-        });
-        while let Ok(frame) = server_in.try_recv() {
-            let frame: serde_json::Value = serde_json::from_str(&frame).unwrap();
-            assert_ne!(
-                frame["method"],
-                zuse_rpc::methods::QUEUE_COMMAND,
-                "Escape must not queue an interrupt: {frame}"
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn escape_closes_what_is_open_inside_settings_before_settings(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
-        shell.update(cx, |shell, cx| {
-            // No engine in tests: render the workspace, not the boot gate.
-            shell.debug_gate = Some(GatePhase::Ready);
-            shell.open_settings(SettingsSection::Devices, cx)
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-
-        // A dialog that does not hold focus (the rename input was never
-        // clicked) still closes before Settings does.
-        let devices = shell.read_with(cx, |shell, _| shell.devices_page.clone().unwrap());
-        devices.update(cx, |page, cx| {
-            page.open_rename("device-1".into(), "Studio".into(), cx)
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_keystrokes("escape");
-        assert!(!devices.update(cx, |page, cx| page.dismiss_on_escape(cx)));
-        shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.route, Route::Settings(SettingsSection::Devices));
-        });
-
-        // So does the account menu opened from the settings footer.
-        shell.update(cx, |shell, cx| {
-            shell.user_menu.open(());
-            cx.notify();
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-        cx.simulate_keystrokes("escape");
-        shell.read_with(cx, |shell, _| {
-            assert!(!shell.user_menu.is_open());
-            assert_eq!(shell.route, Route::Settings(SettingsSection::Devices));
-        });
-        // The exit animation's reap runs on wall-clock time; stand in for it.
-        shell.update(cx, |shell, cx| {
-            shell.user_menu = popover::Popup::default();
-            cx.notify();
-        });
-        cx.update(|window, cx| window.draw(cx).clear());
-
-        // With nothing left open, Escape leaves Settings.
-        cx.simulate_keystrokes("escape");
-        shell.read_with(cx, |shell, _| {
-            assert_eq!(shell.route, Route::Chat);
-            assert_eq!(shell.settings.settings_section, SettingsSection::Devices);
-        });
-    }
-
-    #[gpui::test]
-    fn usage_settings_toggles_between_cloud_and_tokens(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        init_settings_test(settings::UiSettings::default(), dir.path(), cx);
-        let (shell, cx) = cx.add_window_view(|_, cx| test_shell(dir.path(), cx));
-
-        shell.update(cx, |shell, cx| {
-            shell.debug_gate = Some(GatePhase::Ready);
-            shell.state.update(cx, |state, cx| {
-                state.apply_cloud_account(serde_json::json!({"user":{"id":"owner"},"orgId":null}));
-                state.set_cloud_subscription_for_test(true);
-                cx.notify();
-            });
-            shell.open_settings(SettingsSection::Usage, cx);
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-
-        let tokens_tab = cx
-            .debug_bounds("usage-view-tokens")
-            .expect("subscribed user sees Cloud/Tokens toggle");
-        assert!(cx.debug_bounds("usage-view-cloud").is_some());
-        shell.read_with(cx, |shell, cx| {
-            assert!(!shell.usage_settings_tokens);
-            assert!(
-                shell
-                    .usage_dashboard
-                    .as_ref()
-                    .is_none_or(|d| !d.read(cx).visible())
-            );
-        });
-
-        cx.simulate_click(tokens_tab.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-
-        shell.read_with(cx, |shell, cx| {
-            assert!(shell.usage_settings_tokens);
-            let dashboard = shell
-                .usage_dashboard
-                .as_ref()
-                .expect("Tokens tab mounts usage dashboard")
-                .read(cx);
-            assert!(dashboard.embedded());
-            assert!(dashboard.visible());
-        });
-
-        let cloud_tab = cx
-            .debug_bounds("usage-view-cloud")
-            .expect("Cloud tab remains visible");
-        cx.simulate_click(cloud_tab.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-
-        shell.read_with(cx, |shell, cx| {
-            assert!(!shell.usage_settings_tokens);
-            let dashboard = shell.usage_dashboard.as_ref().unwrap().read(cx);
-            assert!(!dashboard.visible());
-        });
-
-        // Without a Cloud subscription, Usage opens directly on embedded Tokens.
-        shell.update(cx, |shell, cx| {
-            shell.state.update(cx, |state, cx| {
-                state.set_cloud_subscription_for_test(false);
-                cx.notify();
-            });
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
-
-        assert!(cx.debug_bounds("usage-view-cloud").is_none());
-        assert!(cx.debug_bounds("usage-view-tokens").is_none());
-        shell.read_with(cx, |shell, cx| {
-            let dashboard = shell.usage_dashboard.as_ref().unwrap().read(cx);
-            assert!(dashboard.embedded());
-            assert!(dashboard.visible());
-        });
-
-        // Leaving Settings hides the embedded usage dashboard.
-        shell.update(cx, |shell, cx| shell.close_settings(cx));
-        cx.run_until_parked();
-        shell.read_with(cx, |shell, cx| {
-            assert_eq!(shell.route, Route::Chat);
-            assert!(!shell.usage_dashboard.as_ref().unwrap().read(cx).visible());
-        });
+#[cfg(feature = "appshots-fixture")]
+impl ChatSurface {
+    pub fn fixture_transcript(&self) -> Entity<crate::transcript::Transcript> {
+        self.chat.transcript().clone()
     }
 }
 
@@ -24337,7 +19183,8 @@ impl Shell {
         self.set_surfaces_open(true, cx);
         self.add_simulator_surface(window, cx);
         if let RightSurface::Simulator(id) = self.resolved_right_active(cx) {
-            self.simulators
+            self.chat
+                .simulators
                 .get(&id)
                 .unwrap()
                 .update(cx, |pane, cx| pane.fixture_load(state, frame, cx));

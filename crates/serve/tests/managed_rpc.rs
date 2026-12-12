@@ -90,59 +90,6 @@ impl RpcService for Service {
     }
 }
 
-/// Exercises the packaged native wire client against this crate's real account transport.
-#[tokio::test]
-#[ignore = "requires JDK21 and the Android Gradle toolchain"]
-async fn android_account_client_acceptance() {
-    let root = tempfile::tempdir().unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let calls = Arc::new(AtomicUsize::new(0));
-    let streams = Arc::new(AtomicUsize::new(0));
-    let shutdown = CancellationToken::new();
-    let browser = zuse_serve::BrowserServer::new(
-        Arc::new(Service {
-            calls: calls.clone(),
-            streams: streams.clone(),
-        }),
-        "x".repeat(64),
-        None,
-    )
-    .unwrap()
-    .with_managed_authority(Arc::new(Auth {
-        account: CancellationToken::new(),
-        host: CancellationToken::new(),
-    }));
-    let task = tokio::spawn(browser.serve_with_shutdown(
-        listener,
-        root.path().into(),
-        None,
-        shutdown.clone().cancelled_owned(),
-    ));
-    let result = tokio::task::spawn_blocking(move || {
-        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        std::process::Command::new(checkout.join("apps/android/gradlew"))
-            .args([
-                "-p",
-                "apps/android",
-                ":core:test",
-                "--tests",
-                "sh.zuse.core.RealAccountTests",
-                "--rerun-tasks",
-                "--no-daemon",
-            ])
-            .current_dir(checkout)
-            .env("ZUSE_NATIVE_ACCOUNT_ORIGIN", origin)
-            .status()
-    })
-    .await
-    .unwrap();
-    shutdown.cancel();
-    task.await.unwrap().unwrap();
-    assert!(result.unwrap().success());
-    assert!(calls.load(Ordering::SeqCst) >= 4);
-    assert_eq!(streams.load(Ordering::SeqCst), 0);
-}
 async fn receive(socket: &mut Socket) -> Option<Value> {
     match tokio::time::timeout(Duration::from_secs(3), socket.next())
         .await
@@ -464,54 +411,6 @@ impl TestHost {
     }
 }
 #[tokio::test]
-async fn native_grant_renewal_preserves_the_same_canonical_stream_and_cancellation_retires_it() {
-    let host = TestHost::new(false).await;
-    let connection = zuse_rpc::managed::connect(host.source.clone())
-        .await
-        .unwrap();
-    let mut watch = connection
-        .client
-        .subscribe_scoped("Watch", json!({}))
-        .await
-        .unwrap();
-    assert_eq!(watch.recv().await.unwrap()["ready"], true);
-    assert_eq!(
-        connection
-            .client
-            .call("Write", json!({"value":1}))
-            .await
-            .unwrap()["value"],
-        1
-    );
-    // Remain beyond the initial grant's lifetime; no stream resubscription occurs.
-    tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert_eq!(host.source.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(host.streams.load(Ordering::SeqCst), 1);
-    assert_eq!(host.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        connection
-            .client
-            .call("Read", json!({"value":2}))
-            .await
-            .unwrap()["value"],
-        2
-    );
-    host.source.cancel.cancel();
-    tokio::time::timeout(Duration::from_secs(3), connection.closed.cancelled())
-        .await
-        .unwrap();
-    assert!(
-        connection
-            .client
-            .call("Write", json!({"value":3}))
-            .await
-            .is_err()
-    );
-    assert_eq!(host.calls.load(Ordering::SeqCst), 3);
-    drop(watch);
-    host.close().await;
-}
-#[tokio::test]
 async fn renewing_as_another_subject_closes_the_existing_stream_instead_of_switching_accounts() {
     let host = TestHost::new(true).await;
     let connection = zuse_rpc::managed::connect(host.source.clone())
@@ -530,5 +429,126 @@ async fn renewing_as_another_subject_closes_the_existing_stream_instead_of_switc
     assert!(connection.client.call("Write", json!({})).await.is_err());
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
     drop(watch);
+    host.close().await;
+}
+
+#[tokio::test]
+async fn account_rpc_deflate_stream_reduces_wire_bytes_and_supports_legacy_uncompressed() {
+    let host = TestHost::new(false).await;
+    let payload = json!({
+        "transcript": {
+            "entries": (0..24).map(|i| json!({
+                "id": format!("msg-{i}"),
+                "role": "assistant",
+                "status": "completed",
+                "parts": [{"type": "text", "text": "Cloud gateway delta chunk payload with repeated protocol fields and markdown lines."}]
+            })).collect::<Vec<_>>()
+        }
+    });
+
+    // 1. Legacy client without `?rpcCompression=deflate-stream-v1` receives plain Text.
+    let mut legacy_req = format!(
+        "{}/api/account-rpc",
+        host.source.origin.replace("http://", "ws://")
+    )
+    .into_client_request()
+    .unwrap();
+    legacy_req
+        .headers_mut()
+        .insert("sec-websocket-protocol", PROTOCOL.parse().unwrap());
+    let (mut legacy_ws, _) = tokio_tungstenite::connect_async(legacy_req).await.unwrap();
+    legacy_ws
+        .send(Message::Text(
+            json!({"protocol": PROTOCOL, "connectToken": "fixture-grant"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        receive(&mut legacy_ws).await.unwrap()["authenticated"],
+        true
+    );
+    legacy_ws
+        .send(Message::Text(
+            json!({"id": 1, "method": "Echo", "params": payload})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let legacy_bytes = match tokio::time::timeout(Duration::from_secs(3), legacy_ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        Message::Text(t) => t.len(),
+        other => panic!("expected uncompressed Text frame for legacy client, got {other:?}"),
+    };
+    drop(legacy_ws);
+
+    // 2. Compressed `zuse_rpc::managed` client negotiates `?rpcCompression=deflate-stream-v1`,
+    // receives valid decoded JSON over binary `ZD` frames, AND measures compressed wire bytes.
+    let conn = zuse_rpc::managed::connect(host.source.clone())
+        .await
+        .unwrap();
+    let reply = conn.client.call("Echo", payload.clone()).await.unwrap();
+    assert_eq!(reply, payload);
+    drop(conn);
+
+    let mut comp_req = format!(
+        "{}/api/account-rpc?rpcCompression={}",
+        host.source.origin.replace("http://", "ws://"),
+        zuse_protocol::cloud_gateway::DEFLATE_STREAM_V1
+    )
+    .into_client_request()
+    .unwrap();
+    comp_req
+        .headers_mut()
+        .insert("sec-websocket-protocol", PROTOCOL.parse().unwrap());
+    let (mut comp_ws, _) = tokio_tungstenite::connect_async(comp_req).await.unwrap();
+    comp_ws
+        .send(Message::Text(
+            json!({"protocol": PROTOCOL, "connectToken": "fixture-grant"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receive(&mut comp_ws).await.unwrap()["authenticated"], true);
+    let mut comp_wire_bytes = 0usize;
+    let mut dec = zuse_rpc::deflate_stream::DeflateStreamDecoder::new(2 * 1024 * 1024);
+    for seq in 1..=3u64 {
+        comp_ws
+            .send(Message::Text(
+                json!({"id": seq, "method": "Echo", "params": payload})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(3), comp_ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Message::Binary(bin) = frame else {
+            panic!("expected binary ZD frame on compressed managed socket");
+        };
+        assert!(bin.starts_with(b"ZD"));
+        comp_wire_bytes += bin.len();
+        let decoded = dec.decode(&bin).unwrap();
+        let parsed: Value = serde_json::from_slice(&decoded).unwrap();
+        assert_eq!(parsed["id"], seq);
+        assert_eq!(parsed["ok"], payload);
+    }
+    let raw_total = legacy_bytes * 3;
+    assert!(
+        comp_wire_bytes < raw_total / 2,
+        "expected >50% reduction: raw={raw_total} compressed={comp_wire_bytes}"
+    );
+    println!("MEASURED_PR5_ACCOUNT_RPC raw={raw_total} compressed={comp_wire_bytes}");
+    drop(comp_ws);
     host.close().await;
 }

@@ -1,6 +1,7 @@
 //! Model-free reconciliation and durable delivery. Unknown execution keeps its slot.
 use super::*;
-use crate::{DocHost, SessionsEngine, WorkspaceHost};
+use crate::chat_runtime::{Delivery, Wake};
+use crate::{ChatRuntime, DocHost, SessionsEngine, WorkspaceHost};
 use sha2::{Digest, Sha256};
 use zuse_doc::SessionCommandPayload;
 use zuse_protocol::{ChatConfig, SandboxLevel, SessionStatus, WorktreeSpec};
@@ -20,6 +21,7 @@ impl ZapperSupervisor {
         sessions: SessionsEngine,
         workspace: WorkspaceHost,
         docs: DocHost,
+        chats: ChatRuntime,
     ) -> Option<Self> {
         let runtime = tokio::runtime::Handle::try_current().ok()?;
         Some(Self(runtime.spawn(async move {
@@ -33,7 +35,7 @@ impl ZapperSupervisor {
                     Ok(links) => workspace.sync_zapper_bindings(&links),
                     Err(error) => tracing::warn!(%error, "Zapper attention bindings unavailable"),
                 }
-                if let Err(error) = reconcile(&zappers, &sessions, &workspace, &docs, &bindings) {
+                if let Err(error) = reconcile(&zappers, &sessions, &workspace, &docs, &chats, &bindings) {
                     tracing::warn!(%error, "Zapper supervision needs reconciliation");
                 }
             }
@@ -89,11 +91,25 @@ fn config(model: &ZapperModel, sandbox: Option<SandboxLevel>) -> Result<ChatConf
         sandbox: sandbox.unwrap_or(SandboxLevel::Auto),
     })
 }
+/// A Zapper message to a coordinator or worker, keyed by its outbox or wake
+/// id. It always starts a turn, so the outbox can wait for that turn, and
+/// carries no source: dispatch tags Zapper turns itself.
+fn delivery(id: String, text: String, worktree: Option<WorktreeSpec>) -> Delivery {
+    Delivery {
+        id,
+        text,
+        instruction: None,
+        source: None,
+        wake: Wake::Always,
+        worktree,
+    }
+}
+
 pub(super) fn event_id(parts: &[&str]) -> String {
     format!("{:x}", Sha256::digest(parts.join("\0")))
 }
 
-fn bounded_report(text: &str) -> String {
+pub(super) fn bounded_report(text: &str) -> String {
     let mut chars = text.chars();
     let mut report: String = chars.by_ref().take(16384).collect();
     if chars.next().is_some() {
@@ -193,6 +209,7 @@ fn reconcile(
     sessions: &SessionsEngine,
     workspace: &WorkspaceHost,
     docs: &DocHost,
+    chats: &ChatRuntime,
     bindings: &std::collections::HashSet<(String, String)>,
 ) -> Result<()> {
     reconcile_with_pending(
@@ -200,6 +217,7 @@ fn reconcile(
         sessions,
         workspace,
         docs,
+        chats,
         bindings,
         pending_wake_messages,
     )
@@ -210,6 +228,7 @@ fn reconcile_with_pending(
     sessions: &SessionsEngine,
     workspace: &WorkspaceHost,
     docs: &DocHost,
+    chats: &ChatRuntime,
     bindings: &std::collections::HashSet<(String, String)>,
     read_pending: impl FnOnce(&[Zapper], &DocHost) -> Result<std::collections::HashSet<String>>,
 ) -> Result<()> {
@@ -245,6 +264,9 @@ fn reconcile_with_pending(
             ),
             None,
         )?;
+        if let Some(thread) = zappers.hosted_thread() {
+            workspace.join_thread(&zapper.coordinator_chat_id, thread)?;
+        }
         let mut selected = workspace
             .chat_config(&zapper.coordinator_chat_id)
             .unwrap_or(config(&zapper.config.coordinator_model, None)?);
@@ -549,43 +571,35 @@ fn reconcile_with_pending(
                         .map(|(id, _)| id.as_str())
                         .collect::<Vec<_>>(),
                 );
-                if let Some(mut request) =
-                    docs.request_from_chat_row(&zapper.coordinator_chat_id, &notice)
-                {
-                    request.plan = false;
-                    // The transcript shows this line instead of every update.
-                    let events: Vec<ZapperEvent> =
-                        pending.iter().map(|(_, event)| event.clone()).collect();
-                    zappers.record_turn_summary(&id, &turns::turn_summary(&events))?;
-                    if let Some(pending) = &mut pending_wakes {
-                        pending.insert(id.clone());
-                        zappers.prune_turn_summaries(pending.clone())?;
-                    }
-                    docs.queue_identified_command(
-                        &zapper.coordinator_chat_id,
-                        SessionCommandPayload::Run {
-                            request,
-                            message_id: id.clone(),
-                        },
-                        vec![],
-                        id,
+                // The transcript shows this line instead of every update.
+                let events: Vec<ZapperEvent> =
+                    pending.iter().map(|(_, event)| event.clone()).collect();
+                zappers.record_turn_summary(&id, &turns::turn_summary(&events))?;
+                if let Some(pending) = &mut pending_wakes {
+                    pending.insert(id.clone());
+                    zappers.prune_turn_summaries(pending.clone())?;
+                }
+                chats.deliver(&zapper.coordinator_chat_id, delivery(id, notice, None))?;
+                let db = zappers
+                    .inner
+                    .db
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
+                for (id, _) in &pending {
+                    db.execute(
+                        "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
+                        [id],
                     )?;
-                    let db = zappers
-                        .inner
-                        .db
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("Zapper storage unavailable"))?;
-                    for (id, _) in &pending {
-                        db.execute(
-                            "INSERT OR IGNORE INTO zapper_notifications VALUES(?1)",
-                            [id],
-                        )?;
-                    }
                 }
             }
         }
     }
-    for (id, zapper_id, chat, action, phase) in zappers.outbox()? {
+    let outbox = if zappers.threads_placed() {
+        zappers.outbox()?
+    } else {
+        vec![]
+    };
+    for (id, zapper_id, chat, action, phase) in outbox {
         let Some(zapper) = all.iter().find(|z| z.id == zapper_id) else {
             continue;
         };
@@ -675,7 +689,11 @@ fn reconcile_with_pending(
             tx.execute("DELETE FROM zapper_queue WHERE id=?1", [&id])?;
             tx.commit()?;
         }
-        let delivery: Result<()> = (|| {
+        let sent: Result<()> = (|| {
+            // On a cloud computer each worker runs on its own computer.
+            if let Some(remote) = zappers.remote_threads() {
+                return zappers.deliver_remote(remote.as_ref(), zapper, &id, &chat, &action);
+            }
             if stopping && workspace.chat(&chat)?.is_none() {
                 // A cancelled queued delegate never created a conversation.
                 // Stop has nothing to interrupt; archive still needs a durable
@@ -685,7 +703,7 @@ fn reconcile_with_pending(
                 }
                 return Ok(());
             }
-            let payload = match &action {
+            match &action {
                 ZapperAction::Delegate {
                     worker,
                     model,
@@ -707,46 +725,40 @@ fn reconcile_with_pending(
                         None,
                         None,
                     )?;
-                    let mut request = docs
-                        .request_from_chat_row(
-                            &chat,
-                            &zuse_protocol::presentation::zapper_message::envelope(
-                                zapper,
-                                &worker.objective,
-                            ),
-                        )
-                        .context("worker conversation unavailable")?;
-                    request.worktree = Some(WorktreeSpec {
+                    if let Some(thread) = zappers.hosted_thread() {
+                        workspace.join_thread(&chat, thread)?;
+                    }
+                    let text = zuse_protocol::presentation::zapper_message::envelope(
+                        zapper,
+                        &worker.objective,
+                    );
+                    let worktree = WorktreeSpec {
                         repo_path: space.path,
                         base: base.clone(),
                         space_id: Some(space.id),
-                    });
-                    SessionCommandPayload::Run {
-                        request,
-                        message_id: id.clone(),
-                    }
+                    };
+                    chats.deliver(&chat, delivery(id.clone(), text, Some(worktree)))?;
                 }
-                ZapperAction::MessageWorker { text, .. } => SessionCommandPayload::Run {
-                    request: docs
-                        .request_from_chat_row(
-                            &chat,
-                            &zuse_protocol::presentation::zapper_message::envelope(zapper, text),
-                        )
-                        .context("worker conversation unavailable")?,
-                    message_id: id.clone(),
-                },
+                ZapperAction::MessageWorker { text, .. } => {
+                    let text = zuse_protocol::presentation::zapper_message::envelope(zapper, text);
+                    chats.deliver(&chat, delivery(id.clone(), text, None))?;
+                }
                 ZapperAction::StopWorker { .. } | ZapperAction::ArchiveWorker { .. } => {
-                    SessionCommandPayload::Interrupt {}
+                    docs.queue_identified_command(
+                        &chat,
+                        SessionCommandPayload::Interrupt {},
+                        vec![],
+                        id.clone(),
+                    )?;
                 }
                 _ => bail!("unsupported Zapper delivery"),
-            };
-            docs.queue_identified_command(&chat, payload, vec![], id.clone())?;
+            }
             if matches!(action, ZapperAction::ArchiveWorker { .. }) {
                 workspace.set_chat_archived(&chat, true)?;
             }
             Ok(())
         })();
-        match delivery {
+        match sent {
             Ok(()) => zappers.outbox_phase(&id, if stopping { "settled" } else { "sent" }, None)?,
             Err(error) => {
                 zappers.outbox_phase(&id, "sending", Some(&error.to_string()))?;
@@ -768,521 +780,47 @@ fn reconcile_with_pending(
 }
 
 #[cfg(test)]
-mod abort_tests {
+mod hosted_tests {
     use super::*;
-    use zuse_doc::{SessionCommandEntry, SessionCommandStatus};
+    use crate::zappers::tests::{command, config};
 
+    /// On a cloud computer, a Zapper's chats join the computer's thread, so
+    /// the computer archives, reopens and publishes them with it.
     #[tokio::test]
-    async fn pending_wake_survives_restart_pruning_and_deleted_coordinator_is_reclaimed() {
-        let dir = tempfile::tempdir().unwrap();
-        let assemble = || {
-            crate::EngineCore::assemble_with_profile(
-                crate::EngineProfile::local(dir.path()).unwrap(),
-                Arc::new(crate::HarnessRegistry::new()),
-                zuse_protocol::HarnessId::Mock,
-                None,
-            )
-            .unwrap()
-        };
-        let core = assemble();
-        let mut config = super::super::tests::config();
-        config.home_device_id = core.device_id.clone();
-        core.zappers
-            .command(super::super::tests::command(
-                "release",
-                "create",
-                ZapperAction::Create { config },
-            ))
-            .unwrap();
-        let chat = core.zappers.get("release").unwrap().coordinator_chat_id;
-        core.workspace
-            .create_chat(&chat, None, Some(&core.device_id), None, None)
-            .unwrap();
-        // Seed a real durable pending ledger after stopping delivery workers.
-        core.doc_host.shutdown_workers().await;
-        let handle = core.doc_host.open_local(&chat).unwrap();
-        handle
-            .doc_arc()
-            .queue_command(&SessionCommandEntry {
-                id: "pending-wake-command".into(),
-                payload: SessionCommandPayload::Steer {
-                    prompt: "update".into(),
-                    message_id: Some("pending-wake".into()),
-                },
-                issued_by: core.device_id.clone(),
-                issued_at: chrono::Utc::now().timestamp_millis(),
-                based_on: None,
-                expires_at: None,
-                status: SessionCommandStatus::Pending,
-                resolution: None,
-            })
-            .unwrap();
-        core.doc_host.flush_chat_checked(&handle).unwrap();
-        core.zappers
-            .record_turn_summary("pending-wake", "1 report")
-            .unwrap();
-        drop(handle);
-        core.shutdown().await;
-        drop(core);
-        let core = assemble();
-        for n in 0..600 {
-            core.zappers
-                .record_turn_summary(&format!("new-{n}"), "update")
-                .unwrap();
-        }
-        let pending = pending_wake_messages(&core.zappers.list().unwrap(), &core.doc_host).unwrap();
-        assert!(pending.contains("pending-wake"));
-        core.zappers.prune_turn_summaries(pending).unwrap();
-        assert!(core.zappers.engine_queued_turn(&chat, "pending-wake"));
-        core.zappers
-            .command(super::super::tests::command(
-                "release",
-                "delete",
-                ZapperAction::Delete,
-            ))
-            .unwrap();
-        let pending = pending_wake_messages(&core.zappers.list().unwrap(), &core.doc_host).unwrap();
-        assert!(pending.is_empty());
-        core.zappers.prune_turn_summaries(pending).unwrap();
-        assert_eq!(
-            core.zappers
-                .inner
-                .db
-                .lock()
-                .unwrap()
-                .query_row(
-                    "SELECT COUNT(*) FROM zapper_turn_summaries WHERE id='pending-wake'",
-                    [],
-                    |r| r.get::<_, i64>(0)
-                )
-                .unwrap(),
-            0
-        );
-        core.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn unreadable_pending_references_do_not_block_stop_archive_or_prune_summaries() {
-        use crate::zappers::tests::{command, config, worker};
+    async fn hosted_zapper_chats_join_the_computer_thread() {
         let dir = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(dir.path()).unwrap(),
+            crate::EngineProfile::local(&dir.path().join("engine")).unwrap(),
             Arc::new(crate::HarnessRegistry::new()),
             zuse_protocol::HarnessId::Mock,
             None,
         )
         .unwrap();
-        if let Some(supervisor) = &core._zapper_supervisor {
-            supervisor.stop();
-        }
-        core.doc_host.shutdown_workers().await;
-        let mut config = config();
-        config.home_device_id = core.device_id.clone();
+        core.set_hosted_thread("computer-thread");
+        let mut zapper = config();
+        zapper.home_device_id = core.device_id.clone();
+        zapper.worker_device_id = core.device_id.clone();
+        zapper.repositories = vec![];
         core.zappers
             .command(command(
                 "release",
                 "create",
-                ZapperAction::Create {
-                    config: config.clone(),
-                },
+                ZapperAction::Create { config: zapper },
             ))
             .unwrap();
-        // The report wake needs a real coordinator row to queue its Run.
-        let coordinator = core.zappers.get("release").unwrap().coordinator_chat_id;
-        core.workspace
-            .create_chat(&coordinator, None, Some(&core.device_id), None, None)
-            .unwrap();
-        for (chat, action) in [("stop-me", false), ("archive-me", true)] {
-            core.zappers
-                .command(command(
-                    "release",
-                    &format!("delegate-{chat}"),
-                    ZapperAction::Delegate {
-                        issue_id: None,
-                        worker: ZapperWorker {
-                            chat_id: chat.into(),
-                            ..worker()
-                        },
-                        model: config.coordinator_model.clone(),
-                        base: "origin/main".into(),
-                    },
-                ))
-                .unwrap();
-            // Existing chats force real interrupt ledger delivery rather than
-            // the unstarted-worker shortcut. No provider is needed.
-            core.workspace
-                .create_chat(chat, None, Some(&core.device_id), None, None)
-                .unwrap();
-            core.zappers
-                .command(command(
-                    "release",
-                    &format!("stop-{chat}"),
-                    if action {
-                        ZapperAction::ArchiveWorker {
-                            chat_id: chat.into(),
-                        }
-                    } else {
-                        ZapperAction::StopWorker {
-                            chat_id: chat.into(),
-                        }
-                    },
-                ))
-                .unwrap();
-        }
-        core.zappers
-            .record_turn_summary("protected-old", "pending wake")
-            .unwrap();
-        for n in 0..501 {
-            core.zappers
-                .record_turn_summary(&format!("new-{n}"), "update")
-                .unwrap();
-        }
-        // This report queues a new automatic wake in the first pruning branch.
-        core.zappers
-            .record_event(&ZapperEvent {
-                id: "report".into(),
-                zapper_id: "release".into(),
-                worker_chat_id: String::new(),
-                kind: "workerComplete".into(),
-                summary: "finished".into(),
-                acknowledged: false,
-            })
-            .unwrap();
-        let retained = || {
-            core.zappers
-                .inner
-                .db
-                .lock()
-                .unwrap()
-                .query_row(
-                    "SELECT COUNT(*) FROM zapper_turn_summaries WHERE id='protected-old'",
-                    [],
-                    |r| r.get::<_, i64>(0),
-                )
-                .unwrap()
-        };
-        let bindings = Default::default();
         reconcile_with_pending(
             &core.zappers,
             &core.sessions,
             &core.workspace,
             &core.doc_host,
-            &bindings,
-            |_, _| anyhow::bail!("injected coordinator command read failure"),
+            &core.chat_runtime,
+            &Default::default(),
+            |_, _| Ok(Default::default()),
         )
         .unwrap();
-        assert_eq!(retained(), 1, "unknown references must skip pruning");
-        // 1 protected + 501 updates + the report's new summary: the first
-        // pruning branch ran (it recorded the summary) and skipped pruning.
-        let total: i64 = core
-            .zappers
-            .inner
-            .db
-            .lock()
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM zapper_turn_summaries", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(
-            total, 503,
-            "the report wake must reach the first prune branch"
-        );
-        for chat in ["stop-me", "archive-me"] {
-            let commands = core
-                .doc_host
-                .open_local(chat)
-                .unwrap()
-                .doc_arc()
-                .read_commands()
-                .unwrap();
-            assert!(
-                commands.iter().any(|c| c.id == format!("stop-{chat}")
-                    && matches!(c.payload, SessionCommandPayload::Interrupt {})),
-                "outbox must progress for {chat}"
-            );
-        }
-        assert!(core.workspace.chat("archive-me").unwrap().unwrap().archived);
-        assert!(
-            core.zappers
-                .outbox()
-                .unwrap()
-                .iter()
-                .all(|(_, _, _, action, phase)| !matches!(
-                    action,
-                    ZapperAction::StopWorker { .. } | ZapperAction::ArchiveWorker { .. }
-                ) || phase == "settled")
-        );
-        reconcile(
-            &core.zappers,
-            &core.sessions,
-            &core.workspace,
-            &core.doc_host,
-            &bindings,
-        )
-        .unwrap();
-        assert_eq!(retained(), 0, "a later successful reference scan may prune");
+        let coordinator = core.zappers.get("release").unwrap().coordinator_chat_id;
+        let chat = core.workspace.chat(&coordinator).unwrap().unwrap();
+        assert_eq!(chat.thread_id.as_deref(), Some("computer-thread"));
         core.shutdown().await;
-    }
-
-    fn stop(id: &str, at: i64) -> SessionCommandEntry {
-        SessionCommandEntry {
-            id: id.into(),
-            payload: SessionCommandPayload::Interrupt {},
-            issued_by: "someone".into(),
-            issued_at: at,
-            based_on: None,
-            expires_at: None,
-            status: SessionCommandStatus::Applied,
-            resolution: None,
-        }
-    }
-
-    fn message(id: &str, at: i64) -> SessionCommandEntry {
-        SessionCommandEntry {
-            payload: SessionCommandPayload::Steer {
-                prompt: "do this instead".into(),
-                message_id: None,
-            },
-            ..stop(id, at)
-        }
-    }
-
-    #[test]
-    fn aborts_are_held_for_whoever_caused_them() {
-        let zapper = vec!["zapper-stop".to_owned()];
-        // Nobody stopped it: the thread ended by itself.
-        assert_eq!(abort_hold(&[], 100, &zapper), Some(HOLD_THREAD_STOPPED));
-        // A Stop from before the Zapper's message doesn't count.
-        assert_eq!(
-            abort_hold(&[stop("old", 50)], 100, &zapper),
-            Some(HOLD_THREAD_STOPPED)
-        );
-        // The Zapper's own stop is its outbox id.
-        assert_eq!(
-            abort_hold(&[stop("zapper-stop", 150)], 100, &zapper),
-            Some(HOLD_THREAD_STOPPED)
-        );
-        // Anyone else's Stop after the message is the user's.
-        assert_eq!(
-            abort_hold(&[stop("button", 150)], 100, &zapper),
-            Some(HOLD_USER)
-        );
-    }
-
-    #[test]
-    fn a_turn_the_user_redirected_needs_no_continuation() {
-        let zapper = vec!["zapper-stop".to_owned()];
-        // Stop then a new message: the user redirected the turn.
-        assert_eq!(
-            abort_hold(&[stop("button", 150), message("new", 151)], 100, &zapper),
-            None
-        );
-        // A message that replaced the turn without a separate Stop.
-        assert_eq!(abort_hold(&[message("new", 150)], 100, &zapper), None);
-        // A message before a later Stop doesn't undo that Stop.
-        assert_eq!(
-            abort_hold(&[message("new", 150), stop("button", 160)], 100, &zapper),
-            Some(HOLD_USER)
-        );
-        // The Zapper's own messages are not the user's.
-        assert_eq!(
-            abort_hold(&[message("zapper-stop", 150)], 100, &zapper),
-            Some(HOLD_THREAD_STOPPED)
-        );
-    }
-}
-
-#[cfg(test)]
-mod queue_tests {
-    use super::*;
-    use crate::zappers::tests::{command, config, worker};
-
-    fn delegate(store: &Zappers, chat: &str, issue: &str) {
-        store
-            .command(command(
-                "release",
-                &format!("issue-{issue}"),
-                ZapperAction::CreateIssue {
-                    issue_id: issue.into(),
-                    details: ZapperIssueDetails {
-                        title: format!("Fix {issue}"),
-                        description: "Pass acceptance".into(),
-                        assigned: true,
-                        ..Default::default()
-                    },
-                },
-            ))
-            .unwrap();
-        store
-            .command(command(
-                "release",
-                chat,
-                ZapperAction::Delegate {
-                    issue_id: Some(issue.into()),
-                    worker: ZapperWorker {
-                        chat_id: chat.into(),
-                        objective: format!("Fix {issue}"),
-                        // A client can't queue a thread by claiming a position.
-                        queue_position: Some(7),
-                        ..worker()
-                    },
-                    model: config().coordinator_model,
-                    base: "origin/main".into(),
-                },
-            ))
-            .unwrap();
-    }
-
-    /// One supervisor pass over pending deliveries, standing in for the
-    /// delivery itself: what's admitted is marked sent. No thread is busy
-    /// outside the Zapper's own deliveries.
-    fn pass(store: &Zappers) -> Vec<String> {
-        let mut started = vec![];
-        for (id, zapper_id, chat, action, phase) in store.outbox().unwrap() {
-            // Stops bypass admission, as in `reconcile`.
-            if phase != "pending" || !matches!(action, ZapperAction::Delegate { .. }) {
-                continue;
-            }
-            let zapper = store.get(&zapper_id).unwrap();
-            if admit(store, &zapper, &id, &chat, &action, |_| false).unwrap() {
-                store.outbox_phase(&id, "sent", None).unwrap();
-                started.push(chat);
-            }
-        }
-        started
-    }
-
-    fn positions(store: &Zappers) -> Vec<(String, Option<u32>)> {
-        store
-            .get("release")
-            .unwrap()
-            .workers
-            .into_iter()
-            .map(|w| (w.chat_id, w.queue_position))
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn archiving_an_unstarted_worker_persists_an_archived_chat() {
-        use crate::{DocsStore, WorkspaceHostConfig};
-        let dir = tempfile::tempdir().unwrap();
-        let workspace = WorkspaceHost::open(
-            Arc::new(DocsStore::open(dir.path()).unwrap()),
-            WorkspaceHostConfig {
-                device_id: "local".into(),
-                device_name: "Test device".into(),
-                platform: "linux".into(),
-                org_id: "test-org".into(),
-                user_id: "test-user".into(),
-                edge: None,
-                local_only: true,
-            },
-        )
-        .unwrap();
-        let store = Zappers::open(&dir.path().join("zappers"), "local").unwrap();
-        store
-            .command(command(
-                "release",
-                "create",
-                ZapperAction::Create { config: config() },
-            ))
-            .unwrap();
-        delegate(&store, "queued", "one");
-        let zapper = store.get("release").unwrap();
-        let worker = &zapper.workers[0];
-        workspace
-            .import_space_row(&zuse_protocol::Space {
-                id: worker.space_id.clone(),
-                device_id: worker.device_id.clone(),
-                path: dir.path().to_string_lossy().into_owned(),
-                name: None,
-                git_detected: false,
-                git_checked_at: None,
-                checkout_id: None,
-                repository_id: None,
-                remote_repository: None,
-                created_at: chrono::Utc::now(),
-            })
-            .unwrap();
-        assert!(workspace.chat("queued").unwrap().is_none());
-        archive_unstarted_worker(&workspace, &zapper, "queued").unwrap();
-        archive_unstarted_worker(&workspace, &zapper, "queued").unwrap();
-        assert!(workspace.chat("queued").unwrap().unwrap().archived);
-    }
-
-    #[test]
-    fn delegates_over_the_limit_queue_in_order_and_start_when_a_slot_frees() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        store
-            .command(command(
-                "release",
-                "create",
-                ZapperAction::Create {
-                    config: ZapperConfig {
-                        max_concurrent_workers: 1,
-                        ..config()
-                    },
-                },
-            ))
-            .unwrap();
-        delegate(&store, "a", "one");
-        delegate(&store, "b", "two");
-        // Not yet seen by the supervisor: nothing claims to be queued.
-        assert_eq!(positions(&store), [("a".into(), None), ("b".into(), None)]);
-        assert_eq!(pass(&store), ["a"]);
-        delegate(&store, "c", "three");
-        assert!(pass(&store).is_empty());
-        assert_eq!(
-            positions(&store),
-            [
-                ("a".into(), None),
-                ("b".into(), Some(1)),
-                ("c".into(), Some(2))
-            ]
-        );
-        let zapper = store.get("release").unwrap();
-        let label = |issue: &str| {
-            let issue = zapper.issues.iter().find(|i| i.id == issue).unwrap();
-            zapper.issue_status_label(issue)
-        };
-        // The stored status stays inProgress; what's shown is honest.
-        assert_eq!(label("one"), "In progress");
-        assert_eq!(label("two"), "Queued");
-        assert_eq!(
-            zapper.issues[1].details.status,
-            ZapperIssueStatus::InProgress
-        );
-        let view = issues::coordinator_view(&zapper).unwrap();
-        assert_eq!(view["issues"][1]["queued"], true);
-        assert_eq!(view["issues"][1]["queuePosition"], 1);
-        assert!(view["issues"][0].get("queued").is_none());
-
-        // The running thread finishes: the next in line starts by itself.
-        store.settle("a").unwrap();
-        assert_eq!(pass(&store), ["b"]);
-        assert_eq!(
-            positions(&store),
-            [
-                ("a".into(), None),
-                ("b".into(), None),
-                ("c".into(), Some(1))
-            ]
-        );
-
-        // Stopping a queued thread takes it out of the queue for good.
-        store
-            .command(command(
-                "release",
-                "stop-c",
-                ZapperAction::StopWorker {
-                    chat_id: "c".into(),
-                },
-            ))
-            .unwrap();
-        store.settle("b").unwrap();
-        assert!(pass(&store).iter().all(|chat| chat != "c"));
-        assert_eq!(positions(&store)[2], ("c".into(), None));
     }
 }

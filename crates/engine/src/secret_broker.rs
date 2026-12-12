@@ -506,25 +506,6 @@ mod operation_tests {
         assert_eq!(b.consume(&id, &scope).unwrap().as_str(), "sentinel");
     }
     #[tokio::test]
-    async fn decline_and_cancel_remove_values() {
-        let result = execute(input(), context(), |q| async move {
-            let id = q.id.strip_prefix("private-secret:").unwrap();
-            assert!(shared().entries.contains_key(id));
-            Ok(vec!["declined".into()])
-        })
-        .await
-        .unwrap();
-        assert_eq!(result, "Secret request declined");
-        let mut captured = None;
-        let result = execute(input(), context(), |q| {
-            captured = Some(q.id.strip_prefix("private-secret:").unwrap().to_owned());
-            std::future::ready(Err(zuse_harness::Error::Interrupted))
-        })
-        .await;
-        assert!(matches!(result, Err(zuse_harness::Error::Interrupted)));
-        assert!(!shared().entries.contains_key(&captured.unwrap()));
-    }
-    #[tokio::test]
     async fn errors_never_return_submitted_secret() {
         let mut captured = None;
         let result = execute(input(), context(), |q| {

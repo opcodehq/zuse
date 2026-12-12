@@ -307,7 +307,7 @@ impl EngineRpc {
                 // A PR opened from the conversation is followed through like
                 // one its agent opened.
                 if let (Some(url), Some(watches)) = (&created, &this.pr_watches)
-                    && let Err(error) = watches.adopt(&target.chat_id, url)
+                    && let Err(error) = watches.adopt(&target.chat_id, url, true)
                 {
                     tracing::debug!(%error, "created pull request not watched");
                 }

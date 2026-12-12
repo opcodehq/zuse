@@ -1,0 +1,460 @@
+/* Hero agent chips, the "Tag @zuse" cards and the platform tiles. */
+
+/* ---------- Hero agent row ---------- */
+.agent-row {
+	display: inline-flex;
+	align-items: center;
+	gap: 0;
+	height: 1em;
+	margin: 0 0.15em;
+	vertical-align: -0.12em;
+}
+.agent-mark {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	height: 30px;
+	margin: -7px 0;
+	padding: 0 5px;
+	border-radius: 8px;
+	color: var(--ink);
+	outline: none;
+	transition: background 0.2s ease;
+}
+.agent-mark:hover {
+	background: var(--bg-subtle);
+}
+.agent-mark:focus-visible {
+	box-shadow: 0 0 0 2px var(--ink);
+}
+.agent-mark-logo {
+	flex: none;
+	transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.agent-mark:hover .agent-mark-logo {
+	transform: scale(1.08);
+}
+/* The name pops up above the mark as a tooltip */
+.agent-tip {
+	position: absolute;
+	bottom: calc(100% + 6px);
+	left: 50%;
+	z-index: 6;
+	padding: 5px 9px;
+	border-radius: 8px;
+	background: var(--ink);
+	box-shadow: 0 6px 16px -6px rgb(13 13 14 / 0.35);
+	color: var(--bg);
+	font-size: 12.5px;
+	font-weight: 500;
+	line-height: 1.2;
+	white-space: nowrap;
+	pointer-events: none;
+	opacity: 0;
+	transform: translate(-50%, 4px) scale(0.96);
+	transform-origin: 50% 100%;
+	transition:
+		opacity 0.16s ease,
+		transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.agent-tip::after {
+	content: "";
+	position: absolute;
+	top: 100%;
+	left: 50%;
+	margin-left: -5px;
+	border: 5px solid transparent;
+	border-top-color: var(--ink);
+}
+.agent-mark:hover .agent-tip,
+.agent-mark:focus-visible .agent-tip {
+	opacity: 1;
+	transform: translate(-50%, 0) scale(1);
+}
+
+/* ---------- Section eyebrow ---------- */
+.section-eyebrow {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+.section-eyebrow::before {
+	content: "";
+	width: 6px;
+	height: 6px;
+	border-radius: 2px;
+	background: var(--accent);
+	box-shadow: 0 0 0 3px rgb(184 240 63 / 0.25);
+}
+
+/* ---------- Tag @zuse: see delegate.css ---------- */
+
+/* ---------- Platform tiles: see platform.css ---------- */
+
+/* Zapper mascots */
+.mascot {
+	position: relative;
+	display: inline-block;
+	flex: none;
+}
+.mascot svg {
+	display: block;
+}
+.mascot-body {
+	animation: mascot-bob 3.2s ease-in-out infinite;
+	animation-delay: calc(var(--md, 0s) * -1);
+}
+.mascot-floor {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: mascot-floor 3.2s ease-in-out infinite;
+	animation-delay: calc(var(--md, 0s) * -1);
+}
+.mascot-eyes {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: mascot-blink 4.6s infinite;
+	animation-delay: calc(var(--md, 0s) * -3);
+}
+@keyframes mascot-bob {
+	50% {
+		transform: translateY(-5px) rotate(-1.5deg);
+	}
+}
+@keyframes mascot-floor {
+	50% {
+		transform: scale(0.82);
+		opacity: 0.14;
+	}
+}
+@keyframes mascot-blink {
+	0%,
+	92%,
+	100% {
+		transform: scaleY(1);
+	}
+	95% {
+		transform: scaleY(0.1);
+	}
+}
+
+/* Mascot without its bob, for small avatars */
+.mascot-bare .mascot-body {
+	animation: none;
+}
+
+/* Zuse for Android, from apps/android (Theme.kt dark scheme, MessageRow,
+   Composer). Sizes are dp; the Phone scales them. */
+.zan .zan-screen {
+	--bg: #0f0f0f;
+	--on: #ededeb;
+	--variant: #aaaaa4;
+	--container: #1f1f1f;
+	--container-high: #282828;
+	--primary: #89ca21;
+	--on-primary: #17220b;
+	--primary-container: #2d3a1b;
+	--on-primary-container: #cae9a0;
+	--outline: rgb(255 255 255 / 0.09);
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	background: var(--bg);
+	color: var(--on);
+	font-family: "Google Sans", Roboto, "Geist Variable", system-ui, sans-serif;
+}
+.zan .ss-stage[data-theme="light"] .zan-screen {
+	--bg: #f7f7f5;
+	--on: #171716;
+	--variant: #686862;
+	--container: #ffffff;
+	--container-high: #f0f0ed;
+	--primary: #486900;
+	--on-primary: #ffffff;
+	--primary-container: #e6efd3;
+	--on-primary-container: #314800;
+	--outline: rgb(23 23 22 / 0.09);
+}
+.zan .zan-status {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	height: 48px;
+	padding: 0 22px 0 26px;
+	font-family: "Google Sans", Roboto, system-ui, sans-serif;
+	font-size: 15px;
+	font-weight: 500;
+}
+.zan .zan-status-left,
+.zan .zan-status-right {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+}
+.zan .zan-status-right {
+	gap: 5px;
+	font-size: 13.5px;
+}
+.zan .zan-notif {
+	display: grid;
+	place-items: center;
+	opacity: 0.85;
+}
+.zan .zan-battery {
+	position: relative;
+	width: 11px;
+	height: 18px;
+	margin-left: 2px;
+	border-radius: 3px;
+	background: color-mix(in srgb, currentColor 30%, transparent);
+	overflow: hidden;
+}
+.zan .zan-battery i {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	height: 87%;
+	background: currentColor;
+}
+.zan .zan-bar {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	height: 64px;
+	padding: 0 12px 0 16px;
+}
+.zan .zan-title {
+	display: grid;
+	flex: 1;
+	min-width: 0;
+}
+.zan .zan-title-main {
+	overflow: hidden;
+	font-size: 20px;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.zan .zan-title-sub {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	color: var(--variant);
+	font-size: 13px;
+}
+.zan .zan-transcript {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 14px;
+	padding: 12px 16px;
+}
+.zan .zan-user {
+	align-self: flex-end;
+	max-width: 82%;
+	padding: 11px 15px;
+	border-radius: 16px 4px 16px 16px;
+	background: var(--primary-container);
+	color: var(--on-primary-container);
+	font-size: 15px;
+	line-height: 1.4;
+}
+.zan .zan-tool {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--variant);
+	font-size: 13px;
+}
+.zan .zan-tool-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 999px;
+	background: var(--primary);
+}
+.zan .zan-card {
+	padding: 16px;
+	border-radius: 12px;
+	background: var(--container);
+	box-shadow: inset 0 0 0 1px var(--outline);
+	transition: box-shadow 0.3s ease;
+}
+.zan .zan-card[data-step="0"],
+.zan .zan-card[data-step="1"] {
+	box-shadow:
+		inset 0 0 0 1px rgb(137 202 33 / 0.45),
+		0 0 0 4px rgb(137 202 33 / 0.08);
+}
+.zan .zan-card-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--primary);
+	font-size: 14px;
+	font-weight: 500;
+}
+.zan .zan-card-icon {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border-radius: 8px;
+	background: var(--primary-container);
+}
+.zan .zan-card-text {
+	margin-top: 10px;
+	font-size: 15px;
+}
+.zan .zan-code {
+	display: block;
+	margin-top: 8px;
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: var(--container-high);
+	color: var(--on);
+	font-family: "Geist Mono Variable", ui-monospace, monospace;
+	font-size: 12.5px;
+}
+.zan .zan-actions {
+	display: flex;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 14px;
+}
+.zan .zan-btn {
+	display: grid;
+	place-items: center;
+	height: 40px;
+	padding: 0 22px;
+	border-radius: 999px;
+	font-size: 14px;
+	font-weight: 500;
+	transition:
+		transform 0.15s ease,
+		filter 0.15s ease;
+}
+.zan .zan-btn-tonal {
+	background: var(--container-high);
+	color: var(--on);
+}
+.zan .zan-btn-filled {
+	background: var(--primary);
+	color: var(--on-primary);
+}
+.zan .zan-btn-filled[data-pressed] {
+	transform: scale(0.94);
+	filter: brightness(1.15);
+	box-shadow: 0 0 0 10px rgb(137 202 33 / 0.18);
+}
+.zan .zan-result {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 14px;
+	color: var(--variant);
+	font-size: 14px;
+}
+.zan .zan-check {
+	display: grid;
+	place-items: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 999px;
+	background: var(--primary);
+	color: var(--on-primary);
+	font-size: 12px;
+	font-weight: 700;
+}
+.zan .zan-spinner {
+	width: 16px;
+	height: 16px;
+	border-radius: 999px;
+	border: 2px solid var(--container-high);
+	border-top-color: var(--primary);
+	animation: dl-spin 0.8s linear infinite;
+}
+.zan .zan-reply {
+	font-size: 15px;
+	line-height: 1.45;
+	animation: pg-swap 0.4s ease;
+}
+.zan .zan-composer {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0 12px 34px;
+	padding: 6px;
+	border-radius: 22px;
+	background: var(--container);
+	box-shadow: inset 0 0 0 0.5px var(--outline);
+}
+.zan .zan-icon-btn {
+	display: grid;
+	place-items: center;
+	width: 34px;
+	height: 34px;
+	color: var(--variant);
+}
+.zan .zan-placeholder {
+	flex: 1;
+	color: var(--variant);
+	font-size: 15px;
+}
+.zan .zan-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	height: 28px;
+	padding: 0 10px;
+	border-radius: 8px;
+	background: var(--container-high);
+	color: var(--on);
+	font-size: 12.5px;
+}
+.zan .zan-send {
+	display: grid;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	border-radius: 999px;
+	background: var(--primary);
+	color: var(--on-primary);
+}
+
+/* ---------- Scroll reveal ---------- */
+.reveal-ready [data-reveal] {
+	opacity: 0;
+	transform: translateY(24px);
+	transition:
+		opacity 0.9s cubic-bezier(0.2, 0.8, 0.2, 1),
+		transform 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.reveal-ready [data-reveal][data-shown] {
+	opacity: 1;
+	transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.pg-ring,
+	.pg-slot > .pg-orb,
+	.pg-core::after,
+	.dl-shimmer,
+	.dl-beam::after,
+	.pg-toast,
+	.mascot-body,
+	.mascot-floor,
+	.mascot-eyes {
+		animation: none !important;
+	}
+	.reveal-ready [data-reveal] {
+		opacity: 1;
+		transform: none;
+	}
+}
+

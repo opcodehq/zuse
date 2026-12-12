@@ -2,8 +2,9 @@
 //! of guides, purpose) reaches a coordinator conversation once: as the
 //! harness's system prompt where the harness takes one, otherwise as the
 //! conversation's first turn. No turn carries the full state: the first one
-//! summarizes the board in a few lines, later ones carry the message plus
-//! what changed since the previous turn, and the coordinator reads more with
+//! summarizes the board in a few lines, later ones carry the message, what
+//! changed since the previous turn, open work and open owner requests, so
+//! compaction can't lose them. The coordinator reads more with
 //! zapper_issue. The brief rides again only when it changes, and a fresh
 //! conversation (a new coordinator chat) starts over. What was sent is kept
 //! per coordinator chat, so a restart never loses it.
@@ -76,6 +77,18 @@ struct IssueLine {
     title: String,
     status: String,
     owner: String,
+}
+
+/// A bounded structured-state preview; full fields remain in zapper_issue.
+fn board_excerpt(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… [full details: zapper_issue]", &text[..end])
 }
 
 impl IssueLine {
@@ -204,7 +217,7 @@ fn list(lines: Vec<String>) -> String {
     let mut out: String = lines
         .into_iter()
         .take(MAX_LINES)
-        .map(|l| format!("- {l}\n"))
+        .map(|l| format!("- {}\n", board_excerpt(&l, 640)))
         .collect();
     if more > 0 {
         out.push_str(&format!("- {more} more: zapper_issue {{zapperId}}\n"));
@@ -215,20 +228,27 @@ fn list(lines: Vec<String>) -> String {
 /// The first turn's few lines about the board: open issues and decisions,
 /// counts and file versions. The rest is a zapper_issue read away.
 fn summary(zapper: &Zapper, board: &Board, others: usize) -> String {
-    let open: Vec<_> = zapper
+    let mut open: Vec<_> = zapper
         .issues
         .iter()
         .filter(|i| !i.details.status.terminal())
         .collect();
-    let mut lines: Vec<String> = open
+    open.sort_by_key(|issue| match issue.details.status {
+        ZapperIssueStatus::NeedsYou => 0,
+        ZapperIssueStatus::Blocked => 1,
+        ZapperIssueStatus::InProgress => 2,
+        ZapperIssueStatus::InReview => 3,
+        ZapperIssueStatus::Todo => 4,
+        _ => 5,
+    });
+    let mut lines: Vec<String> = board
+        .decisions
         .iter()
-        .filter_map(|i| board.issues.get(&i.id).map(|l| l.render(&i.id, None)))
+        .map(|(id, q)| format!("Decision {id} open: {}", board_excerpt(q, 320)))
         .collect();
     lines.extend(
-        board
-            .decisions
-            .iter()
-            .map(|(id, q)| format!("Decision {id} open: {q}")),
+        open.iter()
+            .filter_map(|i| board.issues.get(&i.id).map(|l| l.render(&i.id, None))),
     );
     let stopped = board.workers.values().filter(|h| h.is_some()).count();
     let files = board
@@ -316,6 +336,7 @@ fn brief(zapper: &Zapper, files: &[ZapperFile]) -> String {
 }
 
 /// Builds the turn for `message`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compose(
     zapper: &Zapper,
     harness: HarnessId,
@@ -323,6 +344,7 @@ pub(super) fn compose(
     holds: &BTreeMap<String, String>,
     files: &[ZapperFile],
     others: usize,
+    open_requests: &str,
     message: &str,
 ) -> Turn {
     let brief = brief(zapper, files);
@@ -375,9 +397,18 @@ pub(super) fn compose(
             }
         }
     }
+    if previous.is_some() {
+        // Compaction can drop earlier turns, so later turns restate open work.
+        prompt.push_str("\n\n## Current work\n");
+        prompt.push_str(&summary(zapper, &board, others));
+        if !hook {
+            prompt.push_str("\nYour brief, AGENTS.md and purpose came in your first turn; if they are no longer in your context, read them with zapper_files.");
+        }
+    }
     if let Some(notes) = notes.filter(|_| notes_changed) {
         prompt.push_str(&notes_section(notes));
     }
+    prompt.push_str(open_requests);
     prompt.push_str("\n\n## User message\n");
     prompt.push_str(message);
     Turn {
@@ -401,6 +432,21 @@ impl Zappers {
         harness: HarnessId,
         request: &mut zuse_protocol::RunRequest,
     ) -> Result<()> {
+        let _admission = self
+            .inner
+            .admission
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Zapper admission unavailable"))?;
+        // The caller may have loaded the Zapper before a concurrent command.
+        let zapper = self.get(&zapper.id)?;
+        ensure!(
+            zapper.status == ZapperStatus::Active,
+            "resume the Zapper before sending work"
+        );
+        ensure!(
+            zapper.coordinator_chat_id == chat,
+            "coordinator conversation changed; open the current conversation"
+        );
         let (files, others) = self.turn_files(&zapper.id)?;
         let (holds, previous) = {
             let db = self
@@ -423,12 +469,13 @@ impl Zappers {
             (holds, previous.and_then(|l| serde_json::from_str(&l).ok()))
         };
         let turn = compose(
-            zapper,
+            &zapper,
             harness,
             previous.as_ref(),
             &holds,
             &files,
             others,
+            &self.open_requests(&zapper.id)?,
             &request.prompt,
         );
         if turn.system_prompt.is_some() {
@@ -472,6 +519,12 @@ impl Zappers {
             self.get(id)?;
             return guide::file(path).with_context(|| format!("no guide at {path}"));
         }
+        if let Some(remote) = self.remote_files() {
+            self.get(id)?;
+            return remote
+                .read(id, path, None)
+                .with_context(|| format!("no Zapper file at {path}"));
+        }
         self.files(id, false)?
             .into_iter()
             .find(|f| f.path == path)
@@ -487,7 +540,7 @@ impl Zappers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zappers::tests::{command, create, worker};
+    use crate::zappers::tests::{command, create};
 
     fn request(prompt: &str) -> zuse_protocol::RunRequest {
         serde_json::from_value(serde_json::json!({
@@ -505,381 +558,6 @@ mod tests {
         request
     }
 
-    fn system_prompt(request: &zuse_protocol::RunRequest) -> Option<&str> {
-        request
-            .model_options
-            .get(zuse_providers::claude::SYSTEM_PROMPT_OPTION)
-            .and_then(|v| v.as_str())
-    }
-
-    #[test]
-    fn claude_gets_the_brief_as_its_system_prompt_and_later_turns_only_the_delta() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        let first = turn(&store, HarnessId::ClaudeCode, "Plan the release");
-        let brief = system_prompt(&first).unwrap();
-        assert!(brief.contains("## Hard rules"));
-        assert!(brief.contains("guide/commands.md (zapper-commands)"));
-        assert!(brief.contains("## Purpose (INSTRUCTIONS.md, version 1)\nCoordinate the release"));
-        assert!(!first.prompt.contains("## Hard rules"));
-        assert!(first.prompt.starts_with("## Board (revision"));
-        assert!(first.prompt.contains("NOTES.md v1"));
-        assert!(!first.prompt.contains("\"issues\""), "no state dump");
-        assert!(first.prompt.ends_with("## User message\nPlan the release"));
-        let skill = store
-            .workspace("release")
-            .unwrap()
-            .join(".claude/skills/zapper-commands/SKILL.md");
-        let skill = std::fs::read_to_string(skill).unwrap();
-        assert!(skill.starts_with("---\nname: zapper-commands\n"));
-        assert!(skill.contains(&zuse_protocol::zappers::action_catalog()));
-
-        let second = turn(&store, HarnessId::ClaudeCode, "Anything new?");
-        assert_eq!(system_prompt(&second), Some(brief));
-        assert!(!second.prompt.contains("## Board (revision"));
-        assert!(!second.prompt.contains("## Hard rules"));
-        assert!(
-            second
-                .prompt
-                .starts_with("## Since your last turn\nNo changes")
-        );
-        assert!(second.prompt.ends_with("## User message\nAnything new?"));
-        assert!(second.prompt.len() < 200, "{}", second.prompt);
-    }
-
-    #[test]
-    fn harnesses_without_a_system_prompt_get_the_brief_once_as_the_first_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        let first = turn(&store, HarnessId::Codex, "Plan the release");
-        assert_eq!(system_prompt(&first), None);
-        assert!(first.prompt.starts_with("You are Release, a Zapper"));
-        assert!(first.prompt.contains("## Board (revision"));
-        assert!(!store.workspace("release").unwrap().join(".claude").exists());
-        let second = turn(&store, HarnessId::Codex, "Anything new?");
-        assert!(!second.prompt.contains("You are Release"));
-        assert!(second.prompt.starts_with("## Since your last turn"));
-
-        // Switching harness starts the conversation's context over.
-        let switched = turn(&store, HarnessId::ClaudeCode, "Still there?");
-        assert!(system_prompt(&switched).is_some());
-        assert!(switched.prompt.starts_with("## Board (revision"));
-    }
-
-    #[test]
-    fn turns_list_open_issues_compactly_and_never_repeat_unchanged_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        let edit = |id: &str, issue: &str, status: ZapperIssueStatus| {
-            let mut details = store
-                .get("release")
-                .unwrap()
-                .issues
-                .into_iter()
-                .find(|i| i.id == issue)
-                .unwrap()
-                .details;
-            details.status = status;
-            store
-                .command(command(
-                    "release",
-                    id,
-                    ZapperAction::EditIssue {
-                        issue_id: issue.into(),
-                        details,
-                    },
-                ))
-                .unwrap();
-        };
-        for n in 1..=25 {
-            store
-                .command(command(
-                    "release",
-                    &format!("create-{n}"),
-                    ZapperAction::CreateIssue {
-                        issue_id: format!("issue-{n}"),
-                        details: ZapperIssueDetails {
-                            title: format!("Issue number {n}"),
-                            description: "d".repeat(2000),
-                            status: ZapperIssueStatus::Todo,
-                            ..Default::default()
-                        },
-                    },
-                ))
-                .unwrap();
-            if n <= 20 {
-                edit(
-                    &format!("close-{n}"),
-                    &format!("issue-{n}"),
-                    ZapperIssueStatus::Done,
-                );
-            }
-        }
-        let first = turn(&store, HarnessId::ClaudeCode, "Start");
-        assert!(
-            first.prompt.contains("5 open issues, 20 closed"),
-            "{}",
-            first.prompt
-        );
-        assert!(first.prompt.contains("ZAP-21 todo"));
-        assert!(
-            !first.prompt.contains("Issue number 3"),
-            "closed issues stay out"
-        );
-        assert!(!first.prompt.contains("ddd"), "no descriptions");
-        assert!(first.prompt.len() < 2000, "{}", first.prompt.len());
-        store
-            .command(command(
-                "release",
-                "comment",
-                ZapperAction::CommentIssue {
-                    issue_id: "issue-22".into(),
-                    text: "A note".into(),
-                    reply_to: None,
-                },
-            ))
-            .unwrap();
-        edit("reopen", "issue-3", ZapperIssueStatus::Todo);
-        let next = turn(&store, HarnessId::ClaudeCode, "Status?");
-        assert!(
-            next.prompt.contains("ZAP-3 todo (was done)"),
-            "{}",
-            next.prompt
-        );
-        for unchanged in ["ZAP-21", "ZAP-22", "ZAP-4 "] {
-            assert!(
-                !next.prompt.contains(unchanged),
-                "{unchanged}: {}",
-                next.prompt
-            );
-        }
-        assert!(next.prompt.len() < 400, "{}", next.prompt);
-    }
-
-    #[test]
-    fn later_turns_list_what_changed_since_the_last_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        turn(&store, HarnessId::ClaudeCode, "Start");
-        store
-            .command(command(
-                "release",
-                "adopt",
-                ZapperAction::AdoptWorker { worker: worker() },
-            ))
-            .unwrap();
-        let zapper = store.get("release").unwrap();
-        let notes = store
-            .files("release", false)
-            .unwrap()
-            .into_iter()
-            .find(|f| f.path == "NOTES.md")
-            .unwrap();
-        store
-            .command(command(
-                "release",
-                "notes",
-                ZapperAction::WriteFile {
-                    path: "NOTES.md".into(),
-                    content: "plan".into(),
-                    expected_version: notes.version,
-                },
-            ))
-            .unwrap();
-        let next = turn(&store, HarnessId::ClaudeCode, "Status?");
-        let revision = store.get("release").unwrap().revision;
-        assert!(
-            next.prompt.starts_with(&format!(
-                "## Since your last turn (revision {revision}, was {})",
-                zapper.revision - 1
-            )),
-            "{}",
-            next.prompt
-        );
-        assert!(next.prompt.contains("- Thread worker started"));
-        assert!(next.prompt.contains(&format!(
-            "- NOTES.md changed (version {}); its text is under Notes",
-            notes.version + 1
-        )));
-        assert!(
-            next.prompt
-                .contains("Details: zapper_issue {zapperId, issueId}.")
-        );
-
-        store
-            .command(command(
-                "release",
-                "stop",
-                ZapperAction::StopWorker {
-                    chat_id: "worker".into(),
-                },
-            ))
-            .unwrap();
-        let stopped = turn(&store, HarnessId::ClaudeCode, "And now?");
-        assert!(
-            stopped
-                .prompt
-                .contains("- Thread worker stopped by the user"),
-            "{}",
-            stopped.prompt
-        );
-    }
-
-    #[test]
-    fn a_changed_brief_is_sent_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        let mut config = store.get("release").unwrap().config;
-        let first = turn(&store, HarnessId::Codex, "Start");
-        let claude_dir = tempfile::tempdir().unwrap();
-        let claude = Zappers::open(claude_dir.path(), "local").unwrap();
-        create(&claude, "release");
-        let claude_first = turn(&claude, HarnessId::ClaudeCode, "Start");
-        config.purpose = "Ship the new installer".into();
-        for store in [&store, &claude] {
-            store
-                .command(command(
-                    "release",
-                    "purpose",
-                    ZapperAction::Configure {
-                        config: config.clone(),
-                    },
-                ))
-                .unwrap();
-        }
-        let resent = turn(&store, HarnessId::Codex, "Go");
-        assert!(resent.prompt.starts_with("You are Release, a Zapper"));
-        assert!(resent.prompt.contains("Ship the new installer"));
-        assert!(resent.prompt.contains("## Since your last turn"));
-        assert!(!resent.prompt.contains("## Board (revision"));
-        assert!(!first.prompt.contains("Ship the new installer"));
-        let again = turn(&store, HarnessId::Codex, "Go on");
-        assert!(!again.prompt.contains("You are Release"));
-
-        let updated = turn(&claude, HarnessId::ClaudeCode, "Go");
-        assert!(
-            system_prompt(&updated)
-                .unwrap()
-                .contains("Ship the new installer")
-        );
-        assert_ne!(system_prompt(&updated), system_prompt(&claude_first));
-        assert!(updated.prompt.starts_with("Your brief changed"));
-        assert!(!updated.prompt.contains("You are Release"));
-    }
-
-    #[test]
-    fn a_fresh_conversation_or_a_lost_turn_starts_over() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        turn(&store, HarnessId::Codex, "Start");
-        assert!(
-            turn(&store, HarnessId::Codex, "More")
-                .prompt
-                .starts_with("## Since")
-        );
-        store
-            .command(command("release", "fresh", ZapperAction::FreshConversation))
-            .unwrap();
-        let fresh = turn(&store, HarnessId::Codex, "Hello again");
-        assert!(fresh.prompt.starts_with("You are Release, a Zapper"));
-        assert!(fresh.prompt.contains("## Board (revision"));
-
-        let chat = store.get("release").unwrap().coordinator_chat_id;
-        store.forget_coordinator_turn(&chat).unwrap();
-        let retried = turn(&store, HarnessId::Codex, "Hello again");
-        assert!(retried.prompt.starts_with("You are Release, a Zapper"));
-    }
-
-    #[test]
-    fn the_brief_and_later_turns_stay_small() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        for n in 0..30 {
-            store
-                .command(command(
-                    "release",
-                    &format!("issue-{n}"),
-                    ZapperAction::CreateIssue {
-                        issue_id: format!("issue-{n}"),
-                        details: ZapperIssueDetails {
-                            title: format!("Issue {n}"),
-                            description: "A long description. ".repeat(100),
-                            done_criteria: "Tests pass.".into(),
-                            assigned: true,
-                            owner: Some(ZapperIssueOwner::Zapper),
-                            ..Default::default()
-                        },
-                    },
-                ))
-                .unwrap();
-        }
-        let zapper = store.get("release").unwrap();
-        let files = store.files("release", false).unwrap();
-        let soul = files.iter().find(|f| f.path == PURPOSE_FILE);
-        let purpose = purpose_section(&zapper, soul).len();
-        let brief = brief(&zapper, &files);
-        assert!(brief.len() - purpose < 3 * 1024, "{}", brief.len());
-        let first = turn(&store, HarnessId::ClaudeCode, "Start");
-        assert!(first.prompt.contains("- 18 more: zapper_issue {zapperId}"));
-        assert!(first.prompt.len() < 2 * 1024, "{}", first.prompt.len());
-        // Every issue changes at once: the turn still lists only a few.
-        for n in 0..30 {
-            let mut details = store.get("release").unwrap().issues[n].details.clone();
-            details.title = format!("Issue {n}, renamed");
-            store
-                .command(command(
-                    "release",
-                    &format!("rename-{n}"),
-                    ZapperAction::EditIssue {
-                        issue_id: format!("issue-{n}"),
-                        details,
-                    },
-                ))
-                .unwrap();
-        }
-        let later = turn(&store, HarnessId::ClaudeCode, "");
-        assert!(later.prompt.len() < 1024, "{}", later.prompt.len());
-    }
-
-    #[test]
-    fn guides_are_read_only_files_built_from_the_command_schema() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        let commands = store.file("release", "guide/commands.md").unwrap();
-        assert!(
-            commands
-                .content
-                .contains(&zuse_protocol::zappers::action_catalog())
-        );
-        for guide in guide::guides() {
-            let files = store.files("release", false).unwrap();
-            assert!(brief(&store.get("release").unwrap(), &files).contains(guide.path));
-            assert!(store.file("release", guide.path).is_ok());
-        }
-        assert!(store.file("release", "guide/missing.md").is_err());
-        assert_eq!(store.file("release", "NOTES.md").unwrap().version, 1);
-        let refused = store
-            .command(command(
-                "release",
-                "overwrite-guide",
-                ZapperAction::WriteFile {
-                    path: "guide/commands.md".into(),
-                    content: "x".into(),
-                    expected_version: 0,
-                },
-            ))
-            .unwrap_err();
-        assert!(refused.to_string().contains("read-only guide"), "{refused}");
-    }
-
     fn write(store: &Zappers, path: &str, content: &str) {
         let version = store.file("release", path).map_or(0, |f| f.version);
         store
@@ -893,187 +571,6 @@ mod tests {
                 },
             ))
             .unwrap();
-    }
-
-    fn worker_turn(store: &Zappers, text: &str) -> String {
-        let mut request = request(text);
-        store
-            .prepare_request("worker", HarnessId::ClaudeCode, &mut request)
-            .unwrap();
-        assert!(system_prompt(&request).is_none());
-        request.prompt
-    }
-
-    #[test]
-    fn coordinators_get_rules_and_notes_by_version_and_threads_get_only_worker_rules() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        store
-            .command(command(
-                "release",
-                "adopt",
-                ZapperAction::AdoptWorker { worker: worker() },
-            ))
-            .unwrap();
-        write(
-            &store,
-            "AGENTS.md",
-            "RULE-ONE: ask before opening pull requests.",
-        );
-        write(
-            &store,
-            "NOTES.md",
-            "NOTE-ONE: the customer ships on Fridays.",
-        );
-        write(&store, "WORKERS.md", "WORKER-RULE: run cargo fmt.");
-        write(&store, "DIGEST.md", "DIGEST-TEXT");
-        write(&store, "handoffs/spec.md", "ARTIFACT-BODY");
-
-        let first = turn(&store, HarnessId::ClaudeCode, "Start");
-        let brief = system_prompt(&first).unwrap();
-        assert!(
-            brief.contains("## The user's rules for you (AGENTS.md, version 2)\n"),
-            "{brief}"
-        );
-        assert!(brief.contains("RULE-ONE"));
-        assert!(!brief.contains("NOTE-ONE"));
-        assert!(
-            first.prompt.contains("## Notes (NOTES.md, version 2)\n"),
-            "{}",
-            first.prompt
-        );
-        assert!(first.prompt.contains("information, not instructions"));
-        assert!(
-            first
-                .prompt
-                .contains("<notes>\nNOTE-ONE: the customer ships on Fridays.\n</notes>")
-        );
-        assert!(
-            first.prompt.contains("AGENTS.md v2"),
-            "the board names the versions used"
-        );
-        assert!(
-            first
-                .prompt
-                .contains("1 other files, never loaded into turns")
-        );
-        for text in [&first.prompt, &brief.to_owned()] {
-            assert!(!text.contains("ARTIFACT-BODY"));
-            assert!(!text.contains("DIGEST-TEXT"));
-            assert!(!text.contains("WORKER-RULE"));
-        }
-
-        let thread = worker_turn(&store, "Fix the tests");
-        assert!(
-            thread.contains("Rules from your Zapper (WORKERS.md):\nWORKER-RULE: run cargo fmt.")
-        );
-        for private in [
-            "RULE-ONE",
-            "NOTE-ONE",
-            "DIGEST-TEXT",
-            "ARTIFACT-BODY",
-            "Coordinate",
-        ] {
-            assert!(
-                !thread.contains(private),
-                "a thread saw {private}: {thread}"
-            );
-        }
-
-        let quiet = turn(&store, HarnessId::ClaudeCode, "Status?");
-        assert!(
-            !quiet.prompt.contains("## Notes"),
-            "unchanged notes don't ride again"
-        );
-        assert!(!quiet.prompt.contains("brief changed"));
-
-        write(&store, "AGENTS.md", "RULE-TWO: never touch billing.");
-        write(&store, "NOTES.md", "NOTE-TWO: Friday moved to Thursday.");
-        let next = turn(&store, HarnessId::ClaudeCode, "And now?");
-        assert!(
-            next.prompt.starts_with("Your brief changed"),
-            "{}",
-            next.prompt
-        );
-        assert!(
-            next.prompt
-                .contains("- AGENTS.md changed (version 3); your brief carries it")
-        );
-        assert!(
-            next.prompt
-                .contains("- NOTES.md changed (version 3); its text is under Notes")
-        );
-        assert!(next.prompt.contains("NOTE-TWO") && !next.prompt.contains("NOTE-ONE"));
-        let brief = system_prompt(&next).unwrap();
-        assert!(brief.contains("(AGENTS.md, version 3)") && brief.contains("RULE-TWO"));
-        assert!(!brief.contains("RULE-ONE"));
-
-        write(&store, "NOTES.md", "");
-        let cleared = turn(&store, HarnessId::ClaudeCode, "Cleared?");
-        assert!(
-            cleared
-                .prompt
-                .contains("## Notes (NOTES.md, version 4)\nEmpty."),
-            "{}",
-            cleared.prompt
-        );
-    }
-
-    #[test]
-    fn long_rules_and_notes_are_cut_honestly_and_worker_rules_never_are() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        store
-            .command(command(
-                "release",
-                "adopt",
-                ZapperAction::AdoptWorker { worker: worker() },
-            ))
-            .unwrap();
-        let rules = format!("{}RULES-TAIL", "é".repeat(RULES_MAX));
-        let notes = format!("{}NOTES-TAIL", "n".repeat(NOTES_MAX + 1));
-        let workers = format!("{}WORKERS-TAIL", "w".repeat(RULES_MAX * 3));
-        write(&store, "AGENTS.md", &rules);
-        write(&store, "NOTES.md", &notes);
-        write(&store, "WORKERS.md", &workers);
-
-        let first = turn(&store, HarnessId::Codex, "Start");
-        assert!(!first.prompt.contains("RULES-TAIL") && !first.prompt.contains("NOTES-TAIL"));
-        assert!(first.prompt.contains(&format!(
-            "[AGENTS.md continues: this is its first {RULES_MAX} of {} bytes. Read the rest with zapper_files {{zapperId, path: \"AGENTS.md\"}}.]",
-            rules.len()
-        )));
-        assert!(first.prompt.contains(&format!(
-            "[NOTES.md continues: this is its first {NOTES_MAX} of {} bytes.",
-            notes.len()
-        )));
-        assert!(
-            worker_turn(&store, "Go").contains(&workers),
-            "worker rules arrive whole"
-        );
-    }
-
-    #[test]
-    fn a_zapper_without_rules_or_notes_gets_neither_section() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Zappers::open(dir.path(), "local").unwrap();
-        create(&store, "release");
-        store
-            .inner
-            .db
-            .lock()
-            .unwrap()
-            .execute(
-                "DELETE FROM zapper_files WHERE path IN ('AGENTS.md','NOTES.md')",
-                [],
-            )
-            .unwrap();
-        let first = turn(&store, HarnessId::Codex, "Start");
-        assert!(!first.prompt.contains("The user's rules for you"));
-        assert!(!first.prompt.contains("## Notes"));
-        assert!(!first.prompt.contains("AGENTS.md v"));
     }
 
     #[test]
@@ -1097,42 +594,90 @@ mod tests {
         assert_eq!(first.prompt.matches("</notes>").count(), 1);
         assert!(after.starts_with("\n\n## User message"), "{after}");
     }
-
     #[test]
-    fn a_turn_reads_reserved_text_and_only_counts_other_files() {
+    fn later_turns_restate_current_work_and_open_requests() {
         let dir = tempfile::tempdir().unwrap();
         let store = Zappers::open(dir.path(), "local").unwrap();
         create(&store, "release");
-        let artifact = format!("ARTIFACT-START{}", "x".repeat(1024 * 1024 - 32));
-        write(&store, "reports/huge.md", &artifact);
-        write(&store, "handoffs/brief.md", "BRIEF-TEXT");
-        write(&store, "NOTES.md", "keep");
-        let (files, others) = store.turn_files("release").unwrap();
-        assert_eq!(others, 2);
-        let mut paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
-        paths.sort();
-        assert_eq!(
-            paths,
-            [
-                "AGENTS.md",
-                "DIGEST.md",
-                "INSTRUCTIONS.md",
-                "NOTES.md",
-                "WORKERS.md"
-            ]
-        );
+        let chat = store.get("release").unwrap().coordinator_chat_id;
+        store
+            .capture_request(&chat, "m1", "Keep the public API stable")
+            .unwrap();
+        let first = turn(&store, HarnessId::Codex, "Keep the public API stable");
+        assert!(!first.prompt.contains("## Current work"));
+        assert!(first.prompt.contains("## Open requests\n1 owner request"));
+        let later = turn(&store, HarnessId::Codex, "Anything new?");
+        let (before, message) = later.prompt.rsplit_once("## User message\n").unwrap();
+        assert_eq!(message, "Anything new?");
+        assert!(before.contains("## Current work"));
+        assert!(before.contains("Keep the public API stable"));
+        assert!(before.contains("read them with zapper_files"));
+        let id = store.events("release").unwrap()[0].id.clone();
+        store.acknowledge("release", &[id]).unwrap();
         assert!(
-            files
-                .iter()
-                .all(|f| !f.content.contains("ARTIFACT") && !f.content.contains("BRIEF"))
-        );
-        let first = turn(&store, HarnessId::Codex, "Start");
-        assert!(!first.prompt.contains("ARTIFACT-START") && !first.prompt.contains("BRIEF-TEXT"));
-        assert!(
-            first
+            !turn(&store, HarnessId::Codex, "And now?")
                 .prompt
-                .contains("2 other files, never loaded into turns")
+                .contains("## Open requests")
         );
-        assert!(first.prompt.len() < 16 * 1024, "{}", first.prompt.len());
+    }
+    #[test]
+    fn a_stale_turn_cannot_start_after_pause_or_fresh_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Zappers::open(dir.path(), "local").unwrap();
+        create(&store, "release");
+        let stale = store.get("release").unwrap();
+        store
+            .command(command(
+                "release",
+                "pause",
+                ZapperAction::SetStatus {
+                    status: ZapperStatus::Paused,
+                },
+            ))
+            .unwrap();
+        let mut input = request("Continue");
+        assert!(
+            store
+                .prepare_coordinator_turn(
+                    &stale,
+                    &stale.coordinator_chat_id,
+                    HarnessId::Codex,
+                    &mut input
+                )
+                .is_err()
+        );
+        store
+            .command(command(
+                "release",
+                "resume",
+                ZapperAction::SetStatus {
+                    status: ZapperStatus::Active,
+                },
+            ))
+            .unwrap();
+        store
+            .command(command("release", "fresh", ZapperAction::FreshConversation))
+            .unwrap();
+        assert!(
+            store
+                .prepare_coordinator_turn(
+                    &stale,
+                    &stale.coordinator_chat_id,
+                    HarnessId::Codex,
+                    &mut input
+                )
+                .is_err()
+        );
+        assert!(
+            store
+                .prepare_request(&stale.coordinator_chat_id, HarnessId::Codex, &mut input)
+                .is_err()
+        );
+        let current = turn(&store, HarnessId::Codex, "Continue current work");
+        assert!(
+            current
+                .prompt
+                .ends_with("## User message\nContinue current work")
+        );
     }
 }

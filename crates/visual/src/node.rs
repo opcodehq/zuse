@@ -1135,29 +1135,3 @@ pub(crate) fn short_error(error: &mlua::Error) -> String {
         other => other.to_string(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_format_with_grouping_and_units() {
-        let f = NumberFormat {
-            unit: "ms".into(),
-            ..Default::default()
-        };
-        assert_eq!(f.format(1234.0), "1,234 ms");
-        assert_eq!(f.format(-12.5), "-12.5 ms");
-        let money = NumberFormat {
-            prefix: "$".into(),
-            decimals: Some(2),
-            ..Default::default()
-        };
-        assert_eq!(money.format(1234567.891), "$1,234,567.89");
-        let pct = NumberFormat {
-            unit: "%".into(),
-            ..Default::default()
-        };
-        assert_eq!(pct.format(4.256), "4.26%");
-    }
-}

@@ -93,7 +93,7 @@ export function threadRoot(id: string, chats: Record<string, Chat>): string | nu
   return null;
 }
 
-const isZapperChatId = (id: string) => id.startsWith("zapper-") || id.startsWith("zot-");
+export const isZapperChatId = (id: string) => id.startsWith("zapper-") || id.startsWith("zot-");
 const isZapperThreadId = (id: string) => id.startsWith("zapper-worker-") || id.startsWith("zot-worker-");
 /** A coordinator-shaped id: belongs to a captain, never a thread target. */
 export const coordinatorShaped = (id: string) => isZapperChatId(id) && !isZapperThreadId(id);
