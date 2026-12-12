@@ -440,6 +440,11 @@ impl NativeTransport {
                     }
                     result?;
                 }
+                // A validated terminal event completes the model request. The
+                // connection may remain open or fail after delivering it.
+                if assembly.done {
+                    return assembly.finish(input, credential, audit.attempt.request_id.clone());
+                }
             }
         }
         if !decoder.complete() {

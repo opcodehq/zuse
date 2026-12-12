@@ -507,3 +507,22 @@ fn sse_line_endings_are_independent_of_chunk_boundaries() {
         }
     }
 }
+
+#[tokio::test]
+async fn completed_response_does_not_wait_for_transport_eof() {
+    let events = vec![
+        json!({"type":"response.output_text.delta","delta":"done"}),
+        json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}}),
+        json!({"fixtureHold":true}),
+    ];
+    let (credential, body) = fixture(Protocol::Responses, events, false).await;
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        NativeTransport::new().unwrap().request(input(), credential),
+    )
+    .await
+    .expect("completion must not wait for EOF")
+    .unwrap();
+    assert_eq!(output.text, "done");
+    body.await.unwrap();
+}
