@@ -720,12 +720,16 @@ async fn agreement(
 #[serde(deny_unknown_fields)]
 struct Admission {
     capability: String,
+}
+#[derive(Default, Deserialize)]
+struct AdmissionObservation {
     #[serde(default)]
     observation: bool,
 }
 async fn admission(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<AdmissionObservation>,
     Json(body): Json<Admission>,
 ) -> Result<Json<Value>, ApiError> {
     let access = state.access(&headers, AccessKind::Content).await?;
@@ -738,7 +742,7 @@ async fn admission(
     )
     .await?;
     // Lease observations preserve existing execution; only new admission requires payment.
-    if billing_required && !body.observation {
+    if billing_required && !query.observation {
         return Err(ApiError::forbidden(
             zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED,
         ));

@@ -117,7 +117,8 @@ impl WorkspaceAuthority {
                     "x-zuse-workspace",
                     format!("organization:{}", self.organization),
                 )
-                .json(&serde_json::json!({"capability":capability,"observation":true}))
+                .query(&[("observation", true)])
+                .json(&serde_json::json!({"capability":capability}))
                 .send()
                 .await
                 .map_err(|_| false)?;
