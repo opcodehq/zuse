@@ -9,6 +9,23 @@ use std::{
     collections::HashMap,
     time::{Duration, Instant},
 };
+/// Keep confirmed enrollment withdrawals on the account API's scope-denial
+/// contract. Provider outages and an account that needs reconnecting retain
+/// their own statuses and recovery paths.
+fn enrollment_access_error(error: ApiError) -> ApiError {
+    if error.status == reqwest::StatusCode::FORBIDDEN
+        && matches!(
+            error.code,
+            "github_installation_unavailable"
+                | "github_enrollment_identity_mismatch"
+                | "github_organization_membership_required"
+        )
+    {
+        ApiError::forbidden("organization_access_denied")
+    } else {
+        error
+    }
+}
 struct Observation {
     membership: crate::auth::Membership,
     until: Instant,
@@ -250,7 +267,8 @@ impl RuntimeControl {
                             .as_i64()
                             .ok_or_else(|| ApiError::forbidden("organization_access_denied"))?,
                     )
-                    .await?;
+                    .await
+                    .map_err(enrollment_access_error)?;
                 let current:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('enrollment',e.data,'installationId',e.installation_id,'policy',(SELECT p.data FROM api_github_join_policies p WHERE p.organization_id=e.organization_id AND p.installation_id=e.installation_id)) FROM api_github_enrollments e WHERE e.organization_id=$1 AND e.account_id=$2").bind(org).bind(actor).fetch_optional(&self.pool).await?;
                 if current.as_ref() != Some(record) {
                     return Err(ApiError::forbidden("organization_access_denied"));
@@ -467,6 +485,29 @@ mod tests {
             })
         }
     }
+    #[test]
+    fn only_confirmed_enrollment_denials_are_account_scope_refusals() {
+        for code in [
+            "github_installation_unavailable",
+            "github_enrollment_identity_mismatch",
+            "github_organization_membership_required",
+        ] {
+            let denial = enrollment_access_error(ApiError::forbidden(code));
+            assert_eq!(denial.status, reqwest::StatusCode::FORBIDDEN);
+            assert_eq!(denial.code, "organization_access_denied");
+        }
+        for original in [
+            ApiError::unavailable("cloud_github_unavailable"),
+            ApiError::conflict("github_reconnect_required"),
+            ApiError::conflict("github_observation_superseded"),
+            ApiError::forbidden("github_repository_access_denied"),
+        ] {
+            let result = enrollment_access_error(original.clone());
+            assert_eq!(result.status, original.status);
+            assert_eq!(result.code, original.code);
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires explicit isolated localhost PostgreSQL"]
     async fn organization_scope_rechecks_membership_policy_and_departure() {

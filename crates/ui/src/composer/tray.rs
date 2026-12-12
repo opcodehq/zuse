@@ -650,6 +650,42 @@ pub(crate) fn tray_text_action(
         .child(label.into())
 }
 
+/// Shared by the composer tray and a cloud window that has no composer yet.
+pub(crate) fn sleeping_computer_row(
+    state: &Entity<crate::state::AppState>,
+    cx: &App,
+) -> Option<TrayPill> {
+    let computer = state.read(cx);
+    if !computer.computer_asleep() {
+        return None;
+    }
+    let theme = Theme::of(cx);
+    let action = if computer.connecting_now() {
+        div()
+            .px(px(8.0))
+            .text_color(theme.text_muted)
+            .child("Waking…")
+            .into_any_element()
+    } else {
+        let target = state.downgrade();
+        tray_text_action("tray-computer-asleep-wake", "Wake", None, theme)
+            .debug_selector(|| "tray-computer-asleep-wake".into())
+            .on_click(move |_, _, cx| {
+                if let Some(target) = target.upgrade() {
+                    crate::state::AppState::wake_computer(target, cx)
+                }
+            })
+            .into_any_element()
+    };
+    let mut pill = TrayPill::new("tray-computer-asleep", "Sleeping")
+        .glyph(icons::MOON)
+        .action(action);
+    if let Some(error) = computer.computer_wake_error() {
+        pill = pill.subtitle(error.to_owned());
+    }
+    Some(pill)
+}
+
 /// The tray surface: the context tray's tonal fill and a faint hairline
 /// with rounded top corners. The card overlaps its lower edge, so it pads
 /// that strip clear. While a drag is in flight it stops occluding so drops
@@ -1120,6 +1156,9 @@ impl Composer {
         // would only repeat it.
         if self.native_cloud_target().is_some() {
             return None;
+        }
+        if let Some(row) = sleeping_computer_row(&self.state, cx) {
+            return Some(row);
         }
         // A remote computer this workspace can't reach: its cached chats stay
         // readable, and Retry tries it once more. Nothing retries on its own.

@@ -9932,7 +9932,9 @@ impl Shell {
         let computer_offline = on.name.is_some()
             && matches!(
                 crate::computers::Health::of(state),
-                crate::computers::Health::Offline | crate::computers::Health::Blocked(_)
+                crate::computers::Health::Offline
+                    | crate::computers::Health::Blocked(_)
+                    | crate::computers::Health::Asleep
             );
         // A cloud task row opens its account conversation. Pending launches
         // have no workspace yet, and organization tasks have no restore list.
@@ -13805,9 +13807,13 @@ impl ChatSurface {
             !has_selection && self.chat.composer().read(cx).cloud_launch_pending(cx);
         let has_appshots = !self.chat.composer().read(cx).staged_appshots().is_empty();
         let no_project = self.source().read(cx).no_project;
+        let show_composer = has_spaces || no_project || has_appshots;
+        let sleeping_without_composer = (!show_composer)
+            .then(|| crate::composer::tray::sleeping_computer_row(&self.source().client(cx), cx))
+            .flatten();
         let transcript_geometry_ready = bottom_stack_measurement_matches(
             self.chat.bottom_stack_has_composer.get(),
-            (has_spaces || no_project || has_appshots) && has_selection,
+            show_composer && has_selection,
         );
         let ui_settings = settings::current(cx);
         let new_thread_background_setting = ui_settings.new_thread_composer_background;
@@ -14041,6 +14047,8 @@ impl ChatSurface {
                 .into_any_element()
         } else if cloud_starting {
             self.render_cloud_launch_outlet(cx)
+        } else if sleeping_without_composer.is_some() {
+            div().size_full().into_any_element()
         } else if !has_spaces && !no_project {
             // Onboarding (first boot / after the destructive wipe): no folders
             // to work in yet — one clear affordance.
@@ -14290,7 +14298,7 @@ impl ChatSurface {
             .child({
                 let measured = self.chat.bottom_stack.clone();
                 let measured_has_composer = self.chat.bottom_stack_has_composer.clone();
-                let contains_composer = (has_spaces || no_project || has_appshots) && has_selection;
+                let contains_composer = show_composer && has_selection;
                 let composer = self.chat.composer().clone();
                 div()
                     .flex_none()
@@ -14320,7 +14328,19 @@ impl ChatSurface {
                     .child(status)
                     .children(self.render_machine_setup_bar(composer_width, cx))
                     .children(self.render_handoff_seam(composer_width, cx))
-                    .when(has_spaces || no_project || has_appshots, |el| {
+                    .children(sleeping_without_composer.map(|row| {
+                        div()
+                            .w(px(composer_width))
+                            .max_w(px(420.))
+                            .mx_auto()
+                            .mb(px(16.))
+                            .rounded_lg()
+                            .bg(theme.surface_raised)
+                            .border_1()
+                            .border_color(theme.hairline(0.1))
+                            .child(row.render(theme, true))
+                    }))
+                    .when(show_composer, |el| {
                         let composer_opacity = self.chat.composer_dock.borrow().opacity();
                         el.child(
                             crate::composer_dock::docked_composer(
