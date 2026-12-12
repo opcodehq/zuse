@@ -37,6 +37,7 @@ try {
 	run("tar", ["-xzf", join(root, "vendor/upstream.tar.gz")]);
 	// Keep local SDK fixes reproducible against the pinned, checksummed archive.
 	run("patch", ["-p1", "-i", join(root, "patches/mcp-diagnostics.patch")]);
+	run("patch", ["-p1", "-i", join(root, "patches/oauth-scopes.patch")]);
 	run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"]);
 	const aliases = {};
 	for (const folder of provenance.packages) {
@@ -67,7 +68,12 @@ try {
 					Object.entries(aliases).map(([key, value]) => [key, [value]]),
 				),
 			},
-			files: ["adapter/bridge.ts", "adapter/host.ts"],
+			files: [
+				"adapter/bridge.ts",
+				"adapter/host.ts",
+				"adapter/mcp.test.ts",
+				"adapter/oauth.test.ts",
+			],
 		}),
 	);
 	run("node", [
@@ -133,15 +139,16 @@ try {
 	if (process.argv.includes("--test")) {
 		await build({
 			absWorkingDir: directory,
-			entryPoints: ["adapter/mcp.test.ts"],
+			entryPoints: ["adapter/mcp.test.ts", "adapter/oauth.test.ts"],
 			bundle: true,
 			format: "esm",
 			platform: "node",
 			target: "es2022",
 			alias: aliases,
-			outfile: "mcp.test.mjs",
+			outdir: "tests",
+			outExtension: { ".js": ".mjs" },
 		});
-		run("node", ["--test", "mcp.test.mjs"]);
+		run("node", ["--test", "tests/mcp.test.mjs", "tests/oauth.test.mjs"]);
 	}
 
 	console.log(

@@ -46,6 +46,14 @@ jobs:
         working-directory: packages/sdk
         run: npm ci && npm test
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - name: Plugin executor transport and OAuth regressions
+        run: |
+          node packages/executor-v2/build.mjs --check --test
+          node --experimental-strip-types --test packages/executor-v2/src/errors.test.ts
+
   rust:
     if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 30

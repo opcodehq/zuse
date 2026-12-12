@@ -204,7 +204,7 @@ pub fn render<T: 'static>(
                 "connected" => date
                     .map(|date| format!("Connected {date}"))
                     .unwrap_or_else(|| "Connected".into()),
-                "needs-auth" => "Needs authorization".into(),
+                "needs-auth" => "Reconnect to grant access".into(),
                 "connecting" => "Connecting…".into(),
                 _ => "Connection failed".into(),
             }

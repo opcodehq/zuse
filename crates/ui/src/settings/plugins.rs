@@ -2044,7 +2044,7 @@ impl PluginsCard {
                         }
                         None => match connection.state.as_str() {
                             "connected" | "" => connection.description.clone(),
-                            "needs-auth" => "Needs authorization".into(),
+                            "needs-auth" => "Reconnect to grant access".into(),
                             "connecting" => "Connecting…".into(),
                             "error" => "Connection failed. Reconnect from the catalog.".into(),
                             other => other.to_owned(),

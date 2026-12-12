@@ -73210,8 +73210,21 @@ var diagnosticAttributes = (diagnostics) => {
   return attributes;
 };
 
+// packages/sdk/src/implementation/oauth-scopes.ts
+function discoveredScopes(declared, challenge, resource, server) {
+  const unique = (scopes) => [...new Set(scopes.filter(Boolean))];
+  if (declared?.length) return unique(declared);
+  if (challenge !== void 0) return unique(challenge.split(/\s+/));
+  const supported2 = unique(resource?.length ? resource : server ?? []);
+  if (supported2.length > 32) {
+    const identity4 = /* @__PURE__ */ new Set(["openid", "profile", "email", "introspection"]);
+    return supported2.filter((scope3) => scope3.endsWith(":read") || identity4.has(scope3));
+  }
+  return supported2;
+}
+
 // packages/sdk/src/implementation/oauth-challenge.ts
-var bearerResourceMetadata = (header) => {
+var bearerParameter = (header, name2) => {
   if (header === void 0) return void 0;
   const parts2 = [];
   let part = "";
@@ -73251,13 +73264,15 @@ var bearerResourceMetadata = (header) => {
       scheme = void 0;
       continue;
     }
-    if (scheme !== "bearer" || field[1]?.toLowerCase() !== "resource_metadata") continue;
+    if (scheme !== "bearer" || field[1]?.toLowerCase() !== name2) continue;
     const raw3 = field[2];
     if (raw3 === void 0 || metadata3 !== void 0) return void 0;
     metadata3 = raw3.startsWith('"') ? raw3.slice(1, -1).replace(/\\(.)/g, "$1") : raw3;
   }
   return metadata3;
 };
+var bearerResourceMetadata = (header) => bearerParameter(header, "resource_metadata");
+var bearerScopes = (header) => bearerParameter(header, "scope");
 
 // packages/sdk/src/implementation/oauth-probe.ts
 var probeOAuthChallenge = (endpoint, client) => Effect_exports.gen(function* () {
@@ -73267,11 +73282,12 @@ var probeOAuthChallenge = (endpoint, client) => Effect_exports.gen(function* () 
     }).pipe(
       Effect_exports.map((response) => ({
         status: response.status,
-        resourceMetadata: bearerResourceMetadata(response.headers["www-authenticate"])
+        resourceMetadata: bearerResourceMetadata(response.headers["www-authenticate"]),
+        scopes: response.status === 401 ? bearerScopes(response.headers["www-authenticate"]) : void 0
       }))
     )
   );
-  if (get16.resourceMetadata !== void 0 || ![401, 403, 405].includes(get16.status)) return get16;
+  if (get16.resourceMetadata !== void 0 || get16.scopes !== void 0 || ![401, 403, 405].includes(get16.status)) return get16;
   return yield* Effect_exports.scoped(
     Effect_exports.gen(function* () {
       const response = yield* HttpClient_exports.withScope(client).post(endpoint, {
@@ -73299,7 +73315,8 @@ var probeOAuthChallenge = (endpoint, client) => Effect_exports.gen(function* () 
       }
       return {
         status: response.status,
-        resourceMetadata: bearerResourceMetadata(response.headers["www-authenticate"])
+        resourceMetadata: bearerResourceMetadata(response.headers["www-authenticate"]),
+        scopes: response.status === 401 ? bearerScopes(response.headers["www-authenticate"]) : void 0
       };
     })
   );
@@ -73767,14 +73784,14 @@ var makeOAuthProtocol = (options4) => {
       const document2 = await discoveryResponse(response).json();
       return document2;
     });
-    if (document === void 0) return void 0;
+    if (document === void 0) return { metadata: void 0, scopes: challenge.scopes };
     const found = yield* decode5(OAuthResource, document);
     const resource = yield* secureUrl(found.resource);
     const prefix = resource.pathname.endsWith("/") ? resource.pathname : resource.pathname + "/";
     if (resource.origin !== endpoint.origin || resource.pathname !== endpoint.pathname && !endpoint.pathname.startsWith(prefix)) {
       return yield* new OAuthProtocolFailed({ reason: "resource_mismatch" });
     }
-    return found;
+    return { metadata: found, scopes: challenge.scopes };
   });
   return {
     discover: (method) => Effect_exports.gen(function* () {
@@ -73793,7 +73810,8 @@ var makeOAuthProtocol = (options4) => {
             ...method.resource == null ? {} : { resource: method.resource }
           };
         const resource = yield* secureUrl(method.discover);
-        const found = yield* discoverResource(resource);
+        const discovery = yield* discoverResource(resource);
+        const found = discovery.metadata;
         const issuer = found === void 0 ? resource.href : found.authorization_servers[0];
         if (issuer === void 0)
           return yield* new OAuthProtocolFailed({ reason: "invalid_response" });
@@ -73808,9 +73826,7 @@ var makeOAuthProtocol = (options4) => {
           ),
           Effect_exports.flatMap(requireIssuer)
         ) : discoverIssuer(issuerUrl).pipe(Effect_exports.flatMap(requireIssuer));
-        const scopes = new Set(method.scopes ?? found?.scopes_supported ?? []);
-        if (method.grant !== "client_credentials" && method.scopes === void 0 && server.scopes_supported?.includes("offline_access"))
-          scopes.add("offline_access");
+        const scopes = discoveredScopes(method.scopes, discovery.scopes, found?.scopes_supported, server.scopes_supported);
         const resourceIndicator = method.resource !== void 0 ? method.resource : audienceFromScopes ? void 0 : found?.resource;
         return {
           server,
@@ -98989,7 +99005,7 @@ async function createPluginEngine(options4) {
               auth: {
                 oauth: oauth22({
                   discover: plugin.oauthDiscovery ?? plugin.endpoint,
-                  scopes: [...plugin.scopes ?? []]
+                  ...plugin.scopes?.length ? { scopes: [...plugin.scopes] } : {}
                 })
               }
             })
