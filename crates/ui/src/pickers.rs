@@ -1091,6 +1091,8 @@ impl Pickers {
                         this.setting_menu = None;
                         this.setting_bounds = None;
                         this.active = 0;
+                        this.model_menu.hover.reset();
+                        this.reset_reference_scroll();
                         this.model_scroll_base().set_offset(gpui::Point::default());
                     }
                 }
@@ -1759,6 +1761,9 @@ impl Pickers {
             popover::reset_menu_scroll(&self.model_scroll_base(), &mut self.menu_bar);
             if self.compact_model_picker(cx) {
                 self.reset_reference_scroll();
+                if self.active > 0 {
+                    self.scroll_reference_row(self.active, cx);
+                }
             } else {
                 self.scroll_to_model_row(self.active, gpui::ScrollStrategy::Nearest, cx);
             }
@@ -2766,6 +2771,9 @@ impl Pickers {
                     .position(|row| row.same_choice(&previous))
             })
             .unwrap_or_else(|| self.selected_model_index(cx));
+        if self.compact_keyboard && self.compact_model_picker(cx) {
+            self.scroll_reference_row(self.active, cx);
+        }
     }
 
     /// The picker's visible row count (keyboard nav bounds).

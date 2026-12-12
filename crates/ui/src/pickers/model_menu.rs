@@ -509,7 +509,16 @@ impl Pickers {
             .iter()
             .position(|i| matches!(i,Item::Row{index,..}if *index==row))
         {
-            self.model_menu.list.scroll_to_reveal_item(index);
+            // Reveal uses measured heights. A jump (including keyboard wrap)
+            // can target a row that virtualization has never measured.
+            if self.model_menu.list.bounds_for_item(index).is_some() {
+                self.model_menu.list.scroll_to_reveal_item(index);
+            } else {
+                self.model_menu.list.scroll_to(gpui::ListOffset {
+                    item_ix: index,
+                    offset_in_item: px(0.),
+                });
+            }
         }
     }
     pub(super) fn reset_reference_scroll(&self) {
@@ -834,6 +843,10 @@ impl Pickers {
             self.model_rail = ModelRail::All;
             self.model_menu.hover.reset();
             self.active = self.selected_model_index(cx);
+            self.reset_reference_scroll();
+            if self.active > 0 {
+                self.scroll_reference_row(self.active, cx);
+            }
             cx.notify();
         } else if self
             .model_account
@@ -844,6 +857,10 @@ impl Pickers {
             self.model_account = None;
             self.model_menu.hover.reset();
             self.active = self.selected_model_index(cx);
+            self.reset_reference_scroll();
+            if self.active > 0 {
+                self.scroll_reference_row(self.active, cx);
+            }
             cx.notify();
         }
     }
@@ -881,6 +898,9 @@ impl Pickers {
         self.model_menu.hover.reset();
         self.active = self.selected_model_index(cx);
         self.reset_reference_scroll();
+        if self.active > 0 {
+            self.scroll_reference_row(self.active, cx);
+        }
         self.refresh_compact_placeholder(cx);
         cx.notify();
     }
@@ -926,6 +946,9 @@ impl Pickers {
         self.model_maker = Some(maker);
         self.active = self.selected_model_index(cx);
         self.reset_reference_scroll();
+        if self.active > 0 {
+            self.scroll_reference_row(self.active, cx);
+        }
         cx.notify();
     }
 
@@ -1393,5 +1416,158 @@ mod tests {
             let _ = picker.reference_items(cx);
             assert_eq!(picker.model_menu.list.logical_scroll_top().item_ix, 82);
         });
+    }
+    #[gpui::test]
+    fn search_edits_reset_compact_scroll_even_when_rows_are_identical(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            cx.set_reduce_motion(true);
+            let mut settings = crate::settings::UiSettings::default();
+            settings.compact_model_picker = true;
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let models: Vec<_> = (0..300)
+            .map(|index| {
+                super::super::tests::bare_model(
+                    &format!("managed/gpt-{index}"),
+                    &format!("GPT {index}"),
+                )
+            })
+            .collect();
+        let (picker, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let mut picker = Pickers::new(state, cx);
+            picker.harnesses = Loadable::Ready(vec![super::super::tests::descriptor(
+                HarnessId::Zuse,
+                "Zuse",
+            )]);
+            picker
+                .models
+                .insert(HarnessId::Zuse, Loadable::Ready(models.clone()));
+            picker
+        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
+        cx.run_until_parked();
+        for query in ["gpt", "GPT", " GPT ", ""] {
+            picker.update(cx, |picker, cx| {
+                let _ = picker.reference_items(cx);
+                picker.active = 80;
+                picker.model_menu.list.scroll_to(gpui::ListOffset {
+                    item_ix: 81,
+                    offset_in_item: px(4.),
+                });
+                picker
+                    .search
+                    .update(cx, |input, cx| input.set_text(query, cx));
+            });
+            cx.run_until_parked();
+            picker.read_with(cx, |picker, cx| {
+                assert_eq!(picker.model_rows(cx).len(), 300);
+                assert_eq!(picker.active, 0);
+                assert_eq!(
+                    picker.model_menu.list.logical_scroll_top().item_ix,
+                    0,
+                    "query {query:?}"
+                );
+                assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-0");
+            });
+        }
+        picker.update(cx, |picker, cx| {
+            picker.activate_model_row(cx);
+            assert_eq!(picker.selection(cx).model_id, Some("managed/gpt-0"));
+        });
+    }
+
+    #[gpui::test]
+    fn compact_navigation_reveals_unmeasured_rows(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            cx.set_reduce_motion(true);
+            let mut settings = crate::settings::UiSettings::default();
+            settings.compact_model_picker = true;
+            crate::settings::init(settings, dir.path(), cx);
+        });
+        let models: Vec<_> = (0..300)
+            .map(|index| {
+                super::super::tests::bare_model(
+                    &format!("managed/gpt-{index}"),
+                    &format!("GPT {index}"),
+                )
+            })
+            .collect();
+        let (picker, cx) = cx.add_window_view(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            let mut picker = Pickers::new(state, cx);
+            picker.harnesses = Loadable::Ready(vec![super::super::tests::descriptor(
+                HarnessId::Zuse,
+                "Zuse",
+            )]);
+            picker
+                .models
+                .insert(HarnessId::Zuse, Loadable::Ready(models.clone()));
+            picker
+        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| {
+                picker.on_key_down(
+                    &gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("up").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(picker.active, 299);
+                assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-299");
+            })
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            "keyboard target must be rendered"
+        );
+        picker.update(cx, |picker, cx| {
+            picker.pick_model("managed/gpt-299".into(), cx);
+            assert_eq!(picker.selection(cx).model_id, Some("managed/gpt-299"));
+            picker.scope_model_menu(Some(HarnessId::Zuse), cx);
+            assert_eq!(picker.active, 299);
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            "tab switch must reveal the active model"
+        );
+        picker.update(cx, |picker, cx| {
+            let mut refreshed = models.clone();
+            refreshed.rotate_right(1);
+            picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(refreshed), cx);
+            assert_eq!(picker.active, 0);
+            assert_eq!(picker.detail_row(cx).unwrap().model.id, "managed/gpt-299");
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            "catalog reorder must reveal the keyboard target"
+        );
+        picker.update(cx, |picker, cx| {
+            picker.activate_model_row(cx);
+            assert_eq!(picker.selection(cx).model_id, Some("managed/gpt-299"));
+            picker.apply_model_catalog(HarnessId::Zuse, Loadable::Ready(models), cx);
+        });
+        cx.update(|window, cx| picker.update(cx, |picker, cx| picker.open_model_menu(window, cx)));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("model-row-Zuse-managed/gpt-299").is_some(),
+            "opening must reveal the selected model"
+        );
     }
 }
