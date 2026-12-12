@@ -8,6 +8,7 @@ import ZuseCore
   let store: PullRequestStore
   private(set) var detail: PullRequestDetail?
   private(set) var loading = false
+  private(set) var saved = false
   private(set) var error: String?
   /// A live-update failure; the last good snapshot stays on screen.
   private(set) var watchError: String?
@@ -29,18 +30,32 @@ import ZuseCore
     do {
       let fresh = try await store.detail(link, refresh: refresh)
       guard !Task.isCancelled else { return }
-      detail = fresh
+      detail = fresh.value
+      saved = fresh.saved
+      watchError = nil
       error = nil
     } catch is CancellationError {
     } catch {
-      if detail == nil { self.error = PullRequestErrorText.readable(error) }
+      guard !Task.isCancelled else { return }
+      if detail == nil {
+        self.error = PullRequestErrorText.readable(error)
+      } else {
+        watchError = PullRequestErrorText.readable(error)
+      }
     }
   }
 
   /// Follows live snapshots for as long as the page is visible, reconnecting with backoff.
   func watch() async {
+    if store.usesGitHub {
+      while store.usesGitHub && !Task.isCancelled {
+        do { try await Task.sleep(for: .seconds(60)) } catch { return }
+        if !loading { await load(refresh: true) }
+      }
+      return
+    }
     var backoff = RetryBackoff()
-    while !Task.isCancelled {
+    while !Task.isCancelled && !store.offline {
       let started = ContinuousClock.now
       do {
         for try await frame in try await store.watch(link) {

@@ -105,7 +105,7 @@ concurrency:
 jobs:
   checks:
     timeout-minutes: 4
-    runs-on: instabox-medium
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -144,7 +144,7 @@ jobs:
   cloud:
     if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 30
-    runs-on: instabox-medium
+    runs-on: ubuntu-24.04
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
@@ -210,7 +210,7 @@ jobs:
   runtime-base:
     if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 30
-    runs-on: instabox-medium
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -238,7 +238,7 @@ jobs:
   compat-releases:
     if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 30
-    runs-on: instabox-medium
+    runs-on: ubuntu-24.04
     outputs:
       count: ${{ steps.list.outputs.count }}
       matrix: ${{ steps.list.outputs.matrix }}
@@ -262,7 +262,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && needs.compat-releases.outputs.count != '0'
     timeout-minutes: 30
     continue-on-error: true
-    runs-on: instabox-medium
+    runs-on: ubuntu-24.04
     # Old runtimes are read from the staging release bucket.
     environment: staging
     strategy:

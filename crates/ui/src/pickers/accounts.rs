@@ -276,6 +276,11 @@ impl Pickers {
             self.rail_descriptors(cx)
         };
         let offers = |id: HarnessId| offered.iter().any(|d| d.id == id);
+        // A proxy-only chat cannot switch to saved direct logins, even
+        // when other chats on this device have several of them.
+        if !cloud && family == HarnessId::ClaudeCode && !offers(family) {
+            return vec![];
+        }
         let accounts = self.account_choices(family, cx);
         let mut ways: Vec<WayChoice> = accounts
             .iter()
@@ -606,6 +611,35 @@ mod tests {
                 assert!(picker.row_is_selected(&picker.model_rows(cx)[index], cx));
                 // The connection never leaks into the model options a launch sends.
                 assert!(picker.resolved(cx).model_options.get(OPTION).is_none());
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn proxy_only_rail_excludes_direct_logins(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::composer::init(cx, Default::default());
+        });
+        let handle = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            Pickers::new(state, cx)
+        });
+        handle
+            .update(cx, |picker, _, cx| {
+                picker.config.harness = Some(HarnessId::ClaudeProxy);
+                picker.harnesses = Loadable::Ready(vec![super::super::tests::descriptor(
+                    HarnessId::ClaudeProxy,
+                    "CLIProxy",
+                )]);
+                picker.accounts.rows = vec![
+                    account("personal", HarnessId::ClaudeCode, true),
+                    account("work", HarnessId::ClaudeCode, false),
+                ];
+                assert!(picker.ways(HarnessId::ClaudeCode, cx).is_empty());
+                let mut row = model_row();
+                row.harness = HarnessId::ClaudeProxy;
+                assert_eq!(picker.rows_on_current_ways(vec![row], cx).len(), 1);
             })
             .unwrap();
     }

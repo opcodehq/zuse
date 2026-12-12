@@ -6,6 +6,7 @@ import ZuseCore
 @MainActor @Observable final class PullRequestListModel {
   private(set) var items: [PullRequestListItem] = []
   private(set) var total: Int?
+  private(set) var includesSaved = false
   private(set) var loading = false
   private(set) var loadingMore = false
   private(set) var error: String?
@@ -40,8 +41,10 @@ import ZuseCore
     var nextCursors: [String: String] = [:]
     var failed: [String: String] = [:]
     var stale = false
+    var saved = false
     let useCache = cached && !refresh
-    await withTaskGroup(of: (String, Result<PullRequestPage, Error>).self) { group in
+    typealias Page = (value: PullRequestPage, saved: Bool)
+    await withTaskGroup(of: (String, Result<Page, Error>).self) { group in
       for slug in repositories {
         group.addTask { [store] in
           do {
@@ -53,7 +56,9 @@ import ZuseCore
       }
       for await (slug, result) in group {
         switch result {
-        case .success(let page):
+        case .success(let result):
+          saved = saved || result.saved
+          let page = result.value
           loaded += page.items
           counts += page.totalCount ?? page.items.count
           if let cursor = page.nextCursor { nextCursors[slug] = cursor }
@@ -69,9 +74,10 @@ import ZuseCore
     items = Self.sorted(loaded, filter: filter)
     total = counts
     cursors = nextCursors
+    includesSaved = saved
     failures = failed
     if loaded.isEmpty, let first = failed.values.first { error = first }
-    if stale {
+    if stale && !store.offline {
       loading = false
       await load(filter: filter, repository: repository, cached: false)
     }
@@ -84,7 +90,7 @@ import ZuseCore
     let current = generation
     for (slug, cursor) in cursors {
       do {
-        let page = try await store.page(slug, filter: filter, after: cursor)
+        let page = try await store.page(slug, filter: filter, after: cursor).value
         guard current == generation else { return }
         let known = Set(items.map(\.url))
         items = Self.sorted(items + page.items.filter { !known.contains($0.url) }, filter: filter)
@@ -99,7 +105,7 @@ import ZuseCore
 
   private func scope(_ repository: String?) -> [String] {
     let all = store.repositories.map(\.slug)
-    guard let repository else { return all }
+    guard let repository else { return store.needsRepositorySelection ? [] : all }
     return all.filter { $0 == repository }
   }
 
@@ -140,6 +146,15 @@ struct PullRequestListView: View {
 
   var body: some View {
     List {
+      if store.offline {
+        Label(
+          model.includesSaved || !store.usesGitHub
+            ? "Computer offline · Showing saved results" : "GitHub · Read only",
+          systemImage: model.includesSaved || !store.usesGitHub ? "wifi.slash" : "cloud"
+        )
+        .font(.footnote).foregroundStyle(.secondary)
+        .listRowSeparator(.hidden).listRowBackground(Color.clear)
+      }
       filterBar
         .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 10, trailing: 16))
         .listRowSeparator(.hidden).listRowBackground(Color.clear)
@@ -153,7 +168,14 @@ struct PullRequestListView: View {
     .navigationTitle("Pull requests")
     .compactNavigationTitle()
     .task(id: store.connectionID) { await store.prepare() }
-    .task(id: "\(filterRaw)|\(repository ?? "")|\(store.repositories.map(\.slug))") {
+    .onChange(of: store.repositories) {
+      if let repository, !store.repositories.contains(where: { $0.slug == repository }) {
+        self.repository = nil
+      }
+    }
+    .task(
+      id: "\(store.connectionID)|\(filterRaw)|\(repository ?? "")|\(store.repositories.map(\.slug))"
+    ) {
       await model.load(filter: filter, repository: repository)
       updateOpenCount()
     }
@@ -166,7 +188,8 @@ struct PullRequestListView: View {
 
   /// The home row's count follows the freshest full open listing.
   private func updateOpenCount() {
-    guard filter == .all, repository == nil, model.failures.isEmpty, let total = model.total
+    guard filter == .all, repository == nil, !store.needsRepositorySelection,
+      model.failures.isEmpty, let total = model.total
     else { return }
     store.setOpenCount(total)
   }
@@ -198,7 +221,8 @@ struct PullRequestListView: View {
       if store.repositories.count > 1 {
         Menu {
           Picker("Repository", selection: $repository) {
-            Text("All repositories").tag(String?.none)
+            Text(store.needsRepositorySelection ? "Choose a repository" : "All repositories")
+              .tag(String?.none)
             ForEach(store.repositories) { repository in
               Text(repository.slug).tag(Optional(repository.slug))
             }
@@ -234,6 +258,12 @@ struct PullRequestListView: View {
       Group {
         if store.resolvingRepositories {
           LoadingRows(tile: 18, circle: true).padding(.top, 8)
+        } else if store.usesGitHub {
+          PullRequestUnavailable(
+            title: "No GitHub repositories",
+            message: store.discoveryError
+              ?? "Connect GitHub in Zuse and grant access to your repositories."
+          ) { Task { await store.resolveRepositories() } }
         } else {
           PullRequestUnavailable(
             title: "No GitHub projects",
@@ -245,6 +275,9 @@ struct PullRequestListView: View {
         }
       }
       .listRowSeparator(.hidden).listRowBackground(Color.clear)
+    } else if store.needsRepositorySelection && repository == nil {
+      Text("Choose a repository above to load its pull requests.")
+        .foregroundStyle(.secondary).listRowBackground(Color.clear)
     } else if model.items.isEmpty {
       Group {
         if model.loading {

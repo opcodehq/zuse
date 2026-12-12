@@ -8,7 +8,7 @@ import ZuseCore
   private(set) var source: WorkspaceModel.Source
   /// Zappers hosted here, live from `WatchZappers`.
   let zappers = ZapperStore()
-  let pullRequests = PullRequestStore()
+  let pullRequests: PullRequestStore
   var name: String?
   var projects: [ProjectRow] = []
   var sessions: [SessionRow] = []
@@ -55,6 +55,7 @@ import ZuseCore
   init(_ source: WorkspaceModel.Source, in workspace: WorkspaceModel) {
     self.source = source
     self.workspace = workspace
+    pullRequests = workspace.makePullRequestStore()
     name = remote?.displayName
   }
 
@@ -237,6 +238,7 @@ import ZuseCore
     attemptTask?.cancel()
     checkTask?.cancel()
     listsTask?.cancel()
+    pullRequests.disconnected()
     if let rpc { Task { await rpc.close() } }
     rpc = nil
     route = nil
@@ -273,6 +275,7 @@ import ZuseCore
         // A missing archive has a reason worth showing, like being signed out.
         if archive == nil { archive = try workspace?.makeArchive(for: source) }
         await showSavedLists()
+        if let archive { await pullRequests.restore(from: archive) }
         let client = try await connect(attempt)
         guard attempt == self.attempt, !Task.isCancelled else {
           await client.close()
