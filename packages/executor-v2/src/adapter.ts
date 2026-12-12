@@ -149,7 +149,7 @@ export function validateAdapter(
 	if (
 		value.apiKeyHeader !== undefined &&
 		(typeof value.apiKeyHeader !== "string" ||
-			!/^[A-Za-z0-9!#$&'*+.^_`|~-]{1,80}$/.test(value.apiKeyHeader) ||
+			!/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/.test(value.apiKeyHeader) ||
 			[
 				"host",
 				"connection",
@@ -159,6 +159,9 @@ export function validateAdapter(
 				"accept",
 				"cookie",
 				"proxy-authorization",
+				"proxy-connection",
+				"mcp-session-id",
+				"mcp-protocol-version",
 			].includes(value.apiKeyHeader.toLowerCase()))
 	)
 		fail();
@@ -274,7 +277,7 @@ export async function callAdapter(
 	});
 	if (!response.ok)
 		throw new Error(
-			response.status === 401 || response.status === 403
+			response.status === 401
 				? "Adapter authentication rejected"
 				: "Adapter request failed",
 		);

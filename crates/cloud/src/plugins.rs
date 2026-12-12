@@ -442,37 +442,10 @@ fn public_server(id: &str, server: &CustomServer) -> Option<PluginDefinition> {
         command: None,
         id: id.into(),
         name: server.name.clone(),
-        description: server
-            .adapter
-            .as_ref()
-            .map(|adapter| {
-                let tools = adapter["tools"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|t| {
-                        format!(
-                            "{} ({})",
-                            t["name"].as_str().unwrap_or("tool"),
-                            if t["readOnly"] == true {
-                                "read"
-                            } else {
-                                "write"
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(
-                    "Hosted by Zuse · {} · {}",
-                    url.origin().ascii_serialization(),
-                    tools
-                )
-            })
-            .unwrap_or_else(|| {
-                url.host_str().unwrap_or_default().to_owned()
-                    + &url.port().map(|p| format!(":{p}")).unwrap_or_default()
-            }),
+        description: match &server.adapter {
+            Some(value) => adapter::Metadata::deserialize(value).ok()?.description(),
+            None => host + &url.port().map(|p| format!(":{p}")).unwrap_or_default(),
+        },
         domain,
         category: None,
         featured: false,

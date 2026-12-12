@@ -57,6 +57,7 @@ type Budget = {
 	signal: AbortSignal;
 	/** False once the request settled; its budget never pays for later work. */
 	open: boolean;
+	adapterAuth?: "header" | "rejected";
 };
 const budget = new AsyncLocalStorage<Budget>();
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -75,7 +76,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 	const response = await nativeFetch(proxy, {
 		method: "POST",
 		signal:
-			request.method === "DELETE"
+			request.method === "DELETE" && request.headers.has("mcp-session-id")
 				? AbortSignal.timeout(1000)
 				: AbortSignal.any([request.signal, state.signal]),
 		headers: {
@@ -89,6 +90,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 			body,
 		}),
 	});
+	// The SDK wraps tool exceptions. Keep the provider's 401 on this call's
+	// budget so the outer error mapper can distinguish it from a denied action.
+	if (response.status === 401 && state.adapterAuth === "header")
+		state.adapterAuth = "rejected";
 	// Proxy responses retain the upstream status/headers, including WWW-Authenticate.
 	const reader = response.body?.getReader();
 	const stream = reader
@@ -404,6 +409,8 @@ const server = createServer(async (req, res) => {
 		].includes(input.operation)
 			? input.operation
 			: "unknown";
+		if (input.operation === "call" && input.definition?.adapter?.apiKeyHeader)
+			scope.adapterAuth = "header";
 		const value = await budget.run(scope, () => dispatch(input));
 		const output = JSON.stringify({ ok: true, value });
 		if (Buffer.byteLength(output) > MAX_BYTES)
@@ -411,7 +418,7 @@ const server = createServer(async (req, res) => {
 		res.writeHead(200, { "content-type": "application/json" });
 		res.end(output);
 	} catch (error: any) {
-		const code = pluginErrorCode(error);
+		const code = scope.adapterAuth === "rejected" ? "needs_auth" : pluginErrorCode(error);
 		console.error(
 			JSON.stringify({
 				event: "executor_operation_failed",

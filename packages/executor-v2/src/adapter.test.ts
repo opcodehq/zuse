@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import headerCases from "../../../crates/mcp/src/plugin-header-cases.json";
+import schema from "../../../crates/mcp/src/plugin-adapter-schema.json";
 import {
 	buildAdapterRequest,
 	callAdapter,
@@ -197,6 +199,18 @@ test("JSON request fixture comparisons ignore object key order across persisted 
 	adapter.fixtures[1].expected.body =
 		'{"filters":{"date":[1,2]},"title":"My report"}';
 	expect(validateAdapter(adapter)).toEqual(adapter);
+});
+
+test("credential headers match the Rust contract and advertised limits", () => {
+	const rule = schema.properties.adapter.properties.apiKeyHeader;
+	for (const { header, valid } of headerCases) {
+		const validate = () => validateAdapter({ ...fixture(), apiKeyHeader: header });
+		if (valid) expect(validate).not.toThrow();
+		else expect(validate).toThrow();
+		const wellFormed = header.length >= rule.minLength && header.length <= rule.maxLength && new RegExp(rule.pattern).test(header);
+		if (valid) expect(wellFormed).toBe(true);
+		else if (wellFormed) expect(rule.description.toLowerCase()).toContain(header.toLowerCase());
+	}
 });
 
 test("DELETE operations cannot be advertised as retryable reads", () => {

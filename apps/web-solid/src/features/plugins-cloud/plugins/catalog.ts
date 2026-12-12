@@ -22,6 +22,7 @@ export interface PluginConnection {
   pluginId: string;
   label: string;
   owner: string;
+  canShare?: boolean;
   state: ConnectionState;
   createdAt: number;
   enabled?: boolean;

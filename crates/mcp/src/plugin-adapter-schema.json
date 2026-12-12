@@ -23,7 +23,10 @@
 				},
 				"apiKeyHeader": {
 					"type": "string",
-					"description": "Optional credential header, e.g. Authorization or X-Api-Key. The user enters its value in Zuse, never in chat."
+					"minLength": 1,
+					"maxLength": 64,
+					"pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]+$",
+					"description": "Credential header such as Authorization or X-Api-Key. Do not use Host, Accept, Connection, Content-Length, Content-Type, Transfer-Encoding, Cookie, Proxy-Authorization, Proxy-Connection, MCP-Session-Id or MCP-Protocol-Version. Enter the value in Zuse, never in chat."
 				},
 				"tools": {
 					"type": "array",

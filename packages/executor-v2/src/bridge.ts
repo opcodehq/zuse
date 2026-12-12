@@ -27,13 +27,8 @@ import {
 import {
 	defineApp,
 	defineProvider,
-	json,
-	jsonSchema,
-	mutation,
 	oauth2,
 	object,
-	query,
-	router,
 	secrets,
 	string,
 } from "apps";
@@ -61,7 +56,7 @@ import {
 	Stream,
 } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/unstable/http";
-import { callAdapter, inputSchema, validateAdapter } from "./adapter.ts";
+import { adapterRouter } from "./adapter-router.ts";
 import type {
 	EngineAuth,
 	EngineConnection,
@@ -556,24 +551,7 @@ export async function createPluginEngine(
 				headers,
 				...(accountId ? { accountId } : {}),
 			});
-		const adapter = validateAdapter(plugin.adapter, options.allowLoopbackHttp);
-		return router(
-			Object.fromEntries(
-				adapter.tools.map((tool) => [
-					tool.name,
-					(tool.readOnly ? query : mutation)(
-						{
-							description: tool.description,
-							input: jsonSchema(inputSchema(tool)),
-							output: json(),
-							annotations: { readOnlyHint: tool.readOnly },
-						},
-						async (_context, input) =>
-							callAdapter(adapter, tool, input, headers, signal, options.fetch),
-					),
-				]),
-			),
-		);
+		return adapterRouter(plugin.adapter, signal, headers, options);
 	};
 	const register = (pluginId: string, auth: EngineAuth): Promise<Entry> => {
 		const source = sourceOf(definition(pluginId), auth);

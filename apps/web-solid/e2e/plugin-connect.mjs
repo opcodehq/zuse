@@ -25,6 +25,7 @@ try {
   await key.fill("fixture-key-that-must-stay-in-the-form");
   await page.evaluate(async () => { const fixture = await import("/e2e/fixtures/plugin-connect.tsx"); fixture.showSecondCard(); });
   await page.getByText("Another integration card arrived while you were entering a key.", { exact: true }).waitFor();
+  if (await page.locator(".t-connect-card button").isEnabled()) throw new Error("A second card can discard an open setup form");
   if (await key.inputValue() !== "fixture-key-that-must-stay-in-the-form") throw new Error("A new card cleared the active credential form");
   await page.screenshot({ path: resolve(output, "credential-form.png") });
   if (errors.length) throw new Error(errors.join("\n"));
