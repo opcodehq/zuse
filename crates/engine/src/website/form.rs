@@ -1,10 +1,23 @@
+use super::Secret;
+use dom_query::{Document, Selection};
 use reqwest::{Client, StatusCode, Url, header};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Requested {
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    label: String,
+}
 
 pub struct Field {
     pub name: String,
     pub label: String,
-    pub reusable: bool,
+    pub reusable: Option<&'static str>,
+    pub required: bool,
 }
 
 pub struct Order {
@@ -16,9 +29,11 @@ pub struct Order {
 }
 
 pub(super) struct Form {
+    pub action: Url,
     pub fields: Vec<Field>,
     pub order: Option<Order>,
-    pub etag: String,
+    pub state: Vec<(String, Secret)>,
+    pub etag: Option<String>,
     pub digest: [u8; 32],
 }
 
@@ -26,27 +41,40 @@ pub(super) fn display(s: &str, max: usize) -> bool {
     !s.is_empty()
         && s.trim() == s
         && s.len() <= max
-        && s.bytes().all(|c| c.is_ascii_graphic() || c == b' ')
+        && !s.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
 }
 
 fn identifier(s: &str) -> bool {
     !s.is_empty()
-        && s.len() <= 48
+        && s.len() <= 64
         && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            .all(|b| b.is_ascii_alphanumeric() || b"._-[]".contains(&b))
+}
+
+fn attr(node: &Selection<'_>, name: &str) -> Option<String> {
+    node.attr(name).map(|v| v.to_string())
 }
 
 impl Order {
-    fn parse(root: roxmltree::Node<'_, '_>) -> Option<Self> {
-        let merchant = root.attribute("data-merchant")?;
-        let description = root.attribute("data-description")?;
-        let id = root.attribute("data-order")?;
-        let total = root.attribute("data-total")?;
-        let currency = root.attribute("data-currency")?;
+    fn parse(state: &[(String, Secret)]) -> Option<Self> {
+        let value = |names: &[&str]| {
+            let mut matching = state
+                .iter()
+                .filter(|(name, _)| names.contains(&name.as_str()));
+            let (_, value) = matching.next()?;
+            matching.next().is_none().then(|| value.as_str().to_owned())
+        };
+        let merchant = value(&["merchant", "merchant_name", "business"])?;
+        let description = value(&["description", "item_name"])?;
+        let id = value(&["order_id", "order_number", "invoice"])?;
+        let total = value(&["amount", "total"])?;
+        let currency = value(&["currency", "currency_code"])?;
         let (units, fraction) = total.split_once('.')?;
-        if !display(merchant, 64)
-            || !display(description, 120)
-            || !identifier(id)
+        if !display(&merchant, 96)
+            || !display(&description, 160)
+            || !identifier(&id)
             || units.is_empty()
             || units.len() > 10
             || (units.len() > 1 && units.starts_with('0'))
@@ -62,17 +90,143 @@ impl Order {
             return None;
         }
         Some(Self {
-            merchant: merchant.into(),
-            description: description.into(),
-            id: id.into(),
-            total: total.into(),
-            currency: currency.into(),
+            merchant,
+            description,
+            id,
+            total,
+            currency,
+        })
+    }
+}
+
+impl Field {
+    fn parse(
+        input: &Selection<'_>,
+        form: &Selection<'_>,
+        kind: &str,
+        name: String,
+        ty: &str,
+        asked: Option<&Requested>,
+    ) -> Option<Self> {
+        let autocomplete = input.attr_or("autocomplete", "").to_ascii_lowercase();
+        let role = autocomplete
+            .split_ascii_whitespace()
+            .last()
+            .unwrap_or_default();
+        let key = name.to_ascii_lowercase();
+        let card = role.starts_with("cc-")
+            || key.starts_with("cc-")
+            || matches!(
+                key.as_str(),
+                "card_number"
+                    | "cardnumber"
+                    | "card[number]"
+                    | "ccnum"
+                    | "cvv"
+                    | "cvc"
+                    | "security_code"
+            );
+        if card && kind != "checkout" || asked.is_some_and(|f| f.kind != ty && f.kind != role) {
+            return None;
+        }
+        let reusable = match (kind, role, ty) {
+            ("login", "username", "text" | "email" | "tel") => Some("username"),
+            ("login", "current-password", "password") => Some("current-password"),
+            ("checkout", "cc-number", "text" | "tel" | "number") => Some("cc-number"),
+            ("checkout", "cc-name", "text") => Some("cc-name"),
+            ("checkout", "cc-exp", "text" | "month" | "tel") => Some("cc-exp"),
+            ("checkout" | "fields", "email", "email" | "text") => Some("email"),
+            ("checkout" | "fields", "name", "text") => Some("name"),
+            ("checkout" | "fields", "tel", "tel" | "text") => Some("tel"),
+            ("checkout" | "fields", "street-address", "text") => Some("street-address"),
+            ("checkout" | "fields", "postal-code", "text") => Some("postal-code"),
+            _ => None,
+        };
+        let id = input.attr("id");
+        let label = attr(input, "aria-label")
+            .or_else(|| {
+                form.select("label[for]")
+                    .iter()
+                    .find(|label| id.is_some() && label.attr("for") == id)
+                    .map(|label| {
+                        label
+                            .text()
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+            })
+            .or_else(|| attr(input, "placeholder"))
+            .unwrap_or_else(|| name.clone());
+        if !display(&label, 96) {
+            return None;
+        }
+        let transient = [&name, &label]
+            .into_iter()
+            .chain(asked.map(|field| &field.label))
+            .any(|text| {
+                let text = text.to_ascii_lowercase();
+                text.split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|word| {
+                        matches!(
+                            word,
+                            "pin"
+                                | "otp"
+                                | "csc"
+                                | "cvv"
+                                | "cvv2"
+                                | "cvc"
+                                | "cvc2"
+                                | "verification"
+                                | "passcode"
+                                | "totp"
+                                | "2fa"
+                                | "mfa"
+                        )
+                    })
+                    || [
+                        "securitycode",
+                        "onetime",
+                        "verificationcode",
+                        "cardpin",
+                        "pincode",
+                        "securitypin",
+                    ]
+                    .iter()
+                    .any(|part| text.contains(*part))
+            });
+        let reusable = reusable.filter(|_| !transient);
+        let mut label = if label == name {
+            label
+        } else {
+            format!("{label} ({name})")
+        };
+        if let Some(asked) = asked
+            && asked.label != label
+        {
+            label.push_str(&format!(" · Asked for {}", asked.label));
+        }
+        let required = input.has_attr("required")
+            || asked.is_some()
+            || card
+            || ty == "password"
+            || matches!(role, "username" | "one-time-code");
+        Some(Self {
+            name,
+            label,
+            reusable,
+            required,
         })
     }
 }
 
 impl Form {
-    pub async fn fetch(client: &Client, url: &Url, kind: &str) -> Option<Self> {
+    pub async fn fetch(
+        client: &Client,
+        url: &Url,
+        kind: &str,
+        requested: &[Requested],
+    ) -> Option<Self> {
         let mut response = client
             .get(url.clone())
             .header(header::CACHE_CONTROL, "no-cache")
@@ -87,7 +241,10 @@ impl Form {
                     .to_str()
                     .ok()?
                     .split(';')
-                    .next()?,
+                    .next()?
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
                 "text/html" | "application/xhtml+xml"
             )
         {
@@ -95,112 +252,179 @@ impl Form {
         }
         let etag = response
             .headers()
-            .get(header::ETAG)?
-            .to_str()
-            .ok()?
-            .to_owned();
-        if !identifier(etag.strip_prefix('"')?.strip_suffix('"')?) {
-            return None;
-        }
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .filter(|tag| tag.starts_with('"') && tag.ends_with('"') && tag.len() <= 256)
+            .map(str::to_owned);
         let mut page = Vec::new();
         while let Some(chunk) = response.chunk().await.ok()? {
-            if page.len() + chunk.len() > 32 * 1024 {
+            if page.len() + chunk.len() > 512 * 1024 {
                 return None;
             }
             page.extend_from_slice(&chunk);
         }
-        let doc = roxmltree::Document::parse(std::str::from_utf8(&page).ok()?).ok()?;
-        let root = doc.root_element();
-        if !root.has_tag_name("form")
-            || root.attribute("data-zuse")? != kind
-            || !root.attribute("method")?.eq_ignore_ascii_case("post")
-            || url.join(root.attribute("action")?).ok()?.as_str() != url.as_str()
-            || root.attributes().any(|a| {
-                !matches!(a.name(), "data-zuse" | "method" | "action")
-                    && !(kind == "checkout"
-                        && matches!(
-                            a.name(),
-                            "data-merchant"
-                                | "data-order"
-                                | "data-description"
-                                | "data-total"
-                                | "data-currency"
-                        ))
+        Self::parse(std::str::from_utf8(&page).ok()?, url, kind, requested, etag)
+    }
+
+    fn parse(
+        page: &str,
+        url: &Url,
+        kind: &str,
+        requested: &[Requested],
+        etag: Option<String>,
+    ) -> Option<Self> {
+        let mut asked = HashSet::new();
+        if !matches!(kind, "login" | "checkout" | "fields")
+            || requested.len() > 12
+            || requested.iter().any(|f| {
+                !identifier(&f.name)
+                    || !identifier(&f.kind)
+                    || !display(&f.label, 64)
+                    || !asked.insert(&f.name)
             })
         {
             return None;
         }
-        let order = match kind {
-            "checkout" => Some(Order::parse(root)?),
-            "login" | "fields" => None,
-            _ => return None,
-        };
-        let mut fields: Vec<Field> = Vec::new();
-        for node in root
-            .children()
-            .filter(|n| !n.is_text() || !n.text().unwrap_or_default().trim().is_empty())
+        let doc = Document::from(page);
+        if doc.select("base[href], [form]").exists() {
+            return None;
+        }
+        let forms = doc.select("form");
+        let mut matches = forms
+            .iter()
+            .filter_map(|form| Self::candidate(form, url, kind, requested, etag.as_deref()));
+        let form = matches.next()?;
+        matches.next().is_none().then_some(form)
+    }
+
+    fn candidate(
+        form: Selection<'_>,
+        url: &Url,
+        kind: &str,
+        requested: &[Requested],
+        etag: Option<&str>,
+    ) -> Option<Self> {
+        let overrides = "[formaction], [formmethod], [formenctype], fieldset[disabled], select, [hidden]:not(input[type=hidden])";
+        let encoding = "application/x-www-form-urlencoded";
+        if !form.attr_or("method", "get").eq_ignore_ascii_case("post")
+            || !form
+                .attr_or("enctype", encoding)
+                .eq_ignore_ascii_case(encoding)
+            || form.select(overrides).exists()
         {
-            if fields.len() >= 8
-                || !node.has_tag_name("input")
-                || node.has_children()
-                || node
-                    .attributes()
-                    .any(|a| !matches!(a.name(), "name" | "aria-label" | "type" | "autocomplete"))
-                || !matches!(
-                    node.attribute("type"),
-                    Some("text" | "password" | "email" | "tel")
+            return None;
+        }
+        let action = url.join(&form.attr_or("action", "")).ok()?;
+        if action.origin() != url.origin() || super::Site::parse_url(action.as_str()).is_none() {
+            return None;
+        }
+        let mut fields = Vec::new();
+        let mut state = Vec::new();
+        let mut names = HashSet::new();
+        let mut roles = HashSet::new();
+        let mut password = false;
+        let mut card = false;
+        let mut submits = 0;
+        for input in form.select("input, button, textarea").iter() {
+            if input.has_attr("disabled") {
+                continue;
+            }
+            let ty = input
+                .attr_or("type", if input.is("button") { "submit" } else { "text" })
+                .to_ascii_lowercase();
+            if matches!(ty.as_str(), "button" | "reset") {
+                continue;
+            }
+            if ty == "submit" {
+                submits += 1;
+                if submits > 1 {
+                    return None;
+                }
+            }
+            let Some(name) = attr(&input, "name") else {
+                continue;
+            };
+            if !identifier(&name) || !names.insert(name.to_ascii_lowercase()) {
+                return None;
+            }
+            if matches!(ty.as_str(), "hidden" | "submit") {
+                let value = attr(&input, "value").unwrap_or_default();
+                if state.len() >= 64 || value.len() > 16384 {
+                    return None;
+                }
+                state.push((name, Secret::new(value)));
+                continue;
+            }
+            if ty == "checkbox" && !input.has_attr("checked") && !input.has_attr("required") {
+                continue;
+            }
+            if !matches!(
+                ty.as_str(),
+                "text" | "password" | "email" | "tel" | "number" | "month" | "url" | "search"
+            ) || fields.len() >= 12
+                || input.has_attr("readonly")
+            {
+                return None;
+            }
+            if kind == "checkout"
+                && matches!(
+                    name.as_str(),
+                    "amount"
+                        | "total"
+                        | "currency"
+                        | "currency_code"
+                        | "order_id"
+                        | "invoice"
+                        | "order_number"
+                        | "merchant"
+                        | "business"
+                        | "merchant_name"
+                        | "item_name"
+                        | "description"
                 )
             {
                 return None;
             }
-            let name = node.attribute("name")?;
-            if !identifier(name)
-                || fields
-                    .iter()
-                    .any(|field| field.name.eq_ignore_ascii_case(name))
+            let request = requested.iter().find(|r| r.name == name);
+            let field = Field::parse(&input, &form, kind, name, &ty, request)?;
+            if let Some(role) = field.reusable
+                && !roles.insert(role)
             {
                 return None;
             }
-            let label = match (kind, name) {
-                ("login", "username") => Some("Username"),
-                ("login", "current-password") => Some("Password"),
-                ("checkout", "cc-number") => Some("Card number"),
-                ("checkout", "cc-name") => Some("Name on card"),
-                ("checkout", "cc-exp") => Some("Expiry"),
-                ("checkout" | "fields", "email") => Some("Email"),
-                ("checkout" | "fields", "name") => Some("Full name"),
-                ("checkout" | "fields", "street-address") => Some("Street address"),
-                ("checkout" | "fields", "postal-code") => Some("Postal code"),
-                ("checkout" | "fields", "tel") => Some("Phone"),
-                _ if name.starts_with("cc-") && (kind != "checkout" || name != "cc-csc") => {
-                    return None;
-                }
-                _ => None,
-            };
-            let reusable = label.is_some() && node.attribute("autocomplete") == Some(name);
-            let label = match label {
-                Some(label) => label,
-                None => node
-                    .attribute("aria-label")
-                    .filter(|label| display(label, 48))?,
-            };
-            fields.push(Field {
-                name: name.into(),
-                label: label.into(),
-                reusable,
-            });
+            password |= ty == "password";
+            card |= field.reusable == Some("cc-number")
+                || matches!(
+                    field.name.as_str(),
+                    "cc-number" | "card_number" | "cardnumber" | "card[number]" | "ccnum"
+                );
+            fields.push(field);
         }
         if fields.is_empty()
-            || (kind == "login" && !fields.iter().any(|f| f.name == "current-password"))
-            || (kind == "checkout" && !fields.iter().any(|f| f.name == "cc-number"))
+            || (kind == "login" && !password)
+            || (kind == "checkout" && !card)
+            || requested
+                .iter()
+                .any(|r| !fields.iter().any(|f| f.name == r.name))
+            || (kind != "checkout"
+                && state
+                    .iter()
+                    .any(|(name, _)| matches!(name.as_str(), "amount" | "total" | "currency_code")))
         {
             return None;
         }
+        let order = if kind == "checkout" {
+            Some(Order::parse(&state)?)
+        } else {
+            None
+        };
         Some(Self {
+            action,
             fields,
+            state,
             order,
-            etag,
-            digest: Sha256::digest(&page).into(),
+            etag: etag.map(str::to_owned),
+            digest: Sha256::digest(form.html().as_bytes()).into(),
         })
     }
 }

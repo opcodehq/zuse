@@ -1,3 +1,5 @@
+#[path = "website-fixture/coordinator.rs"]
+mod coordinator;
 #[path = "website-fixture/merchant.rs"]
 mod merchant;
 
@@ -8,11 +10,7 @@ use gpui::{
 use merchant::Merchant;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
-use tokio_util::sync::CancellationToken;
-use zuse_engine::{
-    profile::EngineProfile,
-    website::{Site, watch_requests},
-};
+use zuse_engine::{EngineCore, profile::EngineProfile, website::watch_requests};
 use zuse_ui::*;
 
 struct Fixture(Entity<composer::Composer>);
@@ -34,69 +32,107 @@ impl Render for Fixture {
 }
 
 struct Scenario {
+    core: Arc<EngineCore>,
+    tools: Arc<zuse_mcp::Tools>,
+    chat: String,
     merchant: Merchant,
     profile: PathBuf,
     output: PathBuf,
+    frames: Option<std::cell::Cell<usize>>,
     window: AnyWindowHandle,
     runtime: tokio::runtime::Handle,
     state: Entity<state::AppState>,
     port: u16,
 }
 
-async fn frame(cx: &mut AsyncApp) {
-    cx.background_executor()
-        .timer(Duration::from_millis(180))
-        .await;
-}
-
 impl Scenario {
-    async fn open(&self, host: &str, path: &str, cx: &mut AsyncApp) -> JoinHandle<&'static str> {
-        let mut changes = watch_requests();
-        let url = format!("https://{host}:{}/{path}", self.port);
-        let site = Site {
-            profile: self.profile.clone(),
-            owner: None,
-            zapper_id: "orchard".into(),
-            name: "Garden shop".into(),
-            chat: "garden".into(),
-            url: Site::parse_url(&url).unwrap(),
-            purpose: "Prepare my garden supply order".into(),
-            kind: match path {
-                "missing" | "unclear" => "checkout",
-                _ => path,
-            }
-            .into(),
-        };
-        let client = self.merchant.client(host);
-        let task = self.runtime.spawn(async move {
-            tokio::time::timeout(
-                Duration::from_secs(40),
-                site.request(client, CancellationToken::new(), || true),
-            )
+    async fn frame(&self, cx: &mut AsyncApp) {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.window
+            .update(cx, |_, window, cx| {
+                window.draw(cx).clear();
+                window.present_if_needed();
+                window.on_next_frame(move |_, _| {
+                    let _ = tx.send(());
+                });
+            })
+            .unwrap();
+        rx.await.unwrap();
+        if let Some(index) = &self.frames {
+            self.snapshot(&format!("frames/{:04}.png", index.get()), cx);
+            index.set(index.get() + 1);
+        }
+    }
+
+    async fn ready(&self, name: &str, cx: &mut AsyncApp) {
+        let visible = Box::pin(composer::website_ready(name));
+        let timeout = Box::pin(cx.background_executor().timer(Duration::from_secs(12)));
+        if let futures::future::Either::Right(_) = futures::future::select(visible, timeout).await {
+            panic!("Control did not appear: {name}");
+        }
+    }
+
+    async fn wait_for_request(&self, present: bool) {
+        self.runtime
+            .spawn(async move {
+                let mut changes = watch_requests();
+                drop(
+                    tokio::time::timeout(
+                        Duration::from_secs(12),
+                        changes.wait_for(|requests| requests.is_empty() != present),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                );
+            })
             .await
-            .unwrap()
+            .unwrap();
+    }
+
+    async fn open(&self, host: &str, path: &str, cx: &mut AsyncApp) -> JoinHandle<String> {
+        let url = format!("https://{host}:{}/{path}", self.port);
+        let kind = match path {
+            "missing" | "unclear" => "checkout",
+            "contact" => "fields",
+            _ => path,
+        };
+        let fields = match kind {
+            "login" => serde_json::json!([
+                {"name":"account","type":"username","label":"Account"},
+                {"name":"password","type":"current-password","label":"Password"},
+                {"name":"otp","type":"one-time-code","label":"Verification code"}
+            ]),
+            "checkout" => {
+                serde_json::json!([{"name":"card_number","type":"cc-number","label":"Card number"}])
+            }
+            _ if path == "contact" => {
+                serde_json::json!([{"name":"phone","type":"tel","label":"Phone"}])
+            }
+            _ => serde_json::json!([{"name":"member","type":"text","label":"Member number"}]),
+        };
+        let args = serde_json::json!({"zapperId":"orchard","purpose":"Prepare my order","url":url,"kind":kind,"fields":fields});
+        let tools = self.tools.clone();
+        let task = self.runtime.spawn(async move {
+            let result =
+                tokio::time::timeout(Duration::from_secs(90), tools.call("zapper_website", args))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            let outcome = result["outcome"].as_str().unwrap();
+            assert!(result == serde_json::json!({"outcome":outcome}));
+            outcome.to_owned()
         });
         if path != "missing" {
-            self.runtime
-                .spawn(async move {
-                    drop(
-                        tokio::time::timeout(
-                            Duration::from_secs(10),
-                            changes.wait_for(|pending| !pending.is_empty()),
-                        )
-                        .await
-                        .unwrap()
-                        .unwrap(),
-                    );
-                })
-                .await
-                .unwrap();
-            frame(cx).await;
+            self.wait_for_request(true).await;
+            self.frame(cx).await;
+            self.ready("website-decline", cx).await;
         }
         task
     }
 
     async fn click(&self, name: &str, cx: &mut AsyncApp) {
+        self.ready(name, cx).await;
         let position = composer::website_target(name).expect(name);
         self.window
             .update(cx, |_, w, cx| {
@@ -130,7 +166,7 @@ impl Scenario {
                 }
             })
             .unwrap();
-        frame(cx).await;
+        self.frame(cx).await;
     }
 
     async fn type_in(&self, name: &str, text: &str, cx: &mut AsyncApp) {
@@ -144,11 +180,15 @@ impl Scenario {
                 }
             })
             .unwrap();
-        frame(cx).await;
+        self.frame(cx).await;
     }
 
     async fn capture(&self, name: &str, cx: &mut AsyncApp) {
-        frame(cx).await;
+        self.frame(cx).await;
+        self.snapshot(name, cx);
+    }
+
+    fn snapshot(&self, name: &str, cx: &mut AsyncApp) {
         let path = self.output.join(name);
         self.window
             .update(cx, |_, w, cx| {
@@ -175,7 +215,7 @@ impl Scenario {
             .unwrap();
     }
 
-    async fn review(&self, path: &str, cx: &mut AsyncApp) -> JoinHandle<&'static str> {
+    async fn review(&self, path: &str, cx: &mut AsyncApp) -> JoinHandle<String> {
         let task = self.open("shop.test", path, cx).await;
         self.type_in("website-field-0", "4242424242424242", cx)
             .await;
@@ -186,9 +226,28 @@ impl Scenario {
                 w.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
             })
             .unwrap();
-        frame(cx).await;
+        self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_some());
         task
+    }
+
+    fn assert_private(&self) {
+        let doc = self.core.doc_host.open(&self.chat).unwrap();
+        let transcript = serde_json::to_string(&doc.doc().read_entries().unwrap()).unwrap();
+        for value in [
+            "syntheticpass",
+            "gardener",
+            "localgardenphrase",
+            "localcardphrase",
+            "4242424242424242",
+            "privatecustomer",
+            "signed&state",
+            "5550100",
+            "846253",
+            "752301",
+        ] {
+            assert!(!transcript.contains(value));
+        }
     }
 
     async fn run(&self, save: bool, cx: &mut AsyncApp) {
@@ -207,7 +266,7 @@ impl Scenario {
             assert_eq!(login.await.unwrap(), "submitted");
             assert!(
                 posts.lock().unwrap().as_slice()
-                    == ["username=gardener&current-password=syntheticpass&otp=846253"]
+                    == ["account=gardener&password=syntheticpass&otp=846253&csrf=signed%26state"]
             );
             let data = std::fs::read(self.profile.join("website-vault.sqlite")).unwrap();
             for secret in ["syntheticpass", "localgardenphrase", "846253", "gardener"] {
@@ -224,20 +283,31 @@ impl Scenario {
             assert_eq!(posts.lock().unwrap().len(), 1);
             self.click("website-confirm", cx).await;
             assert_eq!(lost.await.unwrap(), "uncertain");
-            let posts = posts.lock().unwrap();
-            assert_eq!(posts.len(), 2);
-            assert!(posts[1] == "cc-number=4242424242424242&cc-csc=777");
+            assert_eq!(posts.lock().unwrap().len(), 2);
+            assert!(
+                posts.lock().unwrap()[1]
+                    == "card_number=4242424242424242&cvv=777&merchant=Orchard+Supply&order_id=order43&item_name=One+garden+apron&amount=24.95&currency=USD"
+            );
+            let contact = self.open("shop.test", "contact", cx).await;
+            self.click("website-save", cx).await;
+            self.type_in("website-passphrase", "localphonephrase", cx)
+                .await;
+            self.type_in("website-field-0", "5550100", cx).await;
+            self.click("website-send", cx).await;
+            assert_eq!(contact.await.unwrap(), "submitted");
+            assert!(posts.lock().unwrap()[2] == "phone=5550100");
+            self.assert_private();
             return;
         }
         self.type_in("website-passphrase", "incorrectphrase", cx)
             .await;
         self.click("website-unlock", cx).await;
-        cx.background_executor().timer(Duration::from_secs(2)).await;
+        self.ready("website-unlock", cx).await;
         assert!(composer::website_target("website-field-0").is_some());
         self.type_in("website-passphrase", "localgardenphrase", cx)
             .await;
         self.click("website-unlock", cx).await;
-        cx.background_executor().timer(Duration::from_secs(2)).await;
+        self.ready("website-saved-0", cx).await;
         assert!(composer::website_target("website-field-0").is_none());
         self.capture("reuse.png", cx).await;
         self.click("website-send", cx).await;
@@ -247,16 +317,30 @@ impl Scenario {
         assert_eq!(login.await.unwrap(), "submitted");
         assert!(
             posts.lock().unwrap().as_slice()
-                == ["username=gardener&current-password=syntheticpass&otp=752301"]
+                == ["password=syntheticpass&account=gardener&otp=752301&csrf=signed%26state"]
         );
         let other = self.open("other.test", "login", cx).await;
         assert!(composer::website_target("website-unlock").is_none());
         self.click("website-decline", cx).await;
         assert_eq!(other.await.unwrap(), "cancelled");
-        let forget = self.open("shop.test", "login", cx).await;
-        self.click("website-forget", cx).await;
-        self.click("website-decline", cx).await;
-        assert_eq!(forget.await.unwrap(), "cancelled");
+        self.frame(cx).await;
+        let requests = self
+            .merchant
+            .requests
+            .load(std::sync::atomic::Ordering::Relaxed);
+        self.click("website-vault", cx).await;
+        self.ready("website-forget-checkout", cx).await;
+        self.ready("website-forget-fields", cx).await;
+        self.capture("vault.png", cx).await;
+        self.click("website-forget-login", cx).await;
+        self.click("website-forget-login", cx).await;
+        self.click("website-close", cx).await;
+        assert_eq!(
+            self.merchant
+                .requests
+                .load(std::sync::atomic::Ordering::Relaxed),
+            requests
+        );
         let reopen = self.open("shop.test", "login", cx).await;
         assert!(composer::website_target("website-unlock").is_none());
         self.click("website-decline", cx).await;
@@ -269,18 +353,25 @@ impl Scenario {
         self.click("website-back", cx).await;
         self.click("website-decline", cx).await;
         assert_eq!(declined.await.unwrap(), "cancelled");
+        let dropped = self.review("checkout", cx).await;
+        dropped.abort();
+        assert!(dropped.await.unwrap_err().is_cancelled());
+        self.wait_for_request(false).await;
+        self.frame(cx).await;
+        assert!(composer::website_target("website-confirm").is_none());
+        assert_eq!(posts.lock().unwrap().len(), 1);
         let away = self.review("checkout", cx).await;
         self.state.update(cx, |state, cx| {
             state.selected_chat = None;
             cx.notify();
         });
-        frame(cx).await;
+        self.frame(cx).await;
         assert_eq!(away.await.unwrap(), "cancelled");
         self.state.update(cx, |state, cx| {
-            state.selected_chat = Some("garden".into());
+            state.selected_chat = Some(self.chat.clone());
             cx.notify();
         });
-        frame(cx).await;
+        self.frame(cx).await;
         let changed = self.review("checkout", cx).await;
         *self.merchant.total.lock().unwrap() = "35.95".into();
         self.click("website-confirm", cx).await;
@@ -290,7 +381,10 @@ impl Scenario {
         assert_eq!(posts.lock().unwrap().len(), 1);
         self.click("website-confirm", cx).await;
         assert_eq!(payment.await.unwrap(), "completed");
-        assert!(posts.lock().unwrap()[1] == "cc-number=4242424242424242&cc-csc=777");
+        assert!(
+            posts.lock().unwrap()[1]
+                == "card_number=4242424242424242&cvv=777&merchant=Orchard+Supply&order_id=order42&item_name=One+garden+apron&amount=35.95&currency=USD"
+        );
         let repeat = self.review("checkout", cx).await;
         self.click("website-confirm", cx).await;
         assert_eq!(repeat.await.unwrap(), "blocked");
@@ -304,7 +398,7 @@ impl Scenario {
         self.type_in("website-passphrase", "localcardphrase", cx)
             .await;
         self.click("website-unlock", cx).await;
-        cx.background_executor().timer(Duration::from_secs(2)).await;
+        self.ready("website-saved-0", cx).await;
         assert!(composer::website_target("website-field-0").is_none());
         self.click("website-review", cx).await;
         assert!(composer::website_target("website-confirm").is_none());
@@ -313,8 +407,18 @@ impl Scenario {
         self.click("website-confirm", cx).await;
         assert_eq!(lost.await.unwrap(), "blocked");
         assert_eq!(posts.lock().unwrap().len(), 3);
-        self.state
-            .read_with(cx, |s, _| assert!(s.transcript.is_empty()));
+        let stopped = self.review("checkout", cx).await;
+        let sessions = self.core.sessions.clone();
+        let chat = self.chat.clone();
+        self.runtime
+            .spawn(async move { sessions.interrupt(&chat).await.unwrap() })
+            .await
+            .unwrap();
+        assert_eq!(stopped.await.unwrap(), "cancelled");
+        self.frame(cx).await;
+        assert!(composer::website_target("website-confirm").is_none());
+        assert_eq!(posts.lock().unwrap().len(), 3);
+        self.assert_private();
     }
 }
 
@@ -326,64 +430,45 @@ fn port() -> u16 {
         .port()
 }
 
-async fn access(core: &zuse_engine::EngineCore) {
-    use zuse_mcp::{Origin, Tools, Zuse};
-    let token = core.zappers.grant("garden");
-    for coordinator in [false, true] {
-        let origin = Origin {
-            chat_id: Some("garden".into()),
-            device_id: Some(core.device_id.clone()),
-        };
-        let client = Zuse::with_client(zuse_rpc::memory_client(core.rpc_service()), origin)
-            .with_control_context(Some(token.clone()), coordinator)
-            .with_worker_context(!coordinator);
-        let tools = Tools::new(Arc::new(client));
-        assert_eq!(tools.has("zapper_website"), coordinator);
-        let args = serde_json::json!({
-            "zapperId":"orchard", "purpose":"Prepare my order",
-            "url":"https://shop.test/checkout", "kind":"checkout"
-        });
-        assert!(tools.call("zapper_website", args).await.is_err());
-        assert!(watch_requests().borrow().is_empty());
-    }
-}
-
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let output = PathBuf::from(args.next().expect("capture directory"));
     std::fs::create_dir_all(&output)?;
     let Some(root) = args.next() else {
-        let temp = tempfile::tempdir()?;
-        let port = port().to_string();
-        for stage in ["save", "reopen"] {
-            let result = std::process::Command::new(std::env::current_exe()?)
-                .arg(&output)
-                .arg(temp.path())
-                .arg(&port)
-                .arg(stage)
-                .status()?;
-            anyhow::ensure!(result.success(), "Website scenario failed at {stage}");
+        for (mode, width) in [("narrow", "440"), ("desktop", "920")] {
+            let temp = tempfile::tempdir()?;
+            let port = port().to_string();
+            for stage in ["save", "reopen"] {
+                let result = std::process::Command::new(std::env::current_exe()?)
+                    .arg(output.join(mode))
+                    .arg(temp.path())
+                    .arg(&port)
+                    .arg(stage)
+                    .arg(width)
+                    .status()?;
+                anyhow::ensure!(result.success(), "Website scenario failed at {stage}");
+            }
         }
         return Ok(());
     };
     let data = PathBuf::from(root);
     let site_port: u16 = args.next().unwrap().to_str().unwrap().parse()?;
     let save = args.next().unwrap() == "save";
+    let width: f32 = args.next().unwrap().to_str().unwrap().parse()?;
+    let frames = if !save && std::env::var_os("ZUSE_WEBSITE_FRAMES").is_some() {
+        std::fs::create_dir(output.join("frames"))?;
+        Some(std::cell::Cell::new(0))
+    } else {
+        None
+    };
     let runtime = zuse_engine::runtime()?;
-    let merchant = runtime.block_on(Merchant::start(site_port));
-    let profile = EngineProfile::local(&data)?;
-    let store = profile.store_root().to_owned();
-    let core = runtime.block_on(async {
-        zuse_engine::EngineCore::assemble_with_profile(
-            profile,
-            Arc::new(zuse_engine::default_registry()),
-            zuse_protocol::HarnessId::ClaudeCode,
-            None,
-        )
-    })?;
+    let merchant = runtime.block_on(Merchant::start(site_port, !save));
+    let store = EngineProfile::local(&data)?.store_root().to_owned();
+    let (core, zapper, tools) = runtime.block_on(coordinator::start(&data, &merchant))?;
+    let chat = zapper.coordinator_chat_id.clone();
+    let chats = core.workspace.read_chats()?;
     let ipc_port = port();
     let _ipc = runtime.block_on(zuse_engine::serve_ipc(ipc_port, core.rpc_service()))?;
-    runtime.block_on(access(&core));
     let engine = runtime.block_on(state::EngineHandle::bootstrap(state::EngineBootConfig {
         target: None,
         data_dir: data.clone(),
@@ -399,41 +484,80 @@ fn main() -> anyhow::Result<()> {
     let complete = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let success = complete.clone();
     let _guard = runtime.enter();
-    gpui_platform::application().with_assets(icons::Assets).run(move |cx| {
-        gpui_tokio::init_from_handle(cx, handle.clone());
-        gpui_base::init(cx);
-        let prefs = settings::UiSettings::default();
-        settings::init(prefs.clone(), data.clone(), cx);
-        let fonts = typography::register_fonts(cx);
-        typography::init(prefs.ui_font_family.clone(), prefs.ui_font_size, prefs.terminal_font_family.clone(), prefs.terminal_font_size, prefs.code_font_family.clone(), prefs.code_font_size, fonts, cx);
-        theme_library::init(data, cx);
-        appearance::init(appearance::AppearanceMode::Dark, prefs.theme_selection, prefs.accent, prefs.surface, cx);
-        composer::init(cx, prefs.composer_send_behavior);
-        app_menus::init(cx);
-        let state = cx.new(|_| {
-            let mut state = state::AppState::new();
-            state.fixture_attachment_engine(engine);
-            state.connection = zuse_protocol::view::ConnectionStatus::Ready;
-            state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
-            state.local_device_id = Some(device.clone());
-            state.selected_chat = Some("garden".into());
-            state.chats = serde_json::from_value(serde_json::json!([{"id":"garden","deviceId":device,"spaceId":null,"title":"Garden shop","archived":false,"createdAt":"2026-10-29T00:00:00Z","config":{"harness":"claude-code","sandbox":"workspace-write"}}])).unwrap();
-            state
+    gpui_platform::application()
+        .with_assets(icons::Assets)
+        .run(move |cx| {
+            gpui_tokio::init_from_handle(cx, handle.clone());
+            gpui_base::init(cx);
+            let prefs = settings::UiSettings::default();
+            settings::init(prefs.clone(), data.clone(), cx);
+            let fonts = typography::register_fonts(cx);
+            typography::init(
+                prefs.ui_font_family.clone(),
+                prefs.ui_font_size,
+                prefs.terminal_font_family.clone(),
+                prefs.terminal_font_size,
+                prefs.code_font_family.clone(),
+                prefs.code_font_size,
+                fonts,
+                cx,
+            );
+            theme_library::init(data, cx);
+            appearance::init(
+                appearance::AppearanceMode::Dark,
+                prefs.theme_selection,
+                prefs.accent,
+                prefs.surface,
+                cx,
+            );
+            composer::init(cx, prefs.composer_send_behavior);
+            app_menus::init(cx);
+            let state = cx.new(|_| {
+                let mut state = state::AppState::new();
+                state.fixture_attachment_engine(engine);
+                state.connection = zuse_protocol::view::ConnectionStatus::Ready;
+                state.workspace_scope = Some(zuse_protocol::WorkspaceScope::Local);
+                state.local_device_id = Some(device.clone());
+                state.selected_chat = Some(chat.clone());
+                state.chats = chats;
+                state.zappers = vec![zapper];
+                state
+            });
+            let view = cx.new(|cx| composer::Composer::new(state.clone(), cx));
+            let window = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            gpui::point(px(0.), px(0.)),
+                            size(px(width), px(960.)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|_| Fixture(view)),
+                )
+                .unwrap();
+            let scenario = Scenario {
+                core,
+                chat,
+                tools,
+                merchant,
+                profile: store,
+                output,
+                frames,
+                window: window.into(),
+                runtime: handle,
+                state,
+                port: site_port,
+            };
+            cx.activate(true);
+            cx.spawn(async move |cx| {
+                scenario.frame(cx).await;
+                scenario.run(save, cx).await;
+                success.store(true, std::sync::atomic::Ordering::Release);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
         });
-        let view = cx.new(|cx| composer::Composer::new(state.clone(), cx));
-        let window = cx.open_window(WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(gpui::point(px(0.), px(0.)), size(px(440.), px(960.))))),
-            ..Default::default()
-        }, |_, cx| cx.new(|_| Fixture(view))).unwrap();
-        let scenario = Scenario { merchant, profile: store, output, window: window.into(), runtime: handle, state, port: site_port };
-        cx.activate(true);
-        cx.spawn(async move |cx| {
-            frame(cx).await;
-            scenario.run(save, cx).await;
-            success.store(true, std::sync::atomic::Ordering::Release);
-            cx.update(|cx| cx.quit());
-        }).detach();
-    });
     anyhow::ensure!(
         complete.load(std::sync::atomic::Ordering::Acquire),
         "Scenario did not finish"

@@ -2,12 +2,18 @@ use super::*;
 use zuse_protocol::zappers::ZapperAction;
 
 impl EngineRpc {
+    pub fn set_website_connector(
+        &mut self,
+        connector: std::sync::Arc<dyn crate::website::Connector>,
+    ) {
+        self.website_connector = connector;
+    }
+
     pub(super) async fn zapper_website(
         &self,
         zapper: zuse_protocol::zappers::Zapper,
         args: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        use crate::secret_broker::public_client;
         use crate::website::{Prompt, Site};
         use zuse_protocol::zappers::ZapperStatus;
         let denied = || RpcError::Failed("Private website request unavailable".into());
@@ -38,9 +44,15 @@ impl EngineRpc {
             return Err(denied());
         }
         let url = Site::parse_url(&prompt.url).ok_or_else(denied)?;
-        let client = public_client(&url).await.map_err(|_| denied())?;
+        let client = self
+            .website_connector
+            .connect(&url)
+            .await
+            .ok_or_else(denied)?;
         let site = Site {
-            profile: self.desktop_import_profile.clone().ok_or_else(denied)?,
+            profile: self.engine_info.profile_id.clone().ok_or_else(denied)?,
+            device: self.engine_info.device_id.clone(),
+            requested: prompt.fields,
             owner: owner.clone(),
             zapper_id: prompt.zapper_id,
             name: zapper.config.name.clone(),

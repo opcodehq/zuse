@@ -1295,7 +1295,7 @@ impl Tools {
         }
         all.push(ToolDef {
             name: "zapper_website",
-            description: "Request private entry in the local Zuse desktop for a supported HTTPS form. The site supplies fields and any order terms. Never supply values, prices or scripts. Wait for the outcome. Submitted or uncertain does not mean completed. Never retry a purchase.",
+            description: "Ask the user to fill a public HTTPS POST form privately in Zuse. Match real field names and HTML types or autocomplete purposes. The site supplies all purchase terms. Never supply values, prices, selectors or scripts. Submitted or uncertain does not mean completed. Never retry a purchase.",
             input_schema: json!({
                 "type":"object", "additionalProperties":false,
                 "required":["zapperId","purpose","url","kind"],
@@ -1303,7 +1303,15 @@ impl Tools {
                     "zapperId":{"type":"string"},
                     "purpose":{"type":"string","minLength":1,"maxLength":160},
                     "url":{"type":"string","description":"Exact public HTTPS form URL without a query or fragment"},
-                    "kind":{"type":"string","enum":["login","fields","checkout"]}
+                    "kind":{"type":"string","enum":["login","fields","checkout"]},
+                    "fields":{"type":"array","maxItems":12,"items":{
+                        "type":"object","additionalProperties":false,"required":["name","type","label"],
+                        "properties":{
+                            "name":{"type":"string","description":"Exact HTML field name"},
+                            "type":{"type":"string","description":"HTML input type or autocomplete purpose"},
+                            "label":{"type":"string","maxLength":64}
+                        }
+                    }}
                 }
             }),
         });

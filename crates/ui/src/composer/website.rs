@@ -1,11 +1,23 @@
 use super::*;
 use std::sync::Arc;
-use zuse_engine::website::{Request, Saved, Secret, watch_requests};
+use zuse_engine::website::{Item, Request, Saved, Secret, Vault, local_vault, watch_requests};
 use zuse_viewport::input::TextInput;
 
 #[cfg(feature = "appshots-fixture")]
 thread_local! {
     static TARGETS: std::cell::RefCell<HashMap<String, Point<Pixels>>> = Default::default();
+    static PAINTED: tokio::sync::watch::Sender<()> = tokio::sync::watch::channel(()).0;
+}
+
+#[cfg(feature = "appshots-fixture")]
+pub async fn website_ready(name: &str) {
+    let mut painted = PAINTED.with(|sender| sender.subscribe());
+    drop(
+        painted
+            .wait_for(|_| website_target(name).is_some())
+            .await
+            .unwrap(),
+    );
 }
 
 #[cfg(feature = "appshots-fixture")]
@@ -22,6 +34,7 @@ fn target(id: impl Into<String>, element: impl IntoElement) -> gpui::AnyElement 
     #[cfg(feature = "appshots-fixture")]
     let element = element.on_children_prepainted(move |bounds, _, _| {
         TARGETS.with(|targets| targets.borrow_mut().insert(id.clone(), bounds[0].center()));
+        PAINTED.with(|sender| sender.send_replace(()));
     });
     element.into_any_element()
 }
@@ -47,6 +60,14 @@ impl Drop for Panel {
     }
 }
 
+fn owner(state: &AppState) -> Option<&str> {
+    state
+        .cloud_account
+        .as_ref()
+        .and_then(|v| v["user"]["id"].as_str())
+        .or_else(|| state.auth_user().map(|user| user.id.as_str()))
+}
+
 fn visible(state: &AppState, request: &Request) -> bool {
     let Some(engine) = state.engine().filter(|engine| engine.on_this_machine()) else {
         return false;
@@ -57,14 +78,15 @@ fn visible(state: &AppState, request: &Request) -> bool {
         && state.selected_chat_row().is_some_and(|chat| {
             !chat.archived
                 && state.local_device_id.as_deref() == Some(chat.device_id.as_str())
-                && engine
-                    .profile_id()
-                    .is_some_and(|profile| request.matches(profile, &chat.id))
+                && engine.profile_id().is_some_and(|profile| {
+                    request.matches(profile, &chat.id, owner(state), &chat.device_id)
+                })
         })
 }
 
 impl Composer {
     pub(crate) fn cancel_website(&mut self, cx: &mut Context<Self>) {
+        self.vault = None;
         if let Some(panel) = self.website.take() {
             panel.read(cx).request.decline();
             cx.notify();
@@ -76,6 +98,8 @@ impl Composer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Panel>> {
+        #[cfg(feature = "appshots-fixture")]
+        TARGETS.with(|targets| targets.borrow_mut().clear());
         let request = watch_requests()
             .borrow()
             .iter()
@@ -94,6 +118,166 @@ impl Composer {
             self.website = Some(cx.new(|cx| Panel::new(request, self.state.clone(), window, cx)));
         }
         self.website.clone()
+    }
+}
+
+pub(super) struct Manager {
+    confirm: Option<Item>,
+    failed: bool,
+}
+
+fn selected(state: &AppState) -> Option<&str> {
+    let chat = state.selected_chat_row()?;
+    if state.workspace_content_revoked
+        || state.workspace_switch_requested
+        || state.connection != crate::state::ConnectionStatus::Ready
+        || !state.engine()?.on_this_machine()
+        || chat.archived
+        || state.local_device_id.as_deref() != Some(chat.device_id.as_str())
+    {
+        return None;
+    }
+    state
+        .zappers
+        .iter()
+        .find(|z| z.coordinator_chat_id == chat.id && z.config.home_device_id == chat.device_id)
+        .map(|z| z.id.as_str())
+}
+
+fn vault(state: &AppState) -> Option<Vault> {
+    local_vault(
+        state.engine()?.profile_id()?,
+        state.local_device_id.as_deref()?,
+        owner(state),
+        selected(state)?,
+    )
+}
+
+impl Composer {
+    pub(super) fn vault_button(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        selected(self.state.read(cx))?;
+        let button = crate::popover::btn_ghost(Theme::of(cx), "Saved items", "website-vault")
+            .id("website-vault")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.vault = Some(Manager {
+                    confirm: None,
+                    failed: false,
+                });
+                cx.notify();
+            }));
+        Some(
+            div()
+                .flex()
+                .justify_end()
+                .child(target("website-vault", button)),
+        )
+    }
+
+    pub(super) fn vault_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let manager = self.vault.as_ref()?;
+        let theme = Theme::of(cx).clone();
+        let mut body = div()
+            .id("website-items")
+            .max_h(window.viewport_size().height * 0.45)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(10.));
+        match vault(self.state.read(cx)).and_then(|vault| vault.items()) {
+            None => body = body.child("Saved items are unavailable on this device."),
+            Some(items) if items.is_empty() => body = body.child("No saved items for this Zapper."),
+            Some(items) => {
+                for item in items {
+                    let kind = match item.kind.as_str() {
+                        "checkout" => "Card",
+                        "login" => "Login",
+                        _ => "Contact",
+                    };
+                    let confirm = manager.confirm.as_ref() == Some(&item);
+                    let id = format!("website-forget-{}", item.kind);
+                    let key = SharedString::from(format!("{id}-{}", item.origin));
+                    let label = if confirm {
+                        "Forget permanently"
+                    } else {
+                        "Forget"
+                    };
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .whitespace_normal()
+                                    .child(format!("{kind} · {}", item.origin)),
+                            )
+                            .child(target(
+                                id,
+                                crate::popover::btn_ghost(&theme, label, key.clone())
+                                    .id(key)
+                                    .on_click(cx.listener(
+                                        move |this, event: &gpui::ClickEvent, _, cx| {
+                                            if event.click_count() != 1 {
+                                                return;
+                                            }
+                                            let Some(manager) = this.vault.as_mut() else {
+                                                return;
+                                            };
+                                            if confirm && manager.confirm.as_ref() == Some(&item) {
+                                                manager.failed = !vault(this.state.read(cx))
+                                                    .is_some_and(|vault| vault.forget(&item));
+                                                manager.confirm = None;
+                                            } else {
+                                                manager.confirm = Some(item.clone());
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                            )),
+                    );
+                }
+            }
+        }
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .p(px(14.))
+                .rounded(px(COMPOSER_RADIUS))
+                .border_1()
+                .border_color(theme.composer_glass_border())
+                .text_color(theme.text)
+                .text_size(px(13.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child("Saved items on this device"),
+                        )
+                        .child(target(
+                            "website-close",
+                            crate::popover::btn_ghost(&theme, "Done", "website-close")
+                                .id("website-close")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vault = None;
+                                    cx.notify();
+                                })),
+                        )),
+                )
+                .child(body)
+                .when(manager.failed, |el| el.child("Couldn’t forget this item.")),
+        )
     }
 }
 
@@ -185,11 +369,23 @@ impl Panel {
             .fields()
             .iter()
             .zip(&values)
-            .any(|(field, value)| {
-                !(field.reusable && self.saved.is_some()) && !(1..=4096).contains(&value.len())
+            .enumerate()
+            .any(|(index, (field, value))| {
+                !self.saved.as_ref().is_some_and(|saved| saved.fills(index))
+                    && ((field.required && value.is_empty()) || value.len() > 4096)
             })
+            || (self.saved.is_none() && values.iter().all(|v| v.is_empty()))
         {
-            self.error = Some("Fill every field before continuing.");
+            self.error = Some("Fill the required fields before continuing.");
+        } else if self.remember
+            && !self
+                .request
+                .fields()
+                .iter()
+                .zip(&values)
+                .any(|(field, value)| field.reusable.is_some() && !value.is_empty())
+        {
+            self.error = Some("Fill a reusable field or choose Use once instead.");
         } else if save
             .as_ref()
             .is_some_and(|p| !(12..=1024).contains(&p.len()))
@@ -270,14 +466,6 @@ impl Render for Panel {
             .child(
                 div()
                     .flex_none()
-                    .min_w_0()
-                    .max_w_full()
-                    .text_color(theme.text_strong)
-                    .child(site.url.as_str().to_owned()),
-            )
-            .child(
-                div()
-                    .flex_none()
                     .text_color(theme.text_muted)
                     .child(format!("{} asks · {}", site.name, site.purpose)),
             );
@@ -303,7 +491,11 @@ impl Render for Panel {
                     "Confirm to pay once."
                 });
         } else {
-            let reusable = self.request.fields().iter().any(|field| field.reusable);
+            let reusable = self
+                .request
+                .fields()
+                .iter()
+                .any(|field| field.reusable.is_some());
             if reusable && !self.available {
                 body = body.child(target(
                     "website-save",
@@ -345,7 +537,11 @@ impl Render for Panel {
                     tools = tools.child("Using saved fields");
                 } else {
                     tools = tools.child(target(
-                        "website-unlock",
+                        if self.unlocking {
+                            "website-unlocking"
+                        } else {
+                            "website-unlock"
+                        },
                         dither_key(
                             "website-unlock",
                             if self.unlocking {
@@ -385,19 +581,25 @@ impl Render for Panel {
             for (index, (field, input)) in
                 self.request.fields().iter().zip(&self.inputs).enumerate()
             {
-                let label = if !field.reusable {
-                    format!("{} ({}) · once", field.label, field.name)
-                } else if self.remember {
-                    format!("{} · save", field.label)
-                } else {
-                    field.label.clone()
-                };
-                body = if field.reusable && self.saved.is_some() {
-                    body.child(
+                let mut label = field.label.clone();
+                if !field.required {
+                    label.push_str(" · optional");
+                }
+                match field.reusable {
+                    None => label.push_str(" · once"),
+                    Some(role) if self.remember => label.push_str(&format!(" · save as {role}")),
+                    _ => {}
+                }
+                body = if self.saved.as_ref().is_some_and(|saved| saved.fills(index)) {
+                    body.child(target(
+                        format!("website-saved-{index}"),
                         div()
                             .debug_selector(move || format!("website-saved-{index}"))
-                            .child(format!("{label} · saved")),
-                    )
+                            .child(format!(
+                                "{label} · saved {}",
+                                field.reusable.unwrap_or_default()
+                            )),
+                    ))
                 } else {
                     body.child(Self::field(
                         input,
@@ -461,6 +663,17 @@ impl Render for Panel {
             .rounded(px(COMPOSER_RADIUS))
             .border_1()
             .border_color(theme.composer_glass_border())
+            .child(
+                div()
+                    .flex_none()
+                    .min_w_0()
+                    .max_w_full()
+                    .whitespace_normal()
+                    .px(px(14.))
+                    .pt(px(12.))
+                    .text_color(theme.text_strong)
+                    .child(self.request.destination().as_str().to_owned()),
+            )
             .child(body)
             .when(review && !self.submitted, |el| {
                 let order = self.request.order().unwrap();

@@ -22,7 +22,7 @@ mod plan_review;
 mod private_secrets;
 mod website;
 #[cfg(feature = "appshots-fixture")]
-pub use website::website_target;
+pub use website::{website_ready, website_target};
 mod question_tray;
 mod skill_completion;
 mod zapper_prompt;
@@ -6907,6 +6907,7 @@ pub struct Composer {
     zapper_prompt: zapper_prompt::Prompt,
     pub(crate) private_input: Option<(String, Entity<zuse_viewport::input::TextInput>)>,
     website: Option<Entity<website::Panel>>,
+    vault: Option<website::Manager>,
     _website_watch: Task<()>,
     wizard_focus: FocusHandle,
     /// Requests already answered locally (suppresses the panel until the doc
@@ -7805,6 +7806,7 @@ impl Composer {
             zapper_prompt: Default::default(),
             private_input: None,
             website: None,
+            vault: None,
             _website_watch: website_watch,
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
@@ -14127,7 +14129,11 @@ impl Focusable for Composer {
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(panel) = self.website_panel(window, cx) {
+            self.vault = None;
             return div().w_full().child(panel);
+        }
+        if let Some(manager) = self.vault_panel(window, cx) {
+            return manager;
         }
         let resume = self
             .state
@@ -15200,6 +15206,15 @@ impl Render for Composer {
                 },
                 cx,
             ));
+        }
+        if let Some(button) = self.vault_button(cx) {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(button)
+                .child(container);
         }
         container
     }

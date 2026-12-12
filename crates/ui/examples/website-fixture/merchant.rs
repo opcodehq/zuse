@@ -13,11 +13,12 @@ pub struct Merchant {
     address: SocketAddr,
     certificate: reqwest::Certificate,
     pub posts: Arc<Mutex<Vec<String>>>,
+    pub requests: Arc<std::sync::atomic::AtomicUsize>,
     pub total: Arc<Mutex<String>>,
 }
 
 impl Merchant {
-    pub async fn start(port: u16) -> Self {
+    pub async fn start(port: u16, reopen: bool) -> Self {
         let material =
             rcgen::generate_simple_self_signed(vec!["shop.test".into(), "other.test".into()])
                 .unwrap();
@@ -40,24 +41,27 @@ impl Merchant {
             address: listener.local_addr().unwrap(),
             certificate,
             posts: Default::default(),
+            requests: Default::default(),
             total: Arc::new(Mutex::new("24.95".into())),
         };
         let server = shop.clone();
         tokio::spawn(async move {
             loop {
                 let (tcp, _) = listener.accept().await.unwrap();
+                server
+                    .requests
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let stream = acceptor.accept(tcp).await.unwrap();
                 let mut reader = BufReader::new(stream);
                 let mut request = String::new();
                 reader.read_line(&mut request).await.unwrap();
                 let target = request.split_whitespace().nth(1).unwrap();
-                let order = if target == "/unclear" {
+                let order = if matches!(target, "/unclear" | "/lost") {
                     "order43"
                 } else {
                     "order42"
                 };
                 let mut length = 0;
-                let mut matched = false;
                 let mut key = false;
                 loop {
                     let mut line = String::new();
@@ -69,39 +73,63 @@ impl Merchant {
                     if let Some(n) = header.strip_prefix("content-length:") {
                         length = n.trim().parse().unwrap();
                     }
-                    matched |= header.trim() == "if-match: \"revision1\"";
                     key |= header.trim() == format!("idempotency-key: {order}");
                 }
                 let (status, body) = if request.starts_with("GET ") {
                     let total = server.total.lock().unwrap().clone();
-                    let page = match target {
-                        "/login" => r#"<form method="post" action="/login" data-zuse="login"><input type="text" name="username" autocomplete="username"/><input type="password" name="current-password" autocomplete="current-password"/><input type="text" name="otp" aria-label="Verification code"/></form>"#.into(),
-                        "/checkout" | "/unclear" => format!(r#"<form method="post" action="{target}" data-zuse="checkout" data-merchant="Orchard Supply" data-order="{order}" data-description="One garden apron" data-total="{total}" data-currency="USD"><input type="text" name="cc-number" autocomplete="cc-number"/><input type="text" name="cc-csc" aria-label="Security code"/></form>"#),
-                        "/fields" => r#"<form method="post" action="/fields" data-zuse="fields"><input type="text" name="member" aria-label="Member number"/></form>"#.into(),
-                        _ => r#"<form method="post" action="/missing" data-zuse="checkout"><input type="text" name="cc-number"/></form>"#.into(),
+                    let form = match target {
+                        "/login" => {
+                            let username = r#"<input name="account" autocomplete="username" required>"#;
+                            let password = r#"<input type="password" name="password" autocomplete="current-password" required>"#;
+                            let login = if reopen { format!("{password}{username}") } else { format!("{username}{password}") };
+                            let extra = if reopen { r#"<input name="nickname" placeholder="Nickname">"# } else { "" };
+                            format!(r#"<form method="POST" action="session"><input type=hidden name=csrf value="signed&amp;state">{login}<input name=otp autocomplete=one-time-code aria-label="Verification code" required>{extra}<button>Sign in</button></form>"#)
+                        }
+                        "/checkout" | "/unclear" => {
+                            let action = if target == "/checkout" { "/pay" } else { "/lost" };
+                            format!(r#"<form method=post action="{action}">
+                              <input type=hidden name=merchant value="Orchard Supply">
+                              <input type=hidden name=order_id value="{order}">
+                              <input type=hidden name=item_name value="One garden apron">
+                              <input type=hidden name=amount value="{total}">
+                              <input type=hidden name=currency value=USD>
+                              <label for=pan>Card number</label>
+                              <input id=pan name=card_number autocomplete=cc-number required>
+                              <input name=cvv autocomplete=cc-csc aria-label="Security code" required>
+                              <button>Pay</button></form>"#)
+                        }
+                        "/fields" => r#"<form method=post action="/membership"><input name=member aria-label="Member number" required><button>Continue</button></form>"#.into(),
+                        "/contact" => r#"<form method=post action="/contact"><input type=tel name=phone autocomplete=tel required><button>Save</button></form>"#.into(),
+                        _ => r#"<form method=post><input name=card_number autocomplete=cc-number></form>"#.into(),
                     };
-                    ("200 OK", page)
+                    (
+                        "200 OK",
+                        format!(
+                            "<!doctype html><html><head><title>Orchard Supply</title></head><body><main>{form}</main></body></html>"
+                        ),
+                    )
                 } else {
-                    assert!(request.starts_with("POST ") && matched);
+                    assert!(request.starts_with("POST "));
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).await.unwrap();
                     let body = String::from_utf8(body).unwrap();
                     server.posts.lock().unwrap().push(body.clone());
                     let status = match target {
-                        "/unclear" => {
+                        "/lost" => {
                             assert!(key);
                             continue;
                         }
-                        "/checkout" => {
+                        "/pay" => {
                             assert!(key);
                             "201 Created\r\nZuse-Completed-Order: order42"
                         }
-                        "/fields" => "422 Unprocessable Content",
-                        _ => "204 No Content",
+                        "/membership" => "422 Unprocessable Content",
+                        "/session" | "/contact" => "204 No Content",
+                        _ => panic!("Unexpected form action"),
                     };
                     (
                         status,
-                        if target == "/login" {
+                        if matches!(target, "/session" | "/contact") {
                             String::new()
                         } else {
                             body
@@ -109,7 +137,7 @@ impl Merchant {
                     )
                 };
                 let reply = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nETag: \"revision1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
                 reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
@@ -118,11 +146,19 @@ impl Merchant {
         });
         shop
     }
-
-    pub fn client(&self, host: &str) -> reqwest::ClientBuilder {
-        reqwest::Client::builder()
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(self.certificate.clone())
-            .resolve(host, self.address)
+}
+#[async_trait::async_trait]
+impl zuse_engine::website::Connector for Merchant {
+    async fn connect(&self, url: &reqwest::Url) -> Option<reqwest::ClientBuilder> {
+        let host = url.host_str()?;
+        if !matches!(host, "other.test" | "shop.test") || url.port() != Some(self.address.port()) {
+            return None;
+        }
+        Some(
+            reqwest::Client::builder()
+                .tls_built_in_root_certs(false)
+                .add_root_certificate(self.certificate.clone())
+                .resolve(host, self.address),
+        )
     }
 }

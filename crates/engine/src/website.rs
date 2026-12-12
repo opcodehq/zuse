@@ -4,9 +4,8 @@ mod vault;
 use form::Form;
 pub use form::{Field, Order};
 use reqwest::{Client, ClientBuilder, Url, header};
-use sha2::{Digest, Sha256};
+
 use std::{
-    path::PathBuf,
     sync::{
         Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -15,7 +14,22 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
-use vault::Vault;
+pub(crate) use vault::Desktop;
+pub use vault::{Item, Vault, local_vault};
+
+#[async_trait::async_trait]
+pub trait Connector: Send + Sync {
+    async fn connect(&self, url: &Url) -> Option<ClientBuilder>;
+}
+
+pub(crate) struct PublicHttps;
+
+#[async_trait::async_trait]
+impl Connector for PublicHttps {
+    async fn connect(&self, url: &Url) -> Option<ClientBuilder> {
+        crate::secret_broker::public_client(url).await.ok()
+    }
+}
 
 pub type Secret = zeroize::Zeroizing<String>;
 
@@ -26,10 +40,14 @@ pub(crate) struct Prompt {
     pub purpose: String,
     pub url: String,
     pub kind: String,
+    #[serde(default)]
+    pub fields: Vec<form::Requested>,
 }
 
 pub struct Site {
-    pub profile: PathBuf,
+    pub(crate) profile: String,
+    pub(crate) device: String,
+    pub(crate) requested: Vec<form::Requested>,
     pub owner: Option<String>,
     pub zapper_id: String,
     pub name: String,
@@ -42,7 +60,7 @@ pub struct Site {
 pub struct Request {
     pub id: uuid::Uuid,
     pub site: Site,
-    profile_id: String,
+    item: Option<Item>,
     form: Form,
     vault: Vault,
     answer: Mutex<Option<oneshot::Sender<Submission>>>,
@@ -56,7 +74,14 @@ pub struct Saved {
     values: Vec<Option<Secret>>,
 }
 
+impl Saved {
+    pub fn fills(&self, index: usize) -> bool {
+        self.values.get(index).is_some_and(Option::is_some)
+    }
+}
+
 struct Submission {
+    reusing: bool,
     values: Vec<Secret>,
     save: Option<Secret>,
 }
@@ -78,12 +103,20 @@ impl Drop for Registration {
 }
 
 impl Request {
-    pub fn matches(&self, profile: &str, chat: &str) -> bool {
-        self.profile_id == profile && self.site.chat == chat && self.live()
+    pub fn matches(&self, profile: &str, chat: &str, owner: Option<&str>, device: &str) -> bool {
+        self.site.profile == profile
+            && self.site.chat == chat
+            && self.site.owner.as_deref() == owner
+            && self.site.device == device
+            && self.live()
     }
 
     fn live(&self) -> bool {
-        !self.cancel.is_cancelled() && Instant::now() < self.expires
+        !self.cancel.is_cancelled() && Instant::now() < self.expires && self.vault.current()
+    }
+
+    pub fn destination(&self) -> &Url {
+        &self.form.action
     }
 
     pub fn fields(&self) -> &[Field] {
@@ -98,14 +131,19 @@ impl Request {
     }
 
     pub fn has_saved(&self) -> bool {
-        self.live() && self.vault.saved()
+        self.live()
+            && self.item.as_ref().is_some_and(|item| {
+                self.vault.saved(&item.origin, &item.kind).as_ref() == Some(item)
+            })
     }
 
     pub fn unlock(&self, passphrase: Secret) -> Option<Saved> {
         if !self.live() {
             return None;
         }
-        let values = self.vault.unlock(&passphrase, self.fields())?;
+        let values = self
+            .vault
+            .unlock(self.item.as_ref()?, &passphrase, self.fields())?;
         self.live().then_some(Saved {
             request: self.id,
             values,
@@ -113,7 +151,11 @@ impl Request {
     }
 
     pub fn forget(&self) -> bool {
-        self.live() && self.vault.forget()
+        self.live()
+            && self
+                .item
+                .as_ref()
+                .is_some_and(|item| self.vault.forget(item))
     }
 
     pub fn submit(
@@ -125,6 +167,7 @@ impl Request {
         if !self.live() || values.len() != self.fields().len() {
             return false;
         }
+        let reusing = saved.is_some();
         if let Some(saved) = saved {
             if saved.request != self.id || save.is_some() || !self.has_saved() {
                 return false;
@@ -137,7 +180,9 @@ impl Request {
         }
         if values
             .iter()
-            .any(|value| value.is_empty() || value.len() > 4096)
+            .zip(self.fields())
+            .any(|(value, field)| (field.required && value.is_empty()) || value.len() > 4096)
+            || values.iter().all(|v| v.is_empty())
             || save
                 .as_ref()
                 .is_some_and(|p| !(12..=1024).contains(&p.len()))
@@ -148,7 +193,14 @@ impl Request {
             .lock()
             .ok()
             .and_then(|mut answer| answer.take())
-            .is_some_and(|tx| tx.send(Submission { values, save }).is_ok())
+            .is_some_and(|tx| {
+                tx.send(Submission {
+                    reusing,
+                    values,
+                    save,
+                })
+                .is_ok()
+            })
     }
 }
 
@@ -172,7 +224,7 @@ impl Site {
         .then_some(url)
     }
 
-    pub async fn request(
+    pub(crate) async fn request(
         self,
         builder: ClientBuilder,
         cancel: CancellationToken,
@@ -186,6 +238,14 @@ impl Site {
         {
             return "unavailable";
         }
+        let Some(vault) = local_vault(
+            &self.profile,
+            &self.device,
+            self.owner.as_deref(),
+            &self.zapper_id,
+        ) else {
+            return "unavailable";
+        };
         let Ok(client) = builder
             .https_only(true)
             .no_proxy()
@@ -199,41 +259,20 @@ impl Site {
         let Some(form) = (tokio::select! {
             biased;
             _ = cancel.cancelled() => return "cancelled",
-            page = Form::fetch(&client, &self.url, &self.kind) => page,
+            page = Form::fetch(&client, &self.url, &self.kind, &self.requested) => page,
         }) else {
             return "unsupported";
         };
         if !current() {
             return "cancelled";
         }
-        let profile_id = format!(
-            "{:x}",
-            Sha256::digest(self.profile.to_string_lossy().as_bytes())
-        );
-        let names: Vec<_> = form
-            .fields
-            .iter()
-            .filter(|f| f.reusable)
-            .map(|f| &f.name)
-            .collect();
-        let scope = serde_json::json!([
-            profile_id,
-            self.owner,
-            self.zapper_id,
-            self.url.origin().ascii_serialization(),
-            self.kind,
-            names
-        ]);
-        let vault = Vault {
-            path: self.profile.join("website-vault.sqlite"),
-            item: Sha256::digest(scope.to_string()).into(),
-        };
+        let item = vault.saved(&self.url.origin().ascii_serialization(), &self.kind);
         let (tx, rx) = oneshot::channel();
         let expires = Instant::now() + Duration::from_secs(600);
         let request = Arc::new(Request {
             id: uuid::Uuid::new_v4(),
             site: self,
-            profile_id,
+            item,
             form,
             vault,
             answer: Mutex::new(Some(tx)),
@@ -244,7 +283,7 @@ impl Site {
         if !PENDING.send_if_modified(|pending| {
             if pending
                 .iter()
-                .any(|p| p.profile_id == request.profile_id && p.site.chat == request.site.chat)
+                .any(|p| p.site.profile == request.site.profile && p.site.chat == request.site.chat)
             {
                 return false;
             }
@@ -282,23 +321,31 @@ impl Request {
         current: impl Fn() -> bool,
     ) -> &'static str {
         let url = &self.site.url;
-        let Some(fresh) = Form::fetch(&client, url, &self.site.kind).await else {
+        let Some(fresh) = Form::fetch(&client, url, &self.site.kind, &self.site.requested).await
+        else {
             return "unavailable";
         };
-        if fresh.etag != self.form.etag || fresh.digest != self.form.digest {
+        if fresh.action != self.form.action
+            || fresh.etag != self.form.etag
+            || fresh.digest != self.form.digest
+        {
             return "changed";
         }
         if !self.live() || !current() {
             return "cancelled";
         }
+        let reusing = submission.reusing;
         let request = self.clone();
         let Ok(Some(values)) = tokio::task::spawn_blocking(move || {
             if let Some(passphrase) = submission.save {
-                request
-                    .vault
-                    .save(&passphrase, request.fields(), &submission.values, || {
-                        request.live()
-                    })?;
+                request.vault.save(
+                    &request.site.url.origin().ascii_serialization(),
+                    &request.site.kind,
+                    &passphrase,
+                    request.fields(),
+                    &submission.values,
+                    || request.live(),
+                )?;
             }
             if let Some(order) = request.order() {
                 if !request.live()
@@ -319,16 +366,29 @@ impl Request {
             .fields()
             .iter()
             .zip(&values)
+            .filter(|(_, value)| !value.is_empty())
             .map(|(field, value)| (field.name.as_str(), value.as_str()))
+            .chain(
+                fresh
+                    .state
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str())),
+            )
             .collect();
         let mut post = client
-            .post(url.clone())
-            .header(header::IF_MATCH, &self.form.etag)
+            .post(fresh.action.clone())
+            .header(header::ORIGIN, url.origin().ascii_serialization())
             .form(&fields);
+        if let Some(etag) = self.form.etag.as_ref().filter(|_| &fresh.action == url) {
+            post = post.header(header::IF_MATCH, etag);
+        }
         if let Some(order) = self.order() {
             post = post.header("Idempotency-Key", &order.id);
         }
         if !self.live() || !current() {
+            return "cancelled";
+        }
+        if reusing && !self.has_saved() {
             return "cancelled";
         }
         self.sending.store(true, Ordering::Release);

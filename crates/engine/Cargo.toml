@@ -66,7 +66,7 @@ url.workspace = true
 rcgen = "0.14"
 reqwest.workspace = true
 ring = "0.17"
-roxmltree = "0.21.1"
+dom_query = { version = "0.28", default-features = false }
 ignore.workspace = true
 fff-search.workspace = true
 

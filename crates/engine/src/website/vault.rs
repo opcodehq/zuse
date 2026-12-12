@@ -1,16 +1,86 @@
 use super::{Field, Secret};
+use crate::account::Account;
 use ring::{
     aead, pbkdf2,
     rand::{SecureRandom, SystemRandom},
 };
 use rusqlite::{Connection, OpenFlags, params};
 use sha2::{Digest, Sha256};
-use std::{num::NonZeroU32, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, Weak},
+};
+use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-pub(super) struct Vault {
-    pub path: PathBuf,
-    pub item: [u8; 32],
+pub(crate) struct Desktop {
+    path: PathBuf,
+    device: String,
+    account: Account,
+    zappers: crate::zappers::Zappers,
+}
+
+static DESKTOPS: LazyLock<Mutex<HashMap<String, Weak<Desktop>>>> = LazyLock::new(Default::default);
+
+impl Desktop {
+    pub(crate) fn register(
+        path: &Path,
+        device: &str,
+        account: Account,
+        zappers: crate::zappers::Zappers,
+    ) -> Arc<Self> {
+        let desktop = Arc::new(Self {
+            path: path.join("website-vault.sqlite"),
+            device: device.into(),
+            account,
+            zappers,
+        });
+        let mut desktops = DESKTOPS.lock().unwrap_or_else(|e| e.into_inner());
+        desktops.retain(|_, d| d.strong_count() != 0);
+        desktops.insert(
+            crate::profile::desktop_profile_id(path),
+            Arc::downgrade(&desktop),
+        );
+        desktop
+    }
+}
+
+#[derive(Clone)]
+pub struct Vault {
+    desktop: Weak<Desktop>,
+    owner: Option<String>,
+    session: CancellationToken,
+    scope: [u8; 32],
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Item {
+    pub origin: String,
+    pub kind: String,
+    version: String,
+}
+
+pub fn local_vault(
+    profile: &str,
+    device: &str,
+    owner: Option<&str>,
+    zapper: &str,
+) -> Option<Vault> {
+    let desktop = DESKTOPS.lock().ok()?.get(profile)?.upgrade()?;
+    let session = desktop.account.session_cancellation();
+    if desktop.device != device || desktop.zappers.get(zapper).ok()?.config.home_device_id != device
+    {
+        return None;
+    }
+    let vault = Vault {
+        desktop: Arc::downgrade(&desktop),
+        owner: owner.map(str::to_owned),
+        session,
+        scope: Sha256::digest(serde_json::to_vec(&(profile, device, owner, zapper)).ok()?).into(),
+    };
+    vault.current().then_some(vault)
 }
 
 fn key(passphrase: &str, salt: &[u8]) -> Option<aead::LessSafeKey> {
@@ -28,120 +98,182 @@ fn key(passphrase: &str, salt: &[u8]) -> Option<aead::LessSafeKey> {
 }
 
 impl Vault {
+    pub(super) fn current(&self) -> bool {
+        !self.session.is_cancelled()
+            && self.desktop.upgrade().is_some_and(|desktop| {
+                desktop.account.actor_binding_current()
+                    && desktop.account.status().user.map(|u| u.id) == self.owner
+            })
+    }
+
     fn open(&self, create: bool) -> Option<Connection> {
+        let desktop = self.desktop.upgrade()?;
+        if !self.current() {
+            return None;
+        }
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         if create {
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
-        let db = Connection::open_with_flags(&self.path, flags).ok()?;
+        let db = Connection::open_with_flags(&desktop.path, flags).ok()?;
         if create {
             db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS items(id BLOB PRIMARY KEY, sealed BLOB NOT NULL);
-                CREATE TABLE IF NOT EXISTS orders(id BLOB PRIMARY KEY);",
-            )
-            .ok()?;
+                "CREATE TABLE IF NOT EXISTS saved(scope BLOB, origin TEXT, kind TEXT, version TEXT NOT NULL, sealed BLOB NOT NULL, PRIMARY KEY(scope,origin,kind));
+                CREATE TABLE IF NOT EXISTS orders(id BLOB PRIMARY KEY);"
+            ).ok()?;
         }
         Some(db)
     }
 
-    pub fn saved(&self) -> bool {
-        self.open(false)
-            .and_then(|db| {
-                db.query_row(
-                    "SELECT 1 FROM items WHERE id=?1",
-                    [self.item.as_slice()],
-                    |_| Ok(()),
-                )
-                .ok()
+    pub fn items(&self) -> Option<Vec<Item>> {
+        if self.current() && !self.desktop.upgrade()?.path.try_exists().ok()? {
+            return Some(Vec::new());
+        }
+        let db = self.open(false)?;
+        let mut query = db
+            .prepare("SELECT origin,kind,version FROM saved WHERE scope=?1 ORDER BY origin,kind")
+            .ok()?;
+        let items = query
+            .query_map([self.scope.as_slice()], |row| {
+                Ok(Item {
+                    origin: row.get(0)?,
+                    kind: row.get(1)?,
+                    version: row.get(2)?,
+                })
             })
-            .is_some()
+            .ok()?
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        self.current().then_some(items)
     }
 
-    pub fn forget(&self) -> bool {
-        self.open(false).is_some_and(|db| {
-            db.execute("DELETE FROM items WHERE id=?1", [self.item.as_slice()])
-                .ok()
-                == Some(1)
+    pub(super) fn saved(&self, origin: &str, kind: &str) -> Option<Item> {
+        let db = self.open(false)?;
+        let version = db
+            .query_row(
+                "SELECT version FROM saved WHERE scope=?1 AND origin=?2 AND kind=?3",
+                params![self.scope.as_slice(), origin, kind],
+                |row| row.get(0),
+            )
+            .ok()?;
+        Some(Item {
+            origin: origin.into(),
+            kind: kind.into(),
+            version,
         })
     }
 
-    pub fn save(
+    pub fn forget(&self, item: &Item) -> bool {
+        self.open(false).is_some_and(|db| {
+            self.current()
+                && db
+                    .execute(
+                        "DELETE FROM saved WHERE scope=?1 AND origin=?2 AND kind=?3 AND version=?4",
+                        params![self.scope.as_slice(), item.origin, item.kind, item.version],
+                    )
+                    .ok()
+                    == Some(1)
+        })
+    }
+
+    fn aad(&self, item: &Item) -> Option<aead::Aad<Vec<u8>>> {
+        Some(aead::Aad::from(
+            serde_json::to_vec(&(self.scope, &item.origin, &item.kind, &item.version)).ok()?,
+        ))
+    }
+
+    pub(super) fn save(
         &self,
+        origin: &str,
+        kind: &str,
         passphrase: &str,
         fields: &[Field],
         values: &[Secret],
         live: impl Fn() -> bool,
     ) -> Option<()> {
-        if !(12..=1024).contains(&passphrase.len()) || !fields.iter().any(|field| field.reusable) {
+        let reusable: BTreeMap<_, _> = fields
+            .iter()
+            .zip(values)
+            .filter_map(|(field, value)| {
+                field
+                    .reusable
+                    .filter(|_| !value.is_empty())
+                    .map(|role| (format!("{role}/{}", field.name), value.as_str()))
+            })
+            .collect();
+        if !(12..=1024).contains(&passphrase.len()) || reusable.is_empty() {
             return None;
         }
+        let item = Item {
+            origin: origin.into(),
+            kind: kind.into(),
+            version: uuid::Uuid::new_v4().to_string(),
+        };
         let mut salt = [0u8; 16];
         let mut nonce = [0u8; 12];
         SystemRandom::new().fill(&mut salt).ok()?;
         SystemRandom::new().fill(&mut nonce).ok()?;
         let key = key(passphrase, &salt)?;
-        let mut data = Zeroizing::new(Vec::new());
-        for (field, value) in fields.iter().zip(values) {
-            if field.reusable {
-                data.extend_from_slice(&(value.len() as u32).to_be_bytes());
-                data.extend_from_slice(value.as_bytes());
-            }
-        }
+        let mut data = Zeroizing::new(serde_json::to_vec(&reusable).ok()?);
         key.seal_in_place_append_tag(
             aead::Nonce::assume_unique_for_key(nonce),
-            aead::Aad::from(self.item),
+            self.aad(&item)?,
             &mut *data,
         )
         .ok()?;
         let sealed = [salt.as_slice(), nonce.as_slice(), data.as_slice()].concat();
-        if !live() {
+        let db = self.open(true)?;
+        if !live() || !self.current() {
             return None;
         }
-        self.open(true)?
-            .execute(
-                "INSERT INTO items VALUES (?1, ?2)",
-                params![self.item.as_slice(), sealed],
-            )
-            .ok()?;
+        db.execute(
+            "INSERT INTO saved VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![self.scope.as_slice(), origin, kind, item.version, sealed],
+        )
+        .ok()?;
         Some(())
     }
 
-    pub fn unlock(&self, passphrase: &str, fields: &[Field]) -> Option<Vec<Option<Secret>>> {
-        let sealed: Vec<u8> = self
-            .open(false)?
-            .query_row(
-                "SELECT sealed FROM items WHERE id=?1 AND length(sealed) BETWEEN 44 AND 33000",
-                [self.item.as_slice()],
-                |r| r.get(0),
-            )
-            .ok()?;
+    pub(super) fn unlock(
+        &self,
+        item: &Item,
+        passphrase: &str,
+        fields: &[Field],
+    ) -> Option<Vec<Option<Secret>>> {
+        let sealed: Vec<u8> = self.open(false)?.query_row(
+            "SELECT sealed FROM saved WHERE scope=?1 AND origin=?2 AND kind=?3 AND version=?4 AND length(sealed) BETWEEN 44 AND 300000",
+            params![self.scope.as_slice(), item.origin, item.kind, item.version], |r| r.get(0),
+        ).ok()?;
         let key = key(passphrase, sealed.get(..16)?)?;
         let nonce = aead::Nonce::try_assume_unique_for_key(sealed.get(16..28)?).ok()?;
         let mut bytes = Zeroizing::new(sealed.get(28..)?.to_vec());
-        let mut plain: &[u8] = key
-            .open_in_place(nonce, aead::Aad::from(self.item), bytes.as_mut_slice())
+        let plain = key
+            .open_in_place(nonce, self.aad(item)?, bytes.as_mut_slice())
             .ok()?;
-        let mut values = Vec::new();
-        for field in fields {
-            values.push(if field.reusable {
-                let len = u32::from_be_bytes(plain.get(..4)?.try_into().ok()?) as usize;
-                let end = 4usize.checked_add(len)?;
-                let value = std::str::from_utf8(plain.get(4..end)?).ok()?;
-                plain = plain.get(end..)?;
-                Some(Secret::new(value.to_owned()))
-            } else {
-                None
-            });
-        }
-        plain.is_empty().then_some(values)
+        let values: BTreeMap<String, String> = serde_json::from_slice(plain).ok()?;
+        let mut values: BTreeMap<_, _> = values
+            .into_iter()
+            .map(|(name, value)| (name, Secret::new(value)))
+            .collect();
+        let found: Vec<_> = fields
+            .iter()
+            .map(|field| {
+                field
+                    .reusable
+                    .and_then(|role| values.remove(&format!("{role}/{}", field.name)))
+            })
+            .collect();
+        (self.current() && found.iter().any(Option::is_some)).then_some(found)
     }
 
-    pub fn reserve(&self, origin: &str, order: &str) -> bool {
+    pub(super) fn reserve(&self, origin: &str, order: &str) -> bool {
         let id = Sha256::digest(format!("{origin}/{order}"));
         self.open(true).is_some_and(|db| {
-            db.execute("INSERT INTO orders VALUES (?1)", [id.as_slice()])
-                .ok()
-                == Some(1)
+            self.current()
+                && db
+                    .execute("INSERT INTO orders VALUES (?1)", [id.as_slice()])
+                    .ok()
+                    == Some(1)
         })
     }
 }

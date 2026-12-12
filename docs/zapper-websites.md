@@ -1,35 +1,52 @@
-# Private website forms
+# Private website forms in Zappers
 
-Open the Zapper’s chat on the Mac, Linux PC or Windows PC running its home engine. When the site supports private entry, a form replaces the message box. Check the address and the Zapper’s reason before typing. Decline if either looks wrong.
+Open the requesting Zapper’s chat in the desktop app on its home device. Check the Zapper’s name, its reason for asking and the HTTPS address that will receive the form. A field shows the website’s name or label. If the Zapper suggested a different label, you’ll see that too.
 
-- **Send once** gives the displayed site the fields you entered. The Zapper gets a short outcome. It can’t see your entries, the site’s reply or your saved items.
-- **Remember reusable fields** marks the fields Zuse will save locally. Choose a separate passphrase for that item. Keep it somewhere safe. Zuse can’t recover it.
-- **Use saved** unlocks the matching item with its passphrase. Enter verification codes yourself each time. You still choose whether to send. **Forget** removes the item from this profile.
-- **Review purchase** shows the merchant, order, currency and total from the site. Check them and click **CONFIRM** to pay. Enter won’t pay. You can go back or decline. Leaving the chat cancels a pending review. A request expires after ten minutes.
+- Choose **Send once** to submit the masked fields without saving them. **Decline** closes the request. Leaving the chat cancels a pending review. Requests expire after ten minutes.
+- To save an item, choose **Remember reusable fields…**, check which fields are marked to save, and enter a passphrase of at least 12 characters. Choose **Save and send**. Saving happens when you send, so the item can remain even if the website rejects the form.
+- For cards and purchases, use **Private checkout** only. Select **Review purchase** and check the website, merchant, order, currency and total. **CONFIRM** sends the payment details once and saves the marked fields if you chose to remember them. Enter won’t confirm a payment.
 
-Only **completed** means the merchant confirmed the purchase. **Submitted** means the website accepted the form. If the result is unclear, check the order directly with the merchant before doing anything else. Closing the app can’t undo a payment already sent.
+The website receives what you send. Use a site you trust. The Zapper receives only an outcome. It can’t read your entries, see the website’s reply, use a login session or open your vault.
 
-## Which sites work
+**Submitted** means the website accepted the form. That alone doesn’t establish a successful login or purchase. **Completed** means the merchant confirmed the order. If a payment result is unclear, check with the merchant before taking further action. Stopping a turn or closing Zuse can’t recall a submission that has already left your device.
 
-The site needs a dedicated public HTTPS form endpoint. Zuse sends a form directly to that address. It doesn’t use browser cookies, open a signed-in tab, run scripts, follow redirects or give the Zapper a login session. Sites that need a browser challenge, a separate payment frame or a redirect to finish signing in won’t work. There’s no vault on the web client, on paired devices or in cloud sync. Run the desktop with its embedded engine.
+## Saved items
 
-The site receives the values you send and controls what happens to them. Use a site you trust. Only enter card details on a **checkout** request, never in a custom field or a chat message. Saving is local to the account, profile, Zapper, exact HTTPS origin, form kind and set of reusable fields. Reusable fields are limited to named login, contact, address and card fields. PINs, security codes, verification codes and custom fields are for one use. The encrypted item is saved when you send or confirm, even if the site later rejects the form.
+Choose **Saved items** above the composer in the Zapper’s chat to see logins, cards and contact items by site. You can do this without a pending request or a connection to the merchant. Choose **Forget**, then **Forget permanently** to remove an item. To replace an item, forget it and save a new one the next time you submit a form.
 
-## For site owners
+There’s one item per category, HTTPS origin (including the port), Zapper, account, profile and device. Each item is encrypted with a key derived from its own passphrase. Zuse keeps no copy of the passphrase or key. If you lose the passphrase, you can still forget the item. The local database keeps the site and category visible so you can manage locked items. Saved items don’t sync. Use the desktop with its local embedded engine.
 
-Serve one UTF-8, XML-compatible HTML form as the entire response to GET. Return HTTP 200, `Content-Type: text/html` or `application/xhtml+xml`, and a strong ETag such as `"revision1"`. Use the same canonical HTTPS address for GET and POST. Leave credentials, query strings and fragments out of the URL. A checkout might return this form.
+On a later request, unlock the item to reuse matching fields. Zuse matches the site’s exact field name and autocomplete role, even when the site reorders inputs or adds optional fields. Check the marked fields before sending. You’ll need to enter any new required fields. Supported roles include username and current password, card number, name and expiration, and contact name, email, phone, street address and postal code. Custom fields, security codes, PINs and one-time codes are for one use.
+
+## Supported sites
+
+Zuse reads ordinary HTML directly from a public HTTPS page. The Zapper supplies the URL, purpose and kind (`login`, `fields` or `checkout`). It can also request fields by their actual HTML name, input type or autocomplete role, and a short label. Each request must match a real input. Zuse shows the other inputs too. A login needs a password input.
+
+The page must work without browser state. Zuse sends a URL-encoded POST to the same HTTPS origin, including the page’s hidden form fields. The action can be a different path. Zuse doesn’t run scripts, carry browser cookies, keep a signed-in session, follow redirects or open a payment frame. Sites that require these features, a challenge or a fresh token on each page load won’t work.
+
+- The page and action need canonical HTTPS URLs up to 200 characters long, with a public hostname and a simple path using letters, digits or `/-._~`. Credentials, queries and fragments are excluded.
+- The page must return HTTP 200 and up to 512 KiB of UTF-8 HTML with exactly one matching POST form. Use up to 12 named text, password, email, telephone, number, month, search, URL or textarea controls, up to 64 hidden or submit values and at most one submit button. Names must be unique. An unchecked optional checkbox is ignored. File inputs, selects, required or checked checkboxes, controls outside the form, a base URL and submit buttons that override the action are unsupported.
+- Zuse reads the form again before sending. A change to the form, action, hidden values or strong ETag stops the submission. When the form posts to its own address with a strong ETag, Zuse also sends `If-Match`.
+
+## Checkout example
+
+The merchant supplies the terms in the form. The Zapper can’t set the price. This example uses a separate payment path and standard HTML.
 
 ```html
-<form data-zuse="checkout" method="post" action="/orders/42"
-      data-order="order42" data-merchant="Orchard Supply"
-      data-description="One garden apron" data-total="24.95" data-currency="USD">
-  <input type="text" name="cc-number" autocomplete="cc-number"/>
-  <input type="text" name="cc-exp" autocomplete="cc-exp"/>
-  <input type="password" name="cc-csc" aria-label="Security code"/>
+<form method="post" action="/pay">
+  <input type="hidden" name="merchant" value="Orchard Supply">
+  <input type="hidden" name="order_id" value="order42">
+  <input type="hidden" name="item_name" value="One garden apron">
+  <input type="hidden" name="amount" value="24.95">
+  <input type="hidden" name="currency" value="USD">
+  <label for="pan">Card number</label>
+  <input id="pan" name="card_number" autocomplete="cc-number" required>
+  <input name="expiry" autocomplete="cc-exp" aria-label="Expiration" required>
+  <input name="cvv" autocomplete="cc-csc" aria-label="Security code" required>
+  <button>Pay</button>
 </form>
 ```
 
-- Use `login` with `username` and `current-password`, `checkout` with `cc-number` and the five order attributes above, or `fields` for other requests. Only checkout takes payment. Serve the actual order and total from merchant records. Use a positive decimal with two fractional digits and a three-letter uppercase currency code.
-- Provide one to eight required inputs of type `text`, `email`, `tel` or `password`. Use unique names of up to 48 letters, digits, hyphens or underscores. Label custom and one-time fields with `aria-label`. For a reusable field, set `autocomplete` to its name. Besides the names above, Zuse recognizes `cc-name` on checkouts and `name`, `email`, `tel`, `street-address` and `postal-code` on contact and checkout forms. Use printable ASCII for labels and order details. Keep the page under 32 KiB. Extra controls, scripts and hidden fields aren’t supported.
-- Zuse checks the full form and its ETag again before posting URL-encoded fields. Enforce `If-Match` atomically with the transaction. Reject changes, expired orders and repeat payments. Every order needs an immutable, unique ID. Zuse sends it as `Idempotency-Key` and records a local fingerprint before sending so restarting won’t replay an uncertain payment.
-- Return HTTP 201 and `Zuse-Completed-Order` with the exact order ID only after completing the purchase. Other successful responses count as submitted. Zuse discards response bodies.
+Zuse also recognizes `merchant_name` or `business`, `order_number` or `invoice`, `description`, `total` and `currency_code` for the corresponding fields above. Use one value for each term, a positive decimal with two fractional digits and a three-letter uppercase currency code.
+
+The merchant must verify the order and total when processing payment, reject stale orders and prevent duplicate charges. Zuse sends the unique order ID as `Idempotency-Key` and records a local fingerprint before sending. It won’t retry a payment automatically, including after a restart or a lost response. The merchant controls the final charge. An HTTP 201 response with `Zuse-Completed-Order` matching the order ID confirms completion. Other successful responses count as submitted. Zuse discards response bodies.
