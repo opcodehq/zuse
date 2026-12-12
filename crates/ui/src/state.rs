@@ -1019,6 +1019,7 @@ pub fn canvas_panel_key(space_id: Option<&str>) -> String {
 /// The new-session canvas's project/device pick, see [`AppState::canvas_target`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CanvasTarget {
+    missing_repository: Option<String>,
     space: Option<String>,
     no_project: bool,
     device: Option<String>,
@@ -1182,6 +1183,8 @@ pub struct AppState {
     /// canvas always reopens where the user left it.
     pub(crate) canvas_target: Option<CanvasTarget>,
     pub(crate) cloud_project: Option<serde_json::Value>,
+    /// A repository picked on a device without a checkout. No cwd is safe yet.
+    pub(crate) missing_repository: Option<String>,
     /// This state renders a cloud computer's chat: its engine runs on that
     /// computer, so the paths it names are never on this desktop's disk even
     /// though they match the engine's own device id.
@@ -1431,6 +1434,7 @@ impl AppState {
             selected_device: None,
             canvas_target: None,
             cloud_project: None,
+            missing_repository: None,
             hosted_on_cloud_computer: false,
             cloud_wake_requests: 0,
             cloud_computer: CloudAvailability::default(),
@@ -1539,6 +1543,13 @@ impl AppState {
             .filter(|path| !path.trim().is_empty())
     }
 
+    pub(crate) fn project_blocks_execution(&self) -> bool {
+        self.missing_repository.is_some()
+            || self
+                .selected_project_creation()
+                .is_some_and(|op| op.blocks_execution())
+    }
+
     /// Creation state belongs to the conversation's project, or the new-thread canvas.
     pub fn selected_project_creation(
         &self,
@@ -1596,6 +1607,10 @@ impl AppState {
                                         && state.project_creations.get(&target) != Some(&operations)
                                     {
                                         state.project_creations.insert(target.clone(), operations);
+                                        Self::apply_clone_remotes(
+                                            &mut state.spaces,
+                                            &state.project_creations,
+                                        );
                                         cx.notify();
                                     }
                                 })
@@ -2172,11 +2187,33 @@ impl AppState {
         listed.max(shown)
     }
 
+    // Git probes can run before the clone moves out of staging. Use its
+    // requested origin until Git reports the actual checkout identity.
+    pub(crate) fn apply_clone_remotes(
+        spaces: &mut [Space],
+        creations: &HashMap<String, Vec<zuse_protocol::project_creation::ProjectCreation>>,
+    ) {
+        use zuse_protocol::project_creation::ProjectSource;
+        for space in spaces {
+            if space.remote_repository.is_none()
+                && space.repository_id.is_none()
+                && let Some(op) = creations.get(&space.device_id).and_then(|ops| {
+                    ops.iter()
+                        .find(|op| op.id == space.id && op.destination == space.path)
+                })
+                && let ProjectSource::Clone { url } = &op.request.source
+            {
+                space.remote_repository = zuse_protocol::presentation::repository_key(url);
+            }
+        }
+    }
+
     /// Returns whether the list or the healed selection changed.
     pub fn apply_spaces(&mut self, mut spaces: Vec<Space>) -> bool {
         if self.workspace_content_revoked {
             return false;
         }
+        Self::apply_clone_remotes(&mut spaces, &self.project_creations);
         sort_spaces(&mut spaces);
         let previous_selection = self.selected_space.clone();
         let mut changed = false;
@@ -3536,6 +3573,7 @@ impl AppState {
 
     fn current_canvas_target(&self) -> CanvasTarget {
         CanvasTarget {
+            missing_repository: self.missing_repository.clone(),
             space: self.selected_space.clone(),
             no_project: self.no_project,
             device: self.selected_device.clone(),
@@ -3548,6 +3586,7 @@ impl AppState {
         let Some(target) = self.canvas_target.take() else {
             return;
         };
+        self.missing_repository = target.missing_repository;
         self.selected_device = target.device;
         self.no_project = target.no_project;
         self.selected_space = target.space;
@@ -3581,9 +3620,7 @@ impl AppState {
             .or_else(|| self.local_device_id.clone())
     }
 
-    /// Pick the composer's target device. Keeps the project pick consistent:
-    /// it moves to the project's checkout on the new device, else the first
-    /// project there, else "no project".
+    /// Switching devices must never select an unrelated project.
     pub fn select_device(&mut self, device_id: String, cx: &mut Context<Self>) {
         let moving = self
             .selected_space_row()
@@ -3593,11 +3630,6 @@ impl AppState {
                 .project_members(space)
                 .into_iter()
                 .find(|s| s.device_id == device_id)
-                .or_else(|| {
-                    self.spaces_sorted()
-                        .into_iter()
-                        .find(|s| s.device_id == device_id)
-                })
                 .map(|s| s.id.clone());
             self.no_project = first.is_none();
             self.selected_space = first;
@@ -4409,6 +4441,7 @@ impl AppState {
                 self.selected_chat = None;
                 self.selected_space = None;
                 self.selected_device = None;
+                self.missing_repository = None;
                 self.canvas_target = None;
                 self.transcript_task = None;
                 self.queue_task = None;
@@ -4499,6 +4532,7 @@ impl AppState {
         self.selected_space = None;
         self.no_project = false;
         self.selected_device = None;
+        self.missing_repository = None;
         self.canvas_target = None;
         self.selected_chat = None;
         self.auto_selected = false;
@@ -5487,6 +5521,7 @@ impl AppState {
         self.host_queue_at = None;
         self.queue_task = None;
         if let Some(id) = chat_id.as_deref() {
+            self.missing_repository = None;
             // A chat implies its project (or the lack of one); `select_chat(None)`
             // (the new-session canvas) restores the pick set aside above.
             if let Some(chat) = self.chats.iter().find(|c| c.id == id) {
@@ -5538,6 +5573,7 @@ impl AppState {
     /// `Some` clears a "Don't work in a project" opt-out and re-aims the
     /// device pick at the project's host; `None` IS that opt-out.
     pub fn select_space(&mut self, space_id: Option<String>, cx: &mut Context<Self>) {
+        self.missing_repository = None;
         if let Some(device) = space_id
             .as_ref()
             .and_then(|id| self.space_row(id))

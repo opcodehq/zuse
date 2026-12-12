@@ -180,6 +180,7 @@ actions!(
         ToggleChanges,
         ToggleFiles,
         AddSpacePalette,
+        CloneMissingProject,
         ToggleCommandPalette,
         OpenModelPicker,
         NewSession,
@@ -16989,6 +16990,9 @@ impl Render for Shell {
                     let pickers = composer.read(cx).pickers().clone();
                     pickers.update(cx, |pickers, cx| pickers.open_model_menu(window, cx));
                 }
+            }))
+            .on_action(cx.listener(|this, _: &CloneMissingProject, _, cx| {
+                this.clone_missing_project(cx);
             }))
             .on_action(cx.listener(|this, _: &AddSpacePalette, _, cx| {
                 if matches!(this.route, Route::Settings(_)) {

@@ -1593,8 +1593,10 @@ impl Shell {
         // The canvas first: leaving a chat puts its own target back, which
         // the new project then replaces.
         self.show_front(super::front_conversation::Front::Canvas, cx);
-        self.state
-            .update(cx, |s, cx| s.select_space(Some(space_id), cx));
+        // Adding a checkout is an explicit computer pick, even if the
+        // canvas was previously targeting a Cloud repository.
+        let pickers = self.chat(cx).composer().read(cx).pickers().clone();
+        pickers.update(cx, |p, cx| p.apply_canvas_project(Some(space_id), None, cx));
         self.schedule_save(cx);
         cx.notify();
     }

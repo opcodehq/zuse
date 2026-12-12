@@ -42,6 +42,16 @@ pub(super) struct ProjectSetup {
 }
 
 impl Shell {
+    pub(super) fn clone_missing_project(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let Some(repository) = state.missing_repository.clone() else {
+            return;
+        };
+        self.open_project_setup(state.effective_device_id(), cx);
+        self.project_mode(Mode::Clone, cx);
+        self.project_continue_with_url(format!("https://{repository}.git"), cx);
+    }
+
     pub(super) fn open_project_setup(&mut self, device: Option<String>, cx: &mut Context<Self>) {
         self.project_parent_setup = None;
         self.open_add_space_browser(cx);
@@ -516,6 +526,10 @@ impl Shell {
                                     created_at: chrono::Utc::now(),
                                 });
                             }
+                            AppState::apply_clone_remotes(
+                                &mut state.spaces,
+                                &state.project_creations,
+                            );
                             cx.notify();
                         });
                         if shell
@@ -1795,6 +1809,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn clone_joins_cloud_group_before_git_detection_even_with_a_custom_name() {
+        let mut state = AppState::new();
+        let project =
+            serde_json::json!({"projectId":"p","repositoryIdentity":"github.com/acme/api"});
+        let checkout = space("clone", "desk", "/work/custom");
+        state.project_creations.insert(
+            "desk".into(),
+            vec![ProjectCreation {
+                id: checkout.id.clone(),
+                device_id: checkout.device_id.clone(),
+                destination: checkout.path.clone(),
+                request: StartProjectCreation {
+                    id: checkout.id.clone(),
+                    name: "custom".into(),
+                    parent: "/work".into(),
+                    source: ProjectSource::Clone {
+                        url: "https://github.com/Acme/API.git".into(),
+                    },
+                },
+                stage: "Cloning".into(),
+                status: ProjectCreationStatus::Running,
+                percent: None,
+                files_ready: false,
+                error: None,
+                warning: None,
+                publish_error: None,
+            }],
+        );
+        let mut frame = checkout;
+        for _ in 0..2 {
+            state.apply_spaces(vec![frame.clone()]);
+            let group =
+                zuse_protocol::presentation::cloud_project_group(&project, &[], &state.spaces)
+                    .unwrap();
+            assert_eq!(group.local_space.as_deref(), Some("clone"));
+        }
+        frame.remote_repository = Some("github.com/new/origin".into());
+        state.apply_spaces(vec![frame]);
+        assert_eq!(
+            state.spaces[0].remote_repository.as_deref(),
+            Some("github.com/new/origin")
+        );
+    }
+
     fn projects(rows: &[SetupRow]) -> Vec<String> {
         rows.iter()
             .filter_map(|row| match row {
@@ -1804,11 +1863,10 @@ mod tests {
             .collect()
     }
 
-    /// The first step offers other online computers, and choosing one
-    /// moves the project list and Open/Clone/Create onto it.
-    #[gpui::test]
-    fn the_first_step_picks_projects_on_another_computer(cx: &mut gpui::TestAppContext) {
-        let directory = tempfile::tempdir().unwrap();
+    fn setup_window(
+        cx: &mut gpui::TestAppContext,
+        directory: &tempfile::TempDir,
+    ) -> gpui::WindowHandle<Shell> {
         cx.update(|cx| {
             gpui_base::init(cx);
             cx.set_global(Theme::default());
@@ -1821,7 +1879,7 @@ mod tests {
                 cx,
             );
         });
-        let window = cx.add_window(|_, cx| {
+        cx.add_window(|_, cx| {
             let state = cx.new(|_| {
                 let mut state = AppState::new();
                 state.local_device_id = Some("here".into());
@@ -1846,7 +1904,42 @@ mod tests {
                 },
                 cx,
             )
-        });
+        })
+    }
+
+    #[gpui::test]
+    fn missing_checkout_opens_destination_for_the_selected_repository(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let window = setup_window(cx, &directory);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.state.update(cx, |state, cx| {
+                    state.select_space(None, cx);
+                    state.select_device("here".into(), cx);
+                    state.missing_repository = Some("github.com/acme/api".into());
+                });
+                shell.clone_missing_project(cx);
+                let setup = shell.project_setup.as_ref().unwrap();
+                assert!(setup.mode == Mode::Clone && setup.clone_confirm);
+                assert_eq!(setup.device.as_ref().unwrap().id, "here");
+                assert_eq!(setup.clone_url(cx), "https://github.com/acme/api.git");
+                assert_eq!(setup.name.read(cx).text(), "api");
+                shell.close_add_space(cx);
+                assert!(shell.state.read(cx).project_blocks_execution());
+                shell.land_in_space("local-project".into(), cx);
+                assert!(!shell.state.read(cx).project_blocks_execution());
+            })
+            .unwrap();
+    }
+
+    /// The first step offers other online computers, and choosing one
+    /// moves the project list and Open/Clone/Create onto it.
+    #[gpui::test]
+    fn the_first_step_picks_projects_on_another_computer(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let window = setup_window(cx, &directory);
         window
             .update(cx, |shell, _, cx| {
                 shell.open_project_setup(None, cx);
