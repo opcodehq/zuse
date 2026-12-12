@@ -25,6 +25,8 @@ interface Props {
 const { section, locale = "en" } = Astro.props;
 const page = localizedPage(section, Astro.props.page.slug, locale) ?? Astro.props.page;
 const ui = marketingCopy(locale).ui;
+const isEnglishMobilePage = locale === "en" && section === "product" && page.slug === "mobile";
+const appStoreUrl = "https://apps.apple.com/app/id6810182019";
 const englishPath = pagePath(section, page.slug);
 const path = localizedPath(englishPath, locale);
 const seo = getSEO({
@@ -56,8 +58,19 @@ const related = page.related.flatMap((ref) => {
 			<h1 class="mt-5 max-w-[18ch] text-[42px] md:text-[60px]">{page.title}</h1>
 			<p class="text-ink-2 mt-5 max-w-[56ch] text-lg leading-[1.6]">{page.body}</p>
 			<div class="mt-8 flex flex-wrap items-center gap-3">
-				<DownloadButton locale={locale} />
-				<a href={DOCS_START_URL} class="btn btn-secondary">{ui.readDocs}</a>
+				{
+					isEnglishMobilePage ? (
+						<>
+							<a href={appStoreUrl} class="btn btn-primary">Download on the App Store</a>
+							<a href="https://docs.zuse.sh/mobile/connect" class="btn btn-secondary">Connect your computer</a>
+						</>
+					) : (
+						<>
+							<DownloadButton locale={locale} />
+							<a href={DOCS_START_URL} class="btn btn-secondary">{ui.readDocs}</a>
+						</>
+					)
+				}
 			</div>
 		</section>
 
