@@ -3,7 +3,7 @@ mod cloud_projects;
 mod effort;
 pub use cloud_projects::{
     CloudProjectGroup, ProjectLabelInput, cloud_project_group, cloud_project_short_name,
-    project_labels, repository_key, repository_owner_and_name,
+    project_labels, repository_checkout, repository_key, repository_owner_and_name,
 };
 pub mod git_history;
 pub mod image_note;

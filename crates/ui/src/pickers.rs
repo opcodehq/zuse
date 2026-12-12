@@ -3243,7 +3243,7 @@ impl Pickers {
         self.apply_canvas_project(None, None, cx);
     }
 
-    fn apply_canvas_project(
+    pub(crate) fn apply_canvas_project(
         &mut self,
         space: Option<String>,
         device: Option<String>,
@@ -3263,6 +3263,39 @@ impl Pickers {
     }
 
     fn pick_device(&mut self, device_id: String, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let repository = match &state.cloud_project {
+            Some(project) => project["repositoryIdentity"].as_str(),
+            None => state
+                .missing_repository
+                .as_deref()
+                .or_else(|| state.selected_space_row()?.remote_repository.as_deref()),
+        }
+        .and_then(zuse_protocol::presentation::repository_key);
+        if let Some(repository) = repository {
+            let checkout = zuse_protocol::presentation::repository_checkout(
+                &state.spaces,
+                &device_id,
+                &repository,
+            );
+            if let Some(space) = checkout {
+                self.apply_canvas_project(Some(space.id.clone()), Some(device_id), cx);
+                return;
+            }
+            self.leave_cloud(cx);
+            self.state.update(cx, |state, cx| {
+                state.auto_selected = true;
+                state.select_space(None, cx);
+                state.select_device(device_id, cx);
+                state.missing_repository = Some(repository);
+            });
+            self.close(cx);
+            return;
+        }
+        if state.cloud_project.is_some() {
+            self.apply_canvas_project(None, Some(device_id), cx);
+            return;
+        }
         self.leave_cloud(cx);
         self.state.update(cx, |s, cx| {
             s.auto_selected = true;
@@ -3527,6 +3560,11 @@ impl Pickers {
             cx.emit(ComputerPicked(computer, None));
             return;
         }
+        // Cloud may still have a different local project underneath it.
+        if self.state.read(cx).cloud_project.is_some() {
+            self.pick_device(row.device_id, cx);
+            return;
+        }
         match row.space {
             Some(space) => self.pick_space(space.id, cx),
             None => self.pick_device(row.device_id, cx),
@@ -3599,7 +3637,8 @@ impl Pickers {
                     .map(zuse_protocol::view::project_key)
             })
             .flatten();
-        let no_project = state.no_project && state.cloud_project.is_none();
+        let no_project =
+            state.no_project && state.cloud_project.is_none() && state.missing_repository.is_none();
         let mut choices = div()
             .id("creation-native-projects")
             .max_h(px(240.))
@@ -4312,6 +4351,12 @@ impl Pickers {
             let project_label: SharedString = state
                 .selected_space_row()
                 .map(|s| s.display_name().to_string())
+                .or_else(|| {
+                    state
+                        .missing_repository
+                        .as_deref()
+                        .and_then(zuse_protocol::presentation::repository_owner_and_name)
+                })
                 .unwrap_or_else(|| "No project".to_string())
                 .into();
             (device_label, project_label, offline)
@@ -7521,6 +7566,65 @@ mod tests {
             picker.pick_model("local-model".into(), cx);
             assert_eq!(picker.resolved(cx).reasoning, Some(ReasoningLevel::Low));
         });
+    }
+
+    #[gpui::test]
+    fn project_setup_cloud_to_local_never_retargets_a_namesake(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme::dark());
+            crate::settings::init(crate::settings::UiSettings::default(), dir.path(), cx);
+        });
+        let picker = cx.add_window(|_, cx| {
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, _| {
+                state.local_device_id = Some("desk".into());
+                state.cloud_project = Some(
+                    serde_json::json!({"projectId":"p","repositoryIdentity":"github.com/acme/api"}),
+                );
+                state.spaces.push(zuse_protocol::Space {
+                    id: "other".into(),
+                    device_id: "desk".into(),
+                    path: "/elsewhere/api".into(),
+                    name: None,
+                    git_detected: true,
+                    git_checked_at: None,
+                    checkout_id: None,
+                    repository_id: Some("commit:abc".into()),
+                    remote_repository: Some("github.com/other/api".into()),
+                    created_at: chrono::Utc::now(),
+                });
+                state.selected_space = Some("other".into());
+            });
+            Pickers::new(state, cx)
+        });
+        picker
+            .update(cx, |picker, _, cx| {
+                let row = picker.engine_device_rows(cx).remove(0);
+                picker.pick_device_row(row, cx);
+                let state = picker.state.read(cx);
+                assert!(state.cloud_project.is_none());
+                assert_eq!(state.effective_device_id().as_deref(), Some("desk"));
+                assert_eq!(
+                    state.missing_repository.as_deref(),
+                    Some("github.com/acme/api")
+                );
+                assert!(state.selected_space_row().is_none());
+                assert!(state.project_blocks_execution());
+                picker.state.update(cx, |state, _| {
+                    let mut checkout = state.spaces[0].clone();
+                    checkout.id = "right".into();
+                    checkout.path = "/custom/folder".into();
+                    checkout.repository_id = Some("commit:def".into());
+                    checkout.remote_repository = Some("git@github.com:Acme/API.git".into());
+                    state.spaces.push(checkout);
+                });
+                picker.pick_device("desk".into(), cx);
+                let state = picker.state.read(cx);
+                assert_eq!(state.selected_space.as_deref(), Some("right"));
+                assert!(!state.project_blocks_execution());
+            })
+            .unwrap();
     }
 
     /// The new-chat project picker lists projects every computer holds;

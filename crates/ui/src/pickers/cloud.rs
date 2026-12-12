@@ -499,6 +499,7 @@ impl Pickers {
         self.config.branch = None;
         self.catalog_rev += 1;
         self.state.update(cx, |state, cx| {
+            state.missing_repository = None;
             state.cloud_project = Some(row);
             cx.notify();
         });
@@ -1183,7 +1184,8 @@ impl Pickers {
             state.cloud_project.as_ref(),
             state
                 .selected_space_row()
-                .and_then(|space| space.remote_repository.as_deref()),
+                .and_then(|space| space.remote_repository.as_deref())
+                .or(state.missing_repository.as_deref()),
             &self.cloud.rows,
         )
     }
@@ -1334,7 +1336,8 @@ impl Pickers {
             selected: state.cloud_project.as_ref(),
             local_repository: state
                 .selected_space_row()
-                .and_then(|space| space.remote_repository.as_deref()),
+                .and_then(|space| space.remote_repository.as_deref())
+                .or(state.missing_repository.as_deref()),
             rows: &self.cloud.rows,
             ready: ready.as_ref().map(|_| ()).map_err(String::as_str),
         })

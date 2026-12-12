@@ -10,6 +10,24 @@ impl Composer {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<TrayPill> {
+        if let Some(repository) = &self.state.read(cx).missing_repository {
+            let name = zuse_protocol::presentation::repository_owner_and_name(repository)?;
+            return Some(
+                TrayPill::new(
+                    "composer-missing-project",
+                    format!("{name} isn’t on this computer"),
+                )
+                .tone(TrayTone::Warning)
+                .glyph(crate::icons::INFO_CIRCLE)
+                .action(
+                    tray_text_action("composer-clone-project", "Clone", None, theme).on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::CloneMissingProject), cx)
+                        },
+                    ),
+                ),
+            );
+        }
         let op = self.state.read(cx).selected_project_creation()?.clone();
         if op.status == ProjectCreationStatus::Ready
             && op.publish_error.is_none()

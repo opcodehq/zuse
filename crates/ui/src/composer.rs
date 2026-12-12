@@ -10725,10 +10725,7 @@ impl Composer {
             return Some(Some(Refusal::MovedAway(moved)));
         }
         let state = self.state.read(cx);
-        if state
-            .selected_project_creation()
-            .is_some_and(|op| op.blocks_execution())
-        {
+        if state.project_blocks_execution() {
             return Some(None);
         }
         // A cloud task sends with its own saved settings and wakes a sleeping
@@ -11086,12 +11083,7 @@ impl Composer {
         keep_draft: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self
-            .state
-            .read(cx)
-            .selected_project_creation()
-            .is_some_and(|op| op.blocks_execution())
-        {
+        if self.state.read(cx).project_blocks_execution() {
             return false;
         }
         if self.pickers.read(cx).preparing_source(cx) {
