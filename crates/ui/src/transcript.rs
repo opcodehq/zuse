@@ -10194,22 +10194,27 @@ impl Transcript {
                 RowKind::User {
                     agent_reaction: Some(emoji),
                     ..
-                } => Some(
-                    div()
-                        .id(SharedString::from(format!("agent-reaction-{}", row.id)))
-                        .aria_label(format!("Zapper reacted {emoji}"))
-                        .tip("Zapper reaction")
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.))
-                        .h(px(22.))
-                        .ml(px(4.))
-                        .rounded_full()
-                        .bg(theme.muted_fill())
-                        .child(crate::icons::reaction(emoji, 16.)),
-                ),
+                } => self
+                    .chat_id
+                    .as_deref()
+                    .and_then(|id| self.state.read(cx).coordinator_for_chat(id))
+                    .map(|zapper| {
+                        let name = &zapper.config.name;
+                        div()
+                            .id(SharedString::from(format!("agent-reaction-{}", row.id)))
+                            .aria_label(format!("{name} reacted {emoji}"))
+                            .tip(format!("{name}’s reaction"))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(28.))
+                            .h(px(22.))
+                            .ml(px(4.))
+                            .rounded_full()
+                            .bg(theme.muted_fill())
+                            .child(crate::icons::reaction(emoji, 16.))
+                    }),
                 _ => None,
             };
             div()
