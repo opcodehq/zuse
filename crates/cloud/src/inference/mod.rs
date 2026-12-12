@@ -2,6 +2,7 @@
 mod catalog;
 mod ledger;
 mod lifecycle;
+pub(crate) mod relay;
 mod stream;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -380,7 +381,11 @@ fn managed_model_allowed(allowed: &[String], model: &str) -> bool {
             .iter()
             .any(|id| id == model || id.strip_prefix("managed/") == Some(model))
 }
-async fn principal(state: &AppState, headers: &HeaderMap) -> Result<InferenceGrant, ApiError> {
+async fn principal(
+    runtime: Option<&crate::runtime::RuntimeControl>,
+    headers: &HeaderMap,
+    computer: Option<&str>,
+) -> Result<InferenceGrant, ApiError> {
     let workload = headers
         .get("authorization")
         .and_then(|value| value.to_str().ok())
@@ -399,11 +404,13 @@ async fn principal(state: &AppState, headers: &HeaderMap) -> Result<InferenceGra
     {
         return Err(ApiError::bad_request("invalid_inference_header"));
     }
-    let runtime = state
-        .runtime
-        .as_ref()
-        .ok_or_else(|| ApiError::unauthorized("inference_workload_grant_rejected"))?;
+    let runtime =
+        runtime.ok_or_else(|| ApiError::unauthorized("inference_workload_grant_rejected"))?;
+    let computer = computer.ok_or_else(|| ApiError::forbidden("inference_gateway_required"))?;
     let grant = runtime.inference_grant_access(token).await?;
+    if grant.computer != computer {
+        return Err(ApiError::forbidden("inference_gateway_computer_mismatch"));
+    }
     if headers.contains_key("x-zuse-workspace")
         && headers
             .get("x-zuse-workspace")
@@ -418,13 +425,21 @@ pub async fn models(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let grant = principal(&state, &headers).await?;
+    models_relay(state.store, state.runtime.as_deref(), headers, None).await
+}
+pub(crate) async fn models_relay(
+    store: Store,
+    runtime: Option<&crate::runtime::RuntimeControl>,
+    headers: HeaderMap,
+    computer: Option<&str>,
+) -> Result<Json<Value>, ApiError> {
+    let grant = principal(runtime, &headers, computer).await?;
     let owner = grant.owner;
-    let Some(inference) = &state.store.inference else {
+    let Some(inference) = &store.inference else {
         return Ok(Json(json!({"data":[]})));
     };
     inference.authorize(&owner)?;
-    let allowed = workspace_allowed_models(&mut *state.store.pool.acquire().await?, &owner).await?;
+    let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
     let models: Vec<_> = inference
         .models
         .iter()
@@ -437,14 +452,22 @@ pub async fn responses(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
-    let grant = principal(&state, &headers).await?;
+    responses_relay(state.store, state.runtime.as_deref(), headers, body, None).await
+}
+pub(crate) async fn responses_relay(
+    store: Store,
+    runtime: Option<&crate::runtime::RuntimeControl>,
+    headers: HeaderMap,
+    body: Value,
+    computer: Option<&str>,
+) -> Result<Response, ApiError> {
+    let grant = principal(runtime, &headers, computer).await?;
     let owner = grant.owner.clone();
-    let inference = state
-        .store
+    let inference = store
         .inference
         .clone()
         .ok_or_else(|| ApiError::unavailable("managed_inference_disabled"))?;
-    let allowed = workspace_allowed_models(&mut *state.store.pool.acquire().await?, &owner).await?;
+    let allowed = workspace_allowed_models(&mut *store.pool.acquire().await?, &owner).await?;
     if let Some(model) = body["model"].as_str() {
         if !managed_model_allowed(&allowed, model) {
             return Err(ApiError::new(
@@ -458,7 +481,7 @@ pub async fn responses(
     let chat = header(&headers, "x-zuse-chat-id")?.unwrap_or_else(|| id.clone());
     inference
         .execute(
-            Arc::new(ledger::Database(state.store)),
+            Arc::new(ledger::Database(store)),
             owner,
             id,
             chat,

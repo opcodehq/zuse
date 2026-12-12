@@ -1057,7 +1057,7 @@ async fn run() -> Result<()> {
     workload.set_secret_filter(secret_filter.clone())?;
     if !args.test_harness && bootstrap.extra.get("rustManagedInferenceVersion") == Some(&serde_json::json!(1)) {
         core.harness_models.set_hosted_managed_inference(
-            bootstrap.workspace_id.clone(), authority.origin(), workload.clone(), cancel.clone(),
+            bootstrap.workspace_id.clone(), zuse_cloud_runtime::inference_relay::start(bootstrap.workspace_id.clone(), cancel.clone()).await?, workload.clone(), cancel.clone(),
         )?;
     }
     if bootstrap.extra.get("rustGithubCliVersion")==Some(&serde_json::json!(1)) {

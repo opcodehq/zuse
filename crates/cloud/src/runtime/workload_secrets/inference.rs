@@ -38,6 +38,9 @@ fn rejected_grant() -> ApiError {
 impl RuntimeControl {
     pub fn configure_managed_inference(&self, store: &crate::store::Store) -> anyhow::Result<()> {
         if let Some(inference) = &store.inference {
+            self.inference_store
+                .set(store.clone())
+                .map_err(|_| anyhow::anyhow!("managed inference already configured"))?;
             self.inference
                 .set(inference.clone())
                 .map_err(|_| anyhow::anyhow!("managed inference already configured"))?;

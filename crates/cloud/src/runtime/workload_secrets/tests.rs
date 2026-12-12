@@ -336,6 +336,31 @@ async fn exercise_inference_grant(
         organization_ids: Arc::new(vec!["other".into()]),
         gateway: Arc::new(crate::gateway::Hub::default()),
     };
+    // Treat the entire guest as readable: a shell exports the decrypted grant
+    // from a file and attempts ordinary HTTP replay outside the runtime channel.
+    let token_file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(token_file.path(), token).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/models", listener.local_addr().unwrap());
+    let replay_server = tokio::spawn(
+        axum::serve(
+            listener,
+            axum::Router::new()
+                .route("/models", axum::routing::get(inference::models))
+                .with_state(state.clone()),
+        )
+        .into_future(),
+    );
+    let replay = tokio::process::Command::new("sh")
+        .args(["-c", r#"token=$(cat "$1"); curl --silent --show-error --header "Authorization: Bearer $token" "$2""#, "grant-replay"])
+        .arg(token_file.path()).arg(url).output().await.unwrap();
+    assert!(replay.status.success());
+    assert!(
+        String::from_utf8(replay.stdout)
+            .unwrap()
+            .contains("inference_gateway_required")
+    );
+    replay_server.abort();
     let mut headers = HeaderMap::new();
     headers.insert(
         "authorization",
@@ -359,21 +384,53 @@ async fn exercise_inference_grant(
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
+        inference::models(State(state.clone()), headers.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "inference_gateway_required"
+    );
+    assert_eq!(
+        inference::models_relay(
+            state.store.clone(),
+            state.runtime.as_deref(),
+            headers.clone(),
+            Some("another-computer")
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "inference_gateway_computer_mismatch"
+    );
+    assert_eq!(
         inference::workspace_models(State(state.clone()), Path("other".into()), headers.clone())
             .await
             .unwrap_err()
             .code,
-        "inference_workload_scope_mismatch"
+        "inference_gateway_required"
     );
-    let data = inference::models(State(state.clone()), headers.clone())
-        .await
-        .unwrap()
-        .0;
+    let data = inference::models_relay(
+        state.store.clone(),
+        state.runtime.as_deref(),
+        headers.clone(),
+        Some("computer"),
+    )
+    .await
+    .unwrap()
+    .0;
     assert_eq!(data["data"][0]["id"], "fixture/model");
     headers.insert("x-zuse-request-id", "attributed".parse().unwrap());
     let body =
         json!({"model":"fixture/model","stream":true,"input":"fixture","max_output_tokens":10});
-    let send = || inference::responses(State(state.clone()), headers.clone(), Json(body.clone()));
+    let send = || {
+        inference::responses_relay(
+            state.store.clone(),
+            state.runtime.as_deref(),
+            headers.clone(),
+            body.clone(),
+            Some("computer"),
+        )
+    };
     // Billing writes are disabled in this fixture. Admission still durably
     // records where the request came from, then refuses upstream dispatch.
     assert_eq!(
@@ -387,6 +444,83 @@ async fn exercise_inference_grant(
     .await
     .unwrap();
     assert_eq!(ledger, ("owner".into(), "computer".into()));
+
+    {
+        let mut headers = headers.clone();
+        headers.insert("x-zuse-request-id", "ceiling-attempt".parse().unwrap());
+        // Reservations, including uncertain admissions, consume the ceiling.
+        for (computer, amount, expected) in [
+            ("computer", 10_000_000i64, "inference_computer_spend_limit"),
+            ("other", 50_000_000i64, "inference_owner_spend_limit"),
+        ] {
+            sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros,computer_id) VALUES('owner','ceiling','chat','fixture/model','v1','reconciliation',$1,$2,$3)")
+            .bind(now).bind(amount).bind(computer).execute(pool).await.unwrap();
+
+            assert_eq!(
+                inference::responses_relay(
+                    state.store.clone(),
+                    state.runtime.as_deref(),
+                    headers.clone(),
+                    body.clone(),
+                    Some("computer")
+                )
+                .await
+                .unwrap_err()
+                .code,
+                expected
+            );
+            sqlx::query("DELETE FROM zuse_inference_requests WHERE request_id='ceiling'")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        for n in 0..20 {
+            sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros,computer_id) VALUES('owner',$1,'chat','fixture/model','v1','released',$2,1,'computer')")
+            .bind(format!("rate-{n}")).bind(now).execute(pool).await.unwrap();
+        }
+        assert_eq!(
+            inference::responses_relay(
+                state.store.clone(),
+                state.runtime.as_deref(),
+                headers.clone(),
+                body.clone(),
+                Some("computer")
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "inference_computer_rate_limit"
+        );
+        sqlx::query("DELETE FROM zuse_inference_requests WHERE request_id LIKE 'rate-%'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    {
+        let mut headers = headers.clone();
+        headers.insert("x-zuse-request-id", "owner-rate-attempt".parse().unwrap());
+        for n in 0..60 {
+            sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros,computer_id) VALUES('owner',$1,'chat','fixture/model','v1','released',$2,1,'other-computer')")
+                .bind(format!("owner-rate-{n}")).bind(now).execute(pool).await.unwrap();
+        }
+        assert_eq!(
+            inference::responses_relay(
+                state.store.clone(),
+                state.runtime.as_deref(),
+                headers,
+                body.clone(),
+                Some("computer")
+            )
+            .await
+            .unwrap_err()
+            .code,
+            "inference_owner_rate_limit"
+        );
+        sqlx::query("DELETE FROM zuse_inference_requests WHERE request_id LIKE 'owner-rate-%'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
     sqlx::query("UPDATE api_entitlements SET status='grace'")
         .execute(pool)
         .await

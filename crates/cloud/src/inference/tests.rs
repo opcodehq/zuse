@@ -456,6 +456,50 @@ async fn postgres_execution_fence_limits_and_unadmitted_recovery() {
         pool.clone(),
     );
     let ledger = ledger::Database(store.clone());
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0096_cloud_inference_attribution.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("CREATE TABLE zuse_workspace_model_policy(organization_id text PRIMARY KEY, revision bigint, allow_personal_keys boolean, allowed_models jsonb)").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO zuse_inference_requests(account_id,request_id,chat_id,model,price_version,state,created_at,estimate_micros) VALUES('organization:policy','pending-policy','chat','fixture/model','v1','reserving',$1,100)")
+        .bind(chrono::Utc::now().timestamp_millis()).execute(&pool).await.unwrap();
+    // Pause at the reservation boundary. Withdrawal commits before billing
+    // resumes, and dispatch must observe the persisted model's new policy.
+    let (reserved, resume) = tokio::sync::oneshot::channel();
+    let delayed = ledger::Database(store.clone());
+    let pending = tokio::spawn(async move {
+        resume.await.unwrap();
+        delayed
+            .dispatch("organization:policy", "pending-policy", None)
+            .await
+    });
+    let mut policy = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('policy',68150))")
+        .execute(&mut *policy)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO zuse_workspace_model_policy VALUES('policy',1,true,'[\"managed/another-model\"]')").execute(&mut *policy).await.unwrap();
+    reserved.send(()).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !pending.is_finished(),
+        "dispatch must serialize with policy updates"
+    );
+    policy.commit().await.unwrap();
+    assert_eq!(
+        pending.await.unwrap().unwrap_err().code,
+        "workspace_model_not_allowed"
+    );
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM zuse_inference_requests WHERE request_id='pending-policy'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state, "reserving");
+
     // Billing is disabled: admission must leave a recoverable execution fence,
     // and a duplicate must never start a second reservation attempt.
     assert_eq!(
@@ -826,4 +870,54 @@ async fn forwarding_backpressure_fails_the_body_but_preserves_verified_billing()
     );
     assert_eq!(*ledger.outcomes.lock().unwrap(), vec![Some(20)]);
     server.abort();
+}
+
+/// Called by the native-wallet integration fixture with a funded organization.
+pub(crate) async fn policy_withdrawal_during_reservation(store: Store, pool: &sqlx::PgPool) {
+    sqlx::raw_sql(include_str!(
+        "../../migrations/0096_cloud_inference_attribution.sql"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("CREATE TABLE IF NOT EXISTS zuse_workspace_model_policy(organization_id text PRIMARY KEY, revision bigint, allow_personal_keys boolean, allowed_models jsonb)").execute(pool).await.unwrap();
+    let mut billing_block = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE zuse_brokeboy_model_requests IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *billing_block)
+        .await
+        .unwrap();
+    let pending = tokio::spawn(async move {
+        ledger::Database(store)
+            .admit(Admission {
+                owner: "organization:policy",
+                id: "withdrawn",
+                chat: "chat",
+                model: &model(),
+                estimate: 100,
+                workload: None,
+            })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let admitted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM zuse_inference_requests WHERE request_id='withdrawn' AND state='reserving')").fetch_one(pool).await.unwrap();
+            if admitted {break;}
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(!pending.is_finished());
+    let mut policy = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('policy',68150))")
+        .execute(&mut *policy)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO zuse_workspace_model_policy VALUES('policy',1,true,'[\"managed/another-model\"]')").execute(&mut *policy).await.unwrap();
+    policy.commit().await.unwrap();
+    billing_block.commit().await.unwrap();
+    assert_eq!(
+        pending.await.unwrap().unwrap_err().code,
+        "workspace_model_not_allowed"
+    );
+    let states: (String,String) = sqlx::query_as("SELECT i.state,b.state FROM zuse_inference_requests i JOIN zuse_brokeboy_model_requests b ON b.account_id=i.account_id AND b.request_id='inference:'||i.request_id WHERE i.request_id='withdrawn'").fetch_one(pool).await.unwrap();
+    assert_eq!(states, ("released".into(), "released".into()));
 }

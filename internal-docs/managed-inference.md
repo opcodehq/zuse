@@ -37,6 +37,24 @@ sleeping, deleted, re-enrolled, or transferred computer cannot use its prior
 grant. A grant has a dedicated signature audience and is accepted only by the
 inference API.
 
+Guest secrecy is not a security boundary. Agent code runs as the runtime user
+and has sudo: it can read the identity, mint and decrypt grants, and inspect
+memory. An exported inference grant is refused by every public HTTP endpoint
+(`inference_gateway_required`). All hosted inference instead travels through
+the existing authenticated runtime gateway connection. The API takes the
+computer identity from that connection and refuses a grant belonging to any
+other computer (`inference_gateway_computer_mismatch`). Providers therefore
+need no stable egress address. The loopback HTTP adapter is transport only;
+it does not authenticate a computer or select a billing owner. Reconnects do
+not replay inference requests. The five-minute grant TTL and live revocation
+checks still apply on the relay, admission, and dispatch paths.
+
+Residual risk: code on the user's own computer can spend that computer's
+credits within the ceilings, just as it can run any paid workload. It can also
+proxy requests through that computer. The runtime identity is guest-accessible;
+the gateway's existing authentication and single-runtime connection rules remain
+part of the trust boundary. This change does not claim guest process isolation.
+
 The computer's prepared task policy pins the models offered at creation.
 For an existing task, the picker intersects those models with the current
 owner catalog. Changes to subscription, model policy, or configured models can
@@ -93,7 +111,8 @@ from these customer charges; invoice reconciliation is an operational task.
   instructions, function tools, tool results, and configured reasoning.
   Stored-response references, hosted execution tools, images, files, audio,
   background requests, and unknown top-level options are refused.
-- Both endpoints require an inference workload grant. Workspace-scoped aliases
+- Both HTTP endpoints refuse inference workload grants; their hosted equivalents
+  run over the runtime gateway relay. Workspace-scoped aliases
   require the named workspace to match the grant's owner. A valid workload
   whose paid time has elapsed receives `managed_inference_subscription_required`.
 - Optional `x-zuse-request-id` supplies an account-scoped execution identity.
@@ -108,9 +127,18 @@ from these customer charges; invoice reconciliation is an operational task.
 
 A unique PostgreSQL row fences execution before a credit reservation is made.
 Four in-flight requests per account (reserving, dispatching or streaming), 60
-admissions per minute and 32 active requests per process bound work. Requests
+owner admissions per minute, 20 admissions per computer per minute, $10 per
+computer and $50 per owner in a rolling 24-hour window and 32 active requests per process bound work. Requests
 waiting on reconciliation do not hold an account's slots. Capacity refusals do
-not dispatch.
+not dispatch. Computer rate refusals use `inference_computer_rate_limit`, owner
+rate/concurrency refusals use `inference_owner_rate_limit` / `inference_owner_active_limit`, and spend refusals use
+`inference_computer_spend_limit` or `inference_owner_spend_limit` (HTTP 429).
+Settled requests count their verified charge; released requests count zero;
+all other requests count their full reservation, including older unresolved
+requests. The owner advisory lock serializes admission across all computers.
+After reservation returns, dispatch rechecks the persisted model against the
+current policy under the same lock as policy updates (including a missing
+policy row). Rejection releases the reservation without upstream generation.
 The request ID is sent upstream as a client tracing header, and an upstream
 `x-request-id` is retained when supplied to help reconcile the two ledgers.
 Request bodies and individual SSE events are capped at 2 MiB. Redirects are
