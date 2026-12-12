@@ -110,6 +110,26 @@ private actor FakeEngine {
   #expect(await engine.calls.count == 2)
 }
 
+@Test func githubFallbackOnlyForPortableReads() throws {
+  let link = try #require(PullRequestLink("https://github.com/acme/widgets/pull/370"))
+  let page = try PullRequestCommands.listPage(
+    repository: link.repository, filter: .reviewing, after: "cursor")
+  let diff = PullRequestCommands.diff(link, head: head, base: base)
+  for read in [page, PullRequestCommands.detail(link), diff] {
+    let body = try #require(read.githubReadBody)
+    #expect(body["method"].string == read.method)
+    #expect(body["payload"] == .object(read.payload))
+  }
+  let comment = try PullRequestCommands.comment(link, body: "Looks good")
+  let merge = try PullRequestCommands.update(link, .merge(.merge), head: head)
+  for local in [
+    comment, merge, PullRequestCommands.diff(link), PullRequestCommands.watch(link),
+    PullRequestCommands.repository(cwd: "/private/path"),
+  ] {
+    #expect(local.githubReadBody == nil)
+  }
+}
+
 @Test func writesAreNeverRetried() async throws {
   let link = try #require(PullRequestLink("https://github.com/acme/widgets/pull/370"))
   let engine = FakeEngine([.failure(ClientError("The request timed out."))])

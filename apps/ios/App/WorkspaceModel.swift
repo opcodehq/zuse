@@ -57,7 +57,13 @@ private struct CloudLaunch {
   /// leaving the chat goes back to.
   private(set) var home: ComputerConnection?
   private let noZappers = ZapperStore()
-  private let noPullRequests = PullRequestStore()
+  @ObservationIgnored private lazy var noPullRequests = makePullRequestStore()
+  func makePullRequestStore() -> PullRequestStore {
+    PullRequestStore { [weak self] in
+      guard let self, self.account.signedIn, !self.clearingAccount else { return nil }
+      return self.cloud
+    }
+  }
   var zappers: ZapperStore { (home ?? focused)?.zappers ?? noZappers }
   var pullRequests: PullRequestStore { (home ?? focused)?.pullRequests ?? noPullRequests }
   var cloudChats: [CloudChat] = []
@@ -2203,6 +2209,7 @@ private struct CloudLaunch {
     focused = nil
     home = nil
     for place in places.values { place.close() }
+    noPullRequests.detach()
     places = [:]
     forgetTranscripts()
   }
