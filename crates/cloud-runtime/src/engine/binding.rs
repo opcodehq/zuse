@@ -226,6 +226,10 @@ impl EngineExecutor {
         let SessionCommandPayload::Run { request, .. } = &mut resolved.payload else {
             return Ok(resolved);
         };
+        #[cfg(unix)]
+        if agent::needs_tools_refresh(&boot, request) {
+            crate::harness_updates::agent::request_refresh();
+        }
         // Access is chosen per message and the server has already admitted
         // this one under the task policy: carry the mode into the thread.
         if request.sandbox != run.config.sandbox {

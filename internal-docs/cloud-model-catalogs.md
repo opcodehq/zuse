@@ -194,3 +194,37 @@ for a model, separately release a newer authority CLI or a compatible signed CLI
 bundle through the existing update pipeline. This change does not automatically
 promote upstream releases, bypass signed-bundle compatibility checks, or ask an
 agent to update itself. No new base image is required.
+
+## Concrete comparison with an observed tools-bundle design
+
+The owner supplied sandbox evidence of another tool's implementation: binaries
+live in `/<infra>/<git-sha>/bin/{codex,claude,gh,rg,...}`, alongside a
+`manifest.json` with `codexUrl`, `claudeUrl`, `githubCliUrl`, URL hashes, bundle
+version and `createdAt`. A stable `/<tool-root>/bin` symlink selects the current
+verified bundle. Downloading another directory and atomically flipping the
+symlink updates an old computer at its next start or on demand without changing
+its disk image. These are supplied observations, not an independently inspected
+claim about that tool's entire architecture.
+
+The owner also observed Codex CLI 0.172.0 from a December 8 bundle accepting
+`gpt-6.3-astra` supplied by the platform server. This demonstrates the separation:
+a new model can work through an older compatible CLI because model IDs identify
+a remote service. It does not prove availability for every connected account.
+
+Our existing equivalent is implemented per agent, rather than as one aggregate
+tools directory:
+
+| Mechanism | Existing implementation / this PR |
+| --- | --- |
+| Control-plane manifest | `SignedHarnessBundle` covers agent, version, architecture, executable, SHA-256, adapter and state-format compatibility; `HarnessDirective` adds a presigned download URL and expiry. Registry: `crates/cloud/src/harness_bundles.rs`; offers: `runtime/harness_updates.rs`. |
+| Content-addressed storage | `<data>/harnesses/bundles/<sha256>/` plus `<sha256>.json`; the digest covers the uncompressed tar, with a domain-separated signature. Download, decompress, hash-check, safely extract and version-probe before staging (`harness_updates/agent.rs`, `store.rs`). |
+| Atomic activation | `store.rs::update` writes a temporary `state.json` then renames it before publishing the in-memory active map. `Harnesses::executable` selects the active executable path for each new CLI process, retaining the previous bundle. No global symlink is required for these launches. |
+| Boot / periodic fetch | `agent.rs::Updater::run` calls `cycle` before waiting, then polls every ten minutes. Download/adoption retain first-turn and quiescent-boundary safeguards. Wake uses renewed credentials. |
+| Selection-triggered fetch | Added here: after authentication and binding checks, a run with a model absent from the certified snapshot wakes the existing updater to check signed offers immediately. Notifications coalesce during an existing poll/download. |
+| Scope / remaining differences | Bundles contain agent CLIs, not an aggregate `gh`/`rg` toolchain. The image CLI remains a fallback. We do not add a second manifest format or global symlink updater. |
+
+An early refresh cannot invent a compatible CLI release: operators must publish
+its signed bundle. It also does not delay an admitted turn or replace the binary
+of a running process; an incompatible first attempt may need retrying after
+safe adoption. This preserves the existing session and first-turn guarantees.
+The agent never downloads or activates its own replacement.

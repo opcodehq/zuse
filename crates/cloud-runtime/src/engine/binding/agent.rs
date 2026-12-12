@@ -13,6 +13,25 @@ fn agent_key(harness: HarnessId) -> Option<&'static str> {
     }
 }
 
+/// The authenticated command still runs with the requested id. This only asks
+/// the platform updater to check whether a compatible CLI bundle is available.
+pub(super) fn needs_tools_refresh(boot: &CloudRuntimeBootstrap, request: &RunRequest) -> bool {
+    let (Some(harness), Some(model)) = (request.harness, request.model.as_deref()) else {
+        return false;
+    };
+    let Some(value) = boot.extra.get("managedAgentCatalogs") else {
+        return false;
+    };
+    let Ok(catalogs) = serde_json::from_value::<
+        std::collections::BTreeMap<String, zuse_protocol::cloud_catalog::CloudAgentModels>,
+    >(value.clone()) else {
+        return false;
+    };
+    agent_key(harness)
+        .and_then(|key| catalogs.get(key))
+        .is_some_and(|catalog| catalog.resolve_model(model).is_none())
+}
+
 pub(super) fn resolve(
     boot: &CloudRuntimeBootstrap,
     request: &RunRequest,
@@ -89,6 +108,11 @@ mod tests {
             HarnessId::Codex
         );
         assert_eq!(request.model.as_deref(), Some("future-provider-model"));
+        assert!(needs_tools_refresh(&boot(), &request));
+        assert!(!needs_tools_refresh(
+            &boot(),
+            &super::tests::request(HarnessId::Codex, "codex-model")
+        ));
         assert!(resolve(&boot(), &request, |_| false).is_err());
         assert!(
             resolve(
