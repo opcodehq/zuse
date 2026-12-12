@@ -294,6 +294,19 @@ impl RuntimeControl {
         }
         let authorized = target_fresh.as_ref().map_or(access, |(access, _)| access);
         self.authorize_task_command_row(&target, authorized, true)?;
+        if !matches!(
+            &request.action,
+            wire::Action::Submit {
+                payload: Payload::Interrupt { .. } | Payload::StopBackgroundTask { .. },
+                ..
+            } | wire::Action::Delete { .. }
+                | wire::Action::CancelEdit { .. }
+                | wire::Action::PauseQueue { paused: true }
+        ) {
+            crate::billing::workspace_plan::require_plan(&mut *tx, &authorized.owner_id, now)
+                .await?;
+        }
+
         let result = self
             .task_command_submit_tx(
                 &mut tx,

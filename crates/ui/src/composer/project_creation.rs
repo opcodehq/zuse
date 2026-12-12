@@ -10,6 +10,37 @@ impl Composer {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<TrayPill> {
+        let state = self.state.read(cx);
+        if let Some(repository) = &state.missing_repository {
+            let name =
+                zuse_protocol::presentation::repository_owner_and_name(&repository.clone_url)?;
+            let device = state.effective_device_id();
+            let computer = if crate::computers::is_this_computer(self.state.entity_id(), cx)
+                && device == state.local_device_id
+            {
+                "this computer"
+            } else {
+                device
+                    .as_deref()
+                    .and_then(|id| state.device_name(id))
+                    .unwrap_or("the selected computer")
+            };
+            return Some(
+                TrayPill::new(
+                    "composer-missing-project",
+                    format!("{name} isn’t on {computer}"),
+                )
+                .tone(TrayTone::Warning)
+                .glyph(crate::icons::INFO_CIRCLE)
+                .action(
+                    tray_text_action("composer-clone-project", "Clone", None, theme).on_click(
+                        |_, window, cx| {
+                            window.dispatch_action(Box::new(crate::shell::CloneMissingProject), cx)
+                        },
+                    ),
+                ),
+            );
+        }
         let op = self.state.read(cx).selected_project_creation()?.clone();
         if op.status == ProjectCreationStatus::Ready
             && op.publish_error.is_none()

@@ -13,6 +13,9 @@ enum Mode {
 }
 
 pub(super) struct ProjectSetup {
+    // Keep folder browsing, creation RPCs and the resulting checkout on
+    // the same engine even if the user changes conversations.
+    owner: Entity<AppState>,
     generation: String,
     device: Option<Device>,
     mode: Mode,
@@ -42,10 +45,42 @@ pub(super) struct ProjectSetup {
 }
 
 impl Shell {
+    pub(super) fn clone_missing_project(&mut self, cx: &mut Context<Self>) {
+        let key = self.chat_surface.read(cx).computer_key();
+        let Some(owner) = self.computers.client_of(&key) else {
+            return;
+        };
+        let state = owner.read(cx);
+        let Some(repository) = state.missing_repository.clone() else {
+            return;
+        };
+        let device = state.effective_device_id();
+        self.open_project_setup_on(owner, device, cx);
+        self.project_mode(Mode::Clone, cx);
+        self.project_continue_with_url(repository.clone_url, cx);
+    }
+
     pub(super) fn open_project_setup(&mut self, device: Option<String>, cx: &mut Context<Self>) {
+        self.open_project_setup_on(self.state.clone(), device, cx);
+    }
+
+    pub(super) fn project_owner(&self) -> &Entity<AppState> {
+        self.project_setup
+            .as_ref()
+            .or(self.project_parent_setup.as_ref())
+            .map(|setup| &setup.owner)
+            .unwrap_or(&self.state)
+    }
+
+    fn open_project_setup_on(
+        &mut self,
+        owner: Entity<AppState>,
+        device: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.project_parent_setup = None;
         self.open_add_space_browser(cx);
-        let state = self.state.read(cx);
+        let state = owner.read(cx);
         let device_id = device.or_else(|| state.local_device_id.clone());
         let device = device_id.and_then(|id| {
             state
@@ -103,6 +138,7 @@ impl Shell {
             })
             .collect();
         self.project_setup = Some(ProjectSetup {
+            owner,
             generation: uuid::Uuid::new_v4().to_string(),
             device,
             mode: Mode::Choose,
@@ -152,7 +188,7 @@ impl Shell {
 
     fn project_params(&self, mut params: serde_json::Value, cx: &App) -> serde_json::Value {
         if let Some(device) = self.project_setup.as_ref().and_then(|s| s.device.as_ref())
-            && self.state.read(cx).local_device_id.as_deref() != Some(device.id.as_str())
+            && self.project_owner().read(cx).local_device_id.as_deref() != Some(device.id.as_str())
         {
             params["targetDeviceId"] = device.id.clone().into();
         }
@@ -160,7 +196,7 @@ impl Shell {
     }
 
     fn load_project_parent(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.project_owner().read(cx).engine().cloned() else {
             return;
         };
         let params = self.project_params(serde_json::json!({}), cx);
@@ -170,7 +206,7 @@ impl Shell {
         let generation = setup.generation.clone();
         if let Some(device) = &setup.device {
             let id = device.id.clone();
-            self.state
+            self.project_owner()
                 .update(cx, |state, cx| state.watch_project_creations(id, cx));
         }
         let task = cx.spawn(async move |this, cx| {
@@ -221,7 +257,7 @@ impl Shell {
     }
 
     fn load_project_github(&mut self, page: u32, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let Some(engine) = self.project_owner().read(cx).engine().cloned() else {
             return;
         };
         let status_params = self.project_params(serde_json::json!({}), cx);
@@ -298,12 +334,14 @@ impl Shell {
 
     fn project_uses_native_folders(&self, cx: &App) -> bool {
         self.boot.target.is_none()
+            && self.project_owner() == &self.state
             && self
                 .project_setup
                 .as_ref()
                 .and_then(|s| s.device.as_ref())
                 .is_some_and(|device| {
-                    self.state.read(cx).local_device_id.as_deref() == Some(device.id.as_str())
+                    self.project_owner().read(cx).local_device_id.as_deref()
+                        == Some(device.id.as_str())
                 })
     }
 
@@ -454,7 +492,8 @@ impl Shell {
     }
 
     fn submit_project_creation(&mut self, cx: &mut Context<Self>) {
-        let Some(engine) = self.state.read(cx).engine().cloned() else {
+        let owner = self.project_owner().clone();
+        let Some(engine) = owner.read(cx).engine().cloned() else {
             return;
         };
         let Some(setup) = self.project_setup.as_ref().filter(|s| !s.busy) else {
@@ -494,7 +533,7 @@ impl Shell {
             this.update(cx, |shell, cx| {
                 match result {
                     Ok(operation) => {
-                        shell.state.update(cx, |state, cx| {
+                        owner.update(cx, |state, cx| {
                             let ops = state
                                 .project_creations
                                 .entry(operation.device_id.clone())
@@ -516,6 +555,10 @@ impl Shell {
                                     created_at: chrono::Utc::now(),
                                 });
                             }
+                            AppState::apply_clone_remotes(
+                                &mut state.spaces,
+                                &state.project_creations,
+                            );
                             cx.notify();
                         });
                         if shell
@@ -524,7 +567,7 @@ impl Shell {
                             .is_some_and(|s| s.generation == generation)
                         {
                             shell.close_add_space(cx);
-                            shell.land_in_space(operation.id, cx);
+                            shell.land_in_owned_space(&owner, operation.id, cx);
                         }
                     }
                     Err(error) => {
@@ -659,6 +702,9 @@ impl Shell {
             setup.error = None;
             setup.focus_pending = true;
             cx.notify();
+        } else if setup.owner != self.state {
+            // The general project palette belongs to the local shell.
+            self.close_add_space(cx);
         } else {
             self.project_mode(Mode::Choose, cx);
         }
@@ -675,7 +721,7 @@ impl Shell {
 
     /// Other computers that are online; the computer choice only appears with them.
     fn project_computers(&self, cx: &App) -> Vec<Device> {
-        let state = self.state.read(cx);
+        let state = self.project_owner().read(cx);
         let now = Utc::now();
         let current = self
             .project_setup
@@ -1642,6 +1688,28 @@ fn repository_label(url: &str) -> String {
 impl Shell {
     /// Deterministic project surfaces for the isolated native fixture.
     pub fn fixture_open_project_setup(&mut self, mode: &str, cx: &mut Context<Self>) {
+        if matches!(mode, "missing" | "missing-remote" | "missing-confirm") {
+            let remote = mode != "missing";
+            self.show_front(super::front_conversation::Front::Canvas, cx);
+            self.state.update(cx, |state, cx| {
+                state.select_space(None, cx);
+                state.select_device(if remote { "remote" } else { "local" }.into(), cx);
+                state.missing_repository = crate::state::MissingRepository::new(
+                    "git.example.test/acme/api",
+                    Some("https://git.example.test:8443/Acme/API.git"),
+                );
+                cx.notify();
+            });
+            if mode == "missing-confirm" {
+                self.clone_missing_project(cx);
+                if let Some(setup) = &self.project_setup {
+                    setup
+                        .parent
+                        .update(cx, |input, cx| input.set_text("/srv/projects", cx));
+                }
+            }
+            return;
+        }
         if mode.starts_with("computer") {
             // Another computer is online with its own projects.
             self.state.update(cx, |state, cx| {
@@ -1795,6 +1863,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn clone_joins_cloud_group_before_git_detection_even_with_a_custom_name() {
+        let mut state = AppState::new();
+        let project =
+            serde_json::json!({"projectId":"p","repositoryIdentity":"github.com/acme/api"});
+        let checkout = space("clone", "desk", "/work/custom");
+        state.project_creations.insert(
+            "desk".into(),
+            vec![ProjectCreation {
+                id: checkout.id.clone(),
+                device_id: checkout.device_id.clone(),
+                destination: checkout.path.clone(),
+                request: StartProjectCreation {
+                    id: checkout.id.clone(),
+                    name: "custom".into(),
+                    parent: "/work".into(),
+                    source: ProjectSource::Clone {
+                        url: "https://github.com/Acme/API.git".into(),
+                    },
+                },
+                stage: "Cloning".into(),
+                status: ProjectCreationStatus::Running,
+                percent: None,
+                files_ready: false,
+                error: None,
+                warning: None,
+                publish_error: None,
+            }],
+        );
+        let mut frame = checkout;
+        frame.git_detected = true;
+        for _ in 0..2 {
+            state.apply_spaces(vec![frame.clone()]);
+            let group =
+                zuse_protocol::presentation::cloud_project_group(&project, &[], &state.spaces)
+                    .unwrap();
+            assert_eq!(group.local_space.as_deref(), Some("clone"));
+        }
+        frame.git_detected = false;
+        frame.git_checked_at = Some(Utc::now());
+        state.project_creations.get_mut("desk").unwrap()[0].status = ProjectCreationStatus::Ready;
+        state.apply_spaces(vec![frame.clone()]);
+        assert!(state.spaces[0].remote_repository.is_none());
+        assert!(
+            zuse_protocol::presentation::repository_checkout(
+                &state.spaces,
+                "desk",
+                "github.com/acme/api"
+            )
+            .is_none()
+        );
+        frame.remote_repository = Some("github.com/new/origin".into());
+        state.apply_spaces(vec![frame]);
+        assert_eq!(
+            state.spaces[0].remote_repository.as_deref(),
+            Some("github.com/new/origin")
+        );
+    }
+
     fn projects(rows: &[SetupRow]) -> Vec<String> {
         rows.iter()
             .filter_map(|row| match row {
@@ -1804,11 +1931,10 @@ mod tests {
             .collect()
     }
 
-    /// The first step offers other online computers, and choosing one
-    /// moves the project list and Open/Clone/Create onto it.
-    #[gpui::test]
-    fn the_first_step_picks_projects_on_another_computer(cx: &mut gpui::TestAppContext) {
-        let directory = tempfile::tempdir().unwrap();
+    fn setup_window(
+        cx: &mut gpui::TestAppContext,
+        directory: &tempfile::TempDir,
+    ) -> gpui::WindowHandle<Shell> {
         cx.update(|cx| {
             gpui_base::init(cx);
             cx.set_global(Theme::default());
@@ -1821,7 +1947,7 @@ mod tests {
                 cx,
             );
         });
-        let window = cx.add_window(|_, cx| {
+        cx.add_window(|_, cx| {
             let state = cx.new(|_| {
                 let mut state = AppState::new();
                 state.local_device_id = Some("here".into());
@@ -1846,7 +1972,55 @@ mod tests {
                 },
                 cx,
             )
-        });
+        })
+    }
+
+    #[gpui::test]
+    fn missing_checkout_opens_destination_for_the_selected_repository(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let window = setup_window(cx, &directory);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.state.update(cx, |state, cx| {
+                    state.select_space(None, cx);
+                    state.select_device("here".into(), cx);
+                    state.missing_repository =
+                        crate::state::MissingRepository::new("github.com/acme/api", None);
+                });
+                shell.clone_missing_project(cx);
+                let setup = shell.project_setup.as_ref().unwrap();
+                assert!(setup.mode == Mode::Clone && setup.clone_confirm);
+                assert_eq!(setup.device.as_ref().unwrap().id, "here");
+                assert_eq!(setup.clone_url(cx), "https://github.com/acme/api.git");
+                assert_eq!(setup.name.read(cx).text(), "api");
+                shell.close_add_space(cx);
+                assert!(shell.state.read(cx).project_blocks_execution());
+                let url = "https://git.example.test:8443/Acme/API.git";
+                shell.state.update(cx, |state, cx| {
+                    state.select_device("there".into(), cx);
+                    state.missing_repository = crate::state::MissingRepository::new(url, None);
+                });
+                shell.clone_missing_project(cx);
+                let setup = shell.project_setup.as_ref().unwrap();
+                assert_eq!(setup.clone_url(cx), url);
+                assert_eq!(setup.device.as_ref().unwrap().id, "there");
+                assert_eq!(setup.name.read(cx).text(), "API");
+                assert!(!shell.project_uses_native_folders(cx));
+                shell.close_add_space(cx);
+                shell.land_in_space("local-project".into(), cx);
+                assert!(!shell.state.read(cx).project_blocks_execution());
+            })
+            .unwrap();
+    }
+
+    /// The first step offers other online computers, and choosing one
+    /// moves the project list and Open/Clone/Create onto it.
+    #[gpui::test]
+    fn the_first_step_picks_projects_on_another_computer(cx: &mut gpui::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let window = setup_window(cx, &directory);
         window
             .update(cx, |shell, _, cx| {
                 shell.open_project_setup(None, cx);

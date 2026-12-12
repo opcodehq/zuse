@@ -92,6 +92,7 @@ pub fn refusal_message(code: &str) -> Option<&'static str> {
 /// queued messages (its `queueError`). `None` for anything else.
 pub fn queue_hold_message(code: &str) -> Option<&'static str> {
     Some(match code {
+        "workspace_plan_required" => "Waiting: this workspace needs a paid plan",
         wire::QUEUE_REVIEW_REQUIRED => "Waiting: retry or discard the earlier message",
         wire::QUEUE_COMPUTER_ASLEEP => "Waiting: sends when the computer wakes",
         _ => return None,
@@ -935,6 +936,9 @@ fn retry_starting_steer(
 }
 
 fn action_failure_message(error: &str) -> String {
+    if error.contains(zuse_protocol::workspace_account::WORKSPACE_PLAN_REQUIRED) {
+        return "This workspace needs a paid plan. Open Settings → Billing to upgrade.".into();
+    }
     for (code, message) in [
         (
             "cloud_task_steer_turn_required",

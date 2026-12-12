@@ -170,6 +170,18 @@ impl RuntimeControl {
             return Err(ApiError::unavailable("cloud_task_command_schema_not_ready"));
         }
         validation::request(&request)?;
+        if !matches!(
+            &request.action,
+            wire::Action::Submit {
+                payload: zuse_protocol::session_commands::SessionCommandPayload::Interrupt { .. }
+                    | zuse_protocol::session_commands::SessionCommandPayload::StopBackgroundTask { .. },
+                ..
+            } | wire::Action::Delete { .. }
+                | wire::Action::CancelEdit { .. }
+                | wire::Action::PauseQueue { paused: true }
+        ) {
+            self.require_workspace_plan(&access.owner_id, now).await?;
+        }
         if request.wake == wire::WakePolicy::ExplicitResume {
             self.restore_archived_computer_for_task(id, access, &request.command_id, now)
                 .await?;

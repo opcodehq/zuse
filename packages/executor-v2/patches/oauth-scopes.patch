@@ -1,0 +1,76 @@
+--- a/packages/sdk/src/implementation/oauth-challenge.ts
++++ b/packages/sdk/src/implementation/oauth-challenge.ts
+@@ -2 +2 @@
+-export const bearerResourceMetadata = (header: string | undefined): string | undefined => {
++const bearerParameter = (header: string | undefined, name: string): string | undefined => {
+@@ -45 +45 @@
+-    if (scheme !== "bearer" || field[1]?.toLowerCase() !== "resource_metadata") continue;
++    if (scheme !== "bearer" || field[1]?.toLowerCase() !== name) continue;
+@@ -51,0 +52,3 @@
++
++export const bearerResourceMetadata = (header: string | undefined) => bearerParameter(header, "resource_metadata");
++export const bearerScopes = (header: string | undefined) => bearerParameter(header, "scope");
+--- a/packages/sdk/src/implementation/oauth-probe.ts
++++ b/packages/sdk/src/implementation/oauth-probe.ts
+@@ -4 +4 @@
+-import { bearerResourceMetadata } from "./oauth-challenge.ts";
++import { bearerResourceMetadata, bearerScopes } from "./oauth-challenge.ts";
+@@ -21,0 +22 @@
++            scopes: response.status === 401 ? bearerScopes(response.headers["www-authenticate"]) : undefined,
+@@ -25 +26 @@
+-    if (get.resourceMetadata !== undefined || ![401, 403, 405].includes(get.status)) return get;
++    if (get.resourceMetadata !== undefined || get.scopes !== undefined || ![401, 403, 405].includes(get.status)) return get;
+@@ -54,0 +56 @@
++            scopes: response.status === 401 ? bearerScopes(response.headers["www-authenticate"]) : undefined,
+--- a/packages/sdk/src/implementation/oauth-protocol.ts
++++ b/packages/sdk/src/implementation/oauth-protocol.ts
+@@ -29,0 +30 @@
++import { discoveredScopes } from "./oauth-scopes.ts";
+@@ -828 +829 @@
+-      if (document === undefined) return undefined;
++      if (document === undefined) return { metadata: undefined, scopes: challenge.scopes };
+@@ -840 +841 @@
+-      return found;
++      return { metadata: found, scopes: challenge.scopes };
+@@ -867 +868,2 @@
+-          const found = yield* discoverResource(resource);
++          const discovery = yield* discoverResource(resource);
++          const found = discovery.metadata;
+@@ -889,7 +891,6 @@
+-          const scopes = new Set(method.scopes ?? found?.scopes_supported ?? []);
+-          if (
+-            method.grant !== "client_credentials" &&
+-            method.scopes === undefined &&
+-            server.scopes_supported?.includes("offline_access")
+-          )
+-            scopes.add("offline_access");
++          const scopes = discoveredScopes(method.scopes, discovery.scopes, found?.scopes_supported, server.scopes_supported);
++          // Renewal consent is needed even when the resource challenge or
++          // metadata, rather than the issuer's scope list, selected permissions.
++          if (!method.scopes?.length && method.grant !== "client_credentials" &&
++              server.scopes_supported?.includes("offline_access") && !scopes.includes("offline_access"))
++            scopes.push("offline_access");
+--- /dev/null
++++ b/packages/sdk/src/implementation/oauth-scopes.ts
+@@ -0,0 +1,21 @@
++/** MCP scope precedence: declared scopes, a 401 challenge, resource metadata, issuer metadata. */
++export function discoveredScopes(
++  declared: readonly string[] | undefined,
++  challenge: string | undefined,
++  resource: readonly string[] | undefined,
++  server: readonly string[] | undefined,
++): string[] {
++  const unique = (scopes: readonly string[]) => [...new Set(scopes.filter(Boolean))];
++  if (declared?.length) return unique(declared);
++  // Challenge scopes describe the current request and are authoritative, even
++  // if they include permissions absent from the metadata's supported list.
++  if (challenge !== undefined) return unique(challenge.split(/\s+/));
++  const supported = unique(resource?.length ? resource : server ?? []);
++  // Large permission catalogs commonly span every product and write action.
++  // Default to read and identity access; callers can declare broader scopes.
++  if (supported.length > 32) {
++    const identity = new Set(["openid", "profile", "email", "introspection"]);
++    return supported.filter(scope => scope.endsWith(":read") || identity.has(scope));
++  }
++  return supported;
++}

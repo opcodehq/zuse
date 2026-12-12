@@ -84,6 +84,7 @@ impl RuntimeControl {
         time: i64,
     ) -> Result<(String, bool), ApiError> {
         let owner = format!("organization:{}", required(row, "organization_id")?);
+        crate::billing::workspace_plan::require_plan(&mut **tx, &owner, time).await?;
         let automation = required(row, "automation_id")?;
         let revision = row["revision"].as_i64().ok_or_else(definition_changed)?;
         let data = payload.to_string();
@@ -356,6 +357,8 @@ mod tests {
         ] {
             sqlx::raw_sql(migration).execute(&pool).await.unwrap();
         }
+        crate::inference::tests::subscription_fixture(&pool).await;
+        crate::inference::tests::fixture_subscription(&pool, "organization:team", "cloud", 1).await;
         let signing = ed25519_dalek::SigningKey::from_bytes(&[34; 32]);
         let jwk = json!({"kty":"OKP","crv":"Ed25519","d":B64.encode([34;32]),"x":B64.encode(signing.verifying_key().as_bytes())});
         let control = RuntimeControl::from_pool(

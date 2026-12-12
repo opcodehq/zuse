@@ -21,8 +21,12 @@ case "$suite" in
     ;;
   native)
     # Building test harnesses also type-checks the desktop and standalone binaries.
+    native_filter=()
+    if [ -n "${CI_NATIVE_TEST_FILTER:-}" ]; then
+      native_filter=(-E "$CI_NATIVE_TEST_FILTER")
+    fi
     cargo nextest run "${tests[@]}" --lib --bins -p zuse -p zuse-cli -p zuse-relay \
-      -p zuse-remote -p zuse-ui -p zuse-viewport -p zuse-text
+      -p zuse-remote -p zuse-ui -p zuse-viewport -p zuse-text "${native_filter[@]}"
     ;;
   cloud|cloud-compat)
     # Guests inherit this directory, preserving the shared-volume effect guard

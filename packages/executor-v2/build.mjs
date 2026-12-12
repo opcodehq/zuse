@@ -35,6 +35,9 @@ try {
 		),
 	);
 	run("tar", ["-xzf", join(root, "vendor/upstream.tar.gz")]);
+	// Keep local SDK fixes reproducible against the pinned, checksummed archive.
+	run("patch", ["-p1", "-i", join(root, "patches/mcp-diagnostics.patch")]);
+	run("patch", ["-p1", "-i", join(root, "patches/oauth-scopes.patch")]);
 	run("bun", ["install", "--frozen-lockfile", "--ignore-scripts"]);
 	const aliases = {};
 	for (const folder of provenance.packages) {
@@ -65,7 +68,12 @@ try {
 					Object.entries(aliases).map(([key, value]) => [key, [value]]),
 				),
 			},
-			files: ["adapter/bridge.ts", "adapter/host.ts"],
+			files: [
+				"adapter/bridge.ts",
+				"adapter/host.ts",
+				"adapter/mcp.test.ts",
+				"adapter/oauth.test.ts",
+			],
 		}),
 	);
 	run("node", [
@@ -127,6 +135,21 @@ try {
 		)
 			throw new Error("Executor host bundle is stale");
 	} else await writeFile(join(root, "vendor/host.mjs"), hostOutput);
+
+	if (process.argv.includes("--test")) {
+		await build({
+			absWorkingDir: directory,
+			entryPoints: ["adapter/mcp.test.ts", "adapter/oauth.test.ts"],
+			bundle: true,
+			format: "esm",
+			platform: "node",
+			target: "es2022",
+			alias: aliases,
+			outdir: "tests",
+			outExtension: { ".js": ".mjs" },
+		});
+		run("node", ["--test", "tests/mcp.test.mjs", "tests/oauth.test.mjs"]);
+	}
 
 	console.log(
 		`Executor v2 typechecked and ${process.argv.includes("--check") ? "verified" : "built"} (${output.length} bytes).`,

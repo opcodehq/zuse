@@ -96,6 +96,7 @@ mod project_setup;
 mod pull_request_links;
 mod remote_conversation;
 mod remote_workspaces;
+mod setup_checklist;
 mod sidebar_undo;
 mod ssh_open;
 mod update_notes;
@@ -180,6 +181,7 @@ actions!(
         ToggleChanges,
         ToggleFiles,
         AddSpacePalette,
+        CloneMissingProject,
         ToggleCommandPalette,
         OpenModelPicker,
         NewSession,
@@ -1761,6 +1763,19 @@ fn bottom_stack_measurement_matches(
     measured_has_composer == expected_has_composer
 }
 
+fn wallpaper_content(theme: &Theme, over_wallpaper: bool) -> gpui::Div {
+    let mut fill = theme.bg;
+    fill.a = 1.0;
+    div().when(over_wallpaper, |content| {
+        content
+            .bg(fill)
+            .border_1()
+            .border_color(theme.border)
+            .rounded(px(16.))
+            .p(px(24.))
+    })
+}
+
 pub(crate) fn new_thread_background_opacity(is_frost: bool) -> f32 {
     if is_frost {
         NEW_THREAD_BACKGROUND_FROSTED_OPACITY
@@ -2519,6 +2534,9 @@ pub struct Shell {
     state: Entity<AppState>,
     desktop_import: Entity<crate::desktop_import::Onboarding>,
     onboarding: Entity<crate::onboarding::FirstRun>,
+    active_workspace: Option<String>,
+    /// Switching lands on a blank canvas, even after the replacement runtime syncs.
+    workspace_switch_landing: bool,
     /// A chat onboarding asked to open before its row synced in.
     pending_open_chat: Option<String>,
     sidebar_pane: Entity<SidebarPane>,
@@ -2598,6 +2616,8 @@ pub struct Shell {
     /// next subscribed answer is a fresh purchase (see `follow_cloud_access`).
     cloud_seen_unsubscribed: bool,
     devices_page: Option<Entity<DevicesPage>>,
+    setup_cloud: Option<setup_checklist::CloudState>,
+    setup_plugins_observation: Option<(Entity<settings::plugins::PluginsCard>, Subscription)>,
     cloud_computers_page: Option<Entity<settings::cloud_chat_computers::CloudChatComputers>>,
     archived_page: Option<Entity<ArchivedPage>>,
     archive_project: Option<String>,
@@ -2727,8 +2747,6 @@ pub struct Shell {
     /// banner during this viewport lifetime.
     harness_update_seen: std::collections::HashSet<String>,
     harness_update_dismissed: std::collections::HashSet<String>,
-    /// The failed update row whose guidance is expanded inline for keyboard users.
-    harness_update_details: Option<(String, zuse_protocol::HarnessId)>,
     /// Short debounce that aggregates providers finishing the same check at
     /// slightly different times into one banner.
     harness_update_banner_task: Option<Task<()>>,
@@ -2736,7 +2754,9 @@ pub struct Shell {
     harness_update_devices: std::collections::BTreeMap<String, harness_updates::DeviceUpdates>,
     pr_watch_devices: std::collections::HashMap<String, pr_watch::DeviceWatch>,
     pull_request_links: pull_request_links::PullRequestLinks,
-    harness_update_menu: popover::Popup<()>,
+    harness_update_expanded: bool,
+    harness_update_transition: Option<WidthTween>,
+    harness_update_geometry: [Option<WidthTween>; 2],
     harness_update_scroll: settings::widgets::PageScroll,
     user_menu: popover::Popup<()>,
     /// Inline sidebar error strip (mutation failures); click dismisses.
@@ -2920,12 +2940,7 @@ impl ConversationViews {
         let computer_picker_events = cx.subscribe(
             &computer_picker,
             |this: &mut ChatSurface, _, event: &crate::pickers::ComputerPicked, cx| {
-                let project = event.1.clone().or_else(|| {
-                    this.source()
-                        .read(cx)
-                        .selected_space_row()
-                        .map(remote_workspaces::shared_project_key)
-                });
+                let project = event.1.clone();
                 let from = this.chat.composer().clone();
                 this.open_computer_canvas(event.0.clone(), project, from, cx);
             },
@@ -3395,10 +3410,16 @@ impl Shell {
         let tab_row_pane = cx.new(|_| TabRowPane {
             shell: shell.downgrade(),
         });
+        let setup_shell = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = setup_shell.update(cx, |this, cx| this.sync_setup_checklist(cx));
+        });
         let sidebar_controls = Self::create_sidebar_controls(state.clone(), cx);
         Self {
             state: state.clone(),
             desktop_import,
+            active_workspace: state.read(cx).workspace_identity(),
+            workspace_switch_landing: false,
             onboarding,
             pending_open_chat: None,
             zapper_ui: zappers::ZapperUi::default(),
@@ -3453,6 +3474,8 @@ impl Shell {
             cloud_first_chat: None,
             cloud_seen_unsubscribed: false,
             devices_page: None,
+            setup_cloud: None,
+            setup_plugins_observation: None,
             cloud_computers_page: None,
             archived_page: None,
             archive_project: None,
@@ -3539,12 +3562,13 @@ impl Shell {
             attention_sound_gate: Default::default(),
             harness_update_seen: std::collections::HashSet::new(),
             harness_update_dismissed: std::collections::HashSet::new(),
-            harness_update_details: None,
             harness_update_banner_task: None,
             harness_update_devices: Default::default(),
             pr_watch_devices: Default::default(),
             pull_request_links: Default::default(),
-            harness_update_menu: popover::Popup::default(),
+            harness_update_expanded: false,
+            harness_update_transition: None,
+            harness_update_geometry: [None; 2],
             harness_update_scroll: settings::widgets::PageScroll::default(),
             user_menu: popover::Popup::default(),
             sidebar_notice: None,
@@ -3800,6 +3824,7 @@ impl Shell {
         let local = self.own_rows();
         self.schedule_attention_wake(&local, cx);
         self.close_stale_snooze_dialog(&local, cx);
+        self.sync_workspace_selection(cx);
         self.sync_private_pane_scope(cx);
         if state.read(cx).workspace_switch_requested && self.runtime_change_task.is_none() {
             state.update(cx, |state, cx| {
@@ -3807,7 +3832,7 @@ impl Shell {
                 cx.notify();
             });
             if state.read(cx).has_workspace_runtime_host() {
-                self.space_boot_applied = false;
+                self.space_boot_applied = self.workspace_switch_landing;
                 // The device host retains the original execution graph. Only
                 // foreground views/receivers are replaced here.
                 state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
@@ -3835,6 +3860,7 @@ impl Shell {
         self.refresh_harness_update_watch(cx);
         self.sync_search_warm(cx);
         self.follow_cloud_access(cx);
+        self.sync_setup_checklist(cx);
         if state.read(cx).engine().is_none() {
             self.chat_surface
                 .update(cx, |chat, _| chat.chat.side_chats.clear());
@@ -4039,7 +4065,9 @@ impl Shell {
         }
         // Boot landing: the most recent session once the first chats frame
         // syncs (manual selection wins).
-        self.boot_select_chat(cx);
+        if !self.workspace_switch_landing {
+            self.boot_select_chat(cx);
+        }
         // Heal a dangling sidebar filter (space deleted, possibly elsewhere):
         // fall back to "All" rather than filtering everything out. Only the
         // owner can validate the saved filter against its own spaces.
@@ -4196,6 +4224,67 @@ impl Shell {
 }
 
 impl Shell {
+    /// Account notifications arrive for startup, join and switch, independently
+    /// of whether the host replaces its runtime/profile.
+    fn sync_workspace_selection(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = self.state.read(cx).workspace_identity() else {
+            return;
+        };
+        if self.active_workspace.as_ref() == Some(&next) {
+            return;
+        }
+        let previous = self.active_workspace.replace(next.clone());
+        if previous.is_none() {
+            return;
+        }
+        self.workspace_switch_landing = true;
+        self.space_boot_applied = true;
+        self.pending_open_chat = None;
+        self.cloud_first_chat = None;
+        self.last_appshot_chat = None;
+        self.settings.space_filter = None;
+        self.settings.last_space_id = None;
+        self.route = Route::Chat;
+        self.nav = NavHistory::new(NavEntry::Chat(String::new()));
+        self.profile_navigation.clear();
+        // Reset only these preferences. The general view save snapshots
+        // unrelated history/appearance controls and is not a navigation step.
+        settings::update(SavePolicy::Debounced, cx, |settings| {
+            settings.space_filter = None;
+            settings.last_space_id = None;
+        });
+        self.voice.update(cx, |voice, cx| voice.cancel(cx));
+        self.state.update(cx, |state, cx| {
+            state.workspace_presentation_scope = Some(next);
+            state.select_chat(None, cx);
+            state.selected_space = None;
+            state.selected_device = None;
+            state.canvas_target = None;
+            state.cloud_project = None;
+            state.no_project = false;
+            state.auto_selected = true;
+            cx.notify();
+        });
+        self.with_chat(cx, |chat, cx| {
+            chat.reset_private_presentation(cx);
+            chat.show_local(cx);
+            chat.chat.cloud_tabs = Default::default();
+            chat.chat.cloud_activity.clear();
+            chat.chat.main_tabs.clear();
+            chat.chat.right_tabs.clear();
+            chat.chat.panels = Default::default();
+            chat.chat.front = Default::default();
+            chat.chat.active_chat.clear();
+            chat.chat.active_panel_key.clear();
+            chat.chat.right_pane_expanded = false;
+            chat.clear_panel_transitions();
+            chat.chat
+                .own_composer
+                .update(cx, |composer, cx| composer.leave_workspace(cx));
+        });
+        cx.notify();
+    }
+
     fn sync_private_pane_scope(&mut self, cx: &mut Context<Self>) {
         let next = self.current_panel_cache_prefix(cx);
         if self.private_pane_scope == next {
@@ -4263,6 +4352,9 @@ impl Shell {
 /// The panel cache prefix for `state`'s workspace profile.
 fn current_panel_cache_prefix(state: &AppState) -> String {
     let mut prefix = panel_cache_prefix(state.engine().and_then(|engine| engine.profile_id()));
+    if let Some(workspace) = &state.workspace_presentation_scope {
+        prefix.push_str(&format!("{workspace}:"));
+    }
     if state.workspace_content_revoked {
         prefix.push_str("content-revoked:");
     }
@@ -8699,7 +8791,7 @@ impl Shell {
                 shell.runtime_change_task = None;
                 match result {
                     Ok(()) => {
-                        shell.space_boot_applied = false;
+                        shell.space_boot_applied = shell.workspace_switch_landing;
                         state.update(cx, |state, cx| state.prepare_runtime_replacement(cx));
                         AppState::bootstrap(state.clone(), boot, cx);
                     }
@@ -11899,6 +11991,7 @@ impl Shell {
         )
         .fade_overflow_y(&self.sidebar_scroll);
 
+        let setup_checklist = self.render_setup_checklist(theme, cx);
         let github_star_banner = self.render_github_star_banner(theme, cx);
         let whats_new_card = self.render_whats_new_card(theme, cx);
 
@@ -11924,7 +12017,16 @@ impl Shell {
             .when_some(github_star_banner, |el, banner| el.child(banner))
             // The running release's notes, until dismissed (persisted per version).
             .when_some(whats_new_card, |el, card| el.child(card))
-            .child(self.render_computer_sidebar_footer(theme, cx))
+            .children(setup_checklist)
+            .child(
+                div()
+                    .px(px(8.))
+                    .min_h(px(36.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(self.render_sidebar_footer_row(theme, cx)),
+            )
             .into_any_element()
     }
 
@@ -12690,34 +12792,6 @@ impl Shell {
         Some(popover::modal("update-prompt-dialog", viewport, card))
     }
 
-    fn render_computer_sidebar_footer(
-        &mut self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let width =
-            self.sidebar_content_width(cx) - self.workspace_gutter() - 2.0 * Theme::SPACE_SM;
-        // The window owns the update inventory across devices, independently
-        // of the chat or project currently selected.
-        let update_card = (self.sidebar_target(cx) > 0.0)
-            .then(|| self.render_harness_update_card(theme, width, false, cx))
-            .flatten();
-        div()
-            .px(px(Theme::SPACE_SM))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .children(update_card)
-            .child(
-                div()
-                    .min_h(px(36.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(self.render_sidebar_footer_row(theme, cx)),
-            )
-    }
-
     /// The sidebar's bottom row: account menu on the left, settings toggle on
     /// the right. Shared by the chat sidebar and the settings page so both
     /// sit in one position. Local runtimes advertise their storage boundary
@@ -13042,7 +13116,7 @@ impl Shell {
         if self.dismiss_zapper_overlay(cx) {
             return true;
         }
-        if self.harness_update_menu.is_open() {
+        if self.harness_update_expanded {
             self.set_harness_updates_expanded(false, cx);
             return true;
         }
@@ -13852,8 +13926,6 @@ impl ChatSurface {
         let theme_owned = Theme::of(cx).clone();
         let theme = &theme_owned;
         let (border, text, faint) = (theme.border, theme.text, theme.text_faint);
-        // Cloud setup is offered to Cloud subscribers.
-        let cloud_subscribed = self.source().read(cx).cloud_access().subscribed();
         if let Some(conversation) = self.chat.front.cloud().cloned() {
             // The environment summary toggle works for cloud chats too.
             let reveal = self.session_info_reveal(true);
@@ -13959,29 +14031,6 @@ impl ChatSurface {
             self.workspace_gutter(),
             canvas_squircle(theme),
         );
-        // The heading uses the same prepared layers and animation frames as
-        // the painter, including the plain fallback and visible crossfade.
-        let hero_ink = artwork_frame
-            .backdrop_is_dark(
-                hero.bounds(self.sidebar_now()),
-                self.chat.composer().read(cx).surface_bounds().get(),
-                wallpaper_look,
-                theme.bg,
-                new_thread_background_opacity(theme.is_frost())
-                    * (1.0 - dock_frame.dissolve())
-                    * f32::from(wallpaper_look.opacity)
-                    / 100.0,
-                previous_frame,
-                current_frame,
-            )
-            .map(|dark| {
-                let ink = if dark {
-                    gpui::white()
-                } else {
-                    gpui::hsla(0.0, 0.0, 0.08, 1.0)
-                };
-                (ink, ink.opacity(0.72))
-            });
         if dock_frame.active {
             self.motion_active.set(true);
         }
@@ -14147,7 +14196,7 @@ impl ChatSurface {
                 .justify_center()
                 .child(motion::fade_in(
                     "no-spaces-canvas",
-                    div()
+                    wallpaper_content(theme, new_thread_background_setting.is_some())
                         .flex()
                         .flex_col()
                         .items_center()
@@ -14171,29 +14220,17 @@ impl ChatSurface {
                                 .max_w(px(360.))
                                 .text_center()
                                 .text_size(crate::typography::text_sm())
-                                .text_color(theme.text_muted.opacity(0.7))
-                                .child(SharedString::from(
-                                    "Add a folder from one of your devices, or run agents on a cloud computer with a GitHub repository.",
-                                )),
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from("Add a project to get started.")),
                         )
                         .child(
-                            div()
-                                .mt(px(20.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    popover::btn_primary(&theme_owned, "Add a project")
-                                        .id("onboarding-add-space")
-                                        .on_click(cx.listener(|this, _, _, cx| this.open_add_space(cx))),
-                                )
-                                .when(cloud_subscribed, |row| row.child(
-                                    popover::btn_ghost(&theme_owned, "Set up Cloud", "onboarding-cloud")
-                                        .id("onboarding-cloud")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_cloud_onboarding(None, window, cx)
-                                        })),
-                                )),
+                            div().mt(px(20.0)).flex().items_center().gap(px(8.)).child(
+                                popover::btn_primary(&theme_owned, "Add a project")
+                                    .id("onboarding-add-space")
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.open_add_space(cx)),
+                                    ),
+                            ),
                         )
                         .child(
                             div()
@@ -14241,50 +14278,60 @@ impl ChatSurface {
                     .unwrap_or(106.)
                     + 132.))
                 .child(
-                    div()
-                        .text_size(crate::typography::text_2xl())
-                        .line_height(crate::typography::ui_rems(32.))
-                        .relative()
-                        .top(px(-1.))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(hero_ink.map_or(theme.text_strong, |ink| ink.0))
+                    wallpaper_content(theme, new_thread_background_setting.is_some())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.))
                         .child(
-                            if self
-                                .source()
-                                .read(cx)
-                                .cloud_project
-                                .as_ref()
-                                .is_some_and(|project| project[SETUP_PROJECT_FLAG] == true)
-                            {
-                                "What should every cloud computer have?".to_owned()
-                            } else {
-                                project.as_ref().map_or_else(
-                                    || "What should we build today?".to_owned(),
-                                    |name| format!("What should we build in {name}?"),
-                                )
-                            },
-                        ),
+                            div()
+                                .text_size(crate::typography::text_2xl())
+                                .line_height(crate::typography::ui_rems(32.))
+                                .relative()
+                                .top(px(-1.))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(theme.text_strong)
+                                .child(
+                                    if self
+                                        .source()
+                                        .read(cx)
+                                        .cloud_project
+                                        .as_ref()
+                                        .is_some_and(|project| project[SETUP_PROJECT_FLAG] == true)
+                                    {
+                                        "What should every cloud computer have?".to_owned()
+                                    } else {
+                                        project.as_ref().map_or_else(
+                                            || "What should we build today?".to_owned(),
+                                            |name| format!("What should we build in {name}?"),
+                                        )
+                                    },
+                                ),
+                        )
+                        .children(self.first_cloud_chat_guide(&theme, cx))
+                        .when(project.is_some(), |view| {
+                            view.child(
+                                div()
+                                    .id("landing-without-project")
+                                    .role(gpui::Role::Button)
+                                    // Sit closer to the heading than the stack's gap.
+                                    .mt(px(-4.))
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .text_color(theme.text_muted)
+                                    .hover(move |d| d.text_color(theme.text))
+                                    .child(tr(cx, msg::chat::start_without_project))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let pickers =
+                                            this.chat.composer().read(cx).pickers().clone();
+                                        pickers.update(cx, |pickers, cx| {
+                                            pickers.start_without_project(cx)
+                                        });
+                                        this.focus_composer(cx);
+                                    })),
+                            )
+                        }),
                 )
-                .children(self.first_cloud_chat_guide(&theme, cx))
-                .when(project.is_some(), |view| {
-                    view.child(
-                        div()
-                            .id("landing-without-project")
-                            .role(gpui::Role::Button)
-                            // Sit closer to the heading than the stack's gap.
-                            .mt(px(-4.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(hero_ink.map_or(theme.text_muted, |ink| ink.1))
-                            .hover(move |d| d.text_color(hero_ink.map_or(theme.text, |ink| ink.0)))
-                            .child(tr(cx, msg::chat::start_without_project))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let pickers = this.chat.composer().read(cx).pickers().clone();
-                                pickers.update(cx, |pickers, cx| pickers.start_without_project(cx));
-                                this.focus_composer(cx);
-                            })),
-                    )
-                })
                 .into_any_element()
         };
 
@@ -17001,6 +17048,9 @@ impl Render for Shell {
                     pickers.update(cx, |pickers, cx| pickers.open_model_menu(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &CloneMissingProject, _, cx| {
+                this.clone_missing_project(cx);
+            }))
             .on_action(cx.listener(|this, _: &AddSpacePalette, _, cx| {
                 if matches!(this.route, Route::Settings(_)) {
                     return;
@@ -17137,7 +17187,6 @@ impl Render for Shell {
                 // The chat area lays out against this frame's chrome.
                 self.sync_chat_chrome(cx);
 
-                self.refresh_harness_update_watch(cx);
                 let sidebar = self.render_sidebar(cx);
                 // A collapsed or fit-hidden sidebar has no seam: the window's
                 // own left edge sits there, and a press must resize the window
@@ -17236,14 +17285,11 @@ impl Render for Shell {
                 // under the header and fade out at its edge. Columns that
                 // must NOT underlap (sidebar content, the changes panel,
                 // settings) pad themselves down by the titlebar height.
-                let update_card = (self.sidebar_target(cx) <= 0.0)
-                    .then(|| {
-                        let theme = Theme::of(cx).clone();
-                        let width = (viewport - 2.0 * Theme::SPACE_SM)
-                            .clamp(0.0, SIDEBAR_DEFAULT - 2.0 * Theme::SPACE_SM);
-                        self.render_harness_update_card(&theme, width, true, cx)
-                    })
-                    .flatten();
+                let update_card = self.render_harness_update_card(
+                    window,
+                    f32::from(window.viewport_size().width),
+                    cx,
+                );
                 let page = div()
                     .size_full()
                     .relative()
@@ -17272,13 +17318,14 @@ impl Render for Shell {
                             .opacity(under_stage)
                             .children(title_bar),
                     )
-                    // Keep update actions available when the sidebar is hidden.
+                    // Above the transcript and its scroll rail, beneath the
+                    // voice stage, menus and modals.
                     .when_some(update_card, |view, card| {
                         view.child(
                             div()
                                 .absolute()
-                                .top(px(Theme::TITLEBAR_HEIGHT + 8.0))
-                                .left(px(Theme::SPACE_SM))
+                                .top(px(Theme::TITLEBAR_HEIGHT + 12.0))
+                                .right(px(16.0))
                                 .child(card),
                         )
                     })
@@ -17385,9 +17432,10 @@ impl Render for Shell {
         };
         self.render_time = None;
         // A connection gate belongs to one computer, while the shared sidebar
-        // must remain usable to reach every other computer.
-        if !self.computers.remote().is_empty() && (!matches!(gate, GatePhase::Ready) || onboarding)
-        {
+        // must remain usable to reach every other computer. Onboarding owns
+        // the whole window, including its first-task modal's scrim; never
+        // constrain its root (and caption controls) beside another sidebar.
+        if !onboarding && !self.computers.remote().is_empty() && !matches!(gate, GatePhase::Ready) {
             let sidebar = self.render_sidebar(cx);
             div()
                 .size_full()
@@ -17659,6 +17707,130 @@ mod tests {
 mod exit_regressions {
     use super::*;
     use gpui::{AppContext, TestAppContext};
+
+    #[gpui::test]
+    fn workspace_switch_leaves_chat_tabs_panes_and_draft_target(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::default());
+            crate::app_menus::init(cx);
+            crate::history::init(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                cx,
+            );
+            settings::init(Default::default(), dir.path(), cx);
+        });
+        let window = cx.add_window(|_, cx| {
+            let state = cx.new(|_| {
+                let mut state = AppState::new();
+                state.cloud_account =
+                    Some(serde_json::json!({"user":{"id":"alice"},"orgId":"one"}));
+                state
+            });
+            Shell::new(
+                state,
+                EngineBootConfig {
+                    target: None,
+                    data_dir: dir.path().into(),
+                    ipc_port: 0,
+                    edge_url: "http://127.0.0.1:1".into(),
+                    edge_token: None,
+                    org_id: None,
+                    workos_client_id: None,
+                    default_harness: zuse_protocol::HarnessId::Mock,
+                },
+                cx,
+            )
+        });
+        window
+            .update(cx, |shell, _, cx| {
+                let state = shell.state.clone();
+                state.update(cx, |state, _| {
+                    state.selected_chat = Some("old-chat".into());
+                    state.selected_space = Some("old-project".into());
+                    state.chats_synced = true;
+                });
+                shell.pending_open_chat = Some("delayed-old-chat".into());
+                shell.with_chat(cx, |surface, cx| {
+                    surface.chat.active_chat = "old-chat".into();
+                    surface.chat.own_composer.update(cx, |composer, cx| {
+                        composer.current_key = "old-chat".into();
+                        composer
+                            .input
+                            .update(cx, |input, cx| input.set_text("old private draft", cx));
+                    });
+                    surface
+                        .chat
+                        .main_tabs
+                        .insert("old-chat".into(), Default::default());
+                    surface.add_subagent_surface_in(
+                        state.clone(),
+                        "old-chat".into(),
+                        "old-agent".into(),
+                        "Agent".into(),
+                        false,
+                        cx,
+                    );
+                    assert!(!surface.chat.subagent_tabs.is_empty());
+                    assert!(!surface.chat.right_tabs.is_empty());
+                });
+                // Refreshing account metadata in the same workspace leaves the
+                // selected chat, draft and subagent surface in place.
+                state.update(cx, |state, _| {
+                    state.apply_cloud_account(
+                        serde_json::json!({"user":{"id":"alice","name":"Refreshed"},"orgId":"one"}),
+                    );
+                });
+                shell.sync_workspace_selection(cx);
+                assert_eq!(state.read(cx).selected_chat.as_deref(), Some("old-chat"));
+                assert!(state.read(cx).workspace_presentation_scope.is_none());
+                shell.with_chat(cx, |surface, cx| {
+                    assert!(!surface.chat.subagent_tabs.is_empty());
+                    assert!(!surface.chat.right_tabs.is_empty());
+                    assert_eq!(
+                        surface.chat.own_composer.read(cx).input.read(cx).text(),
+                        "old private draft"
+                    );
+                });
+                // The account changes while its runtime profile has not changed.
+                state.update(cx, |state, _| {
+                    state.apply_cloud_account(
+                        serde_json::json!({"user":{"id":"alice"},"orgId":"two"}),
+                    );
+                });
+                shell.sync_workspace_selection(cx);
+                assert!(state.read(cx).selected_chat.is_none());
+                assert_eq!(
+                    state.read(cx).workspace_presentation_scope.as_deref(),
+                    Some("workspace:two")
+                );
+                assert!(state.read(cx).selected_space.is_none());
+                assert!(state.read(cx).canvas_target.is_none());
+                assert!(shell.pending_open_chat.is_none());
+                assert!(shell.workspace_switch_landing);
+                assert!(matches!(shell.route, Route::Chat));
+                shell.with_chat(cx, |surface, cx| {
+                    assert!(surface.chat.active_chat.is_empty());
+                    assert!(surface.chat.front.cloud().is_none());
+                    assert!(surface.chat.front.remote().is_none());
+                    assert!(surface.chat.main_tabs.is_empty());
+                    assert!(surface.chat.right_tabs.is_empty());
+                    assert!(surface.chat.subagent_tabs.is_empty());
+                    let composer = surface.chat.own_composer.read(cx);
+                    assert!(composer.current_key.is_empty());
+                    assert!(composer.input.read(cx).text().is_empty());
+                });
+                // Clock/account refreshes in the same workspace preserve manual selection.
+                state.update(cx, |state, _| state.selected_chat = Some("new-chat".into()));
+                shell.sync_workspace_selection(cx);
+                assert_eq!(state.read(cx).selected_chat.as_deref(), Some("new-chat"));
+            })
+            .unwrap();
+    }
 
     #[gpui::test]
     fn pull_request_context_appends_to_the_draft_without_sending(cx: &mut TestAppContext) {

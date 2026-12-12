@@ -164,6 +164,31 @@ pub fn cloud_project_group(
     })
 }
 
+/// Find a checkout for execution. Unlike sidebar grouping, a name match
+/// or a subdirectory of the repository is not enough to run a chat.
+pub fn repository_checkout<'a>(
+    spaces: &'a [Space],
+    device: &str,
+    repository: &str,
+) -> Option<&'a Space> {
+    let wanted = repository_key(repository)?;
+    spaces
+        .iter()
+        .filter(|space| {
+            space.device_id == device && space.git_detected && !in_repository_subfolder(space)
+        })
+        .filter(|space| {
+            space
+                .remote_repository
+                .as_deref()
+                .or(space.repository_id.as_deref())
+                .and_then(repository_key)
+                .as_ref()
+                == Some(&wanted)
+        })
+        .min_by_key(|space| (space.created_at, &space.id))
+}
+
 /// A space below its repository's top level: its identity carries the
 /// in-repository path (`commit:<sha>:apps/web`, `host/owner/repo:apps/web`).
 fn in_repository_subfolder(space: &Space) -> bool {

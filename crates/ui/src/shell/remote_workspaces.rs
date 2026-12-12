@@ -168,7 +168,7 @@ impl Shell {
     pub(super) fn open_computer_canvas(
         &mut self,
         key: String,
-        project: Option<String>,
+        project: crate::pickers::ComputerProject,
         from: Entity<crate::composer::Composer>,
         cx: &mut Context<Self>,
     ) {
@@ -273,7 +273,12 @@ impl Shell {
             });
         if let Some((key, space)) = destination {
             if let Some(from) = from {
-                self.open_computer_canvas(key, Some(project), from, cx);
+                self.open_computer_canvas(
+                    key,
+                    crate::pickers::ComputerProject::Shared(project),
+                    from,
+                    cx,
+                );
             } else if self.front_computer(&key, cx) {
                 self.open_new_session_on_front(Some(space), cx);
             }
@@ -288,23 +293,11 @@ impl Shell {
 
     fn start_computer_canvas(
         &mut self,
-        project: Option<String>,
+        project: crate::pickers::ComputerProject,
         from: Entity<crate::composer::Composer>,
         cx: &mut Context<Self>,
     ) {
-        let front = self.front_source(cx);
-        let space = {
-            let state = front.read(cx);
-            state
-                .spaces
-                .iter()
-                .find(|space| {
-                    Some(space.device_id.as_str()) == state.local_device_id.as_deref()
-                        && project.as_deref() == Some(shared_project_key(space).as_str())
-                })
-                .map(|space| space.id.clone())
-        };
-        self.with_chat(cx, |chat, cx| chat.reset_computer_canvas(space, cx));
+        self.with_chat(cx, |chat, cx| chat.reset_computer_canvas(project, cx));
         let composer_on_screen = {
             let gate = self
                 .debug_gate
@@ -927,7 +920,15 @@ impl Shell {
                     // row once above the list, including its return animation.
                     .children(moving_rows),
             )
-            .child(self.render_computer_sidebar_footer(theme, cx))
+            .child(
+                div()
+                    .px(px(8.))
+                    .min_h(px(36.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(self.render_sidebar_footer_row(theme, cx)),
+            )
             .into_any_element()
     }
 
@@ -1396,7 +1397,15 @@ impl Shell {
                 crate::edge_fade::edge_faded(SIDEBAR_GLASS_FADE_BAND, true, true, list)
                     .fade_overflow_y(&self.sidebar_scroll),
             )
-            .child(self.render_computer_sidebar_footer(theme, cx))
+            .child(
+                div()
+                    .px(px(8.))
+                    .min_h(px(36.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(self.render_sidebar_footer_row(theme, cx)),
+            )
             .into_any_element()
     }
 
@@ -3241,6 +3250,55 @@ mod tests {
         );
         assert!(mentions(&sent, "start here please"), "{sent:?}");
         assert!(!mentions(&drain(&mut on_server), "start here please"));
+    }
+
+    #[gpui::test]
+    fn missing_checkout_follows_the_canvas_and_setup_uses_its_engine(cx: &mut TestAppContext) {
+        let (_dir, root, server, cx) = composer_menu_fixture(cx);
+        let local = root.read_with(cx, |shell, _| shell.state.clone());
+        let url = "https://git.example.test:8443/Acme/API.git";
+        let repo =
+            crate::state::MissingRepository::new("git.example.test/acme/api", Some(url)).unwrap();
+        assert_eq!(repo.clone_url, url);
+        local.update(cx, |state, cx| {
+            state.select_space(None, cx);
+            state.missing_repository = Some(repo.clone());
+        });
+        let picker = root.read_with(cx, |shell, cx| {
+            shell.chat(cx).composer().read(cx).pickers().clone()
+        });
+        picker.update(cx, |picker, cx| {
+            let target = picker.computer_project(cx);
+            cx.emit(crate::pickers::ComputerPicked("server".into(), target));
+        });
+        cx.run_until_parked();
+        root.update(cx, |shell, cx| {
+            assert_eq!(server.read(cx).missing_repository.as_ref(), Some(&repo));
+            assert!(server.read(cx).project_blocks_execution());
+            shell.clone_missing_project(cx);
+            assert!(shell.project_setup.is_some());
+            assert_eq!(shell.project_owner(), &server);
+            shell.close_add_space(cx);
+            shell.land_in_space("empty".into(), cx);
+            assert_eq!(shell.chat_surface.read(cx).computer_key(), "local");
+            assert_eq!(local.read(cx).selected_space.as_deref(), Some("empty"));
+            assert!(server.read(cx).selected_space.is_none());
+        });
+        server.update(cx, |state, _| {
+            state.spaces[0].remote_repository = Some("git.example.test/Acme/API".into());
+            state.spaces[0].git_detected = true;
+        });
+        root.update(cx, |shell, cx| {
+            let from = shell.chat(cx).composer().clone();
+            shell.open_computer_canvas(
+                "server".into(),
+                crate::pickers::ComputerProject::Repository(repo),
+                from,
+                cx,
+            );
+            assert_eq!(server.read(cx).selected_space.as_deref(), Some("project"));
+            assert!(!server.read(cx).project_blocks_execution());
+        });
     }
 
     #[gpui::test]

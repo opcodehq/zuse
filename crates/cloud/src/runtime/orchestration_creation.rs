@@ -196,6 +196,7 @@ impl RuntimeControl {
         branch: Option<String>,
         now: i64,
     ) -> Result<(Value, bool), ApiError> {
+        self.require_workspace_plan(&access.owner_id, now).await?;
         let fresh_access = self
             .scope_access(
                 required(row, "workspace_id")?,

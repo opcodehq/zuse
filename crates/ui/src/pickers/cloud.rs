@@ -41,6 +41,38 @@ fn same_choice(a: &ChatConfig, b: &ChatConfig) -> bool {
         && a.sandbox == b.sandbox
 }
 use connections::ConnectionChoice;
+// Catalogs belong to a chat on one computer, within one account scope.
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct TaskCatalogKey {
+    owner: String,
+    organization: Option<String>,
+    workspace: String,
+    session: String,
+    provider: String,
+}
+#[derive(Default)]
+struct TaskCatalogCache(HashMap<TaskCatalogKey, Value>);
+impl gpui::Global for TaskCatalogCache {}
+impl TaskBinding {
+    fn catalog_key(&self) -> TaskCatalogKey {
+        TaskCatalogKey {
+            owner: self.target.subject.clone(),
+            organization: self.target.organization.clone(),
+            workspace: self.target.workspace.clone(),
+            session: self.target.initial_session.clone(),
+            provider: self.provider.clone(),
+        }
+    }
+}
+pub(super) fn usable_catalog(value: &Value) -> bool {
+    serde_json::from_value::<zuse_protocol::cloud_catalog::CloudAgentCatalog>(value.clone())
+        .is_ok_and(|catalog| {
+            catalog
+                .providers
+                .iter()
+                .any(|agent| !agent.models.is_empty())
+        })
+}
 use connections::ConnectionChoices;
 
 #[derive(Default)]
@@ -56,7 +88,7 @@ pub(super) struct Cloud {
     pub(super) task_binding: Option<TaskBinding>,
     owner: Option<String>,
     organization: Option<String>,
-    context: Value,
+    pub(super) context: Value,
     loaded: bool,
     task: Option<Task<()>>,
     rows: Vec<Value>,
@@ -499,6 +531,7 @@ impl Pickers {
         self.config.branch = None;
         self.catalog_rev += 1;
         self.state.update(cx, |state, cx| {
+            state.missing_repository = None;
             state.cloud_project = Some(row);
             cx.notify();
         });
@@ -570,7 +603,6 @@ impl Pickers {
             .0
             .get(&(owner.clone(), organization.clone()))
             .cloned();
-        let had_cache = cached.is_some();
         if self.cloud.context.is_null()
             && let Some(value) = cached
         {
@@ -605,9 +637,6 @@ impl Pickers {
                             .insert((owner.clone(), organization.clone()), value.clone());
                         this.apply_cloud_context(value, &owner, cx);
                     }
-                    // A cached catalog is already on screen; a failed refresh
-                    // keeps it rather than replacing it with an error.
-                    Ok(Err(_)) | Err(_) if had_cache => {}
                     result => {
                         let error = match result {
                             Ok(Err(error)) => error,
@@ -622,9 +651,47 @@ impl Pickers {
             });
         }));
     }
-    /// Show a cloud context: its destinations and the selected provider's
-    /// models. Fresh replies and the cached copy shown before them both land
-    /// here.
+    /// Prefer this chat's task catalog, then its cached copy, then the provider.
+    pub(super) fn cloud_context_catalog(
+        &self,
+        value: &Value,
+        provider: &str,
+        cx: &mut App,
+    ) -> Value {
+        if let Some(binding) = &self.cloud.task_binding {
+            let key = binding.catalog_key();
+            if value["taskLegacyCatalog"] != true
+                && value["taskWorkspaceId"] == binding.target.workspace
+                && usable_catalog(&value["taskAgentCatalog"])
+            {
+                let catalog = value["taskAgentCatalog"].clone();
+                cx.default_global::<TaskCatalogCache>()
+                    .0
+                    .insert(key, catalog.clone());
+                return catalog;
+            }
+            if let Some(catalog) = cx.default_global::<TaskCatalogCache>().0.get(&key) {
+                return catalog.clone();
+            }
+        }
+        let provider_catalog = &value["providerAgentCatalogs"][provider];
+        let catalog = if usable_catalog(provider_catalog) {
+            provider_catalog.clone()
+        } else if !value["providerAgentCatalogs"].is_object() {
+            value["agentCatalog"].clone()
+        } else {
+            Value::Null
+        };
+        if usable_catalog(&catalog)
+            && let Some(binding) = &self.cloud.task_binding
+        {
+            cx.default_global::<TaskCatalogCache>()
+                .0
+                .insert(binding.catalog_key(), catalog.clone());
+        }
+        catalog
+    }
+
     fn apply_cloud_context(&mut self, value: Value, owner: &str, cx: &mut Context<Self>) {
         let previous_provider = providers::select(&self.cloud.context).ok();
         self.cloud.context = value.clone();
@@ -650,22 +717,7 @@ impl Pickers {
                 }
             });
         }
-        let catalog =
-            if value["taskLegacyCatalog"] == true && value["providerAgentCatalogs"].is_object() {
-                value["providerAgentCatalogs"][provider.as_str()].clone()
-            } else if let Some(binding) = &self.cloud.task_binding {
-                // An account-wide cache/newer base must never seed an existing computer.
-                if value["taskWorkspaceId"] != binding.target.workspace
-                    || !value["taskAgentCatalog"].is_object()
-                {
-                    return;
-                }
-                value["taskAgentCatalog"].clone()
-            } else if value["providerAgentCatalogs"].is_object() {
-                value["providerAgentCatalogs"][provider.as_str()].clone()
-            } else {
-                value["agentCatalog"].clone()
-            };
+        let catalog = self.cloud_context_catalog(&value, &provider, cx);
         if self.cloud.task_binding.is_none()
             && previous_provider.is_some_and(|previous| previous != provider)
         {
@@ -1183,7 +1235,13 @@ impl Pickers {
             state.cloud_project.as_ref(),
             state
                 .selected_space_row()
-                .and_then(|space| space.remote_repository.as_deref()),
+                .and_then(|space| space.remote_repository.as_deref())
+                .or_else(|| {
+                    state
+                        .missing_repository
+                        .as_ref()
+                        .map(|repo| repo.key.as_str())
+                }),
             &self.cloud.rows,
         )
     }
@@ -1227,7 +1285,7 @@ impl Pickers {
         };
         // The chat the connection is for; picking another project meanwhile
         // must not be pulled onto Cloud when it finishes.
-        let origin = self.state.read(cx).selected_space.clone();
+        let origin = self.state.read(cx).current_canvas_target();
         self.cloud.connecting = true;
         self.cloud.error = None;
         cx.notify();
@@ -1281,13 +1339,13 @@ impl Pickers {
     /// the chat is still on the project the connection started from.
     fn finish_cloud_connect(
         &mut self,
-        origin: Option<String>,
+        origin: crate::state::CanvasTarget,
         scope: String,
         result: Result<Option<Value>, String>,
         cx: &mut Context<Self>,
     ) {
         self.cloud.connecting = false;
-        let current = self.state.read(cx).selected_space == origin
+        let current = self.state.read(cx).current_canvas_target() == origin
             && self.state.read(cx).cloud_project.is_none();
         match result {
             Ok(Some(project)) if project["projectId"].is_string() => {
@@ -1334,7 +1392,13 @@ impl Pickers {
             selected: state.cloud_project.as_ref(),
             local_repository: state
                 .selected_space_row()
-                .and_then(|space| space.remote_repository.as_deref()),
+                .and_then(|space| space.remote_repository.as_deref())
+                .or_else(|| {
+                    state
+                        .missing_repository
+                        .as_ref()
+                        .map(|repo| repo.key.as_str())
+                }),
             rows: &self.cloud.rows,
             ready: ready.as_ref().map(|_| ()).map_err(String::as_str),
         })
@@ -1673,6 +1737,151 @@ fn linked_to_local(project: &Value, catalog: &[Value], spaces: &[zuse_protocol::
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[gpui::test]
+    fn task_catalog_falls_back_without_losing_destinations(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = runtime.enter();
+        cx.update(|cx| gpui_tokio::init_from_handle(cx, runtime.handle().clone()));
+        let (send, _receive) = tokio::sync::mpsc::channel(1);
+        let (_replies, replies) = tokio::sync::mpsc::channel(1);
+        let controller =
+            crate::state::EngineHandle::from_test_client(zuse_rpc::RpcClient::new(send, replies));
+        let state = cx.new(|_| AppState::new());
+        let picker = cx.new(|cx| Pickers::new(state, cx));
+        let catalog = |model: &str| {
+            json!({"providers":[{
+                "id":"codex","name":"Codex","defaultModel":model,
+                "models":[{"id":model,"label":model}]
+            }]})
+        };
+        picker.update(cx, |picker, cx| {
+            picker.bind_cloud_task(
+                crate::state::CloudTarget {
+                    controller,
+                    subject: "owner".into(),
+                    organization: None,
+                    workspace: "computer".into(),
+                    initial_session: "chat".into(),
+                },
+                "boxd".into(),
+                None,
+                Default::default(),
+                None,
+                cx,
+            );
+            let provider = catalog("provider-model");
+            let mut context = json!({"accountId":"owner","projects":[{"projectId":"project"}],
+                "providerAgentCatalogs":{"boxd":provider}});
+            // No task catalog: provider choices and destinations both arrive.
+            picker.apply_cloud_context(context.clone(), "owner", cx);
+            assert_eq!(
+                picker.cloud.catalog.as_ref().unwrap().providers[0].default_model,
+                "provider-model"
+            );
+            assert_eq!(picker.cloud.rows.len(), 1);
+            assert!(!picker.cloud.model_waiting);
+            // A task catalog wins and survives a subsequent missing/legacy reply.
+            context["taskWorkspaceId"] = json!("computer");
+            context["taskAgentCatalog"] = catalog("chat-model");
+            picker.apply_cloud_context(context.clone(), "owner", cx);
+            picker.cloud.catalog = None;
+            picker.cloud.models.clear();
+            picker.cloud.harnesses = Loadable::Idle;
+            context["taskAgentCatalog"] = Value::Null;
+            context["taskLegacyCatalog"] = json!(true);
+            picker.apply_cloud_context(context.clone(), "owner", cx);
+            assert_eq!(
+                picker.cloud.catalog.as_ref().unwrap().providers[0].default_model,
+                "chat-model"
+            );
+            picker.receive_cloud_model_error(zuse_rpc::RpcError::Closed, cx);
+            assert_eq!(
+                picker.cloud.catalog.as_ref().unwrap().providers[0].default_model,
+                "chat-model"
+            );
+            assert!(picker.cloud.model_error.is_none());
+            // Another chat/computer/account scope cannot borrow that cache.
+            let original = picker.cloud.task_binding.as_ref().unwrap().catalog_key();
+            for field in ["session", "workspace", "owner", "organization", "provider"] {
+                let mut key = original.clone();
+                match field {
+                    "session" => key.session = "other".into(),
+                    "workspace" => key.workspace = "other".into(),
+                    "owner" => key.owner = "other".into(),
+                    "organization" => key.organization = Some("other".into()),
+                    _ => key.provider = "other".into(),
+                }
+                assert!(!cx.default_global::<TaskCatalogCache>().0.contains_key(&key));
+            }
+            picker
+                .cloud
+                .task_binding
+                .as_mut()
+                .unwrap()
+                .target
+                .initial_session = "other".into();
+            context["taskLegacyCatalog"] = json!(false);
+            context["taskWorkspaceId"] = json!("different-computer");
+            context["taskAgentCatalog"] = catalog("wrong-model");
+            picker.apply_cloud_context(context.clone(), "owner", cx);
+            assert_eq!(
+                picker.cloud.catalog.as_ref().unwrap().providers[0].default_model,
+                "provider-model"
+            );
+            // Neither source exists: terminate loading with the retryable error state.
+            picker
+                .cloud
+                .task_binding
+                .as_mut()
+                .unwrap()
+                .target
+                .initial_session = "uncached".into();
+            picker.cloud.catalog = None;
+            picker.cloud.models.clear();
+            context["providerAgentCatalogs"] = json!({});
+            picker.apply_cloud_context(context, "owner", cx);
+            assert!(matches!(picker.cloud.harnesses, Loadable::Error(_)));
+            assert!(picker.cloud.model_error.as_ref().unwrap().contains("Retry"));
+            picker.cloud.model_waiting = true;
+            picker.receive_cloud_model_error(zuse_rpc::RpcError::Closed, cx);
+            assert!(!picker.cloud.model_waiting);
+            assert!(matches!(picker.cloud.harnesses, Loadable::Error(_)));
+            picker.cloud.loaded = true;
+            picker.retry(PickerKind::HarnessModel, cx);
+            assert!(
+                !picker.cloud.loaded || picker.cloud.model_read_pending(),
+                "Retry must invalidate the completed context read or start a new one"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn connecting_a_missing_repository_respects_a_later_opt_out(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| AppState::new());
+        let picker = cx.new(|cx| Pickers::new(state.clone(), cx));
+        let origin = state.update(cx, |state, cx| {
+            state.apply_cloud_account(json!({"user":{"id":"owner"},"orgId":null}));
+            state.select_space(None, cx);
+            state.missing_repository =
+                crate::state::MissingRepository::new("github.com/acme/api", None);
+            state.current_canvas_target()
+        });
+        picker.update(cx, |picker, cx| {
+            picker.pick_no_project(cx);
+            picker.finish_cloud_connect(
+                origin,
+                "owner".into(),
+                Ok(Some(
+                    json!({"projectId":"api","repositoryIdentity":"github.com/acme/api"}),
+                )),
+                cx,
+            );
+            assert_eq!(picker.cloud.rows[0]["projectId"], "api");
+            assert!(state.read(cx).cloud_project.is_none());
+            assert!(state.read(cx).missing_repository.is_none());
+        });
+    }
 
     #[gpui::test]
     fn cloud_model_pick_restores_omitted_defaults(cx: &mut gpui::TestAppContext) {

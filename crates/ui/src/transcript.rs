@@ -4135,6 +4135,11 @@ pub struct Transcript {
     /// In-flight ReadAttachmentChunk loads, keyed by device, path and validation
     /// policy; results land in the global attachment cache.
     attachment_loads: HashMap<crate::attachments::AttachmentKey, Task<()>>,
+    // Content IDs survive the staged → uploaded path rewrite. None records
+    // unsupported formats so we fall back to GPUI without retrying every frame.
+    strip_images: HashMap<u64, Option<Arc<gpui::RenderImage>>>,
+    strip_decodes: HashMap<u64, Task<()>>,
+    strip_paths: HashMap<String, u64>,
     /// Whether a computer was attached at the last state change; files wait
     /// for one and load when it attaches.
     engine_attached: bool,
@@ -4562,6 +4567,7 @@ impl Transcript {
             this.close_diagram_zoom(cx);
             crate::image_media::release_media(this.diagrams.borrow_mut().drain(), cx);
             this.tool_images.clear(cx);
+            this.clear_strip_images(cx);
         })
         .detach();
         let text_changes = cx.subscribe(
@@ -4699,6 +4705,9 @@ impl Transcript {
             fork_menu_focus: cx.focus_handle(),
             image_copy: None,
             attachment_loads: HashMap::new(),
+            strip_images: HashMap::new(),
+            strip_decodes: HashMap::new(),
+            strip_paths: HashMap::new(),
             engine_attached: false,
             visuals: HashMap::new(),
             html_visuals: HashMap::new(),
@@ -5092,9 +5101,6 @@ impl Transcript {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.pinned {
-            return div().h(px(HISTORY_LOADER_HEIGHT)).into_any_element();
-        }
         let auto = !self.history_loading && self.history_auto_from.as_ref() != Some(first_row);
         if auto {
             self.history_auto_from = Some(first_row.clone());
@@ -6169,6 +6175,7 @@ impl Transcript {
             self.dismiss_selection_annotation(cx);
             crate::markdown::selection::clear_surface(cx.entity_id().as_u64());
             self.html_visuals.clear();
+            self.clear_strip_images(cx);
             self.chat_id = selected;
             self.recent_pdf = None;
             self.row_model = RowModel::default();
@@ -9174,6 +9181,47 @@ impl Transcript {
         }
     }
 
+    fn clear_strip_images(&mut self, cx: &mut gpui::App) {
+        self.strip_decodes.clear();
+        self.strip_paths.clear();
+        for image in self.strip_images.drain().filter_map(|(_, image)| image) {
+            cx.drop_image(image, None);
+        }
+    }
+
+    fn strip_image(
+        &mut self,
+        source: &Arc<gpui::Image>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::ImageSource> {
+        let id = source.id;
+        if let Some(image) = self.strip_images.get(&id) {
+            return Some(match image {
+                Some(thumb) => gpui::ImageSource::Render(thumb.clone()),
+                None => gpui::ImageSource::Image(source.clone()),
+            });
+        }
+        // Only visible rows request work. Each completion wakes the list to
+        // fill the next slot rather than decoding a large batch all at once.
+        if self.strip_decodes.len() < 2 && !self.strip_decodes.contains_key(&id) {
+            let source = source.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let thumb = cx
+                    .background_executor()
+                    .spawn(async move { crate::attachments::transcript_thumbnail(&source) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.strip_decodes.remove(&id);
+                    this.strip_images.insert(id, thumb);
+                    cx.notify();
+                })
+                .ok();
+            });
+            self.strip_decodes.insert(id, task);
+        }
+        None
+    }
+
     /// The right-aligned thumbnail strip above a user bubble.
     fn render_user_attachments(
         &mut self,
@@ -9494,6 +9542,9 @@ impl Transcript {
                         .iter()
                         .position(|item| Arc::ptr_eq(&item.image, &image.image))
                         .unwrap_or(0);
+                    if self.strip_paths.get(&att.path) != Some(&image.image.id) {
+                        self.strip_paths.insert(att.path.clone(), image.image.id);
+                    }
                     let (menu_path, menu_devices) = (att.path.clone(), device_ids.clone());
                     tile.on_mouse_down(
                         gpui::MouseButton::Right,
@@ -9516,11 +9567,11 @@ impl Transcript {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_gallery(items.clone(), index, window, cx);
                     }))
-                    .child(
-                        img(image.image)
+                    .children(self.strip_image(&image.image, cx).map(|source| {
+                        img(source)
                             .size(px(crate::composer::STRIP_THUMB))
-                            .object_fit(ObjectFit::Cover),
-                    )
+                            .object_fit(ObjectFit::Cover)
+                    }))
                 }
                 AttachmentSnapshot::Error { .. } if waiting => tile
                     .flex()
@@ -9544,14 +9595,18 @@ impl Transcript {
                             .size(px(20.0))
                             .text_color(theme.text_muted),
                     ),
-                AttachmentSnapshot::Loading if !sending => tile.opacity(
-                    0.35 + 0.4
-                        * motion::pulse_wave(motion::pulse_delta(
-                            &motion::ZUSE_PULSE,
-                            cx.entity_id(),
-                            cx,
-                        )),
-                ),
+                // A reread of the original must not blank an already painted tile.
+                AttachmentSnapshot::Loading => {
+                    let previous = self
+                        .strip_paths
+                        .get(&att.path)
+                        .and_then(|id| self.strip_images.get(id))
+                        .and_then(Option::as_ref);
+                    tile.children(
+                        previous
+                            .map(|thumb| img(thumb.clone()).size(px(crate::composer::STRIP_THUMB))),
+                    )
+                }
                 _ => tile,
             };
             if sending {
@@ -14283,10 +14338,12 @@ impl Render for Transcript {
                     crate::attachments::LightboxNav {
                         index: self.attachment_gallery_index,
                         count: self.attachment_gallery.len(),
-                        thumbs: self
-                            .attachment_gallery
-                            .iter()
-                            .map(|entry| entry.preview.as_ref().map(|item| item.image.clone()))
+                        thumbs: (0..self.attachment_gallery.len())
+                            .map(|ix| {
+                                let source =
+                                    self.attachment_gallery[ix].preview.as_ref()?.image.clone();
+                                self.strip_image(&source, cx)
+                            })
                             .collect(),
                         swipe: self.gallery_swipe.clone(),
                         on_step: Rc::new(move |delta, window, cx| {
@@ -14444,7 +14501,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn saved_history_loads_only_above_messages_after_scrolling_up(cx: &mut gpui::TestAppContext) {
+    fn visible_history_loads_while_pinned_and_deduplicates_requests(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         cx.update(|cx| {
             gpui_base::init(cx);
@@ -14483,14 +14540,14 @@ mod tests {
             );
             drop(view.render_history_loader(&first, &Theme::dark(), cx));
             assert!(
-                view.history_auto_from.is_none(),
-                "opening at the bottom must not request earlier messages"
+                view.history_auto_from.is_some(),
+                "a visible history strip must load even while pinned to the bottom"
             );
         });
         cx.run_until_parked();
-        assert_eq!(*requests.borrow(), 0);
+        assert_eq!(*requests.borrow(), 1);
         view.update(cx, |view, cx| {
-            view.pinned = false; // The user's upward scroll releases the bottom pin.
+            view.pinned = false; // Scrolling must not duplicate the pending request.
             let first = view.history_loader.clone().unwrap();
             drop(view.render_history_loader(&first, &Theme::dark(), cx));
         });
