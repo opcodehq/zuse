@@ -112,15 +112,16 @@ impl Merchant {
                         "/submit" => r#"<form method=post action="/session">
                             <input name=account autocomplete=username><input name=password type=password autocomplete=current-password>
                             <button aria-label="Place order">Continue</button></form>"#.into(),
-                        "/saved" | "/continue" | "/history" => {
+                        "/saved" | "/continue" | "/history" | "/records" | "/statements" => {
                             let terms = if target == "/saved" {
                                 "<p>Order 4821. Total USD 24.95. By continuing you authorize us to charge your saved card.</p>"
                             } else { "" };
                             let notice = *server.notice.lock().unwrap();
-                            let (submit, footer) = if target == "/history" {
-                                ("<input type=submit value=Submit>", "<footer>By signing in, you agree to the Terms of Service.</footer>")
-                            } else {
-                                ("<button>Continue</button>", "")
+                            let (submit, footer) = match target {
+                                "/history" => ("<input type=submit value=Submit>", "<footer>By signing in, you agree to the Terms of Service.</footer>"),
+                                "/records" => ("<button>View past charges</button>", ""),
+                                "/statements" => (r#"<input type=submit value="View payment history" aria-label="See previous orders">"#, ""),
+                                _ => ("<button>Continue</button>", ""),
                             };
                             format!(r#"{notice}<form method=post action="/session">
                                 <input name=account autocomplete=username><input name=password type=password autocomplete=current-password>

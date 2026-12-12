@@ -95,7 +95,7 @@ impl Scenario {
         let kind = match path {
             "missing" | "unclear" => "checkout",
             "contact" => "fields",
-            "verify" | "sms" | "continue" | "history" => "login",
+            "verify" | "sms" | "continue" | "history" | "records" | "statements" => "login",
             _ => path,
         };
         let fields = match kind {
@@ -372,6 +372,8 @@ impl Scenario {
             "By continuing",
             "view your past charges",
             "Terms of Service",
+            "View past charges",
+            "See previous orders",
         ] {
             assert!(!transcript.contains(value));
         }
@@ -512,8 +514,11 @@ impl Scenario {
             }
         }
         let payment_terms = "<p>By continuing, you authorize a one-time payment of NZD 24.95 on your saved card.</p>";
+        let recurring = "<p>By continuing, you authorize Acme Inc. to take monthly payments from your saved card.</p>";
         for notice in [
             payment_terms,
+            recurring,
+            "<p>View past charges. You authorize <strong>Acme Inc.</strong> to collect monthly payments.</p>",
             "<p>By continuing, you authorize monthly purchases on your saved card.</p>",
             "<p>You consent to a recurring <strong>purchase</strong> each week.</p>",
             "<p>You approve automatic debits from your account.</p>",
@@ -530,6 +535,7 @@ impl Scenario {
         }
         for (notice, outcome) in [
             (payment_terms, "unavailable"),
+            (recurring, "unavailable"),
             (
                 "<p>Your saved card will be charged $24.95.</p>",
                 "unavailable",
@@ -726,7 +732,8 @@ impl Scenario {
             posts.lock().unwrap()[6]
                 == "password=freshpassword&account=123456789012&otp=975215&csrf=signed%26state"
         );
-        *self.merchant.notice.lock().unwrap() = "<p>Sign in to view your past charges.</p>";
+        let history_notice = "<p>Sign in to view your past charges.</p>";
+        *self.merchant.notice.lock().unwrap() = history_notice;
         let history = self.open("shop.test", "continue", cx).await;
         self.type_in("website-field-0", "gardener", cx).await;
         self.type_in("website-field-1", "syntheticpass", cx).await;
@@ -738,12 +745,22 @@ impl Scenario {
         assert_eq!(posts.lock().unwrap().len(), 7);
         self.leave_during_post(history, "submitted", cx).await;
         assert!(posts.lock().unwrap()[7] == "account=gardener&password=syntheticpass");
-        let history = self.open("shop.test", "history", cx).await;
-        self.type_in("website-field-0", "gardener", cx).await;
-        self.type_in("website-field-1", "syntheticpass", cx).await;
-        self.send(cx).await;
-        assert_eq!(history.await.unwrap(), "submitted");
-        assert!(posts.lock().unwrap()[8] == "account=gardener&password=syntheticpass");
+        for (path, notice) in [
+            ("history", history_notice),
+            ("records", ""),
+            ("statements", ""),
+        ] {
+            *self.merchant.notice.lock().unwrap() = notice;
+            let before = posts.lock().unwrap().len();
+            let history = self.open("shop.test", path, cx).await;
+            self.type_in("website-field-0", "gardener", cx).await;
+            self.type_in("website-field-1", "syntheticpass", cx).await;
+            self.send(cx).await;
+            assert_eq!(history.await.unwrap(), "submitted");
+            let received = posts.lock().unwrap();
+            assert_eq!(received.len(), before + 1);
+            assert!(received[before] == "account=gardener&password=syntheticpass");
+        }
         let stopped = self.review("checkout", cx).await;
         let sessions = self.core.sessions.clone();
         let chat = self.chat.clone();
@@ -754,7 +771,7 @@ impl Scenario {
         assert_eq!(stopped.await.unwrap(), "cancelled");
         self.frame(cx).await;
         assert!(composer::website_target("website-confirm").is_none());
-        assert_eq!(posts.lock().unwrap().len(), 9);
+        assert_eq!(posts.lock().unwrap().len(), 11);
         self.assert_private();
     }
 }

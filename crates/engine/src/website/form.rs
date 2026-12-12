@@ -231,35 +231,29 @@ fn price(text: &str) -> bool {
 }
 
 fn purchase_terms(text: &str) -> bool {
-    static ACTION: LazyLock<regex::Regex> = LazyLock::new(|| {
-        let transaction =
-            r"(?:order|purchase|transaction|payment|checkout|charge|debit|bill|subscription)s?";
-        let debit = r"(?:bill(?:ed|ing)?|debit(?:ed|ing)?|charg(?:ed?|ing))";
-        let instrument = r"(?:card|method)s?";
+    static HISTORY: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let record =
+            r"(?:order|purchase|transaction|payment|charge|debit|bill|invoice|subscription)s?";
         regex::Regex::new(&format!(
-            r"(?x)\b(?:
-                pay | buy
-                | (?:authori[sz](?:e[sd]?|ing|ation)|approv(?:e[sd]?|ing|al)
-                    | (?:agree|consent|place|submit|complete|confirm|collect|make)s?|process(?:es)?)
-                    \b .* \b (?:{transaction}|{debit})
-                | will \b .* \b {debit}
-                | {transaction} \b .* \b (?:is|are|will) \b .* \b
-                    (?:authori[sz]ed|approved|placed|processed|completed|taken)
-                | (?:use|using|{debit}) \b .* \b {instrument}
-                | {instrument} \b .* \b (?:billed|debited|charged)
+            r"(?ix)\b(?:
+                {record}\s+history
+                | (?:view|see|show|read|browse|list|track|history\s+of)\s+
+                  (?:(?:my|your|our|the|all|past|prior|previous|recent|completed)\s+)*{record}
             )\b"
         ))
         .unwrap()
     });
-    static BOUNDARY: LazyLock<regex::Regex> = LazyLock::new(|| {
+    static TRANSACTION: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)[.!?;\n]|\b(?:to|and|then)\s+(?:view|read|see|browse|track|review)\b",
+            r"(?x)\b(?:
+                (?:transaction|subscription)s? | (?:debit|bill)(?:s|ed|ing)?
+                | charged | charging | (?:use|using)\b.*\bmethods?
+            )\b",
         )
         .unwrap()
     });
-    BOUNDARY
-        .split(text)
-        .any(|clause| ACTION.is_match(&words(clause)))
+    let remaining = HISTORY.replace_all(text, " ");
+    payment(&remaining) || TRANSACTION.is_match(&words(&remaining))
 }
 
 fn labels(doc: &Document, form: &Selection<'_>, input: &Selection<'_>, name: &str) -> Vec<String> {
@@ -560,11 +554,10 @@ impl Form {
                 }
                 let labels = labels(doc, &form, &input, &input.attr_or("name", ""));
                 let value = attr(&input, "value").unwrap_or_default();
-                let payment_action = |text: &str| payment(text) || purchase_terms(text);
                 if kind != "checkout"
-                    && (payment_action(&input.text())
-                        || payment_action(&value)
-                        || labels.iter().any(|label| payment_action(label)))
+                    && (purchase_terms(&input.text())
+                        || purchase_terms(&value)
+                        || labels.iter().any(|label| purchase_terms(label)))
                 {
                     return None;
                 }
