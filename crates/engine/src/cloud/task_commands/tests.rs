@@ -271,6 +271,11 @@ fn queued_row_steer_is_explicit_and_only_startup_refusals_retry_briefly() {
 #[test]
 fn workspace_payment_refusals_explain_upgrade_and_keep_the_queue() {
     assert!(action_failure_message("workspace_plan_required").contains("paid plan"));
+    assert!(
+        refusal_message("workspace_plan_required")
+            .unwrap()
+            .contains("paid plan")
+    );
     assert_eq!(
         queue_hold_message("workspace_plan_required"),
         Some("Waiting: this workspace needs a paid plan")

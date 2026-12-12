@@ -271,6 +271,9 @@ impl TaskRejection {
 /// What a rejected cloud message or attachment means for the user.
 fn task_rejection(code: &str) -> Option<&'static str> {
     Some(match code {
+        "workspace_plan_required" => {
+            "This workspace needs a paid plan. Open Settings → Billing to upgrade."
+        }
         "cloud_task_permission_policy_changed" | "cloud_task_permission_policy_invalid" => {
             "This access mode can't be used for this task. Pick another access mode and send again."
         }
